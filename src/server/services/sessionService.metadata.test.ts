@@ -89,6 +89,15 @@ test('cold launch retains a CLI runtime pin from oversized metadata without leak
   expect(launchInfo).toMatchObject({ filePath: file, workDir: directory, transcriptMessageCount: 1, cliRuntimeId: 'installed' })
 })
 
+test('oversized metadata preserves a bounded execution binding through a cold read', async () => {
+  const executionBinding = {
+    schemaVersion: 1, engineId: 'antigravity', driverId: 'antigravity-acp', installationId: 'system-agy',
+    cwd: directory, nativeSessionId: 'native', extension: { keep: true },
+  } as const
+  await seed([{ type: 'session-meta', workDir: directory, body, executionBinding }])
+  expect((await new SessionService().getSessionLaunchInfo(sessionId))?.executionBinding).toEqual(executionBinding)
+})
+
 test('actual over-budget launch metadata still blocks unsafe launch', async () => {
   await seed([{ type: 'session-meta', workDir: body }])
   await expect(new SessionService().getSessionLaunchInfo(sessionId)).rejects.toMatchObject({ code: 'SESSION_METADATA_TOO_LARGE' })

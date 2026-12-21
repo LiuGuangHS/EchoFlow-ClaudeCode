@@ -55,6 +55,81 @@ async function expectSelection(reader: SessionService, provider: string | null, 
   }
 }
 
+function externalBinding(cwd: string) {
+  return {
+    schemaVersion: 1, engineId: 'antigravity', driverId: 'antigravity-acp',
+    installationId: 'system-agy', cwd, nativeSessionId: 'external-session',
+  } as const
+}
+
+test('a bound session retains its engine across restart and drops the native conversation on clear', async () => {
+  const created = await service.createSession(directory)
+  const { sessionId: id, workDir } = created
+  const executionBinding = externalBinding(workDir)
+  await service.appendSessionMetadata(id, { workDir, executionBinding })
+  const cold = new SessionService()
+  expect((await cold.getSessionLaunchInfo(id))?.executionBinding).toEqual(executionBinding)
+  expect((await cold.getSessionStatusMetadata(id))?.launchInfo.executionBinding).toEqual(executionBinding)
+  expect((await cold.getInspectionTranscriptSnapshot(id))?.launchInfo.executionBinding).toEqual(executionBinding)
+  expect(await cold.getSessionSummary(id)).not.toHaveProperty('executionBinding')
+  await expect(cold.appendSessionMetadata(id, { workDir, cliRuntimeId: 'installed' })).rejects.toThrow(/binding/i)
+  await cold.clearSessionTranscript(id, workDir)
+  const cleared = (await new SessionService().getSessionLaunchInfo(id))?.executionBinding
+  expect(cleared).toMatchObject({ engineId: 'antigravity', installationId: 'system-agy', cwd: workDir })
+  expect(cleared).not.toHaveProperty('nativeSessionId')
+})
+
+test('external bindings reject workspace changes on both metadata updates and cold reads', async () => {
+  const { sessionId: id, workDir } = await service.createSession(directory)
+  const executionBinding = externalBinding(workDir)
+  await service.appendSessionMetadata(id, { workDir, executionBinding })
+  const file = (await service.getSessionLaunchInfo(id))!.filePath
+  const before = await readFile(file, 'utf8')
+  const other = join(workDir, 'other')
+  await expect(service.appendSessionMetadata(id, { workDir: other, permissionMode: 'plan' })).rejects.toThrow(/binding/i)
+  await expect(service.appendSessionMetadata(id, {
+    workDir: other, executionBinding: { ...executionBinding, cwd: other },
+  })).rejects.toThrow(/binding/i)
+  expect(await readFile(file, 'utf8')).toBe(before)
+  await writeFile(file, before + JSON.stringify({ type: 'session-meta', workDir: other }) + '\n')
+  await expect(new SessionService().getSessionLaunchInfo(id)).rejects.toThrow(/binding/i)
+})
+
+test('a caller cannot change an in-memory binding by editing its launch snapshot', async () => {
+  await writeFile(join(directory, 'settings.json'), JSON.stringify({ cleanupPeriodDays: 0 }))
+  resetSettingsCache()
+  const { sessionId: id, workDir } = await service.createSession(directory)
+  const executionBinding = externalBinding(workDir)
+  await service.appendSessionMetadata(id, { workDir, executionBinding })
+  const info = await service.getSessionLaunchInfo(id)
+  info!.executionBinding!.installationId = 'changed'
+  expect((await service.getSessionLaunchInfo(id))?.executionBinding).toEqual(executionBinding)
+})
+
+test('concurrent writers cannot replace the installation or the native conversation', async () => {
+  const { sessionId: id, workDir } = await service.createSession(directory)
+  const executionBinding = externalBinding(workDir)
+  const results = await Promise.allSettled([
+    service.appendSessionMetadata(id, { workDir, executionBinding }),
+    new SessionService().appendSessionMetadata(id, { workDir, executionBinding: { ...executionBinding, installationId: 'different' } }),
+  ])
+  expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected'])
+  await expect(service.appendSessionMetadata(id, { workDir, executionBinding: { ...executionBinding, nativeSessionId: 'other' } })).rejects.toThrow(/binding/i)
+  expect((await new SessionService().getSessionLaunchInfo(id))?.executionBinding).toEqual(executionBinding)
+})
+
+test('a future binding prevents rewriting the transcript while its summary stays accessible', async () => {
+  const file = await seedLegacySelection()
+  const entry = { type: 'session-meta', workDir: directory, executionBinding: { ...externalBinding(directory), schemaVersion: 2 } }
+  const before = await readFile(file, 'utf8') + JSON.stringify(entry) + '\n'
+  await writeFile(file, before)
+  expect((await service.getSessionSummary(sessionId))?.messageCount).toBe(1)
+  await expect(service.getSessionLaunchInfo(sessionId)).rejects.toThrow(/binding/i)
+  await expect(service.appendSessionMetadata(sessionId, { workDir: directory, permissionMode: 'plan' })).rejects.toThrow(/binding/i)
+  await expect(service.clearSessionTranscript(sessionId)).rejects.toThrow(/binding/i)
+  expect(await readFile(file, 'utf8')).toBe(before)
+})
+
 test('old transcripts default Fast off and explicit false replaces true in every metadata reader', async () => {
   const filePath = await seedLegacySelection()
   expect((await service.getSessionLaunchInfo(sessionId))?.openAIFastMode).toBeUndefined()
@@ -162,10 +237,65 @@ test('v0.7.4 CLI runtime pins survive cold readers and transcript clearing witho
   expect(await readFile(filePath, 'utf8')).toBe(before)
   await service.appendSessionMetadata(sessionId, { workDir: directory, permissionMode: 'plan' })
   expect(await new SessionService().getSessionLaunchInfo(sessionId)).toMatchObject({ cliRuntimeId: 'installed' })
+  const migrated = JSON.parse((await readFile(filePath, 'utf8')).trim().split('\n').at(-1)!)
+  expect(migrated.executionBinding).toMatchObject({
+    schemaVersion: 1, engineId: 'echoflow-agent', driverId: 'legacy-echoflow-runtime',
+    installationId: 'installed', cwd: directory, nativeSessionId: sessionId,
+  })
   expect(await readFile(filePath, 'utf8')).toContain('unknownRuntimeField')
 
   await service.clearSessionTranscript(sessionId, directory)
   expect(await new SessionService().getSessionLaunchInfo(sessionId)).toMatchObject({ cliRuntimeId: 'installed' })
+})
+
+test('a later legacy CLI selection updates the migrated binding without discarding its extensions', async () => {
+  const file = await seedLegacySelection()
+  const executionBinding = {
+    schemaVersion: 1, driverId: 'legacy-echoflow-runtime', engineId: 'echoflow-agent',
+    nativeSessionId: sessionId, installationId: 'bundled', cwd: directory, extension: { keep: true },
+  }
+  const before = await readFile(file, 'utf8') + [
+    { type: 'session-meta', workDir: directory, cliRuntimeId: 'bundled', executionBinding },
+    { type: 'session-meta', workDir: directory, cliRuntimeId: 'installed' },
+  ].map(entry => JSON.stringify(entry)).join('\n') + '\n'
+  await writeFile(file, before)
+  const expected = { ...executionBinding, installationId: 'installed' }
+  const cold = new SessionService()
+  for (const info of [await cold.getSessionLaunchInfo(sessionId), (await cold.getSessionStatusMetadata(sessionId))?.launchInfo,
+    (await cold.getInspectionTranscriptSnapshot(sessionId))?.launchInfo]) {
+    expect(info).toMatchObject({ cliRuntimeId: 'installed', executionBinding: expected })
+  }
+  expect(await readFile(file, 'utf8')).toBe(before)
+  await cold.appendSessionMetadata(sessionId, { workDir: directory, permissionMode: 'plan' })
+  expect(JSON.parse((await readFile(file, 'utf8')).trim().split('\n').at(-1)!).executionBinding).toEqual(expected)
+})
+
+test('a legacy CLI patch cannot claim an external session or override a future binding', async () => {
+  const file = await seedLegacySelection()
+  for (const executionBinding of [externalBinding(directory), {
+    schemaVersion: 2, driverId: 'legacy-echoflow-runtime', engineId: 'echoflow-agent',
+    nativeSessionId: sessionId, installationId: 'bundled', cwd: directory,
+  }]) {
+    const before = [
+      { type: 'session-meta', workDir: directory, executionBinding },
+      { type: 'session-meta', workDir: directory, cliRuntimeId: 'installed' },
+    ].map(entry => JSON.stringify(entry)).join('\n') + '\n'
+    await writeFile(file, before)
+    await expect(new SessionService().getSessionLaunchInfo(sessionId)).rejects.toThrow(/binding/i)
+    expect(await readFile(file, 'utf8')).toBe(before)
+  }
+})
+
+test('legacy relative work directories keep the CLI selection until an absolute workspace is known', async () => {
+  const file = await seedLegacySelection()
+  const before = JSON.stringify({ type: 'session-meta', workDir: '.', cliRuntimeId: 'installed' }) + '\n'
+  await writeFile(file, before)
+  expect(await service.getSessionLaunchInfo(sessionId)).toMatchObject({ cliRuntimeId: 'installed', workDir: '.' })
+  expect(await readFile(file, 'utf8')).toBe(before)
+  await service.appendSessionMetadata(sessionId, { workDir: directory, permissionMode: 'plan' })
+  expect((await new SessionService().getSessionLaunchInfo(sessionId))?.executionBinding).toMatchObject({
+    installationId: 'installed', cwd: directory,
+  })
 })
 
 test('invalid historical CLI runtime metadata is ignored and the latest valid pin is preserved on restart', async () => {
@@ -208,6 +338,10 @@ test.each([
   expect(await readFile(filePath, 'utf8')).toBe(conversation)
   expect(await readFile(placeholderPath, 'utf8')).toBe(placeholder)
   expect(launchInfo?.cliRuntimeId).toBe(expectedRuntimeId)
+  for (const info of [launchInfo, (await service.getSessionStatusMetadata(sessionId))?.launchInfo,
+    (await service.getInspectionTranscriptSnapshot(sessionId))?.launchInfo]) {
+    expect(info?.executionBinding).toMatchObject({ installationId: expectedRuntimeId, cwd: workDir, nativeSessionId: sessionId })
+  }
 })
 
 test('a side conversation clears inherited effort when its runtime selection changes', async () => {

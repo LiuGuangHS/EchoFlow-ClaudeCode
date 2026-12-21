@@ -1531,7 +1531,7 @@ async function handleUserMessage(
 export async function submitSessionTurn(
   sessionId: string,
   content: string,
-  options: { serverHost: string; serverPort: number; messageId: string; sourceSessionId: string; canSend?: () => boolean },
+  options: { serverHost: string; serverPort: number; messageId: string; sourceSessionId: string; canSend?: () => boolean; beforeSend?: () => Promise<boolean> },
 ): Promise<{ status: 'queued' | 'consumed' }> {
   if (options.canSend && !options.canSend()) throw new Error('Session delivery was cancelled')
   if (hasPendingOrActiveUserTurn(sessionId)) throw new Error('Session already has an active turn')
@@ -2681,6 +2681,16 @@ async function handleSetCliRuntime(
       return
     }
 
+    const launchInfo = await sessionService.getSessionLaunchInfo(sessionId)
+    const binding = launchInfo?.executionBinding
+    if (binding && binding.driverId !== 'legacy-echoflow-runtime') {
+      sendMessage(ws, {
+        type: 'error', code: 'SESSION_ENGINE_UNAVAILABLE',
+        message: `This session requires the ${binding.engineId} engine. CLI selection is unavailable.`,
+      })
+      return
+    }
+
     const pendingSelection = deferredCliRuntimeRestarts.get(sessionId)
     if (pendingSelection?.runtimeId === cliRuntimeId) {
       pendingSelection.requester = ws
@@ -2688,7 +2698,7 @@ async function handleSetCliRuntime(
     }
     const currentRuntimeId = conversationService.hasSession(sessionId)
       ? conversationService.getSessionCliRuntimeId(sessionId)
-      : (await sessionService.getSessionLaunchInfo(sessionId))?.cliRuntimeId
+      : launchInfo?.cliRuntimeId
     if (currentRuntimeId === cliRuntimeId && !rejectedCliRuntimeConfigs.has(sessionId)) {
       deferredCliRuntimeRestarts.delete(sessionId)
       await commitCliRuntime(sessionId, cliRuntimeId)

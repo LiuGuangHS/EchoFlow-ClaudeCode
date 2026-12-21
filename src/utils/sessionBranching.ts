@@ -104,6 +104,7 @@ export class SessionBranchingError extends Error {
   constructor(
     readonly code:
       | 'SOURCE_NOT_FOUND'
+      | 'UNSUPPORTED_BINDING'
       | 'INVALID_TARGET'
       | 'NO_BRANCHABLE_MESSAGES',
     message: string,
@@ -288,9 +289,15 @@ function buildPreservedMetadataEntries(
   copiedMessageIds: Set<string>,
   forkSessionId: UUID,
 ): RawEntry[] {
-  return sourceEntries.flatMap((entry) => {
+  return sourceEntries.flatMap<RawEntry>((entry) => {
     if (isSessionMetaEntry(entry)) {
-      return [entry]
+      const binding = entry.executionBinding
+      if (binding === undefined) return [entry]
+      if (!binding || typeof binding !== 'object' || !('schemaVersion' in binding) || binding.schemaVersion !== 1 ||
+          !('driverId' in binding) || binding.driverId !== 'legacy-echoflow-runtime') {
+        throw new SessionBranchingError('UNSUPPORTED_BINDING', 'This runtime requires its own session fork operation')
+      }
+      return [{ ...entry, executionBinding: { ...binding, nativeSessionId: forkSessionId } }]
     }
 
     if (isWorktreeStateEntry(entry) && entry.worktreeSession) {

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { ConversationService } from './conversationService.js'
+import { ConversationService, ControlRequestOutcomeUnknownError } from './conversationService.js'
 import { resetTerminalShellEnvironmentCacheForTests } from '../../utils/terminalShellEnvironment.js'
 
 describe('scheduled turn network refresh', () => {
@@ -118,5 +118,66 @@ describe('scheduled turn network refresh', () => {
     expect(await f.service.requestControl('scheduled-session', { subtype: 'interrupt' }, 1000)).toEqual({ status: 'queued' })
     expect(f.getProvider).not.toHaveBeenCalled()
     expect(f.frames.map(frame => frame.type)).toEqual(['control_request'])
+  })
+
+  test('marks a sent control request as outcome-unknown when its response times out', async () => {
+    const f = fixture()
+    f.session.sdkSocket = {
+      send(line: string) {
+        f.frames.push(JSON.parse(line))
+      },
+    }
+
+    await expect(f.service.requestControl('scheduled-session', { subtype: 'enqueue_session_message' }, 20))
+      .rejects.toBeInstanceOf(ControlRequestOutcomeUnknownError)
+    expect(f.frames).toHaveLength(1)
+    expect(f.session.pendingControlRequests.size).toBe(0)
+  })
+
+  test('does not queue a control frame for a future SDK connection after losing its socket during admission', async () => {
+    const f = fixture()
+    const request = { subtype: 'enqueue_session_message' }
+    await expect(f.service.requestControl('scheduled-session', request, 50, undefined, undefined, async () => {
+      f.service.detachSdkConnection('scheduled-session', f.session.sdkSocket)
+      return true
+    })).rejects.toThrow(/not running/)
+    f.service.attachSdkConnection('scheduled-session', { send: (line: string) => f.frames.push(JSON.parse(line)) })
+    expect(f.frames).toHaveLength(0)
+    expect(f.session.pendingControlRequests.size).toBe(0)
+  })
+
+  test('losing the process after the socket write leaves the collaboration outcome unknown', async () => {
+    const f = fixture()
+    f.session.sdkSocket.send = line => {
+      f.frames.push(JSON.parse(line))
+      queueMicrotask(() => f.service.cancelPendingControlRequests(f.session, new Error('CLI exited')))
+    }
+    await expect(f.service.requestControl('scheduled-session', { subtype: 'enqueue_session_message' }, 1000))
+      .rejects.toBeInstanceOf(ControlRequestOutcomeUnknownError)
+    expect(f.frames).toHaveLength(1)
+    expect(f.session.outputCallbacks).toHaveLength(0)
+    expect(f.session.pendingControlRequests.size).toBe(0)
+  })
+
+  test('a throwing socket does not leak pending request callbacks', async () => {
+    const f = fixture()
+    f.session.sdkSocket.send = () => { throw new Error('socket write failed') }
+    await expect(f.service.requestControl('scheduled-session', { subtype: 'enqueue_session_message' }, 1000))
+      .rejects.toThrow('socket write failed')
+    expect(f.session.outputCallbacks).toHaveLength(0)
+    expect(f.session.pendingControlRequests.size).toBe(0)
+  })
+
+  test.each([{ status: 'consumed', message_id: 'other' }, {}])('ignores an unrelated or incomplete collaboration acknowledgment %j', async response => {
+    const f = fixture()
+    f.session.sdkSocket.send = line => {
+      const frame = JSON.parse(line)
+      for (const callback of [...f.session.outputCallbacks]) callback({ type: 'control_response', response: {
+        request_id: frame.request_id, subtype: 'success', response,
+      } })
+    }
+    await expect(f.service.requestControl('scheduled-session', { subtype: 'enqueue_session_message', message_id: 'ours' }, 1000))
+      .rejects.toBeInstanceOf(ControlRequestOutcomeUnknownError)
+    expect(f.session.pendingControlRequests.size).toBe(0)
   })
 })

@@ -325,6 +325,80 @@ test('user input reopens the inbox only after the shared admission commits to a 
   expect(delivered.map(message => message.id)).toEqual(['pending'])
 })
 
+test.each(['running', 'idle', 'finishing'] as const)('%s target survives host restart after the write but before consumption', async state => {
+  const previous = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = directory
+  const handler = await import('../ws/handler.js')
+  const { conversationService } = await import('./conversationService.js')
+  let dispose = () => {}
+  try {
+    spyOn(sessionService, 'getSessionSummary').mockResolvedValue({ id: 'target' } as never)
+    let running = state !== 'idle'
+    spyOn(handler, 'getSessionTurnState').mockImplementation(() => running ? 'running' : 'idle')
+    spyOn(handler, 'getCollaborationRuntime').mockResolvedValue({ providerId: null, modelId: 'fixture' })
+    let writes = 0
+    async function write(beforeSend?: () => Promise<boolean>) {
+      if (beforeSend && !await beforeSend()) throw new Error('Delivery cancelled')
+      writes++
+      return { status: 'queued' as const }
+    }
+    spyOn(handler, 'submitSessionTurn').mockImplementation((...args) => write(args[2].beforeSend))
+    const control = spyOn(conversationService, 'requestControl').mockImplementation((...args) => {
+      if (state === 'finishing') running = false
+      return write(args[5])
+    })
+    dispose = configureSessionCollaborationHost('127.0.0.1', 1234)
+    const service = await getSessionCollaborationService()
+    await service.send('root', 'target', 'Run once', 'stable')
+    expect(writes).toBe(1)
+    expect(control).toHaveBeenCalledTimes(state === 'idle' ? 0 : 1)
+    if (state === 'finishing') expect(control.mock.calls[0]?.[1]).toMatchObject({ start_if_idle: true })
+    dispose()
+    dispose = configureSessionCollaborationHost('127.0.0.1', 1234)
+    const recovered = await getSessionCollaborationService()
+    await recovered.resume('target')
+    const retry = await recovered.send('root', 'target', 'Run once', 'stable')
+    expect(writes).toBe(1)
+    expect(retry).toMatchObject({ status: 'accepted', deliveryOutcome: 'unknown' })
+  } finally {
+    dispose()
+    mock.restore()
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previous
+  }
+})
+
+test('a failed receipt write cannot requeue an already consumed message', async () => {
+  const previous = process.env.CLAUDE_CONFIG_DIR
+  process.env.CLAUDE_CONFIG_DIR = directory
+  const handler = await import('../ws/handler.js')
+  const { conversationService } = await import('./conversationService.js')
+  let dispose = () => {}
+  try {
+    spyOn(sessionService, 'getSessionSummary').mockResolvedValue({ id: 'target' } as never)
+    spyOn(handler, 'getSessionTurnState').mockReturnValue('running')
+    const control = spyOn(conversationService, 'requestControl').mockImplementation(async (...args) => {
+      if (!await args[5]?.()) throw new Error('Delivery cancelled')
+      return { status: 'consumed' }
+    })
+    dispose = configureSessionCollaborationHost('127.0.0.1', 1234)
+    const service = await getSessionCollaborationService()
+    spyOn(service, 'onMessageConsumed').mockRejectedValueOnce(new Error('Receipt write failed'))
+    const send = () => service.send('root', 'target', 'Run once', 'receipt-failure')
+    await expect(send()).rejects.toThrow('Receipt write failed')
+    expect(await send()).toMatchObject({ status: 'accepted' })
+    expect(control).toHaveBeenCalledTimes(1)
+    await service.onMessageConsumed('receipt-failure', 'target')
+    expect(await send()).toMatchObject({ status: 'consumed' })
+    expect(control).toHaveBeenCalledTimes(1)
+  } finally {
+    dispose()
+    mock.restore()
+    if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR
+    else process.env.CLAUDE_CONFIG_DIR = previous
+  }
+})
+
 test('terminal failure does not claim an accepted message was consumed', async () => {
   const service = new SessionCollaborationService({
     statePath: join(directory, 'state.json'),

@@ -271,6 +271,20 @@ await import(${JSON.stringify(mockCli)})
     await expect(readFile(capturePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
   }, 20_000)
 
+  test('cold startup rejects a different engine before launching or replacing its placeholder', async () => {
+    await configure('bundled')
+    const executionBinding = {
+      schemaVersion: 1, engineId: 'antigravity', driverId: 'antigravity-acp',
+      installationId: 'agy', cwd: workDir, nativeSessionId: 'native-agy',
+    }
+    const original = JSON.stringify({ type: 'session-meta', workDir, executionBinding }) + '\n'
+    await writeFile(transcriptPath, original)
+    const result = await probe(undefined, true)
+    expect(result.error).toMatch(/antigravity/i)
+    expect(result.launches).toEqual([])
+    expect(await readFile(transcriptPath, 'utf8')).toBe(original)
+  }, 20_000)
+
   test.each(['unset', 'missing', 'malformed', 'future', 'unconfigured'] as const)('an explicit installed choice rejects %s trusted configuration without falling back', async invalid => {
     if (invalid === 'unset') delete env.ECHOFLOW_CLAUDE_CODE_RUNTIME_CONFIG
     if (invalid === 'malformed') await writeFile(configPath, '{ broken')

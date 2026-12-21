@@ -16,10 +16,19 @@ import { recoverBoundedSessionHistory, type SessionHistoryRecovery } from './ses
 
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
 import { streamSessionMetadata } from './sessionMetadataReader.js'
+import {
+  applyExecutionMetadata,
+  clearedExecutionBinding,
+  readExecutionBinding,
+  updateExecutionBinding,
+  type ExecutionMetadata,
+  type SessionExecutionBinding,
+} from './sessionExecutionBinding.js'
 import { HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_PAGE_BYTES, displayPreview, readBoundedHistoryPage, streamBoundedHistory, withHistoryReadBudget, type HistoryPageInfo } from './boundedSessionHistory.js'
 import { measureEntryWithMediaRefs, projectMessageMedia } from './toolImageMedia.js'
 import { constants, createReadStream, createWriteStream, type Stats } from 'node:fs'
 import { createHash } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import * as os from 'node:os'
@@ -207,6 +216,7 @@ export type SessionDetail = SessionListItem & {
 
 export type SessionLaunchInfo = {
   cliRuntimeId?: ClaudeCodeRuntimeId
+  executionBinding?: SessionExecutionBinding
   additionalDirectories?: string[]
   filePath: string
   projectDir: string
@@ -235,6 +245,7 @@ export type SessionInspectionTranscriptSnapshot = {
 type SessionMetadataProjection = {
   summary: SessionListSummary
   launchInfo: SessionLaunchInfo
+  rawExecutionBinding?: unknown
   customTitle: string | null
   transcriptMetadata: TranscriptMetadataSnapshot
 }
@@ -1537,6 +1548,7 @@ export class SessionService {
     const request = withHistoryReadBudget(undefined, async () => {
       const makeState = () => ({
         cliRuntimeId: undefined as ClaudeCodeRuntimeId | undefined,
+        rawExecutionBinding: undefined as unknown,
         additionalDirectories: undefined as string[] | undefined,
         workDir: undefined as string | undefined, cwd: undefined as string | undefined,
         repository: undefined as PreparedSessionWorkspace['repository'] | undefined,
@@ -1565,7 +1577,7 @@ export class SessionService {
         const record = entry as Record<string, unknown>
         if (record.entrypoint === 'claude-desktop-team-worker') state.isTeamWorker = true
         if (entry.type === 'session-meta') {
-          if (record.cliRuntimeId === 'bundled' || record.cliRuntimeId === 'installed') state.cliRuntimeId = record.cliRuntimeId
+          applyExecutionMetadata(state, record)
           if (record.additionalDirectories !== undefined) state.additionalDirectories = normalizeAdditionalDirectories(record.additionalDirectories)
           if (entry.agentProfile === 'standard' || entry.agentProfile === 'lean') state.agentProfile = entry.agentProfile
           if (typeof record.workDir === 'string') state.workDir = normalizeDriveRootPathForPlatform(record.workDir)
@@ -1629,6 +1641,7 @@ export class SessionService {
           ...(launch.cliRuntimeId ? { cliRuntimeId: launch.cliRuntimeId } : {}),
           ...shared(launch),
         },
+        rawExecutionBinding: launch.rawExecutionBinding,
         customTitle: launch.nonemptyCustomTitle,
         transcriptMetadata: { ...transcriptMetadata, cwd: launch.cwd },
       }
@@ -3524,10 +3537,11 @@ export class SessionService {
   }
 
   private async readInspectionTranscriptSnapshot(sessionId: string): Promise<SessionInspectionTranscriptSnapshot | null> {
-    const found = await this.findSessionFile(sessionId)
+    const matches = await this.findSessionFiles(sessionId)
+    const found = matches[0]
     if (!found) return null
 
-    let cliRuntimeId: ClaudeCodeRuntimeId | undefined
+    const execution: ExecutionMetadata = {}
     let latestWorkDir: string | null = null
     let latestCwd: string | null = null
     let repository: PreparedSessionWorkspace['repository'] | undefined
@@ -3573,7 +3587,7 @@ export class SessionService {
       if (entry.type === 'session-meta') {
         if (entry.agentProfile === 'standard' || entry.agentProfile === 'lean') agentProfile = entry.agentProfile
         const record = entry as Record<string, unknown>
-        if (record.cliRuntimeId === 'bundled' || record.cliRuntimeId === 'installed') cliRuntimeId = record.cliRuntimeId
+        applyExecutionMetadata(execution, record)
         if (record.additionalDirectories !== undefined) additionalDirectories = normalizeAdditionalDirectories(record.additionalDirectories)
         if (typeof record.workDir === 'string') {
           latestWorkDir = normalizeDriveRootPathForPlatform(record.workDir)
@@ -3722,7 +3736,7 @@ export class SessionService {
 
     const workDir = latestWorkDir || latestCwd || this.desanitizePath(found.projectDir) || process.cwd()
     const launchInfo: SessionLaunchInfo = {
-      ...(cliRuntimeId ? { cliRuntimeId } : {}),
+      ...await this.resolveExecutionBinding(sessionId, matches, workDir, execution.cliRuntimeId, execution.rawExecutionBinding),
       additionalDirectories,
       filePath: found.filePath,
       projectDir: found.projectDir,
@@ -5391,10 +5405,32 @@ export class SessionService {
   }
 
   async getSessionStatusMetadata(sessionId: string): Promise<Pick<SessionMetadataProjection, 'launchInfo' | 'transcriptMetadata'> | null> {
-    const found = await this.findSessionFile(sessionId)
+    const matches = await this.findSessionFiles(sessionId)
+    const found = matches[0]
     if (!found) return null
-    const { launchInfo, transcriptMetadata } = await this.getMetadataProjection(found.filePath, found.projectDir)
-    return { launchInfo, transcriptMetadata }
+    const { launchInfo, transcriptMetadata, rawExecutionBinding } = await this.getMetadataProjection(found.filePath, found.projectDir)
+    const selection = await this.resolveExecutionBinding(sessionId, matches, launchInfo.workDir, launchInfo.cliRuntimeId, rawExecutionBinding)
+    return { launchInfo: { ...launchInfo, ...selection }, transcriptMetadata }
+  }
+
+  private async resolveExecutionBinding(
+    sessionId: string,
+    matches: Array<{ filePath: string; projectDir: string }>,
+    workDir: string,
+    cliRuntimeId?: ClaudeCodeRuntimeId,
+    rawBinding?: unknown,
+  ) {
+    // The CLI may have started a worktree transcript before transferring the launch metadata.
+    if (cliRuntimeId === undefined && rawBinding === undefined) {
+      for (const match of matches.slice(1)) {
+        if (await this.fileHasConversationTranscript(match.filePath)) continue
+        const candidate = await this.getMetadataProjection(match.filePath, match.projectDir)
+        if (candidate.launchInfo.cliRuntimeId !== undefined || candidate.rawExecutionBinding !== undefined) {
+          return readExecutionBinding(sessionId, workDir, candidate.launchInfo.cliRuntimeId, candidate.rawExecutionBinding)
+        }
+      }
+    }
+    return readExecutionBinding(sessionId, workDir, cliRuntimeId, rawBinding)
   }
 
   /**
@@ -5404,28 +5440,20 @@ export class SessionService {
   async getSessionLaunchInfo(sessionId: string): Promise<SessionLaunchInfo | null> {
     if (isSideChatId(sessionId)) {
       const side = getSideChat(sessionId)
-      return side && !side.closed ? { ...side.launchInfo, additionalDirectories: [...(side.launchInfo.additionalDirectories ?? [])] } : null
+      return side && !side.closed ? structuredClone({ ...side.launchInfo, additionalDirectories: side.launchInfo.additionalDirectories ?? [] }) : null
     }
     const memory = this.memoryLaunchInfo.get(this.memorySessionKey(sessionId))
     const matches = await this.findSessionFiles(sessionId)
     const found = matches[0]
-    if (!found) return memory ? { ...memory, additionalDirectories: [...(memory.additionalDirectories ?? [])], transcriptMessageCount: 0 } : null
+    if (!found) return memory ? structuredClone({ ...memory, additionalDirectories: memory.additionalDirectories ?? [], transcriptMessageCount: 0 }) : null
 
     const projection = await this.getMetadataProjection(found.filePath, found.projectDir)
     const projected = projection.launchInfo
     const launchInfo = { ...projected, ...memory, additionalDirectories: [...(memory?.additionalDirectories ?? projected.additionalDirectories ?? [])], transcriptMessageCount: projected.transcriptMessageCount }
-    // Recover the pre-init pin without replacing the selected conversation or mutating its cached projection.
-    if (launchInfo.cliRuntimeId === undefined) {
-      for (const match of matches.slice(1)) {
-        if (await this.fileHasConversationTranscript(match.filePath)) continue
-        const candidate = (await this.getMetadataProjection(match.filePath, match.projectDir)).launchInfo.cliRuntimeId
-        if (candidate !== undefined) {
-          launchInfo.cliRuntimeId = candidate
-          break
-        }
-      }
-    }
-    return launchInfo
+    const selection = await this.resolveExecutionBinding(
+      sessionId, matches, launchInfo.workDir, launchInfo.cliRuntimeId, memory?.executionBinding ?? projection.rawExecutionBinding,
+    )
+    return { ...launchInfo, ...selection }
   }
 
   async deleteSessionFile(sessionId: string): Promise<void> {
@@ -5436,6 +5464,17 @@ export class SessionService {
   }
 
   async clearSessionTranscript(
+    sessionId: string,
+    fallbackWorkDir?: string,
+    preservedPermissionMode?: string,
+    preservedCustomTitle?: string | null,
+  ): Promise<void> {
+    return this.withMetadataMutation(sessionId, () => this.clearTranscriptUnderLock(
+      sessionId, fallbackWorkDir, preservedPermissionMode, preservedCustomTitle,
+    ))
+  }
+
+  private async clearTranscriptUnderLock(
     sessionId: string,
     fallbackWorkDir?: string,
     preservedPermissionMode?: string,
@@ -5452,8 +5491,9 @@ export class SessionService {
     try {
       await Promise.allSettled(pendingWrites.map((pending) => pending.promise))
 
+      const storedInfo = await this.getSessionLaunchInfo(sessionId)
+      const executionBinding = clearedExecutionBinding(storedInfo?.executionBinding)
       if (!persist || !this.shouldPersistSession()) {
-        const storedInfo = await this.getSessionLaunchInfo(sessionId)
         const workDir = fallbackWorkDir && normalizeDriveRootPathForPlatform(fallbackWorkDir)
         const projectDir = workDir && this.sanitizePath(workDir)
         const info = storedInfo ?? (workDir && projectDir ? {
@@ -5463,6 +5503,7 @@ export class SessionService {
         if (info) {
           this.memoryLaunchInfo.set(this.memorySessionKey(sessionId), {
             ...info,
+            ...(executionBinding ? { executionBinding } : {}),
             transcriptMessageCount: 0,
             customTitle: preservedCustomTitle?.trim() || null,
             ...(preservedPermissionMode && VALID_SESSION_PERMISSION_MODES.has(preservedPermissionMode)
@@ -5519,7 +5560,7 @@ export class SessionService {
             // Unknown extension fields merge as patches. The runtime selection does
             // not: a complete selection without effortLevel means auto, so it is
             // reduced exactly like the launch metadata projection instead.
-            const { cliRuntimeId, runtimeProviderId, runtimeModelId, effortLevel: _effortLevel, openAIFastMode, ...extension } = entry
+            const { cliRuntimeId, executionBinding: _binding, runtimeProviderId, runtimeModelId, effortLevel: _effortLevel, openAIFastMode, ...extension } = entry
             Object.assign(preserved.extra, extension)
             if (cliRuntimeId === 'bundled' || cliRuntimeId === 'installed') preserved.runtime.cliRuntimeId = cliRuntimeId
             if (runtimeProviderId === null || typeof runtimeProviderId === 'string') preserved.runtime.runtimeProviderId = runtimeProviderId
@@ -5570,6 +5611,7 @@ export class SessionService {
           repository,
           ...(permissionMode ? { permissionMode } : {}),
           ...(runtime.cliRuntimeId ? { cliRuntimeId: runtime.cliRuntimeId } : {}),
+          ...(executionBinding ? { executionBinding: { ...executionBinding, cwd: workDir } } : {}),
           ...(runtime.runtimeProviderId !== undefined ? { runtimeProviderId: runtime.runtimeProviderId } : {}),
           ...(runtime.runtimeModelId ? { runtimeModelId: runtime.runtimeModelId } : {}),
           ...(runtime.effortLevel ? { effortLevel: runtime.effortLevel } : {}),
@@ -5623,6 +5665,7 @@ export class SessionService {
     metadata: {
       workDir: string
       cliRuntimeId?: ClaudeCodeRuntimeId
+      executionBinding?: SessionExecutionBinding
       customTitle?: string | null
       additionalDirectories?: string[]
       repository?: PreparedSessionWorkspace['repository']
@@ -5637,8 +5680,10 @@ export class SessionService {
       if (isSideChatId(sessionId)) {
         const side = getSideChat(sessionId)
         if (side && !side.closed) {
+          const selection = updateExecutionBinding(side.cliSessionId, metadata.workDir, side.launchInfo, metadata)
           Object.assign(side.launchInfo, metadata, {
-            cliRuntimeId: metadata.cliRuntimeId === 'bundled' || metadata.cliRuntimeId === 'installed' ? metadata.cliRuntimeId : side.launchInfo.cliRuntimeId,
+            cliRuntimeId: selection.cliRuntimeId,
+            executionBinding: selection.executionBinding,
             effortLevel: resolveSessionEffortLevel(metadata, side.launchInfo.effortLevel),
             openAIFastMode: typeof metadata.openAIFastMode === 'boolean' ? metadata.openAIFastMode : side.launchInfo.openAIFastMode,
           })
@@ -5651,6 +5696,7 @@ export class SessionService {
       if (storedInfo?.agentProfile === 'lean' && metadata.permissionMode === 'plan') throw new Error('Plan mode is unavailable in lean sessions. Choose another permission mode.')
       if (storedInfo) this.knownSessionKeys.add(this.memorySessionKey(sessionId))
       const workDir = normalizeDriveRootPathForPlatform(metadata.workDir)
+      const selection = updateExecutionBinding(sessionId, workDir, storedInfo, metadata)
       const projectDir = this.sanitizePath(workDir)
       const previousInfo = storedInfo ?? (!persist ? {
         filePath: path.join(this.getProjectsDir(), projectDir, `${sessionId}.jsonl`),
@@ -5661,7 +5707,7 @@ export class SessionService {
         const projectDir = this.sanitizePath(normalizedWorkDir)
         this.memoryLaunchInfo.set(this.memorySessionKey(sessionId), {
           ...previousInfo,
-          ...(metadata.cliRuntimeId === 'bundled' || metadata.cliRuntimeId === 'installed' ? { cliRuntimeId: metadata.cliRuntimeId } : {}),
+          ...selection,
           additionalDirectories,
           workDir: normalizedWorkDir, projectDir,
           filePath: path.join(this.getProjectsDir(), projectDir, `${sessionId}.jsonl`),
@@ -5713,22 +5759,13 @@ export class SessionService {
       // That conversation wins file selection, but its launch snapshot still lives
       // in the placeholder until this write transfers it before placeholder cleanup.
       const target = matches.find((match) => match.filePath === targetFilePath)
-      const targetLaunchInfo = target
-        ? (await this.getMetadataProjection(target.filePath, target.projectDir)).launchInfo
-        : undefined
-      let cliRuntimeId = metadata.cliRuntimeId === 'bundled' || metadata.cliRuntimeId === 'installed'
-        ? metadata.cliRuntimeId : targetLaunchInfo?.cliRuntimeId
-      if (cliRuntimeId === undefined) {
-        for (const match of matches) {
-          if (match.filePath === targetFilePath || await this.fileHasConversationTranscript(match.filePath)) continue
-          const candidate = (await this.getMetadataProjection(match.filePath, match.projectDir)).launchInfo.cliRuntimeId
-          if (candidate !== undefined) {
-            cliRuntimeId = candidate
-            break
-          }
-        }
-      }
-      const runtimeNeedsTransfer = cliRuntimeId !== undefined && cliRuntimeId !== targetLaunchInfo?.cliRuntimeId
+      const projection = target ? await this.getMetadataProjection(target.filePath, target.projectDir) : undefined
+      const targetLaunchInfo = projection?.launchInfo
+      const { cliRuntimeId } = selection
+      const targetSelection = targetLaunchInfo && readExecutionBinding(
+        sessionId, targetLaunchInfo.workDir, targetLaunchInfo.cliRuntimeId, projection?.rawExecutionBinding,
+      )
+      const runtimeNeedsTransfer = !isDeepStrictEqual(selection.executionBinding, targetSelection?.executionBinding)
       const targetDirectories = targetLaunchInfo?.additionalDirectories
       let scopeNeedsTransfer = metadata.additionalDirectories !== undefined && targetDirectories === undefined
       if (metadata.additionalDirectories === undefined) {
@@ -5787,7 +5824,7 @@ export class SessionService {
         isMeta: true,
         workDir: normalizedWorkDir,
         additionalDirectories,
-        ...(cliRuntimeId ? { cliRuntimeId } : {}),
+        ...selection,
         agentProfile: storedInfo?.agentProfile ?? 'standard',
         repository,
         ...(metadata.permissionMode && VALID_SESSION_PERMISSION_MODES.has(metadata.permissionMode)

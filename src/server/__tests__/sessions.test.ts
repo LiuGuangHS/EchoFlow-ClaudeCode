@@ -3836,7 +3836,13 @@ describe('SessionService', () => {
     }
     const sourceProjectDir = sanitizePath(workDir)
     const sourcePath = await writeSessionFile(sourceProjectDir, sessionId, [
-      makeSessionMetaEntry(workDir),
+      {
+        ...makeSessionMetaEntry(workDir), cliRuntimeId: 'installed',
+        executionBinding: {
+          schemaVersion: 1, engineId: 'echoflow-agent', driverId: 'legacy-echoflow-runtime',
+          installationId: 'installed', nativeSessionId: sessionId, cwd: workDir, extension: { keep: true },
+        },
+      },
       {
         type: 'session-meta',
         isMeta: true,
@@ -3925,6 +3931,8 @@ describe('SessionService', () => {
 
     const launchInfo = await service.getSessionLaunchInfo(branch.sessionId)
     expect(launchInfo).toMatchObject({
+      cliRuntimeId: 'installed',
+      executionBinding: { installationId: 'installed', nativeSessionId: branch.sessionId, extension: { keep: true } },
       workDir,
       repository,
       worktreeSession: {

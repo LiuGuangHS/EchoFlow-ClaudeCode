@@ -131,6 +131,20 @@ describe.skipIf(process.platform === 'win32')('WebSocket CLI runtime transitions
     await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
   }
 
+  it('rejects CLI selection on a different engine before stopping or publishing a replacement', async () => {
+    launchInfo.executionBinding = {
+      schemaVersion: 1, engineId: 'antigravity', driverId: 'antigravity-acp', installationId: 'system-agy',
+      cwd: root, nativeSessionId: 'agy-session',
+    }
+    handleWebSocket.open(ws)
+    handleWebSocket.message(ws, JSON.stringify({ type: 'set_cli_runtime', cliRuntimeId: 'installed' }))
+    await drainTransitions()
+    expect(lifecycle).toEqual([])
+    expect(sessionService.appendSessionMetadata).not.toHaveBeenCalled()
+    expect(sent).toContainEqual(expect.objectContaining({ type: 'error', code: 'SESSION_ENGINE_UNAVAILABLE' }))
+    expect(sent).not.toContainEqual(expect.objectContaining({ type: 'cli_runtime_applied' }))
+  })
+
   it('replaces a running legacy launcher even when the previous pin is bundled', async () => {
     launchInfo.cliRuntimeId = 'bundled'
     spyOn(conversationService, 'getSessionCliRuntimeId').mockReturnValue(undefined)

@@ -64,13 +64,14 @@ test('temporary side chat forks a fixed boundary, supports independent multi-tur
       text: string,
       offset: number,
       isSidechain = false,
+      sessionId = parent.sessionId,
     ) => JSON.stringify({
       uuid,
       parentUuid,
       isSidechain,
       type,
       timestamp: new Date(timestamp + offset).toISOString(),
-      sessionId: parent.sessionId,
+      sessionId,
       cwd: workDir,
       message: { id: uuid, role: type, content: text },
     }) + '\n'
@@ -83,6 +84,21 @@ test('temporary side chat forks a fixed boundary, supports independent multi-tur
       record(ids.staleBranch, ids.rootAssistant, 'user', 'stale side branch context', 2000, true),
     ].join(''))
     const endpoint = `/api/sessions/${parent.sessionId}/side-chats`
+    const bound = await api('/api/sessions', { workDir })
+    await sessionService.appendSessionMetadata(bound.sessionId, { workDir, cliRuntimeId: 'installed' })
+    const boundInfo = (await sessionService.getSessionLaunchInfo(bound.sessionId))!
+    await appendFile(boundInfo.filePath, record(crypto.randomUUID(), null, 'user', 'bound context', 0, false, bound.sessionId))
+    const boundSide = await api(`/api/sessions/${bound.sessionId}/side-chats`, {})
+    expect((await sessionService.getSessionLaunchInfo(boundSide.sessionId))?.executionBinding).toMatchObject({
+      installationId: 'installed', nativeSessionId: boundSide.sessionId.slice(5),
+    })
+    await api(`/api/sessions/${bound.sessionId}/side-chats/${boundSide.sessionId}`, undefined, 'DELETE')
+    const external = await api('/api/sessions', { workDir })
+    await sessionService.appendSessionMetadata(external.sessionId, {
+      workDir,
+      executionBinding: { schemaVersion: 1, engineId: 'antigravity', driverId: 'antigravity-acp', installationId: 'agy', cwd: workDir },
+    })
+    await expect(api(`/api/sessions/${external.sessionId}/side-chats`, {})).rejects.toThrow(/409: .*bound runtime/)
     const side = await api(endpoint, {})
     expect(side).toMatchObject({ parentSessionId: parent.sessionId, workDir: parent.workDir, ephemeral: true })
     expect(side.sessionId).toStartWith('side-')

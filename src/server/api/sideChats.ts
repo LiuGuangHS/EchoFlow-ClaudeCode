@@ -35,6 +35,9 @@ export async function handleSideChatsRoute(req: Request, parentSessionId: string
   const info = await sessionService.getSessionLaunchInfo(parentSessionId)
   if (info?.agentProfile === 'lean') throw ApiError.conflict('Side chats are unavailable in lean sessions')
   if (!info) throw ApiError.notFound('Parent session not found')
+  if (info.executionBinding && info.executionBinding.driverId !== 'legacy-echoflow-runtime') {
+    throw ApiError.conflict('The bound runtime does not support CLI side chats')
+  }
   // Capture a stable transcript boundary. The CLI truncates at this UUID even
   // if the parent appends more messages before the child starts.
   const { messages } = await loadMessagesFromJsonlPath(info.filePath)
@@ -42,7 +45,10 @@ export async function handleSideChatsRoute(req: Request, parentSessionId: string
   if (!last) throw ApiError.conflict('Start a conversation before opening a side chat')
   const entry: SideChat = {
     sessionId, parentSessionId, cliSessionId, resumePath: info.filePath, resumeAt: last.uuid,
-    launchInfo: { ...info, filePath: '', repository: undefined, worktreeSession: undefined, transcriptMessageCount: 0, customTitle: 'Side chat' },
+    launchInfo: {
+      ...info, filePath: '', repository: undefined, worktreeSession: undefined, transcriptMessageCount: 0, customTitle: 'Side chat',
+      ...(info.executionBinding ? { executionBinding: { ...info.executionBinding, nativeSessionId: cliSessionId } } : {}),
+    },
     createdAt: new Date().toISOString(), started: false, closed: false,
   }
   const raced = getSideChat(sessionId)

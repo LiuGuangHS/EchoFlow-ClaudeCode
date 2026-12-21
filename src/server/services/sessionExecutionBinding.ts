@@ -1,0 +1,106 @@
+import { isAbsolute, win32 } from 'node:path'
+import { z } from 'zod/v4'
+import { ApiError } from '../middleware/errorHandler.js'
+import type { DriverId, EngineId } from '../runtime/contract.js'
+import type { ClaudeCodeRuntimeId } from './claudeCodeRuntimeService.js'
+
+const engines = {
+  'legacy-echoflow-runtime': 'echoflow-agent',
+  'claude-agent-sdk': 'claude-code',
+  'antigravity-acp': 'antigravity',
+  'codex-app-server': 'codex',
+  'dsh-acp': 'dsh',
+  'dsh-host': 'dsh',
+} as const satisfies Record<DriverId, EngineId>
+
+const identifier = z.string().min(1).max(512).regex(/^[^\u0000-\u001f\u007f]+$/).refine(value => value.trim() === value)
+const absoluteWorkspace = (value: string) => isAbsolute(value) || win32.isAbsolute(value)
+const bindingSchema = z.looseObject({
+  schemaVersion: z.literal(1),
+  driverId: z.enum(Object.keys(engines) as DriverId[]),
+  engineId: z.enum(Object.values(engines)),
+  installationId: identifier,
+  nativeSessionId: identifier.optional(),
+  cwd: z.string().max(32768).refine(value => !value.includes('\0') && absoluteWorkspace(value)),
+}).refine(binding => engines[binding.driverId] === binding.engineId)
+
+export type SessionExecutionBinding = z.infer<typeof bindingSchema>
+
+type Selection = { cliRuntimeId?: ClaudeCodeRuntimeId; executionBinding?: SessionExecutionBinding }
+
+export type ExecutionMetadata = { cliRuntimeId?: ClaudeCodeRuntimeId; rawExecutionBinding?: unknown }
+
+export function applyExecutionMetadata(state: ExecutionMetadata, record: Record<string, unknown>): void {
+  if (record.executionBinding !== undefined) state.rawExecutionBinding = record.executionBinding
+  const pin = record.cliRuntimeId
+  if (pin !== 'installed' && pin !== 'bundled') return
+  state.cliRuntimeId = pin
+  // Older clients append only the CLI selection. Honor a later patch to a known CLI binding,
+  // while leaving same-record conflicts, external engines and future schemas for validation on launch.
+  if (record.executionBinding !== undefined || state.rawExecutionBinding === undefined) return
+  const parsed = bindingSchema.safeParse(state.rawExecutionBinding)
+  if (parsed.success && parsed.data.driverId === 'legacy-echoflow-runtime' &&
+      (parsed.data.installationId === 'installed' || parsed.data.installationId === 'bundled')) {
+    state.rawExecutionBinding = { ...parsed.data, installationId: pin }
+  }
+}
+
+export function readExecutionBinding(sessionId: string, cwd: string, cliRuntimeId?: ClaudeCodeRuntimeId, raw?: unknown): Selection {
+  if (raw === undefined && !cliRuntimeId) return {}
+  // A legacy relative path cannot identify a workspace across restarts. Keep the old pin until launch resolves it.
+  if (raw === undefined && !absoluteWorkspace(cwd)) return { cliRuntimeId }
+  const parsed = bindingSchema.safeParse(raw === undefined ? {
+    schemaVersion: 1, driverId: 'legacy-echoflow-runtime', engineId: 'echoflow-agent',
+    installationId: cliRuntimeId, nativeSessionId: sessionId, cwd,
+  } : raw)
+  if (!parsed.success) throw ApiError.conflict('Unsupported or invalid session execution binding')
+  const binding = parsed.data
+  if (binding.driverId !== 'legacy-echoflow-runtime') {
+    if (cliRuntimeId) throw ApiError.conflict('CLI selection conflicts with the session execution binding')
+    if (binding.cwd !== cwd) throw ApiError.conflict('Workspace conflicts with the session execution binding')
+    return { executionBinding: binding }
+  }
+  const installationId = binding.installationId
+  if (!absoluteWorkspace(cwd) || (installationId !== 'installed' && installationId !== 'bundled') ||
+      (cliRuntimeId && installationId !== cliRuntimeId) || binding.nativeSessionId !== sessionId) {
+    throw ApiError.conflict('Invalid CLI execution binding for this session')
+  }
+  // CLI worktree initialization may move the transcript out of its launch directory.
+  return { cliRuntimeId: installationId, executionBinding: { ...binding, cwd } }
+}
+
+export function updateExecutionBinding(
+  sessionId: string,
+  cwd: string,
+  stored: (Selection & { transcriptMessageCount: number }) | null,
+  requested: Selection,
+): Selection {
+  const previous = stored?.executionBinding
+  if (previous && previous.driverId !== 'legacy-echoflow-runtime' && previous.cwd !== cwd) {
+    throw ApiError.conflict('Cannot change the workspace of an external execution binding')
+  }
+  const cliRuntimeId = requested.cliRuntimeId === 'installed' || requested.cliRuntimeId === 'bundled'
+    ? requested.cliRuntimeId : stored?.cliRuntimeId
+  if (requested.executionBinding !== undefined) {
+    const next = readExecutionBinding(sessionId, cwd, cliRuntimeId, requested.executionBinding).executionBinding!
+    const changesOwner = previous && (previous.driverId !== next.driverId ||
+      previous.installationId !== next.installationId ||
+      (previous.nativeSessionId && previous.nativeSessionId !== next.nativeSessionId))
+    const claimsHistory = !previous && stored?.transcriptMessageCount && next.driverId !== 'legacy-echoflow-runtime'
+    if (requested.executionBinding.cwd !== cwd || changesOwner || claimsHistory) {
+      throw ApiError.conflict('Cannot replace an existing session execution binding')
+    }
+    return readExecutionBinding(sessionId, cwd, cliRuntimeId, { ...previous, ...next })
+  }
+  if (!previous) return readExecutionBinding(sessionId, cwd, cliRuntimeId)
+  if (previous.driverId === 'legacy-echoflow-runtime') {
+    return readExecutionBinding(sessionId, cwd, cliRuntimeId, { ...previous, installationId: cliRuntimeId, cwd })
+  }
+  return readExecutionBinding(sessionId, cwd, cliRuntimeId, previous)
+}
+
+export function clearedExecutionBinding(binding?: SessionExecutionBinding): SessionExecutionBinding | undefined {
+  if (!binding || binding.driverId === 'legacy-echoflow-runtime') return binding
+  const { nativeSessionId: _nativeSessionId, ...cleared } = binding
+  return cleared
+}

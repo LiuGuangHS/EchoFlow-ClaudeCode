@@ -399,6 +399,8 @@ export class ConversationStartupError extends Error {
       | 'WORKDIR_INVALID'
       | 'CLI_AUTH_REQUIRED'
       | 'CLI_SESSION_CONFLICT'
+      | 'LEAN_CAPABILITY_UNAVAILABLE'
+      | 'SESSION_ENGINE_UNAVAILABLE'
       | 'CLI_START_FAILED'
       | 'CLI_SPAWN_FAILED'
       | 'SESSION_DELETED',
@@ -406,6 +408,16 @@ export class ConversationStartupError extends Error {
   ) {
     super(message)
     this.name = 'ConversationStartupError'
+  }
+}
+
+/** The control frame was written, but its owner did not receive a response. */
+export class ControlRequestOutcomeUnknownError extends Error {
+  readonly outcome = 'unknown' as const
+
+  constructor(readonly requestSubtype: string, cause?: Error) {
+    super(cause?.message ?? 'Control request outcome is unknown for ' + requestSubtype, { cause })
+    this.name = 'ControlRequestOutcomeUnknownError'
   }
 }
 
@@ -734,6 +746,13 @@ export class ConversationService {
       throw new ConversationStartupError('Agent teams are unavailable in lean sessions', 'LEAN_CAPABILITY_UNAVAILABLE')
     }
     const launchInfo = options?.teamWorker ? null : await sessionService.getSessionLaunchInfo(sessionId)
+    const binding = (launchInfo ?? parentLaunchInfo)?.executionBinding
+    if (binding && binding.driverId !== 'legacy-echoflow-runtime') {
+      throw new ConversationStartupError(
+        `This session requires the ${binding.engineId} engine. Its bound runtime is unavailable.`,
+        'SESSION_ENGINE_UNAVAILABLE',
+      )
+    }
     resolvedRuntime ??= parentSessionId ? this.sessions.get(parentSessionId)?.cliRuntime : undefined
     if (!resolvedRuntime) {
       const selected = resolveClaudeCodeRuntimeId(options?.cliRuntimeId ?? launchInfo?.cliRuntimeId ?? parentLaunchInfo?.cliRuntimeId)
@@ -1572,14 +1591,15 @@ export class ConversationService {
     if (signal?.aborted) {
       return Promise.reject(controlRequestAbortReason(signal))
     }
-    if (!this.sessions.has(sessionId)) {
+    const owner = this.sessions.get(sessionId)
+    if (!owner) {
       return Promise.reject(new Error('CLI session is not running'))
     }
 
     const startedAt = Date.now()
     await this.waitForControlChannelReady(sessionId, timeoutMs, signal)
     const session = this.sessions.get(sessionId)
-    if (!session) {
+    if (!session || session !== owner) {
       throw new Error('CLI session is not running')
     }
     if (request.subtype === 'enqueue_scheduled_task') {
@@ -1597,11 +1617,15 @@ export class ConversationService {
         throw new Error('Scheduled delivery was cancelled')
       }
     }
-    if (beforeSend && !await beforeSend()) throw new Error('Scheduled task changed before delivery')
+    if (beforeSend && !await beforeSend()) {
+      throw new Error(request.subtype === 'enqueue_session_message'
+        ? 'Session message changed before delivery' : 'Scheduled task changed before delivery')
+    }
     const responseTimeoutMs = Math.max(1, timeoutMs - (Date.now() - startedAt))
     const requestId = crypto.randomUUID()
     return new Promise((resolve, reject) => {
       let settled = false
+      let sentToRuntime = false
       let timeout: ReturnType<typeof setTimeout>
 
       const finish = (fn: () => void) => {
@@ -1614,9 +1638,12 @@ export class ConversationService {
         fn()
       }
 
-      const handleAbort = () => {
-        finish(() => reject(controlRequestAbortReason(signal!)))
+      const interrupted = (reason: Error) => {
+        finish(() => reject(sentToRuntime && request.subtype === 'enqueue_session_message'
+          ? new ControlRequestOutcomeUnknownError(request.subtype, reason)
+          : reason))
       }
+      const handleAbort = () => interrupted(controlRequestAbortReason(signal!))
 
       const handleOutput = (msg: any) => {
         if (
@@ -1631,36 +1658,41 @@ export class ConversationService {
           return
         }
 
-        finish(() => resolve(
-          msg.response.response && typeof msg.response.response === 'object'
-            ? msg.response.response as Record<string, unknown>
-            : {},
-        ))
+        const result = msg.response.response
+        if (request.subtype === 'enqueue_session_message' && (
+          (result?.status !== 'queued' && result?.status !== 'consumed') ||
+          (result.message_id !== undefined && result.message_id !== request.message_id)
+        )) {
+          finish(() => reject(new ControlRequestOutcomeUnknownError('enqueue_session_message')))
+          return
+        }
+        finish(() => resolve(result && typeof result === 'object' ? result : {}))
       }
 
       timeout = setTimeout(() => {
-        finish(() => reject(new Error(
-          `Timed out waiting for ${String(request.subtype ?? 'control')} response`,
-        )))
+        const subtype = String(request.subtype ?? 'control')
+        const error = new Error('Timed out waiting for ' + subtype + ' response')
+        finish(() => reject(sentToRuntime ? new ControlRequestOutcomeUnknownError(subtype, error) : error))
       }, responseTimeoutMs)
       session.outputCallbacks.push(handleOutput)
       const pendingControlRequests = session.pendingControlRequests ?? new Map<string, (reason: Error) => void>()
       session.pendingControlRequests = pendingControlRequests
-      pendingControlRequests.set(requestId, (reason) => {
-        finish(() => reject(reason))
-      })
+      pendingControlRequests.set(requestId, interrupted)
       signal?.addEventListener('abort', handleAbort, { once: true })
       if (signal?.aborted) {
         handleAbort()
         return
       }
-      const sent = (!canSend || canSend()) && this.sessions.get(sessionId) === session && this.sendSdkMessage(sessionId, {
-        type: 'control_request',
-        request_id: requestId,
-        request,
-      })
-      if (!sent) {
-        finish(() => reject(new Error('CLI session is not running')))
+      try {
+        // Never buffer a control frame for a later connection after its caller has given up.
+        if ((canSend && !canSend()) || this.sessions.get(sessionId) !== session || !session.sdkSocket) {
+          finish(() => reject(new Error('CLI session is not running')))
+          return
+        }
+        sentToRuntime = true
+        this.sendSdkMessage(sessionId, { type: 'control_request', request_id: requestId, request })
+      } catch (error) {
+        interrupted(error instanceof Error ? error : new Error(String(error)))
       }
     })
   }

@@ -3,6 +3,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { ApiError } from '../middleware/errorHandler.js'
 import { powerActivityClock } from './powerActivityClock.js'
+import { ControlRequestOutcomeUnknownError } from './conversationService.js'
 import type { SessionRuntimeSelection, SessionModelOption, SessionUserInstruction, SessionDelegationInput, SessionDelegationBatch, SessionModelChangeInput, SessionModelChange } from '../../shared/sessionDelegation.js'
 
 export type CollaborationState = 'queued' | 'running' | 'idle' | 'blocked' | 'completed' | 'failed' | 'stopped'
@@ -17,7 +18,28 @@ export type CollaborationMessage = {
   revision?: number
   error?: string
   errorCode?: string
+  /** Persisted immediately before writing to the CLI. A crash here leaves delivery uncertain. */
+  deliveryStarted?: true
+  deliveryOutcome?: 'unknown'
 }
+
+function markDeliveryUnknown(message: CollaborationMessage, reason: string): void {
+  message.status = 'accepted'
+  message.deliveryOutcome = 'unknown'
+  message.error = reason
+  message.errorCode = 'DELIVERY_OUTCOME_UNKNOWN'
+  delete message.deliveryStarted
+}
+
+function interruptDelivery(message: CollaborationMessage, fallback: 'queued' | 'cancelled'): void {
+  if (message.deliveryOutcome || message.status === 'consumed' || message.status === 'cancelled') return
+  if (message.deliveryStarted) {
+    markDeliveryUnknown(message, 'Session delivery was interrupted before consumption was confirmed')
+  } else if (message.status === 'accepted' || fallback === 'cancelled') {
+    message.status = fallback
+  }
+}
+
 export type CollaborationMember = {
   sessionId: string
   rootSessionId: string
@@ -44,7 +66,8 @@ export type CollaborationCreateInput = {
   runtime?: SessionRuntimeSelection
 }
 export type SessionCompletionState = Pick<CollaborationMember, 'state' | 'completedAt'> & { id: string }
-export type CollaborationCreateResult = { sessionId: string; workDir?: string; messageId: string; title?: string; state: CollaborationState; delivery: CollaborationMessage['status']; error?: string; errorCode?: string }
+export type CollaborationCreateResult = { sessionId: string; workDir?: string; messageId: string; title?: string; state: CollaborationState; delivery: CollaborationMessage['status']; deliveryOutcome?: CollaborationMessage['deliveryOutcome']; error?: string; errorCode?: string }
+type DeliveryReceipt = 'queued' | 'consumed' | void
 export type SessionCollaborationDependencies = {
   statePath: string
   sessions: {
@@ -72,9 +95,9 @@ export type SessionCollaborationDependencies = {
     stopAndWait?(sessionId: string): Promise<void>
     getState?(sessionId: string): 'running' | 'blocked' | 'idle'
     /** Admit a foreground turn and return promptly; completion arrives through onSessionState. */
-    start(sessionId: string, message: CollaborationMessage): Promise<void>
+    start(sessionId: string, message: CollaborationMessage): Promise<DeliveryReceipt>
     /** Enqueue at the current query's post-tool boundary without replacing its turn token. */
-    enqueue(sessionId: string, message: CollaborationMessage): Promise<void>
+    enqueue(sessionId: string, message: CollaborationMessage): Promise<DeliveryReceipt>
     stop(sessionId: string): Promise<void>
   }
   now?: () => Date
@@ -154,7 +177,9 @@ export function migrateCollaborationStore(value: unknown): Store {
   for (const message of source.messages) {
     if (!message || typeof message.id !== 'string' || typeof message.sourceSessionId !== 'string' ||
       typeof message.targetSessionId !== 'string' || typeof message.content !== 'string' ||
-      !['queued', 'accepted', 'consumed', 'cancelled'].includes(message.status)) throw new Error('Invalid collaboration message')
+      !['queued', 'accepted', 'consumed', 'cancelled'].includes(message.status) ||
+      (message.deliveryStarted !== undefined && (message.deliveryStarted !== true || message.status !== 'accepted')) ||
+      (message.deliveryOutcome !== undefined && message.deliveryOutcome !== 'unknown')) throw new Error('Invalid collaboration message')
   }
   for (const field of ['batches', 'modelChanges'] as const) {
     if (source[field] !== undefined && (!source[field] || typeof source[field] !== 'object' || Array.isArray(source[field]))) throw new Error(`Invalid collaboration ${field}`)
@@ -250,7 +275,7 @@ export class SessionCollaborationService {
     return this.store.members[sessionId] ??= { sessionId, rootSessionId, parentSessionId, state: 'idle', stopped: false }
   }
 
-  private append(sourceSessionId: string, targetSessionId: string, content: string, kind: CollaborationMessage['kind'], id = randomUUID()): CollaborationMessage {
+  private append(sourceSessionId: string, targetSessionId: string, content: string, kind: CollaborationMessage['kind'], id: string = randomUUID()): CollaborationMessage {
     const existing = this.store.messages.find(message => message.id === id)
     if (existing) {
       if (existing.sourceSessionId !== sourceSessionId || existing.targetSessionId !== targetSessionId || existing.content !== content || existing.kind !== kind) {
@@ -683,6 +708,7 @@ export class SessionCollaborationService {
     const member = snapshot.members.find(item => item.sessionId === result.sessionId)
     const message = snapshot.messages.find(item => item.id === result.messageId)
     return { ...result, state: member?.state ?? 'idle', delivery: message?.status ?? 'queued',
+      ...(message?.deliveryOutcome ? { deliveryOutcome: message.deliveryOutcome } : {}),
       ...(message?.error ? { error: message.error } : {}), ...(message?.errorCode ? { errorCode: message.errorCode } : {}) }
   }
 
@@ -873,10 +899,8 @@ export class SessionCollaborationService {
       for (const change of Object.values(this.store.modelChanges ?? {})) if (change.state === 'pending' && change.selections.some(item => item.sessionId === sessionId)) {
         change.state = 'cancelled'; change.revision++
       }
-      for (const message of this.store.messages) if (message.targetSessionId === sessionId && message.status === 'accepted') {
-        message.status = 'queued'
-        delete message.error
-        delete message.errorCode
+      for (const message of this.store.messages) {
+        if (message.targetSessionId === sessionId) interruptDelivery(message, 'queued')
       }
     })
     for (const listener of this.listeners) listener()
@@ -897,7 +921,7 @@ export class SessionCollaborationService {
       }
     }
     for (const message of this.store.messages) {
-      if (message.targetSessionId === sessionId && (message.status === 'queued' || message.status === 'accepted')) message.status = 'cancelled'
+      if (message.targetSessionId === sessionId) interruptDelivery(message, 'cancelled')
     }
   }
 
@@ -919,7 +943,7 @@ export class SessionCollaborationService {
       for (const change of Object.values(this.store.modelChanges ?? {})) if (change.state === 'pending' && change.selections.some(item => targets.has(item.sessionId))) { change.state = 'cancelled'; change.revision++ }
       for (const id of ids) { this.userAdmissions.delete(id); const member = this.ensureMember(id); member.stopped = true; member.state = 'stopped'; delete member.continuationId; delete member.continuationSourceSessionId }
       for (const message of this.store.messages) {
-        if (targets.has(message.targetSessionId) && (message.status === 'queued' || message.status === 'accepted')) message.status = 'cancelled'
+        if (targets.has(message.targetSessionId)) interruptDelivery(message, 'cancelled')
       }
       return ids
     })
@@ -942,7 +966,10 @@ export class SessionCollaborationService {
     await this.mutate(() => {
       const member = this.ensureMember(sessionId); member.stopped = false; member.state = 'idle'
       this.appendPendingContinuation(member)
-      for (const message of this.store.messages) if (message.targetSessionId === sessionId) { delete message.error; delete message.errorCode }
+      for (const message of this.store.messages) if (message.targetSessionId === sessionId && message.status === 'queued') {
+        delete message.error
+        delete message.errorCode
+      }
     })
     await this.pump()
   }
@@ -990,14 +1017,30 @@ export class SessionCollaborationService {
   async onMessageConsumed(messageId: string, targetSessionId?: string): Promise<void> {
     await this.mutate(() => {
       const message = this.store.messages.find(item => item.id === messageId)
-      if (message && message.status !== 'cancelled' && (!targetSessionId || message.targetSessionId === targetSessionId)) message.status = 'consumed'
+      if (message && message.status !== 'cancelled' && (!targetSessionId || message.targetSessionId === targetSessionId)) {
+        message.status = 'consumed'
+        delete message.deliveryStarted
+        delete message.deliveryOutcome
+        delete message.error
+        delete message.errorCode
+      }
+    })
+  }
+
+  /** Reserve the final write durably. Recovery can retry admissions that never reached this point. */
+  async beginDelivery(messageId: string): Promise<boolean> {
+    return this.mutate(() => {
+      const message = this.store.messages.find(item => item.id === messageId)
+      if (!message || message.deliveryStarted || !this.canDeliver(messageId)) return false
+      message.deliveryStarted = true
+      return true
     })
   }
 
   /** The host must recheck this at the final SDK socket write after startup awaits. */
   canDeliver(messageId: string): boolean {
     const message = this.store.messages.find(item => item.id === messageId)
-    return Boolean(message && message.status === 'accepted' && !this.store.members[message.targetSessionId]?.stopped)
+    return Boolean(message && message.status === 'accepted' && !message.deliveryOutcome && !this.store.members[message.targetSessionId]?.stopped)
   }
 
   async onSessionState(sessionId: string, state: CollaborationState, result?: string, eventId?: string): Promise<void> {
@@ -1032,7 +1075,7 @@ export class SessionCollaborationService {
           member.stopped = true
         }
       }
-      for (const message of this.store.messages) if (message.status === 'accepted') message.status = 'queued'
+      for (const message of this.store.messages) interruptDelivery(message, 'queued')
       for (const batch of Object.values(this.store.batches ?? {})) if (batch.state === 'launching') { batch.state = 'failed'; batch.revision++; batch.error = 'Startup was interrupted; review before retrying' }
       for (const change of Object.values(this.store.modelChanges ?? {})) if (change.state === 'applying' || change.state === 'pending') { change.state = 'failed'; change.revision++; change.error = 'Runtime change was interrupted; sessions remain paused' }
       for (const sessionId of this.missingDecisionCallers) this.fenceDeletedSession(sessionId)
@@ -1051,7 +1094,7 @@ export class SessionCollaborationService {
     while (true) {
       const admission = await this.mutate(() => {
         for (const message of this.store.messages) {
-          if (message.status !== 'queued' || message.error) continue
+          if (message.status !== 'queued' || message.error || message.deliveryOutcome) continue
           const member = this.store.members[message.targetSessionId]
           if (!member || member.stopped || member.state === 'blocked' || this.userAdmissions.has(member.sessionId)) continue
           if (Object.values(this.store.modelChanges ?? {}).some(change => (change.state === 'pending' || change.state === 'applying') && change.selections.some(item => item.sessionId === member.sessionId))) continue
@@ -1067,15 +1110,23 @@ export class SessionCollaborationService {
         return null
       })
       if (!admission) return
+      const { targetSessionId } = admission.message
+      let receipt: DeliveryReceipt
       try {
-        const selectedRuntime = this.store.members[admission.message.targetSessionId]?.runtime
+        const selectedRuntime = this.store.members[targetSessionId]?.runtime
         if (selectedRuntime && this.deps.models) await this.deps.models.validate(selectedRuntime)
-        if (admission.running) await this.deps.runtime.enqueue(admission.message.targetSessionId, admission.message)
-        else await this.deps.runtime.start(admission.message.targetSessionId, admission.message)
+        receipt = admission.running
+          ? await this.deps.runtime.enqueue(targetSessionId, admission.message)
+          : await this.deps.runtime.start(targetSessionId, admission.message)
       } catch (error) {
         await this.mutate(() => {
           const message = this.store.messages.find(item => item.id === admission.message.id)!
-          if (message.status === 'cancelled' || message.status === 'consumed') return
+          if (message.status === 'cancelled' || message.status === 'consumed' || message.deliveryOutcome) return
+          if (error instanceof ControlRequestOutcomeUnknownError) {
+            markDeliveryUnknown(message, error.message)
+            return
+          }
+          delete message.deliveryStarted
           message.status = 'queued'
           const member = this.store.members[message.targetSessionId]!
           if (member.stopped) return
@@ -1088,6 +1139,12 @@ export class SessionCollaborationService {
             }
           }
         })
+        continue
+      }
+      // Once the CLI confirms consumption, a storage failure must never become an admission retry.
+      if (receipt === 'consumed') {
+        await this.onMessageConsumed(admission.message.id, targetSessionId)
+        if (!admission.running) await this.onSessionState(targetSessionId, 'idle')
       }
     }
   }

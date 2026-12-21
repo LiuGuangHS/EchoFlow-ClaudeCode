@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionCollaborationService, projectCollaborationHistory, type SessionCollaborationDependencies, type CollaborationMessage } from './sessionCollaborationService.js'
+import { ControlRequestOutcomeUnknownError } from './conversationService.js'
 import { ApiError } from '../middleware/errorHandler.js'
 
 let directory: string
@@ -128,6 +129,36 @@ describe('session collaboration', () => {
     service = new SessionCollaborationService(deps)
     await service.recover()
     expect((await service.status()).members.find(member => member.sessionId === child.sessionId)).toMatchObject({ state: 'stopped', stopped: true })
+  })
+
+  test.each(['restart', 'stop', 'group stop'])('%s protects an in-flight socket write until the matching receipt arrives', async interruption => {
+    const id = 'interrupted-delivery'
+    deps.runtime.start = async (_, message) => {
+      if (await service.beginDelivery(message.id)) started.push(message)
+    }
+    await service.send('root', 'peer', 'only once', id)
+    expect(started).toHaveLength(1)
+    if (interruption === 'restart') {
+      service = new SessionCollaborationService(deps)
+      await service.recover()
+    } else if (interruption === 'stop') await service.onStopped('peer')
+    else await service.stopGroup('peer')
+    await service.resume('peer')
+    await service.onUserInput('peer')
+    const retries = await Promise.all([service.send('root', 'peer', 'only once', id), service.send('root', 'peer', 'only once', id)])
+    for (const retry of retries) expect(retry).toMatchObject({ status: 'accepted', deliveryOutcome: 'unknown', errorCode: 'DELIVERY_OUTCOME_UNKNOWN' })
+    expect(service.canDeliver(id)).toBe(false)
+    expect(started).toHaveLength(1)
+    expect(injected).toHaveLength(0)
+    await service.onMessageConsumed(id, 'wrong-peer')
+    expect((await service.status()).messages[0]?.status).toBe('accepted')
+    await service.onMessageConsumed(id, 'peer')
+    const consumed = await service.status()
+    expect(consumed.messages[0]?.status).toBe('consumed')
+    expect(consumed.messages[0]).not.toHaveProperty('deliveryOutcome')
+    expect(consumed.messages[0]).not.toHaveProperty('errorCode')
+    await service.onMessageConsumed(id, 'peer')
+    expect(await service.status()).toEqual(consumed)
   })
 
   test('idempotent creation returns the original independently persisted session', async () => {
@@ -327,6 +358,40 @@ describe('session collaboration', () => {
     snapshot = await service.status()
     expect(snapshot.messages[0]?.status).toBe('accepted')
     expect(started).toHaveLength(1)
+  })
+
+  test('unknown delivery stays accepted and a duplicate message id never retries it', async () => {
+    let calls = 0
+    const created = await service.create('root', { prompt: 'a' })
+    await service.onMessageConsumed(created.messageId)
+    await service.onSessionState(created.sessionId, 'idle')
+    deps.runtime.getState = () => 'running'
+    deps.runtime.enqueue = async () => {
+      calls++
+      throw new ControlRequestOutcomeUnknownError('enqueue_session_message')
+    }
+    const messageId = 'unknown-delivery-message'
+    const first = await service.send('root', created.sessionId, 'a follow-up', messageId)
+    expect(first).toMatchObject({ status: 'accepted', deliveryOutcome: 'unknown' })
+    let snapshot = await service.status()
+    expect(snapshot.messages.find(message => message.id === messageId)).toMatchObject({
+      id: messageId,
+      status: 'accepted',
+      deliveryOutcome: 'unknown',
+      errorCode: 'DELIVERY_OUTCOME_UNKNOWN',
+    })
+
+    await service.send('root', created.sessionId, 'a follow-up', messageId)
+    snapshot = await service.status()
+    expect(calls).toBe(1)
+    expect(snapshot.messages.filter(message => message.id === messageId)).toHaveLength(1)
+    expect(snapshot.messages.find(message => message.id === messageId)?.deliveryOutcome).toBe('unknown')
+    service = new SessionCollaborationService(deps)
+    await service.recover()
+    await service.resume(created.sessionId)
+    const retry = await service.send('root', created.sessionId, 'a follow-up', messageId)
+    expect(retry).toMatchObject({ status: 'accepted', deliveryOutcome: 'unknown', errorCode: 'DELIVERY_OUTCOME_UNKNOWN' })
+    expect(calls).toBe(1)
   })
 
   test('Stop revokes final-write eligibility during a delayed admission', async () => {

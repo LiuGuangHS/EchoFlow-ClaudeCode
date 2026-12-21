@@ -4,7 +4,7 @@ import { listLeadTeamMemberIdentities } from '../../utils/swarm/teamHelpers.js'
 import { sessionService } from './sessionService.js'
 import { SearchService } from './searchService.js'
 import { SettingsService } from './settingsService.js'
-import { conversationService } from './conversationService.js'
+import { conversationService, ControlRequestOutcomeUnknownError } from './conversationService.js'
 import { getRepositoryContext } from './repositoryLaunchService.js'
 import { SessionCollaborationService } from './sessionCollaborationService.js'
 import { registerSessionTurnAdmissionGuard, observeSessionTurns, type SessionTurnEvent } from './sessionTurnEvents.js'
@@ -168,26 +168,25 @@ function getSessionCollaborationOwner(): CollaborationOwner {
         async start(sessionId, message) {
           if (!endpoint.serverPort) throw new Error('Desktop session host is not running')
           await getCollaborationRuntime(sessionId)
-          const ack = await submitSessionTurn(sessionId, message.content, { ...endpoint, messageId: message.id, sourceSessionId: message.sourceSessionId, canSend: () => service.canDeliver(message.id) })
-          if (ack.status === 'consumed') {
-            await service.onMessageConsumed(message.id, sessionId)
-            await service.onSessionState(sessionId, 'idle')
-          }
+          const ack = await submitSessionTurn(sessionId, message.content, {
+            ...endpoint, messageId: message.id, sourceSessionId: message.sourceSessionId,
+            canSend: () => service.canDeliver(message.id), beforeSend: () => service.beginDelivery(message.id),
+          })
+          return ack.status
         },
         async enqueue(sessionId, message) {
+          // The CLI checks its own run loop. The previous turn can finish while the frame is in flight.
           const result = await conversationService.requestControl(sessionId, {
             subtype: 'enqueue_session_message', message_id: message.id,
-            sender_session_id: message.sourceSessionId, text: message.content,
-          }, 10_000, undefined, () => !isSessionTurnStopped(sessionId) && service.canDeliver(message.id))
-          if (result.status !== 'queued' && result.status !== 'consumed') throw new Error('CLI did not acknowledge the session message')
-          if (result.status === 'consumed') await service.onMessageConsumed(message.id, sessionId)
-          else if (getSessionTurnState(sessionId) === 'idle' && service.canDeliver(message.id)) {
-            const ack = await submitSessionTurn(sessionId, message.content, { ...endpoint, messageId: message.id, sourceSessionId: message.sourceSessionId, canSend: () => service.canDeliver(message.id) })
-            if (ack.status === 'consumed') {
-              await service.onMessageConsumed(message.id, sessionId)
-              await service.onSessionState(sessionId, 'idle')
-            }
+            sender_session_id: message.sourceSessionId, text: message.content, start_if_idle: true,
+          }, 10_000, undefined,
+            () => !isSessionTurnStopped(sessionId) && service.canDeliver(message.id),
+            () => service.beginDelivery(message.id),
+          )
+          if (result.status !== 'consumed' && result.status !== 'queued') {
+            throw new ControlRequestOutcomeUnknownError('enqueue_session_message')
           }
+          return result.status
         },
         async stop(sessionId) { stopSessionTurn(sessionId) },
       },
