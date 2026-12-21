@@ -134,11 +134,39 @@ describe('dsh Host runtime driver', () => {
     }
   })
 
+  test('advertises list and resume as Host capabilities while leaving fork unsupported', async () => {
+    const host = createHost()
+    const connection = await createDshHostDriver({ connectHost: async () => host.client }).start({ installation: {} as never, runId: 'capabilities-run', cwd: '/tmp' })
+    expect(connection.capabilities.session.list).toMatchObject({ state: 'native', source: 'extension' })
+    expect(connection.capabilities.session.resume).toMatchObject({ state: 'native', source: 'extension' })
+    expect(connection.capabilities.session.fork.state).toBe('unsupported')
+    await connection.close()
+  })
+
   test('a missing resumed session rejects with an open error', async () => {
     const host = createHost()
     const driver = createDshHostDriver({ connectHost: async () => host.client })
     const connection = await driver.start({ installation: {} as never, runId: 'run-1', cwd: '/tmp' })
     await expect(connection.resumeSession({ sessionId: 'missing', nativeSessionId: 'missing', cwd: '/tmp' })).rejects.toMatchObject({ openError: 'session/not-found' })
+  })
+
+  test('rejects ACP-only options before creating a Host session and reports unavailable approvals', async () => {
+    const host = createHost()
+    const driver = createDshHostDriver({ connectHost: async () => host.client })
+    const connection = await driver.start({ installation: {} as never, runId: 'options', cwd: '/tmp' })
+    const input = { sessionId: 'product', cwd: '/tmp' }
+    try {
+      await expect(connection.openSession({ ...input, model: { provider: 'fixture', model: 'test' } })).rejects.toThrow('config.model')
+      await expect(connection.openSession({ ...input, reasoningEffort: 'high' })).rejects.toThrow('config.reasoningEffort')
+      await expect(connection.openSession({ ...input, mcpServers: [{ kind: 'stdio', name: 'test', command: 'fixture' }] })).rejects.toThrow('extensions.mcpStdio')
+      await expect(connection.openSession({ ...input, mcpServers: [{ kind: 'http', name: 'test', url: 'http://localhost' }] })).rejects.toThrow('extensions.mcpHttp')
+      expect(host.client.sessions.list.getSnapshot().items).toEqual([])
+      const session = await connection.openSession({ ...input, mcpServers: [] })
+      expect(session.capabilities.approval.tool.state).toBe('unsupported')
+      await expect(session.respondApproval('req', 'allow')).rejects.toThrow('approval.tool')
+    } finally {
+      await connection.close()
+    }
   })
 
   test('streams records before prompt resolves', async () => {

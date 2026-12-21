@@ -7,6 +7,7 @@ import {
 } from '../contract.js'
 import {
   RuntimeHostClosedError,
+  RuntimeInstallationConflictError,
   RuntimeSessionAlreadyOpenError,
   UnknownRuntimeDriverError,
   UnknownRuntimeInstallationError,
@@ -60,7 +61,33 @@ describe('runtime control plane', () => {
     await host.close()
   })
 
-  test('a second connect for the same installation closes the first connection', async () => {
+  test('a second connect with the same context reuses the first connection', async () => {
+    const base = createFakeDshShapedDriver()
+    let closed = 0
+    const driver: RuntimeDriver = {
+      ...base,
+      async start(input) {
+        const connection = await base.start(input)
+        return {
+          ...connection,
+          async close() {
+            closed += 1
+            await connection.close()
+          },
+        }
+      },
+    }
+    const host = createRuntimeHost()
+    host.registerDriver(driver)
+    const first = await host.connect({ installation, cwd: '/tmp' })
+    const second = await host.connect({ installation, cwd: '/tmp' })
+    expect(second).toEqual(first)
+    expect(closed).toBe(0)
+    await host.close()
+    expect(closed).toBe(1)
+  })
+
+  test('a changed execution context requires an explicit replacement', async () => {
     const base = createFakeDshShapedDriver()
     let closed = 0
     const driver: RuntimeDriver = {
@@ -79,9 +106,76 @@ describe('runtime control plane', () => {
     const host = createRuntimeHost()
     host.registerDriver(driver)
     await host.connect({ installation, cwd: '/tmp' })
-    await host.connect({ installation, cwd: '/tmp' })
+    await expect(host.connect({ installation, cwd: '/tmp/other' })).rejects.toBeInstanceOf(RuntimeInstallationConflictError)
+    const replacement = await host.connect({ installation, cwd: '/tmp/other', replace: true })
+    expect(replacement.runId).toBeDefined()
     expect(closed).toBe(1)
     await host.close()
+  })
+
+  test('does not reuse a pending or live connection for a different installation or account', async () => {
+    const host = createRuntimeHost()
+    host.registerDriver(createFakeDshShapedDriver())
+    const options = { installation, cwd: '/tmp', env: { ACCOUNT: 'first', REGION: 'a' } }
+    const otherEngine = { ...installation, engineId: 'antigravity', driverId: 'antigravity-acp' } as const
+    const first = host.connect(options)
+    const conflict = host.connect({ ...options, installation: otherEngine })
+    await expect(conflict).rejects.toBeInstanceOf(RuntimeInstallationConflictError)
+    const { connection } = await first
+    await host.openSession({ installationId: installation.installationId, sessionId: 'a', cwd: '/work/a' })
+    for (const changed of [
+      { installation: otherEngine },
+      { installation: { ...installation, executablePath: '/other/agy' } },
+      { installation: { ...installation, location: { kind: 'wsl', distro: 'Ubuntu' } as const } },
+      { env: { ACCOUNT: 'second', REGION: 'a' } },
+    ]) {
+      await expect(host.connect({ ...options, ...changed })).rejects.toBeInstanceOf(RuntimeInstallationConflictError)
+    }
+    expect((await host.connect({ ...options, env: { REGION: 'a', ACCOUNT: 'first' } })).connection).toBe(connection)
+    await host.openSession({ installationId: installation.installationId, sessionId: 'b', cwd: '/work/b' })
+    await host.closeSession('a')
+    expect(await collect(host.send('b', { text: 'still here' }))).toContainEqual(expect.objectContaining({ kind: 'turn.completed' }))
+    await host.close()
+  })
+
+  test('explicitly unsetting an inherited variable survives launch and differs from inheritance', async () => {
+    const host = createRuntimeHost()
+    const base = createFakeDshShapedDriver()
+    let cleared = false
+    host.registerDriver({
+      ...base,
+      async start(input) {
+        const effective = { REGION: 'inherited', ...input.env }
+        cleared = effective.REGION === undefined
+        return base.start(input)
+      },
+    })
+    try {
+      await host.connect({ installation, cwd: '/tmp', env: { REGION: undefined } })
+      expect(cleared).toBe(true)
+      await expect(host.connect({ installation, cwd: '/tmp' })).rejects.toBeInstanceOf(RuntimeInstallationConflictError)
+    } finally {
+      await host.close()
+    }
+  })
+
+  test('shutdown during replacement closes the old connection without starting another engine', async () => {
+    const host = createRuntimeHost()
+    const base = createFakeDshShapedDriver()
+    let starts = 0
+    host.registerDriver({
+      ...base,
+      async start(input) {
+        starts++
+        return base.start(input)
+      },
+    })
+    await host.connect({ installation, cwd: '/tmp' })
+    const replacement = host.connect({ installation, cwd: '/other', replace: true })
+    const closing = host.close()
+    await expect(replacement).rejects.toBeInstanceOf(RuntimeHostClosedError)
+    await closing
+    expect(starts).toBe(1)
   })
 
   test('a late exit from the replaced connection leaves the new one usable', async () => {
@@ -105,7 +199,7 @@ describe('runtime control plane', () => {
     const host = createRuntimeHost()
     host.registerDriver(driver)
     await host.connect({ installation, cwd: '/tmp' })
-    const second = await host.connect({ installation, cwd: '/tmp' })
+    const second = await host.connect({ installation, cwd: '/tmp', replace: true })
     await host.openSession({ installationId: 'inst-1', sessionId: 'session-1', cwd: '/tmp' })
     exits[0]?.({ code: 1, signal: null })
     expect(host.capabilitiesOf('session-1')).toBeDefined()
@@ -230,7 +324,7 @@ describe('runtime control plane', () => {
     await host.connect({ installation, cwd: '/tmp' })
     const opening = host.openSession({ installationId: 'inst-1', sessionId: 'session-1', cwd: '/tmp' })
     const outcome = Promise.allSettled([opening])
-    await host.connect({ installation, cwd: '/tmp' })
+    await host.connect({ installation, cwd: '/tmp', replace: true })
     release()
     const [result] = await outcome
     expect(result?.status).toBe('rejected')

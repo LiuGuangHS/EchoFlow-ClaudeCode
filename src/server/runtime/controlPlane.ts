@@ -7,6 +7,7 @@
  * interchangeable behind it; nothing here mentions an engine protocol.
  */
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import {
   UnsupportedRuntimeCapabilityError,
   type Capability,
@@ -67,12 +68,20 @@ export class RuntimeSessionAlreadyOpenError extends Error {
   }
 }
 
+export class RuntimeInstallationConflictError extends Error {
+  constructor(installationId: string) {
+    super('installation ' + installationId + ' is already connected with a different execution context')
+    this.name = 'RuntimeInstallationConflictError'
+  }
+}
+
 export type RuntimeHost = {
   registerDriver(driver: RuntimeDriver): void
   connect(input: {
     installation: RuntimeInstallation
     cwd: string
     env?: Record<string, string | undefined>
+    replace?: boolean
   }): Promise<{ runId: string; connection: RuntimeConnection }>
   openSession(input: NewSessionInput & { installationId: InstallationId }): Promise<RuntimeSession>
   resumeSession(input: ResumeSessionInput & { installationId: InstallationId }): Promise<RuntimeSession>
@@ -92,14 +101,27 @@ export type RuntimeHostOptions = {
   newRunId?: () => string
 }
 
+type ConnectionContext = {
+  installation: RuntimeInstallation
+  cwd: string
+  env: Record<string, string | undefined>
+}
+
 export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost {
   const newRunId = options.newRunId ?? (() => randomUUID())
   const drivers = new Map<DriverId, RuntimeDriver>()
-  const connections = new Map<InstallationId, { connection: RuntimeConnection; runId: string }>()
+  const connections = new Map<InstallationId, {
+    connection: RuntimeConnection
+    runId: string
+    context: ConnectionContext
+  }>()
   const sessions = new Map<string, { session: RuntimeSession; installationId: InstallationId }>()
   const exitListeners = new Set<(event: { installationId: InstallationId; exit: RuntimeExit }) => void>()
   const exitSubscriptions = new Map<InstallationId, () => void>()
-  const connecting = new Map<InstallationId, Promise<{ runId: string; connection: RuntimeConnection }>>()
+  const connecting = new Map<InstallationId, {
+    operation: Promise<{ runId: string; connection: RuntimeConnection }>
+    context: ConnectionContext
+  }>()
   const openingSessions = new Map<string, Promise<RuntimeSession>>()
   let closing: Promise<void> | null = null
 
@@ -149,15 +171,27 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
       drivers.set(driver.driverId, driver)
     },
 
-    async connect({ installation, cwd, env }) {
+    async connect({ installation: requested, cwd, env: rawEnv, replace = false }) {
+      const installation = structuredClone(requested)
       const installationId = installation.installationId
       if (closing !== null) throw new RuntimeHostClosedError()
-      const previousConnect = connecting.get(installationId)
+      // Drivers overlay these values on the parent environment. An explicit undefined removes an inherited key.
+      const env = { ...rawEnv }
+      const context = { installation, cwd, env }
+      // A pending replacement owns the next connection, even while its predecessor is still live.
+      const pending = connecting.get(installationId)
+      const current = pending ?? connections.get(installationId)
+      if (current && !replace) {
+        if (!isDeepStrictEqual(current.context, context)) throw new RuntimeInstallationConflictError(installationId)
+        if ('operation' in current) return current.operation
+        return { runId: current.runId, connection: current.connection }
+      }
+      const previousConnect = pending?.operation
       const operation = (async () => {
         if (previousConnect !== undefined) await previousConnect.catch(() => {})
         if (closing !== null) throw new RuntimeHostClosedError()
         const driver = drivers.get(installation.driverId)
-        if (driver === undefined) throw new UnknownRuntimeDriverError(installation.driverId)
+        if (driver === undefined || driver.engineId !== installation.engineId) throw new UnknownRuntimeDriverError(installation.driverId)
         const previous = connections.get(installationId)
         if (previous !== undefined) {
           // Replace, don't leak: the old engine's sessions die with it, and its
@@ -167,10 +201,11 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
           connections.delete(installationId)
           forgetSessions(installationId)
           await previous.connection.close()
+          if (closing !== null) throw new RuntimeHostClosedError()
         }
         const runId = newRunId()
-        const connection = await driver.start({ installation, runId, cwd, env })
-        connections.set(installationId, { connection, runId })
+        const connection = await driver.start({ ...structuredClone(context), runId })
+        connections.set(installationId, { connection, runId, context })
         exitSubscriptions.set(
           installationId,
           connection.onExit((exit) => {
@@ -186,11 +221,11 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
         )
         return { runId, connection }
       })()
-      connecting.set(installationId, operation)
+      connecting.set(installationId, { operation, context })
       try {
         return await operation
       } finally {
-        if (connecting.get(installationId) === operation) connecting.delete(installationId)
+        if (connecting.get(installationId)?.operation === operation) connecting.delete(installationId)
       }
     },
 
@@ -243,7 +278,7 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
     close() {
       if (closing !== null) return closing
       closing = (async () => {
-        await Promise.all([...connecting.values()].map((operation) => operation.catch(() => {})))
+        await Promise.all([...connecting.values()].map(({ operation }) => operation.catch(() => {})))
         const live = [...connections.values()]
         sessions.clear()
         // The engines close first: a session open still in flight is only

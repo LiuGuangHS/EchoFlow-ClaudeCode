@@ -65,9 +65,25 @@ describe('dshBaselineCapabilities', () => {
     expect(dshHostCapabilities().prompt.queue).toEqual({ state: 'native', source: 'extension' })
   })
 
+  test('dsh-host reports its durable list and resume operations as native', () => {
+    const capabilities = dshHostCapabilities()
+    expect(capabilities.session.list).toEqual({ state: 'native', source: 'extension' })
+    expect(capabilities.session.resume).toEqual({ state: 'native', source: 'extension' })
+    expect(capabilities.session.fork.state).toBe('unsupported')
+  })
+
   test('returns a fresh snapshot each call', () => {
     const first = dshBaselineCapabilities()
     first.prompt.text.state = 'unsupported'
     expect(dshBaselineCapabilities().prompt.text.state).toBe('native')
+  })
+
+  test('Host only advertises options it can deliver through its own transport', () => {
+    const caps = dshHostCapabilities()
+    expect(caps.approval.tool.state).toBe('unsupported')
+    expect(caps.config.model.state).toBe('unsupported')
+    expect(caps.config.reasoningEffort.state).toBe('unsupported')
+    expect(caps.extensions.mcpStdio.state).toBe('unsupported')
+    expect(caps.extensions.mcpHttp.state).toBe('unsupported')
   })
 })

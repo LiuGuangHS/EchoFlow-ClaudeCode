@@ -7,9 +7,9 @@
  * for the current runtime contract and product ownership boundaries.
  */
 
-export type EngineId = 'echoflow-agent' | 'dsh' | 'claude-code' | 'codex'
+export type EngineId = 'echoflow-agent' | 'dsh' | 'claude-code' | 'codex' | 'antigravity'
 
-export type DriverId = 'dsh-acp' | 'dsh-host' | 'claude-agent-sdk' | 'codex-app-server' | 'legacy-echoflow-runtime'
+export type DriverId = 'dsh-acp' | 'dsh-host' | 'claude-agent-sdk' | 'codex-app-server' | 'antigravity-acp' | 'legacy-echoflow-runtime'
 
 export type RuntimeLocation = { kind: 'local' } | { kind: 'wsl'; distro: string }
 

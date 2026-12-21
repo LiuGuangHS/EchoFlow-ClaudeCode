@@ -1,5 +1,5 @@
 /**
- * What dsh actually offers through ACP, as far as this driver exercises it.
+ * What the dsh ACP and Host drivers actually exercise through each transport.
  *
  * The default is `unsupported`: a capability is claimed only after a test
  * drives it. "Try it and see" turns an unsupported request into a silent
@@ -15,18 +15,33 @@ const native = (note?: string) => cap('native', note)
 const unsupported = (note?: string) => cap('unsupported', note)
 
 export function dshHostCapabilities(): RuntimeCapabilities {
-  const capabilities = dshBaselineCapabilities()
+  const capabilities = sharedDshCapabilities()
+  // The Host facade already exposes a durable session list and retains an
+  // existing native session by id. Keep these claims separate from the ACP
+  // baseline because the ACP driver has not exercised either operation.
+  capabilities.session.list = { state: 'native', source: 'extension' }
+  capabilities.session.resume = { state: 'native', source: 'extension' }
   capabilities.prompt.queue = { state: 'native', source: 'extension' }
   return capabilities
 }
 
 export function dshBaselineCapabilities(): RuntimeCapabilities {
+  const capabilities = sharedDshCapabilities()
+  capabilities.config.model = native('session/set_config_option, configId "model"')
+  capabilities.config.reasoningEffort = native('session/set_config_option, configId "reasoning_effort"')
+  capabilities.approval.tool = native()
+  capabilities.extensions.mcpStdio = native('session/new mcpServers; ACP requires stdio support')
+  capabilities.extensions.mcpHttp = unsupported('claimed only when the handshake advertises mcpCapabilities.http')
+  return capabilities
+}
+
+function sharedDshCapabilities(): RuntimeCapabilities {
   return {
     session: {
       list: unsupported(),
       resume: unsupported(),
       fork: unsupported(),
-      close: native('ACP session/close; product restart path untested'),
+      close: native(),
       delete: unsupported(),
     },
     prompt: {
@@ -37,12 +52,12 @@ export function dshBaselineCapabilities(): RuntimeCapabilities {
       queue: unsupported(),
     },
     config: {
-      model: native('session/set_config_option, configId "model"'),
-      reasoningEffort: native('session/set_config_option, configId "reasoning_effort"'),
+      model: unsupported(),
+      reasoningEffort: unsupported(),
       permissionMode: unsupported(),
     },
     approval: {
-      tool: native(),
+      tool: unsupported(),
       command: unsupported(),
       fileChange: unsupported(),
       userInput: unsupported(),
@@ -66,8 +81,8 @@ export function dshBaselineCapabilities(): RuntimeCapabilities {
       files: unsupported(),
     },
     extensions: {
-      mcpStdio: native('session/new mcpServers; ACP requires stdio support'),
-      mcpHttp: unsupported('claimed only when the handshake advertises mcpCapabilities.http'),
+      mcpStdio: unsupported(),
+      mcpHttp: unsupported(),
       hooks: unsupported(),
       skills: unsupported(),
       plugins: unsupported(),

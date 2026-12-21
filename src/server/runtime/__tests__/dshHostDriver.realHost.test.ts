@@ -57,7 +57,7 @@ async function boot(sequence: string[]) {
   const { startMockLlmServer } = await import(Bun.resolveSync('@deepseek-ai/dsh-llm-mock-server', harnessDir))
   const root = mkdtempSync(join(tmpdir(), 'echoflow-real-host-'))
   cleanups.push(() => rmSync(root, { recursive: true, force: true }))
-  const env: Record<string, string> = {
+  const directories = {
     HOME: join(root, 'home'),
     CLAUDE_CONFIG_DIR: join(root, 'config'),
     DSH_HOME: join(root, 'dsh-home'),
@@ -65,9 +65,9 @@ async function boot(sequence: string[]) {
     XDG_CONFIG_HOME: join(root, 'home', '.config'),
     XDG_DATA_HOME: join(root, 'home', '.local', 'share'),
     XDG_CACHE_HOME: join(root, 'home', '.cache'),
-    PATH: process.env.PATH ?? '',
   }
-  for (const dir of Object.values(env)) mkdirSync(dir, { recursive: true })
+  for (const dir of Object.values(directories)) mkdirSync(dir, { recursive: true })
+  const env = { ...directories, PATH: process.env.PATH ?? '' }
   process.env.ECHOFLOW_API_KEY = API_KEY
   const mock = await startMockLlmServer({
     apiKey: API_KEY,

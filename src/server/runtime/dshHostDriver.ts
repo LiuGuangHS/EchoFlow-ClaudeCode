@@ -229,7 +229,7 @@ export function createDshHostDriver(options: DshHostDriverOptions): RuntimeDrive
             }
           },
           async respondApproval() {
-            throw new UnsupportedRuntimeCapabilityError('approval')
+            throw new UnsupportedRuntimeCapabilityError('approval.tool')
           },
           async updateQueue(itemId, action) {
             const result = await reference.binding.session.updateQueue(itemId, action)
@@ -262,6 +262,10 @@ export function createDshHostDriver(options: DshHostDriverOptions): RuntimeDrive
       return {
         capabilities: dshHostCapabilities(),
         async openSession(sessionInput) {
+          if (sessionInput.model !== undefined) throw new UnsupportedRuntimeCapabilityError('config.model')
+          if (sessionInput.reasoningEffort !== undefined) throw new UnsupportedRuntimeCapabilityError('config.reasoningEffort')
+          const server = sessionInput.mcpServers?.[0]
+          if (server) throw new UnsupportedRuntimeCapabilityError(server.kind === 'http' ? 'extensions.mcpHttp' : 'extensions.mcpStdio')
           return open({ ...sessionInput, create: true, runId: input.runId })
         },
         async resumeSession(sessionInput) {
