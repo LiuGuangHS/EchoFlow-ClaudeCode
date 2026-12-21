@@ -203,6 +203,26 @@ const boundsPayload: Validator = value =>
 const echoFlowAttemptId = (value: unknown) =>
   typeof value === 'string' && value.length > 0 && value.length <= 80 && /^[a-zA-Z0-9-]+$/.test(value)
 
+const antigravityRequest: Validator = value => {
+  if (!isRecord(value) || typeof value.action !== 'string') return false
+  switch (value.action) {
+    case 'inspect':
+    case 'check':
+    case 'update':
+    case 'logout':
+      return hasOnlyKeys(value, ['action'])
+    case 'login':
+    case 'cancel':
+      return hasOnlyKeys(value, ['action', 'attemptId']) && echoFlowAttemptId(value.attemptId)
+    case 'submit':
+      return hasOnlyKeys(value, ['action', 'attemptId', 'code']) && echoFlowAttemptId(value.attemptId)
+        && typeof value.code === 'string' && value.code.length > 0 && value.code.length <= 16_384
+        && !/[\u0000-\u001f\u007f]/.test(value.code)
+    default:
+      return false
+  }
+}
+
 const echoFlowLoginBounds = (value: unknown) => value === null || (
   isRecord(value)
   && hasOnlyKeys(value, ['x', 'y', 'width', 'height'])
@@ -478,6 +498,7 @@ export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.runtimeSetClaudeCode]: claudeCodeRuntimeId,
   [ELECTRON_IPC_CHANNELS.runtimeDiscoveryGet]: runtimeDiscoveryOptions,
   [ELECTRON_IPC_CHANNELS.runtimeDiscoveryProbePath]: runtimeDiscoveryPath,
+  [ELECTRON_IPC_CHANNELS.runtimeAntigravity]: antigravityRequest,
   [ELECTRON_IPC_CHANNELS.shellShowItemInFolder]: stringPayload,
   [ELECTRON_IPC_CHANNELS.traceOpenWindow]: stringPayload,
   [ELECTRON_IPC_CHANNELS.deepSeekHarnessGetStatus]: noPayload,

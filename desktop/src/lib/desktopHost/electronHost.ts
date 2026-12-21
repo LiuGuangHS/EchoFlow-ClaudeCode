@@ -99,6 +99,7 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
     runtimeDiscovery: {
       list: options => invoke(ELECTRON_IPC_CHANNELS.runtimeDiscoveryGet, options),
       probePath: path => invoke(ELECTRON_IPC_CHANNELS.runtimeDiscoveryProbePath, path),
+      antigravity: request => invoke(ELECTRON_IPC_CHANNELS.runtimeAntigravity, request),
     },
     runtime: {
       getServerUrl: () => invoke(ELECTRON_IPC_CHANNELS.runtimeGetServerUrl),

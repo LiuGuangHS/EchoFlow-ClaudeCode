@@ -84,6 +84,43 @@ describe('runtime discovery', () => {
     ] })
   })
 
+  it('discovers Antigravity only when the product probe is enabled', async () => {
+    const { deps, children } = makeDeps({
+      exists: target => ['/tools/claude', '/tools/codex', '/tools/agy'].includes(target),
+    })
+    const pending = discoverRuntimes({ includeAntigravity: true }, deps)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(deps.spawn).toHaveBeenCalledTimes(3)
+    await Promise.all([
+      finish(children[0]!, 'Claude Code 2.0.1\n'),
+      finish(children[1]!, 'codex 1.2.3\n'),
+      finish(children[2]!, 'Antigravity CLI 0.4.0\n'),
+    ])
+    await expect(pending).resolves.toMatchObject({ installations: [
+      { productId: 'echoflow-agent', status: 'available' },
+      { productId: 'claude-code', status: 'available' },
+      { productId: 'codex', status: 'available' },
+      { productId: 'antigravity', source: 'current-system', path: '/tools/agy', version: '0.4.0', status: 'available' },
+    ] })
+  })
+
+  it('recognizes a plain agy version in the installer directory and skips relative PATH entries', async () => {
+    const { deps, children } = makeDeps({
+      env: { PATH: '.:/tools', HOME: '/fixture' },
+      exists: target => target.endsWith('/agy'),
+    })
+    const discovery = discoverRuntimes({ includeAntigravity: true }, deps)
+    expect(deps.spawn).toHaveBeenCalledWith('/tools/agy', ['--version'], expect.anything())
+    await finish(children[0]!, '1.5.19\n')
+    expect((await discovery).installations.at(-1)).toMatchObject({ status: 'available', version: '1.5.19' })
+    const fallback = makeDeps({ env: { PATH: '/bin', HOME: '/fixture' }, exists: target => target === '/fixture/.local/bin/agy' })
+    const second = discoverRuntimes({ includeAntigravity: true }, fallback.deps)
+    expect(fallback.children).toHaveLength(1)
+    await finish(fallback.children[0]!, 'agy 1.5.20')
+    expect((await second).installations.at(-1)?.path).toBe('/fixture/.local/bin/agy')
+  })
+
   it('uses Windows PATH separators and executable paths when probing Windows installs', async () => {
     const { deps, children } = makeDeps({
       platform: 'win32',
@@ -161,7 +198,7 @@ describe('runtime discovery', () => {
 
   it('rejects an unknown executable name without running it', async () => {
     const { deps } = makeDeps({ exists: () => true })
-    await expect(probeRuntimePath('/custom/agent-tool', deps)).rejects.toThrow(/Claude Code or Codex/)
+    await expect(probeRuntimePath('/custom/agent-tool', deps)).rejects.toThrow(/Claude Code, Codex, or Antigravity/)
     expect(deps.spawn).not.toHaveBeenCalled()
   })
 

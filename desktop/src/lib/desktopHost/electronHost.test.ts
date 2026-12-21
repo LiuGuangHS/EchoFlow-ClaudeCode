@@ -5,6 +5,28 @@ import { createElectronHost } from './electronHost'
 import { PUBLIC_ACCESS_CONSENT_VERSION, type WorkspaceBrowserMenuOptions } from './types'
 
 describe('electron desktop host', () => {
+  it('restricts Antigravity IPC to fixed actions and a single-line response for a login attempt', async () => {
+    const invoke = vi.fn().mockResolvedValue({ state: 'signed-out' })
+    const { runtimeDiscovery } = createElectronHost({ invoke, subscribe: vi.fn() })
+    const channel = ELECTRON_IPC_CHANNELS.runtimeAntigravity
+    for (const action of ['inspect', 'update', 'check', 'logout'] as const) {
+      await runtimeDiscovery.antigravity({ action })
+      expect(invoke).toHaveBeenLastCalledWith(channel, { action })
+    }
+    const request = { action: 'submit', attemptId: 'id-1', code: 'fixture' } as const
+    await runtimeDiscovery.antigravity(request)
+    expect(invoke).toHaveBeenLastCalledWith(channel, request)
+    for (const invalid of [
+      { action: 'login' }, { action: 'logout', path: '/tmp/other' }, { action: 'exec' },
+      { ...request, code: 'a\nb' }, { ...request, code: 'x'.repeat(16_385) }, { ...request, attemptId: '' },
+    ]) await expect(runtimeDiscovery.antigravity(invalid as never)).rejects.toThrow('Invalid Electron IPC payload')
+    expect(invoke).toHaveBeenCalledTimes(5)
+    const { isElectronIpcChannelAllowedForPetWindow } = await import('../../../electron/ipc/capabilities')
+    expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
+    const { browserHost } = await import('./browserHost')
+    await expect(browserHost.runtimeDiscovery.antigravity({ action: 'check' })).rejects.toThrow('desktop app runtime')
+  })
+
   it('waits for one or both EchoFlow login endpoints over validated IPC', async () => {
     const invoke = vi.fn().mockResolvedValue(true)
     const host = createElectronHost({ invoke, subscribe: vi.fn() })

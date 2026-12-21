@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -23,6 +23,7 @@ vi.mock('@/lib/desktopHost', async (importOriginal) => {
   // so returning a fresh object on every call would loop its mount effects.
   const stableHost = {
     ...base,
+    isDesktop: true,
     runtime: {
       ...base.runtime,
       getClaudeCode: vi.fn().mockResolvedValue({ defaultRuntimeId: 'bundled', hasInstalledRuntime: true }),
@@ -31,6 +32,7 @@ vi.mock('@/lib/desktopHost', async (importOriginal) => {
     runtimeDiscovery: {
       ...base.runtimeDiscovery,
       list: vi.fn().mockResolvedValue({ installations: [] }),
+      antigravity: vi.fn(),
     },
     deepSeekHarness: {
       ...base.deepSeekHarness,
@@ -153,6 +155,39 @@ describe('shared General and Network settings', () => {
 })
 
 describe('restored Runtime panel', () => {
+  it('keeps the verified CLI version when a previous WSL check finishes late', async () => {
+    const discovery = getDesktopHost().runtimeDiscovery
+    const installed = { productId: 'antigravity', source: 'current-system', status: 'available', version: '1.5.9' } as const
+    const wsl = { ...installed, source: 'wsl', distribution: 'Ubuntu' } as const
+    const old = { installations: [installed, wsl] }
+    let finish!: (value: typeof old) => void
+    vi.mocked(discovery.list).mockResolvedValueOnce({ installations: [installed] })
+      .mockReturnValueOnce(new Promise<typeof old>(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ installations: [{ ...installed, version: '1.5.20' }, wsl] })
+    vi.mocked(discovery.antigravity).mockResolvedValueOnce({ state: 'available', version: '1.5.20' })
+      .mockResolvedValueOnce({ state: 'updated', version: '1.5.20' })
+    render(<RuntimeSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Check for CLI updates' }))
+    const update = await screen.findByRole('button', { name: 'Update to 1.5.20' })
+    fireEvent.click(screen.getByRole('button', { name: 'Check WSL' }))
+    fireEvent.click(update)
+    await screen.findByText('Updated to 1.5.20.')
+    await act(async () => finish(old))
+    const local = screen.getByRole('button', { name: 'Check account' }).closest('li')!
+    expect(local).not.toHaveTextContent('1.5.9')
+    expect(discovery.list).toHaveBeenLastCalledWith({ includeWsl: true })
+  })
+
+  it('identifies Antigravity separately from its WSL distribution', async () => {
+    vi.mocked(getDesktopHost().runtimeDiscovery.list).mockResolvedValueOnce({ installations: [
+      { productId: 'antigravity', source: 'wsl', distribution: 'Ubuntu', status: 'available', version: '1.5.20' },
+    ] })
+    render(<RuntimeSettings />)
+    const row = (await screen.findByText('Antigravity CLI')).closest('li')!
+    expect(row).toHaveTextContent('WSL · Ubuntu')
+    expect(within(row).queryByRole('button')).toBeNull()
+  })
+
   it('changes only the default runtime without replaying or replacing the active session', async () => {
     const sessionsBefore = useSessionStore.getState()
     const fetch = vi.spyOn(globalThis, 'fetch')

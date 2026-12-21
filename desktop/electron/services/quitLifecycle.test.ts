@@ -40,6 +40,7 @@ function quitFixture(failingStep?: string, rejectServer = false, rejectPublicAcc
     mainWindow: {}, saveWindowState: cleanup('window'),
     trayController: { dispose: cleanup('tray') },
     terminalService: { killAll: cleanup('terminal') },
+    antigravityCli: { dispose: cleanup('antigravity') },
     previewService: { close: cleanup('preview') },
     petWindowController: { dispose: cleanup('pet') },
     p2pTerminator: { dispose: () => { cleanup('p2p')(); return p2pClosed } },
@@ -92,7 +93,7 @@ describe('Electron quit lifecycle', () => {
     expect(fixture.requestQuit().preventDefault).toHaveBeenCalledOnce()
     expect(fixture.exit).not.toHaveBeenCalled()
     await settle()
-    expect(fixture.calls).toEqual(['preventSleep', 'idlePower', 'window', 'tray', 'terminal', 'preview', 'pet', 'p2p', 'publicAccess', 'server'])
+    expect(fixture.calls).toEqual(['preventSleep', 'idlePower', 'window', 'tray', 'terminal', 'antigravity', 'preview', 'pet', 'p2p', 'publicAccess', 'server'])
     expect(fixture.context.console.error).not.toHaveBeenCalled()
 
     fixture.finishServer()
@@ -101,13 +102,13 @@ describe('Electron quit lifecycle', () => {
     expect(fixture.exit).toHaveBeenCalledOnce()
   })
 
-  it.each(['idlePower', 'window', 'tray', 'terminal', 'preview', 'pet', 'p2p', 'publicAccess'])(
+  it.each(['idlePower', 'window', 'tray', 'terminal', 'antigravity', 'preview', 'pet', 'p2p', 'publicAccess'])(
     'still stops the server and quits when %s cleanup throws', async step => {
       const fixture = quitFixture(step)
       expect(() => fixture.requestQuit()).not.toThrow()
       fixture.requestQuit()
       await settle()
-      expect(fixture.calls).toEqual(['preventSleep', 'idlePower', 'window', 'tray', 'terminal', 'preview', 'pet', 'p2p', 'publicAccess', 'server'])
+      expect(fixture.calls).toEqual(['preventSleep', 'idlePower', 'window', 'tray', 'terminal', 'antigravity', 'preview', 'pet', 'p2p', 'publicAccess', 'server'])
       expect(fixture.exit).not.toHaveBeenCalled()
 
       fixture.finishServer()
@@ -124,7 +125,7 @@ describe('Electron quit lifecycle', () => {
     const fixture = quitFixture(undefined, false, false, null, directClosed)
     fixture.requestQuit()
     await settle()
-    expect(fixture.calls).toEqual(['preventSleep', 'idlePower', 'window', 'tray', 'terminal', 'preview', 'pet', 'p2p', 'publicAccess'])
+    expect(fixture.calls).toEqual(['preventSleep', 'idlePower', 'window', 'tray', 'terminal', 'antigravity', 'preview', 'pet', 'p2p', 'publicAccess'])
     closeDirect()
     await settle()
     expect(fixture.calls.at(-1)).toBe('server')

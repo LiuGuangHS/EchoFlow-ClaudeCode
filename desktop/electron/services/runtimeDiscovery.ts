@@ -30,6 +30,11 @@ const PRODUCTS: Array<{ id: Exclude<RuntimeProductId, 'echoflow-agent' | 'wsl'>;
   { id: 'claude-code', command: 'claude' },
   { id: 'codex', command: 'codex' },
 ]
+const ANTIGRAVITY_PRODUCT = { id: 'antigravity', command: 'agy' } as const
+
+function productsFor(includeAntigravity: boolean) {
+  return includeAntigravity ? [...PRODUCTS, ANTIGRAVITY_PRODUCT] : PRODUCTS
+}
 
 const defaultDeps: RuntimeDiscoveryDeps = {
   platform: process.platform,
@@ -55,7 +60,15 @@ function pathEntries(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string[
 function findExecutable(command: string, deps: RuntimeDiscoveryDeps): string | null {
   const name = executableName(command, deps.platform)
   const pathApi = deps.platform === 'win32' ? path.win32 : path
-  for (const directory of pathEntries(deps.env, deps.platform)) {
+  const directories = pathEntries(deps.env, deps.platform)
+  if (command === ANTIGRAVITY_PRODUCT.command) {
+    const { HOME, USERPROFILE, LOCALAPPDATA } = deps.env
+    const home = deps.platform === 'win32' ? USERPROFILE : HOME
+    if (home) directories.push(pathApi.join(home, '.local', 'bin'))
+    if (deps.platform === 'win32' && LOCALAPPDATA) directories.push(pathApi.join(LOCALAPPDATA, 'agy', 'bin'))
+  }
+  for (const directory of directories) {
+    if (!pathApi.isAbsolute(directory)) continue
     const candidate = pathApi.resolve(directory, name)
     try {
       if (deps.exists(candidate) && deps.isFile(candidate) && deps.isExecutable(candidate)) return deps.realpath(candidate)
@@ -71,6 +84,7 @@ function parseVersion(output: string, productId: RuntimeProductId): string | nul
   const version = text.match(/\bv?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)\b/)
   if (!version) return null
   if (productId === 'codex' && !/\bcodex\b/i.test(text)) return null
+  if (productId === 'antigravity' && text !== version[0] && !/\b(?:antigravity|agy)\b/i.test(text)) return null
   return version[1] ?? null
 }
 
@@ -167,16 +181,22 @@ export async function probeRuntimePath(
   const executable = validatePath(selectedPath, deps)
   const pathApi = deps.platform === 'win32' ? path.win32 : path
   const name = pathApi.basename(executable).replace(/\.(exe|cmd|bat)$/i, '').toLowerCase()
-  const product = PRODUCTS.find(candidate => candidate.command === 'claude'
-    ? name === 'claude' || name.startsWith('claude-')
-    : name === 'codex' || name.startsWith('codex-'))
-  if (!product) throw new Error('Choose a Claude Code or Codex executable')
+  const product = productsFor(true).find(({ command }) => name === command || name.startsWith(command + '-'))
+  if (!product) throw new Error('Choose a Claude Code, Codex, or Antigravity executable')
   const result = await runVersionProbe(product.id, executable, deps, Date.now())
   return { ...result, source: 'custom-path' }
 }
 
+export function findAntigravityExecutable(): string | null {
+  return findExecutable(ANTIGRAVITY_PRODUCT.command, defaultDeps)
+}
+
+export function probeAntigravityVersion(executable: string): Promise<RuntimeInstallation> {
+  return runVersionProbe('antigravity', executable, defaultDeps, Date.now())
+}
+
 export async function discoverRuntimes(
-  options: { includeWsl?: boolean; bundledVersion?: string; probedAt?: number } = {},
+  options: { includeWsl?: boolean; includeAntigravity?: boolean; bundledVersion?: string; probedAt?: number } = {},
   deps: RuntimeDiscoveryDeps = defaultDeps,
 ): Promise<RuntimeDiscoveryResult> {
   // Stamped by the caller so one discovery pass reports a single, consistent
@@ -185,14 +205,15 @@ export async function discoverRuntimes(
   const installations: RuntimeInstallation[] = [
     { productId: 'echoflow-agent', source: 'bundled', status: 'available', probedAt, ...(options.bundledVersion ? { version: options.bundledVersion } : {}) },
   ]
-  const discovered = await Promise.all(PRODUCTS.map(async product => {
+  const products = productsFor(options.includeAntigravity === true)
+  const discovered = await Promise.all(products.map(async product => {
     const executable = findExecutable(product.command, deps)
     return executable
       ? runVersionProbe(product.id, executable, deps, probedAt)
       : { productId: product.id, source: 'current-system' as const, status: 'not-found' as const, probedAt }
   }))
   installations.push(...discovered)
-  if (options.includeWsl) installations.push(...await discoverWsl(deps, probedAt))
+  if (options.includeWsl) installations.push(...await discoverWsl(deps, probedAt, options.includeAntigravity === true))
   return { installations }
 }
 
@@ -250,20 +271,21 @@ function runWslCommand(args: string[], deps: RuntimeDiscoveryDeps): Promise<{ co
   })
 }
 
-async function discoverWsl(deps: RuntimeDiscoveryDeps, probedAt: number): Promise<RuntimeInstallation[]> {
+async function discoverWsl(deps: RuntimeDiscoveryDeps, probedAt: number, includeAntigravity: boolean): Promise<RuntimeInstallation[]> {
   if (deps.platform !== 'win32') return [{ productId: 'wsl', source: 'wsl', status: 'not-applicable', probedAt }]
   const list = await runWslCommand(['--list', '--quiet'], deps)
   if (list.error || list.code !== 0) return [{ productId: 'wsl', source: 'wsl', status: 'error', error: 'probe-failed', probedAt }]
   const distributions = parseWslDistributions(list.output)
   if (!distributions.length) return [{ productId: 'wsl', source: 'wsl', status: 'not-found', probedAt }]
-  const script = 'for tool in claude codex; do p=$(command -v "$tool" 2>/dev/null) || continue; v=$("$p" --version 2>/dev/null | head -n 1); printf "%s\t%s\t%s\n" "$tool" "$p" "$v"; done'
+  const products = productsFor(includeAntigravity)
+  const script = 'for tool in ' + products.map(product => product.command).join(' ') + '; do p=$(command -v "$tool" 2>/dev/null) || continue; v=$("$p" --version 2>/dev/null | head -n 1); printf "%s\t%s\t%s\n" "$tool" "$p" "$v"; done'
   const results = await Promise.all(distributions.map(async distribution => {
     const response = await runWslCommand(['-d', distribution, '--exec', 'sh', '-c', script], deps)
     if (response.error || response.code !== 0) {
-      return PRODUCTS.map(product => ({ productId: product.id, source: 'wsl' as const, distribution, status: 'error' as const, error: 'probe-failed' as const, probedAt }))
+      return products.map(product => ({ productId: product.id, source: 'wsl' as const, distribution, status: 'error' as const, error: 'probe-failed' as const, probedAt }))
     }
     const lines = decodeWslOutput(response.output).split(/\r?\n/)
-    return PRODUCTS.map(product => {
+    return products.map(product => {
       const line = lines.find(entry => entry.startsWith(`${product.command}\t`))
       if (!line) return { productId: product.id, source: 'wsl' as const, distribution, status: 'not-found' as const, probedAt }
       const [, runtimePath, versionText] = line.split('\t')

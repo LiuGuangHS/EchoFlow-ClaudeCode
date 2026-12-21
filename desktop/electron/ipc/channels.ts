@@ -28,6 +28,7 @@ export const ELECTRON_IPC_CHANNELS = {
   runtimeSetClaudeCode: 'desktop:runtime:set-claude-code',
   runtimeDiscoveryGet: 'desktop:runtime:discovery-get',
   runtimeDiscoveryProbePath: 'desktop:runtime:discovery-probe-path',
+  runtimeAntigravity: 'desktop:runtime:antigravity',
   commandInvoke: 'desktop:command:invoke',
   clipboardReadText: 'desktop:clipboard:read-text',
   clipboardWriteText: 'desktop:clipboard:write-text',

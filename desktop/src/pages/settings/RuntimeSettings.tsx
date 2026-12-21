@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '@/components/ui/Button'
 import { SettingsPageHeader, SettingsSection } from '@/components/settings/SettingsSection'
 import { getDesktopHost } from '@/lib/desktopHost'
@@ -7,6 +7,7 @@ import { useTranslation } from '@/i18n'
 import { isDesktopRuntime } from '@/lib/desktopRuntime'
 import { RuntimeBehaviorSettings } from './RuntimeBehaviorSettings'
 import { AgentAutomationSettings } from '@/components/settings/AgentAutomationSettings'
+import { AntigravityControls } from '@/components/settings/AntigravityControls'
 import { CliRuntimeSelector } from '@/components/controls/CliRuntimeSelector'
 
 type ClaudeCodeRuntimeId = 'bundled' | 'installed'
@@ -42,16 +43,20 @@ function RuntimeDiscoveryCard() {
   const [error, setError] = useState<string | null>(null)
   const [pathError, setPathError] = useState<string | null>(null)
   const [pathResult, setPathResult] = useState<RuntimeInstallation | null>(null)
+  const latestScan = useRef({ includeWsl: false })
 
   const refresh = useCallback(async (includeWsl = false) => {
+    const scan = { includeWsl }
+    latestScan.current = scan
     setLoading(true)
     setError(null)
     try {
-      setResult(await host.runtimeDiscovery.list(includeWsl ? { includeWsl: true } : undefined))
+      const result = await host.runtimeDiscovery.list(includeWsl ? scan : undefined)
+      if (latestScan.current === scan) setResult(result)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      if (latestScan.current === scan) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
-      setLoading(false)
+      if (latestScan.current === scan) setLoading(false)
     }
   }, [host])
 
@@ -68,13 +73,13 @@ function RuntimeDiscoveryCard() {
     }
   }
 
-  const productName = (installation: RuntimeInstallation) => installation.productId === 'echoflow-agent'
-    ? t('settings.runtime.discovery.echoflow')
-    : installation.productId === 'claude-code'
-      ? 'Claude Code'
-      : installation.productId === 'codex'
-        ? 'Codex'
-        : 'WSL'
+  const productNames = {
+    'echoflow-agent': t('settings.runtime.discovery.echoflow'),
+    'claude-code': 'Claude Code',
+    codex: 'Codex',
+    antigravity: t('settings.runtime.antigravity.name'),
+    wsl: t('settings.runtime.discovery.sourceWsl'),
+  }
   const sourceName = (installation: RuntimeInstallation) => installation.source === 'bundled'
     ? t('settings.runtime.discovery.sourceBundled')
     : installation.source === 'current-system'
@@ -126,7 +131,7 @@ function RuntimeDiscoveryCard() {
       <ul className="mt-3 grid gap-2">
         {installations.map((installation, index) => <li key={`${installation.productId}:${installation.source}:${installation.distribution ?? installation.path ?? index}`} className="rounded-[var(--radius-md)] border border-[var(--color-border)] px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-sm font-medium text-[var(--color-text-primary)]">{productName(installation)}</span>
+            <span className="text-sm font-medium text-[var(--color-text-primary)]">{productNames[installation.productId]}</span>
             <span className="text-xs text-[var(--color-text-secondary)]">{sourceName(installation)} · {statusName(installation)}{installation.version ? ` · ${installation.version}` : ''}</span>
           </div>
           {installation.path && <p className="mt-1 break-all text-xs text-[var(--color-text-tertiary)]">{installation.path}</p>}
@@ -141,6 +146,9 @@ function RuntimeDiscoveryCard() {
               </Button>
             )}
           </div>
+          {host.isDesktop && installation.productId === 'antigravity' && installation.source === 'current-system' && installation.status === 'available' && (
+            <AntigravityControls onUpdated={() => void refresh(latestScan.current.includeWsl)} />
+          )}
         </li>)}
       </ul>
       <p className="mt-3 text-xs leading-5 text-[var(--color-text-tertiary)]">{t('settings.runtime.discovery.notExecution')}</p>

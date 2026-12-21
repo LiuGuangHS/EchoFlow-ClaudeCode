@@ -186,7 +186,7 @@ export type ClaudeCodeRuntimeStatus = {
   installedPath?: string | null
 }
 
-export type RuntimeProductId = 'echoflow-agent' | 'claude-code' | 'codex' | 'wsl'
+export type RuntimeProductId = 'echoflow-agent' | 'claude-code' | 'codex' | 'antigravity' | 'wsl'
 export type RuntimeSource = 'bundled' | 'current-system' | 'custom-path' | 'wsl'
 export type RuntimeInstallationStatus = 'available' | 'not-found' | 'error' | 'not-applicable'
 export type RuntimeInstallation = {
@@ -201,6 +201,19 @@ export type RuntimeInstallation = {
   probedAt?: number
 }
 export type RuntimeDiscoveryResult = { installations: RuntimeInstallation[] }
+
+export type AntigravityRequest =
+  | { action: 'inspect' | 'check' | 'update' | 'logout' }
+  | { action: 'login' | 'cancel'; attemptId: string }
+  | { action: 'submit'; attemptId: string; code: string }
+
+export type AntigravityResult =
+  | { state: 'signed-in'; account?: string; canLogout: boolean }
+  | { state: 'signed-out' }
+  | { state: 'awaiting-code'; expiresAt: number }
+  | { state: 'cancelled' }
+  | { state: 'available' | 'current' | 'updated'; version: string }
+  | { state: 'error'; reason: 'missing' | 'busy' | 'invalidCode' | 'expired' | 'unsupported' | 'checkFailed' | 'updateFailed' | 'authFailed' | 'timeout' | 'unavailable' }
 
 export type PreviewEvent = {
   type: string
@@ -506,6 +519,7 @@ export type DesktopHost = {
   runtimeDiscovery: {
     list(options?: { includeWsl?: boolean }): Promise<RuntimeDiscoveryResult>
     probePath(path: string): Promise<RuntimeInstallation>
+    antigravity(request: AntigravityRequest): Promise<AntigravityResult>
   }
   runtime: {
     getServerUrl(): Promise<string>

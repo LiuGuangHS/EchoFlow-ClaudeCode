@@ -79,6 +79,9 @@ export const browserHost: DesktopHost = {
     async probePath() {
       unsupported('Runtime discovery')
     },
+    async antigravity() {
+      unsupported('Antigravity CLI management')
+    },
   },
   runtime: {
     async getServerUrl() {

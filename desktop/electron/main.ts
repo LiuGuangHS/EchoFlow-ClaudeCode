@@ -21,7 +21,7 @@ import { readStoredDedicatedCredential } from './services/echoFlowDedicatedResto
 import { readSiteRestoreIdentity, readStoredSiteCredential } from './services/echoFlowSiteRestore'
 import { startSiteNetworkBridge, SITE_NETWORK_FORWARD_TIMEOUT_MS, type SiteNetworkBridge } from './services/siteNetworkBridge'
 import { configureP2PSessionPermissions, P2P_PARTITION, p2pEndpointUrl, p2pHostWanted, P2PTerminator } from './services/p2pTerminator'
-import type { DesktopPublicAccessConfiguration, DesktopPublicAccessStatus } from '../src/lib/desktopHost/types'
+import type { AntigravityRequest, DesktopPublicAccessConfiguration, DesktopPublicAccessStatus } from '../src/lib/desktopHost/types'
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session, systemPreferences, WebContentsView, webContents } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import path from 'node:path'
@@ -42,6 +42,7 @@ import {
   type ClaudeCodeRuntimeConfig,
 } from './services/claudeCodeRuntime'
 import { DeepSeekHarnessRuntime } from './services/deepseekHarnessRuntime'
+import { AntigravityCli } from './services/antigravityCli'
 import { discoverRuntimes, probeRuntimePath } from './services/runtimeDiscovery'
 import { DataMigration } from './services/dataMigration'
 import { desktopMoveRelaunchArgs } from './services/desktopStorageMove'
@@ -161,6 +162,11 @@ const hostOperations = new Set<Promise<unknown>>()
 let echoFlowLoginSession: EchoFlowLoginSession | null = null
 let siteNetworkBridge: SiteNetworkBridge | null = null
 let deepSeekHarnessRuntime: DeepSeekHarnessRuntime | null = null
+const antigravityCli = new AntigravityCli({
+  appVersion: app.getVersion(),
+  openExternal: openExternalUrl,
+  fetchManifest: (url, signal) => session.defaultSession.fetch(url, { signal, credentials: 'omit', redirect: 'error' }),
+})
 let deepSeekHarnessWindow: BrowserWindow | null = null
 let publicAccessManager: PublicAccessManager | null = null
 /** The WebRTC endpoint phones upgrade to; runs only while remote access is wanted (see p2pHostWanted). */
@@ -1152,12 +1158,18 @@ function registerIpcHandlers() {
     requireMainWindow(event)
     return discoverRuntimes({
       includeWsl: (payload as { includeWsl?: boolean } | undefined)?.includeWsl === true,
+      includeAntigravity: true,
       bundledVersion: app.getVersion(),
     })
   })
   registerHandler(ELECTRON_IPC_CHANNELS.runtimeDiscoveryProbePath, async (event, payload) => {
     requireMainWindow(event)
     return probeRuntimePath(String(payload))
+  })
+  registerHandler(ELECTRON_IPC_CHANNELS.runtimeAntigravity, (event, payload) => {
+    requireMainWindow(event)
+    if (event.senderFrame !== event.sender.mainFrame || isQuitting) throw new Error('Main desktop frame required')
+    return antigravityCli.run(payload as AntigravityRequest)
   })
   registerHandler(ELECTRON_IPC_CHANNELS.runtimeGetClaudeCode, (event) => {
     requireMainWindow(event)
@@ -1660,7 +1672,10 @@ async function createMainWindow() {
     mainWindow,
     () => readLocalePreference(app) ?? resolveSupportedLocale(app.getPreferredSystemLanguages()),
   )
+  mainWindow.webContents.on('render-process-gone', () => antigravityCli.cancelLogin())
+  mainWindow.webContents.once('destroyed', () => antigravityCli.cancelLogin())
   installPreviewCleanupOnRendererNavigation(mainWindow.webContents, () => {
+    antigravityCli.cancelLogin()
     previewService?.close()
     // A renderer reload discards every workspace tab, so the pages behind them
     // have to go too rather than linger as orphaned webContents.
@@ -1835,6 +1850,7 @@ app.on('before-quit', event => {
     window: () => { if (mainWindow) saveWindowState(app, mainWindow) },
     tray: () => { trayController?.dispose() },
     terminal: () => { terminalService?.killAll() },
+    antigravity: () => antigravityCli.dispose(),
     preview: () => { previewService?.close() },
     workspaceBrowser: () => { workspaceBrowserService?.closeAll() },
     pet: () => { petWindowController?.dispose() },
