@@ -26,11 +26,12 @@ import {
 import {
   currentReplyAnchor,
   ImChatRuntime,
+  NoticeNotDeliveredError,
   type ChatPort,
   type OutboundImage,
   type ResponseStream,
 } from '../common/chat-runtime.js'
-import { SlackApiClient } from './api.js'
+import { SlackApiClient, SlackApiError } from './api.js'
 import { SlackSocketMode } from './socket-mode.js'
 import { extractSlackPayload, type SlackFile } from './extract-payload.js'
 
@@ -60,10 +61,25 @@ let botUserId: string | undefined
 const displayNames = new Map<string, Promise<string>>()
 const DISPLAY_NAME_CACHE_LIMIT = 500
 
+function isRejectedSlackPost(error: unknown): error is SlackApiError {
+  if (!(error instanceof SlackApiError) || error.method !== 'chat.postMessage') return false
+  if (error.status === 429) return true
+  return error.status === 200 && ['ratelimited', 'rate_limited', 'not_in_channel', 'channel_not_found'].includes(error.code)
+}
+
 async function sendChunkedText(chatId: string, text: string): Promise<void> {
   const threadTs = currentReplyAnchor()
-  for (const chunk of splitMessage(text, SLACK_TEXT_LIMIT)) {
-    await api.postMessage(chatId, chunk, threadTs)
+  const chunks = splitMessage(text, SLACK_TEXT_LIMIT)
+  for (const [index, chunk] of chunks.entries()) {
+    try {
+      await api.postMessage(chatId, chunk, threadTs)
+    } catch (error) {
+      // A later rejection leaves an already visible prefix. Never replay it.
+      if (index === 0 && isRejectedSlackPost(error)) {
+        throw new NoticeNotDeliveredError(error.message, { cause: error })
+      }
+      throw error
+    }
   }
 }
 

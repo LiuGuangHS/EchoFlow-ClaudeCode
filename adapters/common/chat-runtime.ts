@@ -64,6 +64,9 @@ export type OutboundImage = {
   alt?: string
 }
 
+/** A port may throw this only when it knows no part of the notice was delivered. */
+export class NoticeNotDeliveredError extends Error {}
+
 export interface ChatPort {
   platform: ImPlatform
   /** Log tag, e.g. `[WeCom]`. */
@@ -159,6 +162,7 @@ export class ImChatRuntime {
   private readonly activeTurns = new Map<string, { ids: string[]; anchor?: string | null; awaitingSnapshot?: boolean }>()
   private readonly responses = new Map<string, ResponseStream>()
   private readonly pendingPermissions = new Map<string, Set<string>>()
+  private readonly permissionNotices = new Map<string, Map<string, { retryable: boolean }>>()
   private readonly submittingPermissions = new Map<string, Set<string>>()
   private readonly pendingProjectSelection = new Set<string>()
   private readonly imageWatchers = new Map<string, ImageBlockWatcher>()
@@ -430,7 +434,12 @@ export class ImChatRuntime {
     if (syncImPermissionState(chatId, msg, runtime, this.pendingPermissions, {
       submittingPermissions: this.submittingPermissions,
       requestSyncState: (id) => this.bridge.requestSyncState(id),
-      onSettled: (id) => { settled.push(id) },
+      onSettled: (id) => {
+        const notices = this.permissionNotices.get(chatId)
+        notices?.delete(id)
+        if (!notices?.size) this.permissionNotices.delete(chatId)
+        settled.push(id)
+      },
     })) {
       if (msg.type === 'error') await this.port.sendNotice(chatId, msg.message)
       for (const id of settled) await this.port.sendNotice(chatId, `权限请求 ${id} 已不再等待确认。`)
@@ -490,20 +499,28 @@ export class ImChatRuntime {
           pending = new Set()
           this.pendingPermissions.set(chatId, pending)
         }
-        // The server re-announces a request when its auto-answer deadline changes;
-        // the prompt has already been sent, so a repeat must not notify again.
-        if (pending.has(msg.requestId)) break
-        runtime.pendingPermissionCount += 1
-        runtime.state = 'permission_pending'
+        const notices = this.permissionNotices.get(chatId) ?? new Map<string, { retryable: boolean }>()
+        if (pending.has(msg.requestId) && !notices.get(msg.requestId)?.retryable) break
+        if (this.submittingPermissions.get(chatId)?.has(msg.requestId)) break
+        // Claim before awaiting the stream. A late failure can only affect its own attempt.
+        const attempt = { retryable: false }
+        notices.set(msg.requestId, attempt)
+        this.permissionNotices.set(chatId, notices)
         pending.add(msg.requestId)
+        runtime.pendingPermissionCount = pending.size
+        runtime.state = 'permission_pending'
         this.port.setBusy?.(chatId, false)
-        // Close the in-flight reply first: the approval prompt is a separate
-        // message and must not be swallowed by an editing stream.
         await this.finishResponse(chatId)
-        await this.port.sendNotice(
-          chatId,
-          `${formatPermissionRequest(msg.toolName, msg.input, msg.requestId)}\n\n${formatPermissionInstructions(msg.requestId)}`,
-        )
+        if (this.permissionNotices.get(chatId)?.get(msg.requestId) !== attempt) break
+        try {
+          await this.port.sendNotice(
+            chatId,
+            `${formatPermissionRequest(msg.toolName, msg.input, msg.requestId)}\n\n${formatPermissionInstructions(msg.requestId)}`,
+          )
+        } catch (error) {
+          attempt.retryable = error instanceof NoticeNotDeliveredError
+          throw error
+        }
         break
       }
 
@@ -775,6 +792,7 @@ export class ImChatRuntime {
     // not a completion — so `finish()` only seals what the user already saw.
     this.closeResponse(chatId)
     this.pendingPermissions.delete(chatId)
+    this.permissionNotices.delete(chatId)
     this.submittingPermissions.delete(chatId)
     this.imageWatchers.delete(chatId)
     this.port.setBusy?.(chatId, false)

@@ -58,6 +58,10 @@ export function parsePermitCallbackData(data: string): PermissionDecision | null
 }
 
 export function formatPermissionInstructions(requestId: string): string {
+  if (requestId.startsWith('runtime:')) {
+    return '回复 1 允许一次，3 拒绝。\n' +
+      `也可回复 /allow ${requestId}、/deny ${requestId}。`
+  }
   return [
     '回复 1 允许一次，2 永久允许，3 拒绝。',
     `也可回复 /allow ${requestId}、/always ${requestId}、/deny ${requestId}。`,

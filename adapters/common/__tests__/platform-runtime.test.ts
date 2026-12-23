@@ -263,9 +263,17 @@ test('Slack authenticates before Socket Mode, answers in the incoming thread and
   let closeCode: number | undefined
   const firstLookup = Promise.withResolvers<void>()
   const fixtureFetch = globalThis.fetch
+  const postResults: Array<Response | Error> = []
+  let postAttempts = 0
   let lookups = 0
   globalThis.fetch = (async (input, init) => {
     if (new URL(String(input)).pathname === '/api/users.info' && ++lookups === 1) await firstLookup.promise
+    if (new URL(String(input)).pathname === '/api/chat.postMessage') {
+      postAttempts++
+      const result = postResults.shift()
+      if (result instanceof Error) throw result
+      if (result) return result
+    }
     return fixtureFetch(input, init)
   }) as typeof fetch
   let sendEvent!: (ts: string, thread: string | undefined, text: string) => void
@@ -348,6 +356,33 @@ test('Slack authenticates before Socket Mode, answers in the incoming thread and
   await serverMessage({ type: 'content_delta', text: 'answer' })
   await serverMessage({ type: 'message_complete' })
   expect(slackReplies[6]).toEqual({ channel: 'fixture-dm', thread_ts: '11.0', text: 'replacement answer' })
+
+  const rateLimit = () => Response.json({ ok: false, error: 'ratelimited' }, { status: 429 })
+  for (const scenario of [
+    { id: 'partial', results: [Response.json({ ok: true, ts: '14.0' }), rateLimit()] },
+    { id: 'timeout', results: [new Error('timeout')] },
+    { id: 'missing-ts', results: [Response.json({ ok: true })] },
+    { id: 'server-error', results: [new Response(null, { status: 503 })] },
+    { id: 'unknown', results: [Response.json({ ok: false, error: 'internal_error' })] },
+    { id: 'limited', results: [rateLimit()], retry: true },
+    { id: 'not-member', results: [Response.json({ ok: false, error: 'not_in_channel' })], retry: true },
+  ]) {
+    const request = {
+      type: 'permission_request', requestId: scenario.id, input: {},
+      toolName: scenario.id === 'partial' ? 'x'.repeat(3600) : 'Bash',
+    }
+    postAttempts = 0
+    postResults.push(...scenario.results)
+    await expect(Promise.resolve(serverMessage(request))).rejects.toThrow()
+    expect(postAttempts).toBe(scenario.results.length)
+    await serverMessage(request)
+    await serverMessage(request)
+    expect(postAttempts).toBe(scenario.results.length + (scenario.retry ? 1 : 0))
+  }
+  expect(slackReplies.slice(7)).toEqual([
+    { channel: 'fixture-dm', text: expect.stringContaining('[limited]') },
+    { channel: 'fixture-dm', text: expect.stringContaining('[not-member]') },
+  ])
 
   await lifecycle.quiesce()
   await waitForSocketEvent(() => closeCode !== undefined, 'Slack socket close')

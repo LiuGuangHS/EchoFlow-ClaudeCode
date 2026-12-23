@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { currentReplyAnchor, ImChatRuntime, type ChatPort, type ResponseStream } from '../chat-runtime.js'
+import { currentReplyAnchor, ImChatRuntime, NoticeNotDeliveredError, type ChatPort, type ResponseStream } from '../chat-runtime.js'
 import { loadConfig } from '../config.js'
 import { MessageDedup } from '../message-dedup.js'
 import { SessionStore } from '../session-store.js'
@@ -652,6 +652,64 @@ describe('ImChatRuntime server stream', () => {
 
     expect(responses[0]!.finished).toBe(1)
     expect(notices.join('\n')).toContain('req-1')
+  })
+
+  it('retries a confirmed undelivered approval once on concurrent replay, keeping one pending decision', async () => {
+    const { runtime, port, notices } = createRuntime()
+    const request = { type: 'permission_request', requestId: 'retry', toolName: 'Bash', input: {} }
+    const first = Promise.withResolvers<void>()
+    let attempts = 0
+    port.sendNotice = async (_chatId, text) => {
+      if (++attempts === 1) return first.promise
+      notices.push(text)
+    }
+    const original = runtime.handleServerMessage(CHAT_ID, request)
+    await runtime.handleServerMessage(CHAT_ID, request)
+    first.reject(new NoticeNotDeliveredError('rate limited'))
+    await expect(original).rejects.toThrow('rate limited')
+    expect(attempts).toBe(1)
+    await runtime.handleServerMessage(CHAT_ID, {
+      type: 'permission_requests_snapshot', turnActive: true, toolRequestIds: ['retry'],
+    })
+    await Promise.all([runtime.handleServerMessage(CHAT_ID, request), runtime.handleServerMessage(CHAT_ID, request)])
+    await runtime.handleServerMessage(CHAT_ID, request)
+    expect(notices).toEqual([expect.stringContaining('[retry]')])
+    expect(runtime.getRuntimeState(CHAT_ID).pendingPermissionCount).toBe(1)
+  })
+
+  it('ignores late notice failures after the chat binding is cleared', async () => {
+    const { runtime, port, notices } = createRuntime()
+    const request = { type: 'permission_request', requestId: 'reused', toolName: 'Bash', input: {} }
+    const started = Promise.withResolvers<void>()
+    const delayed = Promise.withResolvers<void>()
+    const send = port.sendNotice
+    port.sendNotice = async () => {
+      started.resolve()
+      await delayed.promise
+    }
+    const old = runtime.handleServerMessage(CHAT_ID, request)
+    await started.promise
+    runtime.clearTransientChatState(CHAT_ID)
+    port.sendNotice = send
+    await runtime.handleServerMessage(CHAT_ID, request)
+    delayed.reject(new NoticeNotDeliveredError('old binding'))
+    await expect(old).rejects.toThrow('old binding')
+    await runtime.handleServerMessage(CHAT_ID, request)
+    expect(notices).toHaveLength(1)
+    expect(runtime.getRuntimeState(CHAT_ID).pendingPermissionCount).toBe(1)
+  })
+
+  it('keeps the approval deduplicated if delivery is uncertain', async () => {
+    const { runtime, port, notices } = createRuntime()
+    const request = { type: 'permission_request', requestId: 'uncertain', toolName: 'Bash', input: {} }
+    port.sendNotice = async (_chatId, text) => {
+      notices.push(text)
+      throw new Error('timeout')
+    }
+    await expect(runtime.handleServerMessage(CHAT_ID, request)).rejects.toThrow('timeout')
+    await runtime.handleServerMessage(CHAT_ID, request)
+    expect(notices).toHaveLength(1)
+    expect(runtime.getRuntimeState(CHAT_ID).pendingPermissionCount).toBe(1)
   })
 
   it('asks once when the server re-announces the same request with a new auto-answer deadline', async () => {

@@ -383,6 +383,12 @@ async function handleServerMessage(chatId: string, msg: ServerMessage): Promise<
       runtime.pendingPermissionCount = pending.size
       runtime.state = 'permission_pending'
       const text = `${formatPermissionRequest(msg.toolName, msg.input, msg.requestId)}\n\n${formatPermissionInstructions(msg.requestId)}`
+      // Telegram limits callback_data to 64 bytes. Scoped runtime IDs also
+      // contain the callback separator, so keep the full ID in text replies.
+      if (msg.requestId.includes(':') || Buffer.byteLength(`permit:${msg.requestId}:always`) > 64) {
+        await bot.api.sendMessage(numericChatId, text)
+        break
+      }
       const keyboard = new InlineKeyboard()
         .text('✅ 允许', `permit:${msg.requestId}:yes`)
         .text('♾️ 永久允许', `permit:${msg.requestId}:always`)

@@ -382,6 +382,24 @@ describe('Telegram entrypoint session routing', () => {
     expect(texts(708).some((value) => value.includes('Checking the previous context'))).toBe(true)
   })
 
+  it('offers text decisions for scoped runtime approvals that exceed Telegram callback limits', async () => {
+    const chatId = nextId++
+    const sessionId = `runtime-${chatId}`
+    const requestId = `runtime:${crypto.randomUUID()}:${crypto.randomUUID()}`
+    sessionPaths.set(sessionId, project)
+    store.set(String(chatId), sessionId, project)
+    await text(chatId, 'Need runtime confirmation')
+    await eventually(() => expect(messages.some(item => item.sessionId === sessionId)).toBe(true))
+    broadcast(sessionId, { type: 'permission_request', requestId, toolName: 'RuntimeTool', input: {} })
+    await eventually(() => expect(texts(chatId).some(value => value.includes(requestId))).toBe(true))
+    const notice = apiCalls.find(call => call.payload.chat_id === chatId && call.payload.text?.includes(requestId))!
+    expect(notice.payload.reply_markup).toBeUndefined()
+    expect(notice.payload.text).not.toContain('/always')
+    await text(chatId, '/allow ' + requestId)
+    await eventually(() => expect(messages.some(item => item.sessionId === sessionId &&
+      item.message.type === 'permission_response' && item.message.requestId === requestId && item.message.allowed)).toBe(true))
+  })
+
   it.each(['text', 'callback'] as const)('waits for owner convergence after %s submission and blocks mixed duplicate decisions', async (first) => {
     const chatId = nextId++
     const sessionId = `approval-${chatId}`
