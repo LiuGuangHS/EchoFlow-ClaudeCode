@@ -11,6 +11,7 @@ export const CLAUDE_OFFICIAL_PROVIDER_ID = 'claude-official'
 export const OPENAI_OFFICIAL_PROVIDER_ID = 'openai-official'
 export const GROK_OFFICIAL_PROVIDER_ID = 'grok-official'
 export const DEEPSEEK_ACCOUNT_PROVIDER_ID = 'deepseek-account'
+export const ECHOFLOWSIHUB_DISPLAY_NAME = 'EchoFlow SiHub'
 export const PROVIDER_TOOL_SEARCH_OPT_IN_SCHEMA_VERSION = 4
 export const PROVIDER_REQUEST_COMPATIBILITY_SCHEMA_VERSION = 5
 export const PROVIDER_OFFICIAL_MODEL_SETTINGS_SCHEMA_VERSION = 6
@@ -18,6 +19,7 @@ export const PROVIDER_IMAGE_PROTOCOL_SCHEMA_VERSION = 7
 export const PROVIDER_DEEPSEEK_ACCOUNT_MODEL_IDS_SCHEMA_VERSION = 8
 export const PROVIDER_PROXY_CONFIG_SCHEMA_VERSION = 9
 export const PROVIDER_ECHOFLOW_CREDENTIAL_SOURCE_SCHEMA_VERSION = 10
+export const PROVIDER_ECHOFLOWSIHUB_OAUTH_SCHEMA_VERSION = 11
 export const BUILT_IN_PROVIDER_IDS = [
   CLAUDE_OFFICIAL_PROVIDER_ID,
   OPENAI_OFFICIAL_PROVIDER_ID,
@@ -25,7 +27,7 @@ export const BUILT_IN_PROVIDER_IDS = [
   DEEPSEEK_ACCOUNT_PROVIDER_ID,
 ] as const
 
-export function isBuiltInProviderId(id: string | null | undefined): boolean {
+export function isBuiltInProviderId(id: string | null | undefined): id is (typeof BUILT_IN_PROVIDER_IDS)[number] {
   return !!id && (BUILT_IN_PROVIDER_IDS as readonly string[]).includes(id)
 }
 
@@ -147,12 +149,26 @@ export const ProviderProxyConfigSchema = z.object({
 })
 export type ProviderProxyConfig = z.infer<typeof ProviderProxyConfigSchema>
 
-export const ProviderCredentialSourceSchema = z.object({
+const EchoFlowTokenSourceSchema = z.object({
   kind: z.literal('echoflow-token'),
   endpoint: z.enum(['main', 'dedicated']),
   tokenId: z.string().min(1),
   tokenName: z.string().min(1),
 })
+export const EchoFlowSiHubModelSchema = z.object({
+  id: z.string().trim().min(1),
+  protocol: z.enum(['anthropic_messages', 'openai_responses']),
+})
+export const EchoFlowSiHubSourceSchema = z.object({
+  kind: z.literal('echoflowsihub-app-oauth'),
+  subject: z.string().min(1),
+  bindingId: z.string().min(1),
+  models: z.array(EchoFlowSiHubModelSchema).min(1),
+})
+export type EchoFlowSiHubSource = z.infer<typeof EchoFlowSiHubSourceSchema>
+export const ProviderCredentialSourceSchema = z.discriminatedUnion('kind', [
+  EchoFlowTokenSourceSchema, EchoFlowSiHubSourceSchema,
+])
 export type ProviderCredentialSource = z.infer<typeof ProviderCredentialSourceSchema>
 
 export const SavedProviderSchema = z.object({
@@ -191,7 +207,7 @@ export const CreateProviderSchema = z.object({
   presetId: z.string().min(1),
   name: z.string().min(1),
   apiKey: z.string(),
-  credentialSource: ProviderCredentialSourceSchema.optional(),
+  credentialSource: EchoFlowTokenSourceSchema.optional(),
   authStrategy: ProviderAuthStrategySchema.optional(),
   baseUrl: z.string(),
   apiFormat: ApiFormatSchema.default('anthropic'),
@@ -213,7 +229,7 @@ export const CreateProviderSchema = z.object({
 export const UpdateProviderSchema = z.object({
   name: z.string().min(1).optional(),
   apiKey: z.string().optional(),
-  credentialSource: ProviderCredentialSourceSchema.nullable().optional(),
+  credentialSource: EchoFlowTokenSourceSchema.nullable().optional(),
   authStrategy: ProviderAuthStrategySchema.optional(),
   baseUrl: z.string().optional(),
   apiFormat: ApiFormatSchema.optional(),

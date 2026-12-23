@@ -15,6 +15,8 @@ describe('Electron IPC capabilities', () => {
     const bounds = { x: 21.5, y: 40, width: 650, height: 420 }
     const payload = { endpoint: 'dedicated', attemptId, bounds }
     expect(validateElectronIpcPayload(open, payload)).toBe(true)
+    expect(validateElectronIpcPayload(open, { ...payload, endpoint: 'echoflowsihub' })).toBe(true)
+    expect(validateElectronIpcPayload(open, { ...payload, endpoint: 'echoflowsihub', callback: 'https://invalid.test' })).toBe(false)
     expect(validateElectronIpcPayload(open, { ...payload, endpoint: 'main', bounds: null })).toBe(true)
     expect(validateElectronIpcPayload(resize, { attemptId, bounds: null })).toBe(true)
     expect(validateElectronIpcPayload(cancel, { attemptId })).toBe(true)

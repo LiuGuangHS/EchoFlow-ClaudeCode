@@ -217,7 +217,7 @@ describe('persistent storage upgrade migrations', () => {
     const service = new ProviderService()
     const { providers } = await service.listProviders()
     expect(providers).toHaveLength(1)
-    expect(providers[0]?.credentialSource?.tokenName).toBe(expectedName)
+    expect(providers[0]?.credentialSource).toMatchObject({ kind: 'echoflow-token', tokenName: expectedName })
     await service.updateProvider('legacy-token-provider', { name: 'Renamed token provider' })
     const rewritten = JSON.parse(await fs.readFile(file, 'utf8'))
     expect(rewritten.providers[0].credentialSource.tokenName).toBe(expectedName)

@@ -23,6 +23,7 @@ import {
   type ModelReasoningApiFormat,
   type ModelReasoningProviderKind,
 } from '../../../src/shared/modelReasoning'
+import { resolveEchoFlowSiHubFormat } from '../../../src/shared/modelApiFormats'
 import { BUNDLED_PROVIDER_PRESETS, getBundledPresetReasoningProviderKind } from '../config/providerPresets'
 import type { ReasoningEffortLevel } from '../types/settings'
 
@@ -64,6 +65,10 @@ export function getProviderModelCapabilityOverride(
   )
 }
 
+export function getProviderModelApiFormat(provider: SavedProvider | undefined, modelId: string) {
+  return resolveEchoFlowSiHubFormat(provider?.credentialSource, modelId) ?? provider?.apiFormat
+}
+
 /** Effort levels a saved provider's model accepts; undefined when unknown. */
 export function getProviderModelReasoningEfforts(
   provider: SavedProvider,
@@ -71,7 +76,7 @@ export function getProviderModelReasoningEfforts(
 ): ReasoningEffortLevel[] | undefined {
   const efforts = resolveModelReasoningProfile(
     modelId,
-    provider.apiFormat,
+    getProviderModelApiFormat(provider, modelId),
     getProviderModelCapabilityOverride(provider, modelId),
     getBundledPresetReasoningProviderKind(provider.presetId),
   )?.supportedReasoningEfforts
@@ -103,9 +108,10 @@ export function resolveActiveProviderRuntimeSelection(
   if (!inferredProviderId) return null
 
   const providerMainModelId = activeProvider ? resolveProviderSlotModelId(activeProvider, 'main') : undefined
-  const configuredModelId = activeProvider && currentModelId && PROVIDER_MODEL_SLOTS.some(
-    (slot) => activeProvider.models[slot]?.trim() &&
-      baseProviderModelId(activeProvider.models[slot]!) === baseProviderModelId(currentModelId),
+  const configuredModelId = activeProvider && currentModelId && (
+    resolveEchoFlowSiHubFormat(activeProvider.credentialSource, currentModelId) ||
+    PROVIDER_MODEL_SLOTS.some(slot => activeProvider.models[slot]?.trim() &&
+      baseProviderModelId(activeProvider.models[slot]!) === baseProviderModelId(currentModelId))
   ) ? resolveProviderRuntimeModelId(activeProvider, currentModelId) : undefined
 
   return {
@@ -164,14 +170,14 @@ export function reconcileRuntimeSelection(
     const fallbackProvider = context.providers.find((entry) => entry.id === fallback.providerId)
     return normalizeRuntimeSelection(
       { ...fallback, ...(context.defaultEffortLevel ? { effortLevel: context.defaultEffortLevel } : {}) },
-      fallbackProvider?.apiFormat,
+      getProviderModelApiFormat(fallbackProvider, fallback.modelId),
       fallbackProvider ? getBundledPresetReasoningProviderKind(fallbackProvider.presetId) : undefined,
     )
   }
   const modelId = provider ? resolveProviderRuntimeModelId(provider, selection.modelId) : selection.modelId
   return normalizeRuntimeSelection(
     modelId === selection.modelId ? selection : { ...selection, modelId },
-    provider?.apiFormat,
+    getProviderModelApiFormat(provider, modelId),
     provider ? getBundledPresetReasoningProviderKind(provider.presetId) : undefined,
   )
 }

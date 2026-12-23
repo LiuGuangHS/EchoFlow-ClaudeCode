@@ -484,7 +484,7 @@ export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.appearanceSetApplied]: appliedAppearance,
   [ELECTRON_IPC_CHANNELS.echoFlowLoginOpen]: value => isRecord(value)
     && hasOnlyKeys(value, ['endpoint', 'attemptId', 'bounds'])
-    && (value.endpoint === 'main' || value.endpoint === 'dedicated')
+    && (value.endpoint === 'main' || value.endpoint === 'dedicated' || value.endpoint === 'echoflowsihub')
     && echoFlowAttemptId(value.attemptId) && echoFlowLoginBounds(value.bounds),
   [ELECTRON_IPC_CHANNELS.echoFlowLoginSetBounds]: value => isRecord(value)
     && hasOnlyKeys(value, ['attemptId', 'bounds'])

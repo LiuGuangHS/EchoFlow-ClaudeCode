@@ -207,6 +207,26 @@ describe('providerStore runtime refresh', () => {
     expect(setSessionRuntimeMock).not.toHaveBeenCalled()
   })
 
+  it('keeps restored echoflowsihub catalog choices outside the default slots', async () => {
+    const provider = makeProvider({
+      presetId: 'echoflowsihub', apiKey: '',
+      credentialSource: {
+        kind: 'echoflowsihub-app-oauth', subject: 'u_1', bindingId: 'b_1',
+        models: [{ id: 'model-main', protocol: 'anthropic_messages' }, { id: 'extra', protocol: 'openai_responses' }],
+      },
+    })
+    providersApiMock.list.mockResolvedValue({ providers: [provider], activeId: provider.id })
+    chatStoreState.sessions = { restored: { connectionState: 'connected', chatState: 'idle' } }
+    runtimeStoreState.selections = { restored: { providerId: provider.id, modelId: 'extra' } }
+    const { useProviderStore } = await import('./providerStore')
+    useProviderStore.setState({ hasLoadedProviders: false })
+    await useProviderStore.getState().fetchProviders()
+    expect(setSelectionMock).not.toHaveBeenCalled()
+    expect(setSessionRuntimeMock).not.toHaveBeenCalled()
+    const { resolveDefaultRuntimeSelection } = await import('../lib/runtimeSelection')
+    expect(resolveDefaultRuntimeSelection(provider.id, null, [provider], 'extra')).toEqual(runtimeStoreState.selections.restored)
+  })
+
   it('reconciles restored selections when provider capabilities arrive after connection', async () => {
     const provider = makeProvider({ model1mSupport: { main: true, fable: false, haiku: false, sonnet: false, opus: false } })
     providersApiMock.list.mockResolvedValue({ providers: [provider], activeId: provider.id })

@@ -109,14 +109,15 @@ function buildProviderModelList(
   apiFormat?: ModelReasoningApiFormat,
   presetDefaultEnv: Record<string, string> = {},
   providerKind?: ModelReasoningProviderKind,
+  echoflowsihub?: Extract<SavedProvider['credentialSource'], { kind: 'echoflowsihub-app-oauth' }>,
 ): ApiModelInfo[] {
   const modelList: ApiModelInfo[] = []
 
-  const buildModel = (id: string, description: string): ApiModelInfo => {
-    const reasoningProfile = apiFormat
+  const buildModel = (id: string, description: string, format = apiFormat): ApiModelInfo => {
+    const reasoningProfile = format
       ? resolveModelReasoningProfile(
           id,
-          apiFormat,
+          format,
           getModelReasoningCapabilityOverride(id, models, presetDefaultEnv),
           providerKind,
         )
@@ -151,6 +152,10 @@ function buildProviderModelList(
     ? buildModel(models.fable, 'Fable model')
     : null)
 
+  for (const entry of echoflowsihub?.models ?? []) {
+    const format = entry.protocol === 'anthropic_messages' ? 'anthropic' : 'openai_responses'
+    addUniqueModel(modelList, buildModel(entry.id, '', format))
+  }
   return modelList
 }
 
@@ -343,6 +348,7 @@ async function buildActiveProviderModelList(provider: SavedProvider): Promise<Ap
     provider.apiFormat,
     getPresetDefaultEnv(provider.presetId),
     getPresetReasoningProviderKind(provider.presetId),
+    provider.credentialSource?.kind === 'echoflowsihub-app-oauth' ? provider.credentialSource : undefined,
   )
   if (!isDeepSeekAccountProviderId(provider.id)) return mapped
   return withDeepSeekAccountCatalog(

@@ -75,6 +75,8 @@ describe('EchoFlowAPIOfficialLogin', () => {
     useSettingsStore.setState({ locale: 'en' })
     useProviderStore.setState({ providers: [], activeId: null })
     vi.mocked(echoflowApi.getAccounts).mockReset()
+    vi.mocked(echoflowApi.echoflowsihubStatus).mockReset().mockResolvedValue({ loggedIn: false })
+    vi.mocked(echoflowApi.echoflowsihubLogout).mockReset().mockResolvedValue({ revoked: true })
     vi.mocked(echoflowApi.bindAccount).mockReset()
     vi.mocked(echoflowApi.refreshAccount).mockReset()
     vi.mocked(echoflowApi.disconnectAccount).mockReset()
@@ -97,6 +99,42 @@ describe('EchoFlowAPIOfficialLogin', () => {
     cleanup()
     useProviderStore.setState({ providers: [], activeId: null })
     vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['not_configured', 'echoflowsihub.notConfigured'],
+    ['invalid_redirect_uri', 'echoflowsihub.invalidRedirect'],
+  ] as const)('shows actionable OAuth configuration feedback on %s', async (result, key) => {
+    hostMocks.openLogin.mockResolvedValueOnce(result)
+    const reload = vi.spyOn(useProviderStore.getState(), 'fetchProviders').mockResolvedValue(undefined)
+    render(<EchoFlowAPIOfficialLogin onAddFromToken={vi.fn()} />)
+    fireEvent.click(screen.getByRole('tab', { name: endpointTab('dedicated') }))
+    const button = screen.getByRole('button', { name: L('echoflowsihub.signIn') })
+    fireEvent.click(button)
+    expect(await screen.findByRole('alert')).toHaveTextContent(L(key))
+    expect(screen.getByRole('button', { name: L('echoflowsihub.signIn') })).toHaveFocus()
+    expect(reload).not.toHaveBeenCalled()
+  })
+
+  it('authorizes echoflowsihub in the login view and reloads the generated provider without managing site keys', async () => {
+    const reload = vi.spyOn(useProviderStore.getState(), 'fetchProviders').mockResolvedValue(undefined)
+    hostMocks.openLogin.mockImplementation(async () => {
+      vi.mocked(echoflowApi.echoflowsihubStatus).mockResolvedValue({ loggedIn: true, subject: 'u_7', name: 'OAuth user', expiresAt: 99999 })
+      return 'authenticated'
+    })
+    render(<EchoFlowAPIOfficialLogin onAddFromToken={vi.fn()} />)
+    fireEvent.click(screen.getByRole('tab', { name: endpointTab('dedicated') }))
+    fireEvent.click(screen.getByRole('button', { name: L('echoflowsihub.signIn') }))
+    expect(await screen.findByText('OAuth user')).toBeVisible()
+    expect(hostMocks.openLogin).toHaveBeenCalledExactlyOnceWith('echoflowsihub', expect.any(String), null)
+    expect(reload).toHaveBeenCalledOnce()
+    expect(echoflowApi.refreshAccount).not.toHaveBeenCalled()
+    expect(echoflowApi.createToken).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: L('echoflowsihub.logout') }))
+    await waitFor(() => expect(screen.queryByText('OAuth user')).not.toBeInTheDocument())
+    expect(echoflowApi.echoflowsihubLogout).toHaveBeenCalledOnce()
+    expect(hostMocks.signOut).not.toHaveBeenCalled()
+    expect(screen.getByText(userIdSummary(dedicatedAccount.userId))).toBeVisible()
   })
 
   it('keeps account management focused on accounts instead of repeating the active token provider', async () => {

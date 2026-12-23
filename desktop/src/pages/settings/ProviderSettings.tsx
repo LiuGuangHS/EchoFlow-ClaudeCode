@@ -550,13 +550,15 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
         actions={(
           <>
             {!browserMode && <Button variant="ghost" size="sm" onClick={() => handleTest(provider)} loading={test?.loading}>{t('settings.providers.test')}</Button>}
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => (isMagpie ? setMagpieDialog({ provider }) : setEditingProvider(provider))}
-            >
-              {t('settings.providers.edit')}
-            </Button>
+            {provider.credentialSource?.kind !== 'echoflowsihub-app-oauth' && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => (isMagpie ? setMagpieDialog({ provider }) : setEditingProvider(provider))}
+              >
+                {t('settings.providers.edit')}
+              </Button>
+            )}
           </>
         )}
       />

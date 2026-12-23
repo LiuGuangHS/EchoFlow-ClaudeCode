@@ -65,6 +65,11 @@ export type CredentialSource = {
   endpoint: 'main' | 'dedicated'
   tokenId: string
   tokenName?: string
+} | {
+  kind: 'echoflowsihub-app-oauth'
+  subject: string
+  bindingId: string
+  models: { id: string; protocol: 'anthropic_messages' | 'openai_responses' }[]
 }
 
 export type SavedProvider = {

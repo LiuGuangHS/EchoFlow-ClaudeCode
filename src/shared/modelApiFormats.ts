@@ -27,6 +27,18 @@ export type ModelApiFormatRule<TFormat extends string = string> = {
   baseUrl?: string
 }
 
+/** The echoflowsihub catalog assigns protocols to exact, case-sensitive model IDs. */
+export function resolveEchoFlowSiHubFormat(
+  source: { kind: string; models?: readonly { id: string; protocol: string }[] } | undefined,
+  modelId: string,
+): 'anthropic' | 'openai_responses' | undefined {
+  if (source?.kind !== 'echoflowsihub-app-oauth') return undefined
+  const model = source.models?.find(entry => entry.id === modelId)
+  if (model?.protocol === 'anthropic_messages') return 'anthropic'
+  if (model?.protocol === 'openai_responses') return 'openai_responses'
+  return undefined
+}
+
 export function resolveModelApiRule<TFormat extends string>(
   rules: readonly ModelApiFormatRule<TFormat>[] | undefined,
   modelId: string | null | undefined,

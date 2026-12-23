@@ -16,6 +16,7 @@ import {
   type SiteCookie,
 } from './services/echoFlowLogin'
 import { EchoFlowLoginViewHost } from './services/echoFlowLoginView'
+import { openEchoFlowSiHubLogin } from './services/echoFlowSiHubLogin'
 import { resolveSiteIdentity, type EchoFlowLoginIdentity } from './services/echoFlowSiteIdentity'
 import { readStoredDedicatedCredential } from './services/echoFlowDedicatedRestore'
 import { readSiteRestoreIdentity, readStoredSiteCredential } from './services/echoFlowSiteRestore'
@@ -369,6 +370,8 @@ async function openTraceWindow(sessionId: string) {
  * processes must not inherit these credentials.
  */
 const serverSidecarEnv: NodeJS.ProcessEnv = {}
+// Drop any legacy local OAuth secret before spawning sidecars or terminals.
+delete process.env.ECHOFLOWSIHUB_OAUTH_CLIENT_SECRET
 const echoFlowSiteBridgeToken = randomBytes(32).toString('base64url')
 serverSidecarEnv.ECHOFLOW_SITE_SESSION_BRIDGE_TOKEN = echoFlowSiteBridgeToken
 
@@ -1081,7 +1084,19 @@ function registerIpcHandlers() {
     return nativeMenuNavigation.take()
   })
   registerHandler(ELECTRON_IPC_CHANNELS.echoFlowLoginOpen, (event, payload) => {
-    const { endpoint, attemptId, bounds } = payload as { endpoint: EchoFlowLoginEndpoint; attemptId: string; bounds: PreviewBounds | null }
+    const { endpoint, attemptId, bounds } = payload as { endpoint: EchoFlowLoginEndpoint | 'echoflowsihub'; attemptId: string; bounds: PreviewBounds | null }
+    if (endpoint === 'echoflowsihub') {
+      requireMainWindow(event)
+      if (event.senderFrame !== event.sender.mainFrame) throw new Error('Main frame required')
+      return echoFlowLoginView.open(currentWindow(event), attemptId, bounds, async signal => {
+        const runtime = getServerRuntime()
+        return openEchoFlowSiHubLogin({
+          serverUrl: await runtime.getServerUrl(), localAccessToken: runtime.getLocalAccessToken(),
+          bridgeToken: echoFlowSiteBridgeToken, signal,
+          createWindow: partition => echoFlowLoginView.createWindow(partition),
+        })
+      }, 'dedicated')
+    }
     return echoFlowLoginView.open(currentWindow(event), attemptId, bounds, signal => getEchoFlowLoginSession().open(endpoint, signal), endpoint)
   })
   registerHandler(ELECTRON_IPC_CHANNELS.echoFlowLoginSetBounds, (_event, payload) => {

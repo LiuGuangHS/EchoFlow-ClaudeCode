@@ -14,6 +14,8 @@ export class DeepLinkHandler {
   constructor(private readonly notify: () => void) {}
 
   handle(url: string): void {
+    // The window is raised by open-url / second-instance. A launch link has no payload.
+    if (url === 'echoflowcode://open' || url === 'echoflowcode://open/') return
     const action = handleDeepLinkUrl(url)
     this.pending = action?.type === 'config/import'
       ? { config: action.payload, ...(action.apiKey ? { apiKey: action.apiKey } : {}) }

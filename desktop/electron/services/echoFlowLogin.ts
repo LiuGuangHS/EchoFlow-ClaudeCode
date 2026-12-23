@@ -1,8 +1,9 @@
+import type { EchoFlowLoginResult } from '../../src/lib/desktopHost/types'
 import { parseSiteIdentity, type EchoFlowLoginIdentity } from './echoFlowSiteIdentity'
 
 export type { EchoFlowLoginIdentity } from './echoFlowSiteIdentity'
 
-export type EchoFlowLoginResult = 'authenticated' | 'cancelled' | 'failed' | 'unknown'
+export type { EchoFlowLoginResult }
 
 export type EchoFlowLoginEndpoint = 'main' | 'dedicated'
 

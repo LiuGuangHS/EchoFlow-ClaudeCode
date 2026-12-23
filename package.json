@@ -106,6 +106,7 @@
     "lru-cache": "^11.2.7",
     "marked": "^17.0.5",
     "medium-zoom": "^1.1.0",
+    "oauth4webapi": "^3.8.2",
     "p-map": "^7.0.4",
     "picomatch": "^4.0.4",
     "proper-lockfile": "^4.1.2",

@@ -74,6 +74,7 @@ import {
   normalizeModelReasoningEffort,
   resolveModelReasoningProfile,
 } from '../../shared/modelReasoning.js'
+import { resolveEchoFlowSiHubFormat } from '../../shared/modelApiFormats.js'
 import { diagnosticsService } from '../services/diagnosticsService.js'
 import {
   buildConversationTitleInput,
@@ -5985,7 +5986,7 @@ async function resolveRuntimeEffort(
   const normalizedEffort = normalizeModelReasoningEffort(
     modelId,
     effort,
-    provider.apiFormat ?? 'anthropic',
+    resolveEchoFlowSiHubFormat(provider.credentialSource, modelId) ?? provider.apiFormat ?? 'anthropic',
     getModelReasoningCapabilityOverride(
       modelId,
       provider.models,
@@ -6010,7 +6011,7 @@ async function normalizeSavedProviderRuntimeEffort(
   const provider = await providerService.getProvider(providerId).catch(() => null)
   if (!provider) return effort
 
-  const apiFormat = provider.apiFormat ?? 'anthropic'
+  const apiFormat = resolveEchoFlowSiHubFormat(provider.credentialSource, modelId) ?? provider.apiFormat ?? 'anthropic'
   const capabilitiesOverride = getModelReasoningCapabilityOverride(
     modelId,
     provider.models,

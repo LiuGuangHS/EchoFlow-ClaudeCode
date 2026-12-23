@@ -75,7 +75,7 @@ const EchoFlowAccountCredentialSchema = z.discriminatedUnion('kind', [
   }),
 ])
 
-function hasSiteSessionBridgeToken(req: Request): boolean {
+export function hasSiteSessionBridgeToken(req: Request): boolean {
   const expected = process.env.ECHOFLOW_SITE_SESSION_BRIDGE_TOKEN ?? ''
   const supplied = req.headers.get('x-echoflow-site-session-bridge') ?? ''
   const expectedBytes = Buffer.from(expected)

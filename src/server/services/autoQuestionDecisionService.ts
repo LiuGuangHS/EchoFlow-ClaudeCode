@@ -27,9 +27,8 @@ import { ProviderService } from './providerService.js'
 import {
   getPresetAuthStrategy,
   getPresetDefaultEnv,
-  providerNeedsProxy,
+  savedProviderNeedsProxy,
   resolveProviderApiKey,
-  resolveProviderApiFormat,
 } from './providerRuntimeEnv.js'
 
 const MODEL_TIMEOUT_MS = 15_000
@@ -182,7 +181,7 @@ async function askSmallModel({
   if (signal.aborted) return null
   const usesLocalProxy = !isOpenAIOfficialProviderId(provider.id)
     && !isGrokOfficialProviderId(provider.id)
-    && providerNeedsProxy(resolveProviderApiFormat(provider), provider.supportsNestedToolResultMedia)
+    && savedProviderNeedsProxy(provider)
   if (redactionState.enabled && !usesLocalProxy) return null
   const networkSettings = await loadNetworkSettings()
   if (signal.aborted) return null

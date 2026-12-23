@@ -16,6 +16,7 @@ import { buildProviderMediaFetch } from '../../services/api/providerMedia/fetch.
 import { createGunzip, createInflate } from 'node:zlib'
 
 import { ProviderService } from '../services/providerService.js'
+import { echoFlowSiHubOAuthService } from '../services/echoFlowSiHubOAuthService.js'
 import { diagnosticsService } from '../services/diagnosticsService.js'
 import type { ProviderAuthStrategy } from '../types/provider.js'
 import { resolvePromptCacheKey } from './promptCacheKey.js'
@@ -60,7 +61,7 @@ import {
   type TraceProviderInfo,
 } from '../services/traceCaptureService.js'
 import { resolveModelReasoningProfile } from '../../shared/modelReasoning.js'
-import { resolveModelApiBaseUrl, resolveModelApiRule } from '../../shared/modelApiFormats.js'
+import { resolveEchoFlowSiHubFormat, resolveModelApiBaseUrl, resolveModelApiRule } from '../../shared/modelApiFormats.js'
 import { applyUpstreamHeaders, resolveUpstreamHeaders } from './upstreamHeaders.js'
 import { randomBytes } from 'node:crypto'
 import { redactJson, restoreText } from './redaction.js'
@@ -383,6 +384,24 @@ async function handleProxyRequestInner(
   const upstreamHeaders = resolveUpstreamHeaders(config.upstreamHeaders, { sessionId: inboundSessionId })
 
   try {
+    if (config.echoflowsihub) {
+      const format = resolveEchoFlowSiHubFormat(config.echoflowsihub, body.model)
+      if (!format) {
+        return Response.json({ type: 'error', error: { type: 'invalid_request_error', message: 'Unknown EchoFlow SiHub model' } }, { status: 400 })
+      }
+      const token = await echoFlowSiHubOAuthService.accessToken(config.echoflowsihub)
+      if (!token) {
+        return Response.json({ type: 'error', error: { type: 'authentication_error', message: 'Sign in to EchoFlow SiHub' } }, { status: 401 })
+      }
+      if (traceContext) traceContext.provider.format = format
+      const response = format === 'anthropic'
+        ? await handleAnthropicCompatible(body, baseUrl, token, 'auth_token', req.headers, isStream, networkSettings, traceContext, {}, false, 'error')
+        : await handleOpenaiResponses(body, baseUrl, token, isStream, networkSettings, traceContext, promptCacheKey, requestOptions, {}, 'error')
+      // A model restriction can also return 403. Only an invalid account or
+      // binding invalidates the grant. Never replay an inference request.
+      if ([401, 403, 409].includes(response.status)) await echoFlowSiHubOAuthService.status().catch(() => {})
+      return response
+    }
     if (apiFormat === 'anthropic') {
       // Anthropic-format providers normally connect directly to the upstream
       // endpoint (see providerRuntimeEnv). Only providers that explicitly opt out
@@ -612,6 +631,7 @@ async function handleAnthropicCompatible(
   traceContext: ProxyTraceContext | null,
   upstreamHeaders: Record<string, string> = {},
   hoistNestedMedia = true,
+  redirect?: RequestRedirect,
 ): Promise<Response> {
   // The media hoist is a compatibility rewrite for endpoints that drop media
   // nested in tool_result. A native Messages endpoint accepts it unchanged, so it
@@ -700,6 +720,7 @@ async function handleAnthropicCompatible(
       // decompressed body behind the upstream Content-Encoding/Length headers
       // when forwarding the response unchanged.
       decompress: false,
+      redirect,
       ...proxyOptions,
     }, networkSettings.aiRequestTimeoutMs, isStream, (sentBody, sentHeaders) => {
       // Recovery can restore inline media after a file reference fails.
@@ -1119,6 +1140,7 @@ async function handleOpenaiResponses(
   promptCacheKey?: string,
   requestOptions: RequestCompatibilityOptions = {},
   upstreamHeaders: Record<string, string> = {},
+  redirect?: RequestRedirect,
 ): Promise<Response> {
   let transformed = anthropicToOpenaiResponses(body, { ...requestOptions, cacheKey: promptCacheKey })
   if (traceContext) {
@@ -1154,6 +1176,7 @@ async function handleOpenaiResponses(
       method: 'POST',
       headers: upstreamRequestHeaders,
       body: serialized,
+      redirect,
       ...proxyOptions,
     }, networkSettings.aiRequestTimeoutMs, isStream, sentBody => {
       transformed = sentBody === serialized ? initialRequest : JSON.parse(sentBody)

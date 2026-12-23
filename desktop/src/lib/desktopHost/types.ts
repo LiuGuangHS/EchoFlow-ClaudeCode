@@ -165,6 +165,7 @@ export type WorkspaceBrowserBounds = PreviewBounds
 
 /** An `echoflowcode://` import link received by the main process. */
 export type EchoFlowLoginEndpoint = 'main' | 'dedicated'
+export type EchoFlowLoginResult = 'authenticated' | 'cancelled' | 'failed' | 'unknown' | 'not_configured' | 'invalid_redirect_uri'
 
 export type DeepSeekHarnessState = 'unavailable' | 'installing' | 'starting' | 'running' | 'stopped' | 'error'
 
@@ -509,7 +510,7 @@ export type DesktopHost = {
   isDesktop: boolean
   capabilities: DesktopHostCapabilities
   echoFlow: {
-    openLogin(endpoint: EchoFlowLoginEndpoint, attemptId: string, bounds: PreviewBounds | null): Promise<'authenticated' | 'cancelled' | 'failed' | 'unknown'>
+    openLogin(endpoint: EchoFlowLoginEndpoint | 'echoflowsihub', attemptId: string, bounds: PreviewBounds | null): Promise<EchoFlowLoginResult>
     setLoginBounds(attemptId: string, bounds: PreviewBounds | null): Promise<void>
     cancelLogin(attemptId: string): Promise<void>
     signOut(endpoint?: EchoFlowLoginEndpoint): Promise<void>

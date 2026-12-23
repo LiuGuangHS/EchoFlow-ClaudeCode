@@ -70,6 +70,27 @@ beforeEach(() => {
 })
 
 describe('ModelSelector', () => {
+  it('selects an echoflowsihub catalog model outside the default aliases', async () => {
+    useSettingsStore.setState({ locale: 'en' })
+    useProviderStore.setState({
+      activeId: 'dedicated-1', hasLoadedProviders: true,
+      providers: [{
+        id: 'dedicated-1', presetId: 'echoflowsihub', name: 'EchoFlow SiHub',
+        apiKey: '', baseUrl: 'https://expapi.echoflowai.cc', apiFormat: 'openai_responses',
+        models: { main: 'first', haiku: 'first', sonnet: 'first', opus: 'first' },
+        credentialSource: {
+          kind: 'echoflowsihub-app-oauth', subject: 'u_1', bindingId: 'b_2',
+          models: [{ id: 'first', protocol: 'openai_responses' }, { id: 'more-models', protocol: 'anthropic_messages' }],
+        },
+      }],
+    })
+    const onChange = vi.fn()
+    render(<ModelSelector runtimeKey="__draft__" onRuntimeSelectionChange={onChange} />)
+    await clickByRole(/, EchoFlow SiHub$/)
+    fireEvent.click(within(screen.getByTestId('model-selector-dropdown')).getByRole('button', { name: /more-models/ }))
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'dedicated-1', modelId: 'more-models' }))
+  })
+
   it('lists every model Magpie serves on the Magpie provider, not only its mapped slots', async () => {
     useSettingsStore.setState({ locale: 'en' })
     const magpieState = {

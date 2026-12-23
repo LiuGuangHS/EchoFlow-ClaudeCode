@@ -33,6 +33,8 @@ import type {
 import {
   BUILT_IN_PROVIDER_IDS,
   DEEPSEEK_ACCOUNT_PROVIDER_ID,
+  ECHOFLOWSIHUB_DISPLAY_NAME,
+  EchoFlowSiHubSourceSchema,
   GROK_OFFICIAL_PROVIDER_ID,
   OPENAI_OFFICIAL_PROVIDER_ID,
   PROVIDER_DEEPSEEK_ACCOUNT_MODEL_IDS_SCHEMA_VERSION,
@@ -283,6 +285,13 @@ export function normalizeSavedProvider(provider: SavedProvider): SavedProvider {
   const model1mSupport = normalizeModel1mSupport(rawModel1mSupport)
   const imageGeneration = normalizeImageGeneration(rawImageGeneration)
   const proxy = normalizeProviderProxyConfig(rawProxy)
+  const source = provider.credentialSource
+  if (source?.kind === 'echoflowsihub-app-oauth') {
+    rest.apiKey = ''
+    if (rest.name === 'echoflowsihub') rest.name = ECHOFLOWSIHUB_DISPLAY_NAME
+    // Keep a damaged reference available for reauthorization, with no usable catalog.
+    if (!EchoFlowSiHubSourceSchema.safeParse(source).success) rest.credentialSource = { ...source, models: [] }
+  }
   return {
     ...rest,
     apiFormat: provider.apiFormat ?? 'anthropic',
@@ -587,6 +596,11 @@ export function providerNeedsProxy(
   return apiFormat !== 'anthropic' || supportsNestedToolResultMedia === false
 }
 
+export function savedProviderNeedsProxy(provider: SavedProvider): boolean {
+  return provider.credentialSource?.kind === 'echoflowsihub-app-oauth'
+    || providerNeedsProxy(resolveProviderApiFormat(provider), provider.supportsNestedToolResultMedia)
+}
+
 export function buildProviderManagedEnv(
   provider: SavedProvider,
   options?: { proxyPath?: string; serverPort?: number },
@@ -614,7 +628,7 @@ export function buildProviderManagedEnv(
   // so images/documents are lifted out of tool_result before forwarding. A
   // preset with per-model rules resolves to an OpenAI format here, which also
   // forces the proxy — the only place those rules are applied.
-  const needsProxy = providerNeedsProxy(apiFormat, provider.supportsNestedToolResultMedia)
+  const needsProxy = savedProviderNeedsProxy(provider)
   const proxyPath = options?.proxyPath ?? '/proxy'
   const serverPort = options?.serverPort ?? 3456
   const baseUrl = needsProxy
@@ -727,10 +741,7 @@ export function readSavedProviderRuntime(
     ) return null
     return {
       provider,
-      needsProxy: providerNeedsProxy(
-        resolveProviderApiFormat(provider),
-        provider.supportsNestedToolResultMedia,
-      ),
+      needsProxy: savedProviderNeedsProxy(provider),
     }
   } catch {
     return null
@@ -756,10 +767,7 @@ export function activeProviderNeedsProxy(configDir: string): boolean {
     // Keep in sync with buildProviderManagedEnv: anthropic-format providers
     // that opt out of nested tool-result media also route through the proxy,
     // and a preset with per-model rules resolves to an OpenAI format.
-    return providerNeedsProxy(
-      resolveProviderApiFormat(provider),
-      provider.supportsNestedToolResultMedia,
-    )
+    return savedProviderNeedsProxy(provider)
   } catch {
     return false
   }

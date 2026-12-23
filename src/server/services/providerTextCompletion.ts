@@ -20,8 +20,7 @@ import { normalizeModelStringForAPI } from '../../utils/model/model.js'
 import { findModelMaxOutputTokens } from '../../utils/model/modelContextWindows.js'
 import {
   getPresetAuthStrategy,
-  providerNeedsProxy,
-  resolveProviderApiFormat,
+  savedProviderNeedsProxy,
 } from './providerRuntimeEnv.js'
 import { handleProxyRequest } from '../proxy/handler.js'
 import {
@@ -267,10 +266,7 @@ export async function providerTextCompletion(
     // Check before the settings loader can quarantine malformed JSON and fall back to defaults.
     const redactionState = readLocalRedactionState()
     const { provider } = request
-    const usesLocalProxy = !isOpenAIOfficialProviderId(provider.id) && providerNeedsProxy(
-      resolveProviderApiFormat(provider),
-      provider.supportsNestedToolResultMedia,
-    )
+    const usesLocalProxy = !isOpenAIOfficialProviderId(provider.id) && savedProviderNeedsProxy(provider)
     if (redactionState.enabled && !usesLocalProxy) {
       return failure('upstream', 'Local redaction is enabled; direct provider transport is unavailable')
     }
@@ -285,7 +281,9 @@ export async function providerTextCompletion(
       ? await resolveDeepSeekAccountRequestHeaders()
       : null
     if (!provider.baseUrl) return failure('upstream', 'The provider has no base URL')
-    if (!provider.apiKey && !accountHeaders) return failure('auth', 'The provider has no credentials')
+    if (!provider.apiKey && !accountHeaders && provider.credentialSource?.kind !== 'echoflowsihub-app-oauth') {
+      return failure('auth', 'The provider has no credentials')
+    }
 
     const requestBody = {
       model: normalizeModelStringForAPI(request.modelId),

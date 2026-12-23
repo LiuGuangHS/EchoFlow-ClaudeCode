@@ -26,6 +26,7 @@ import { useDismissable } from '@/hooks/useDismissable'
 import { useMobileViewport } from '../../hooks/useMobileViewport'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
 import {
+  getProviderModelApiFormat,
   getProviderModelCapabilityOverride,
   normalizeRuntimeSelection,
   reconcileRuntimeSelection,
@@ -207,6 +208,11 @@ function buildProviderModels(
     byId.set(entry.id, { id: entry.id, labels: [entry.label] })
   }
 
+  if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth') {
+    for (const { id } of provider.credentialSource.models) {
+      if (!byId.has(id)) byId.set(id, { id, labels: [] })
+    }
+  }
   return [...byId.values()].map((entry) =>
     buildProviderModelRow(provider, entry.id, entry.id, entry.labels.join(' · ')))
 }
@@ -234,7 +240,7 @@ function buildProviderModelRow(
 ): ModelInfo {
   const reasoningProfile = resolveModelReasoningProfile(
     id,
-    provider.apiFormat,
+    getProviderModelApiFormat(provider, id),
     getProviderModelCapabilityOverride(provider, id),
     getBundledPresetReasoningProviderKind(provider.presetId),
   )
@@ -761,7 +767,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     const isLeadingChoice = !!leadingChoices?.some((choice) => choice.providerId === selection.providerId)
     const normalizedSelection = runtimeChoices !== undefined || isLeadingChoice ? selection : normalizeRuntimeSelection(
       selection,
-      provider?.apiFormat,
+      getProviderModelApiFormat(provider, selection.modelId),
       provider ? getBundledPresetReasoningProviderKind(provider.presetId) : undefined,
     )
     if (lockedProviderId !== undefined) normalizedSelection.effortLevel = activeRuntimeSelection?.effortLevel
@@ -866,7 +872,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                             ? normalizeModelReasoningEffort(
                                 model.id,
                                 explicitEffort,
-                                selectedProvider?.apiFormat,
+                                getProviderModelApiFormat(selectedProvider, model.id),
                                 selectedProvider
                                   ? getProviderModelCapabilityOverride(selectedProvider, model.id)
                                   : undefined,

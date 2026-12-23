@@ -22,6 +22,14 @@ describe('voice vocabulary product copy', () => {
 })
 
 describe('EchoFlow SiHub copy', () => {
+  it('uses the product name on dedicated OAuth actions in every locale', () => {
+    for (const [name, locale] of Object.entries(LOCALES)) {
+      expect(locale['echoflowApiOfficialLogin.endpointDedicated'], name).toContain('EchoFlow SiHub')
+      expect(locale['echoflowsihub.signIn'], name).toContain('EchoFlow SiHub')
+      expect(locale['echoflowsihub.logout'], name).toContain('EchoFlow SiHub')
+    }
+  })
+
   it('presents the API business as recommended access, never as official or region-locked', () => {
     for (const [name, locale] of Object.entries(LOCALES)) {
       const text = `${locale['settings.providers.echoflowAPIOfficialName']} ${locale['settings.providers.echoflowAPIOfficialDesc']}`

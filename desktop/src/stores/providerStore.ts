@@ -117,6 +117,9 @@ function mergeSavedOrderIntoProviderOrder(providerOrder: string[], savedOrder: s
 }
 
 function providerModelIds(provider: SavedProvider): Set<string> {
+  if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth') {
+    return new Set(provider.credentialSource.models.map(model => model.id))
+  }
   return new Set(
     (Object.keys(provider.models) as Array<keyof SavedProvider['models']>)
       .map((slot) => resolveProviderSlotModelId(provider, slot))

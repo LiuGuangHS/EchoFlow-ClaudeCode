@@ -29,6 +29,7 @@ import {
 } from './openaiOfficialProvider.js'
 import { hahaOpenAIOAuthService } from './hahaOpenAIOAuthService.js'
 import { hahaOAuthService } from './hahaOAuthService.js'
+import { ECHOFLOWSIHUB_OAUTH, echoFlowSiHubOAuthService } from './echoFlowSiHubOAuthService.js'
 import {
   GROK_MODEL_CATALOG_ENV_KEY,
   GROK_OFFICIAL_PROVIDER,
@@ -72,7 +73,7 @@ import {
   resolveProviderApiFormat,
   resolveProviderApiKey,
 } from './providerRuntimeEnv.js'
-import { resolveModelApiBaseUrl, resolveModelApiRule, type ModelApiFormatRule } from '../../shared/modelApiFormats.js'
+import { resolveEchoFlowSiHubFormat, resolveModelApiBaseUrl, resolveModelApiRule, type ModelApiFormatRule } from '../../shared/modelApiFormats.js'
 import { applyUpstreamHeaders, resolveUpstreamHeaders } from '../proxy/upstreamHeaders.js'
 import {
   getNetworkProxyFetchOptions,
@@ -84,6 +85,7 @@ import {
 import { normalizeModelStringForAPI } from '../../utils/model/model.js'
 import type {
   SavedProvider,
+  EchoFlowSiHubSource,
   ProviderProxyConfig,
   ProvidersIndex,
   CreateProviderInput,
@@ -99,6 +101,8 @@ import type {
 } from '../types/provider.js'
 import {
   BUILT_IN_PROVIDER_IDS,
+  ECHOFLOWSIHUB_DISPLAY_NAME,
+  EchoFlowSiHubSourceSchema,
   CLAUDE_OFFICIAL_PROVIDER_ID,
   DEEPSEEK_ACCOUNT_PROVIDER_ID,
   GROK_OFFICIAL_PROVIDER_ID,
@@ -108,7 +112,7 @@ import {
 
 type ProviderAuthStatus = {
   hasAuth: boolean
-  source: 'cc-haha-provider' | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'original-settings' | 'env' | 'none'
+  source: 'cc-haha-provider' | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'echoflowsihub-app-oauth' | 'original-settings' | 'env' | 'none'
   activeProvider?: string
 }
 
@@ -250,14 +254,18 @@ export class ProviderService {
     })
   }
 
-  private async writeIndex(index: ProvidersIndex): Promise<void> {
+  private async writeIndex(index: ProvidersIndex, signal?: AbortSignal): Promise<void> {
+    if ((index.schemaVersion ?? 1) > CURRENT_PROVIDER_INDEX_SCHEMA_VERSION) {
+      throw ApiError.internal('Unsupported providers index version')
+    }
     const filePath = this.getIndexPath()
     const dir = path.dirname(filePath)
     await fs.mkdir(dir, { recursive: true })
 
-    const tmpFile = `${filePath}.tmp.${Date.now()}`
+    const tmpFile = filePath + '.tmp.' + crypto.randomUUID()
     try {
       await fs.writeFile(tmpFile, JSON.stringify(index, null, 2) + '\n', 'utf-8')
+      signal?.throwIfAborted()
       await fs.rename(tmpFile, filePath)
     } catch (err) {
       await fs.unlink(tmpFile).catch(() => {})
@@ -373,6 +381,42 @@ export class ProviderService {
     return normalized
   }
 
+  async configureEchoFlowSiHub(source: EchoFlowSiHubSource, main: string, signal: AbortSignal): Promise<void> {
+    const apiFormat = resolveEchoFlowSiHubFormat(source, main)
+    if (!apiFormat) throw ApiError.badRequest('Unknown EchoFlow SiHub model')
+    const index = await this.readIndex()
+    const existing = index.providers.find(provider =>
+      provider.credentialSource?.kind === source.kind && provider.credentialSource.subject === source.subject)
+    const provider: SavedProvider = {
+      ...existing,
+      id: existing?.id ?? crypto.randomUUID(),
+      name: ECHOFLOWSIHUB_DISPLAY_NAME,
+      presetId: 'echoflowsihub',
+      baseUrl: ECHOFLOWSIHUB_OAUTH.issuer,
+      apiKey: '',
+      authStrategy: 'auth_token',
+      apiFormat,
+      runtimeKind: 'anthropic_compatible',
+      models: { main, sonnet: main, opus: main, haiku: main },
+      credentialSource: { ...existing?.credentialSource, ...source },
+    }
+    if (existing) {
+      index.providers[index.providers.indexOf(existing)] = provider
+    } else {
+      index.providerOrder = appendNewProviderToOrder(index.providerOrder, provider.id, index.providers)
+      index.providers.push(provider)
+    }
+    signal.throwIfAborted()
+    const active = existing && index.activeId === existing.id
+    if (active) await this.syncToSettings(provider)
+    try {
+      await this.writeIndex(index, signal)
+    } catch (error) {
+      if (active) await this.syncToSettings(existing)
+      throw error
+    }
+  }
+
   async addProvider(input: CreateProviderInput): Promise<SavedProvider> {
     const index = await this.readIndex()
 
@@ -411,9 +455,11 @@ export class ProviderService {
   async updateProvider(id: string, input: UpdateProviderInput): Promise<SavedProvider> {
     const index = await this.readIndex()
     const idx = index.providers.findIndex((p) => p.id === id)
-    if (idx === -1) throw ApiError.notFound(`Provider not found: ${id}`)
-
     const existing = index.providers[idx]
+    if (!existing) throw ApiError.notFound(`Provider not found: ${id}`)
+    if (existing.credentialSource?.kind === 'echoflowsihub-app-oauth') {
+      throw ApiError.badRequest('Manage EchoFlow SiHub through account authorization')
+    }
     const imageGeneration = input.imageGeneration
       ? normalizeImageGeneration({
         ...existing.imageGeneration,
@@ -790,6 +836,10 @@ export class ProviderService {
     }
 
     const provider = index.providers.find(p => p.id === id)
+    if (provider?.credentialSource?.kind === 'echoflowsihub-app-oauth') {
+      const hasAuth = provider.credentialSource.models.length > 0 && Boolean(await echoFlowSiHubOAuthService.accessToken(provider.credentialSource))
+      return { hasAuth, source: hasAuth ? provider.credentialSource.kind : 'none', activeProvider: provider.name }
+    }
     if (provider) {
       const presetDefaultEnv = getPresetDefaultEnv(provider.presetId)
       const needsProxy = providerNeedsProxy(
@@ -837,6 +887,7 @@ export class ProviderService {
   // --- Proxy support ---
 
   async getProviderForProxy(providerId?: string): Promise<{
+    echoflowsihub?: EchoFlowSiHubSource
     id: string
     name: string
     baseUrl: string
@@ -850,6 +901,16 @@ export class ProviderService {
     proxy?: ProviderProxyConfig
   } | null> {
     const toProxyConfig = (provider: SavedProvider) => {
+      if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth') {
+        const parsed = EchoFlowSiHubSourceSchema.safeParse(provider.credentialSource)
+        if (!parsed.success || provider.baseUrl !== ECHOFLOWSIHUB_OAUTH.issuer || provider.presetId !== 'echoflowsihub') return null
+        return {
+          id: provider.id, name: provider.name, echoflowsihub: parsed.data,
+          baseUrl: ECHOFLOWSIHUB_OAUTH.issuer, apiKey: '', apiFormat: provider.apiFormat,
+          authStrategy: 'auth_token' as const, supportsNestedToolResultMedia: true,
+          modelApiFormats: [], upstreamHeaders: {},
+        }
+      }
       const presetDefaultEnv = getPresetDefaultEnv(provider.presetId)
       return {
         id: provider.id,
@@ -911,6 +972,19 @@ export class ProviderService {
     const provider = await this.getProvider(id)
     const baseUrl = provider.baseUrl
     const modelId = overrides?.modelId || provider.models.main
+    if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth') {
+      const { providerTextCompletion } = await import('./providerTextCompletion.js')
+      const start = Date.now()
+      const result = await providerTextCompletion({ provider, modelId, system: '', user: 'Say "ok".', maxTokens: 64 })
+      return {
+        connectivity: {
+          success: result.ok,
+          latencyMs: Date.now() - start,
+          modelUsed: modelId,
+          ...(result.ok === false && { error: result.message, httpStatus: result.status }),
+        },
+      }
+    }
     // The per-model rule is resolved by testProviderConfig, same as the proxy.
     const apiFormat = resolveProviderApiFormat(provider)
     const authStrategy = provider.authStrategy ?? getPresetAuthStrategy(provider.presetId)
@@ -1027,7 +1101,7 @@ export class ProviderService {
 
       // Validate response structure
       const valid = validateResponseBody(resBody, format)
-      if (!valid.ok) {
+      if (valid.ok === false) {
         return { success: false, latencyMs, error: valid.error, modelUsed: modelId, httpStatus: response.status }
       }
 

@@ -17,6 +17,18 @@ const config: ShareableConfig = {
 }
 
 describe('deep link handler', () => {
+  it('accepts only a payload-free app launch and preserves a pending import', () => {
+    const notify = vi.fn()
+    const handler = new DeepLinkHandler(notify)
+    handler.handle('echoflowcode://open')
+    expect(notify).not.toHaveBeenCalled()
+    handler.handle('echoflowcode://config/import?v=1&data=' + encodeConfigPayload(config))
+    handler.handle('echoflowcode://open/')
+    expect(handler.take()).toEqual({ config })
+    handler.handle('echoflowcode://open?code=unexpected')
+    expect(handler.take()).toEqual({ invalid: true })
+  })
+
   it('keeps an import received before the window is ready until the renderer acknowledges it', () => {
     const notify = vi.fn()
     const handler = new DeepLinkHandler(notify)

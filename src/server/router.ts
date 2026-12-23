@@ -28,6 +28,7 @@ import { handleHahaOpenAIOAuthApi } from './api/haha-openai-oauth.js'
 import { handleHahaGrokOAuthApi } from './api/haha-grok-oauth.js'
 import { handleHahaDeepSeekOAuthApi } from './api/haha-deepseek-oauth.js'
 import { handleEchoFlowApi } from './api/echoflow.js'
+import { handleEchoFlowSiHubOAuthApi } from './api/echoflowsihub-app-oauth.js'
 import { handleMcpApi } from './api/mcp.js'
 import { handleDiagnosticsApi } from './api/diagnostics.js'
 import { handleDoctorApi } from './api/doctor.js'
@@ -116,6 +117,7 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
   // Route to appropriate handler based on the second segment
   const resource = segments[1]
   if (context.remoteBrowser && [
+    'echoflowsihub-app-oauth',
     'echoflow-oauth', 'echoflow-openai-oauth', 'echoflow-grok-oauth',
     'haha-oauth', 'haha-openai-oauth', 'haha-grok-oauth', 'haha-deepseek-oauth',
   ].includes(resource ?? '')) {
@@ -171,6 +173,9 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
 
     case 'echoflow':
       return handleEchoFlowApi(req, url, segments, context)
+
+    case 'echoflowsihub-app-oauth':
+      return handleEchoFlowSiHubOAuthApi(req, segments)
 
     case 'echoflow-oauth':
       return handleEchoFlowOAuthApi(req, url, segments)

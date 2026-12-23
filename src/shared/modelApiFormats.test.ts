@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 
 import {
+  resolveEchoFlowSiHubFormat,
   resolveModelApiBaseUrl,
   resolveModelApiFormat,
   resolveModelApiRule,
@@ -19,6 +20,18 @@ const OPENCODE_GO_RULES: ModelApiFormatRule<Format>[] = [
   { prefixes: ['minimax-', 'qwen', 'union-alpha'], apiFormat: 'anthropic' },
   { prefixes: ['gemini-'], apiFormat: 'gemini', baseUrl: '/inference/go/google/v1beta' },
 ]
+
+test('echoflowsihub uses the exact catalog ID and protocol', () => {
+  const source = {
+    kind: 'echoflowsihub-app-oauth',
+    models: [{ id: 'model', protocol: 'anthropic_messages' }, { id: 'model-v2', protocol: 'openai_responses' }],
+  }
+  expect(resolveEchoFlowSiHubFormat(source, 'model')).toBe('anthropic')
+  expect(resolveEchoFlowSiHubFormat(source, 'model-v2')).toBe('openai_responses')
+  expect(resolveEchoFlowSiHubFormat(source, 'Model')).toBeUndefined()
+  expect(resolveEchoFlowSiHubFormat(source, 'model-v3')).toBeUndefined()
+  expect(resolveEchoFlowSiHubFormat({ ...source, kind: 'echoflow-token' }, 'model')).toBeUndefined()
+})
 
 describe('resolveModelApiFormat', () => {
   test('returns undefined without rules so callers fall back to the provider format', () => {

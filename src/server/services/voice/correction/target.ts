@@ -2,6 +2,7 @@ import { isDeepSeekAccountProviderId, resolveDeepSeekAccountRequestHeaders } fro
 import { hahaOpenAIOAuthService } from '../../hahaOpenAIOAuthService.js'
 import { isOpenAIOfficialProviderId } from '../../openaiOfficialProvider.js'
 import { ProviderService } from '../../providerService.js'
+import { echoFlowSiHubOAuthService } from '../../echoFlowSiHubOAuthService.js'
 import type { SavedProvider } from '../../../types/provider.js'
 import type { VoiceCorrectionInfo, VoiceCorrectionTarget, VoicePreferences } from '../types.js'
 
@@ -34,6 +35,9 @@ async function hasUsableCredentials(provider: SavedProvider): Promise<boolean> {
     return Boolean((await hahaOpenAIOAuthService.loadTokens())?.accessToken)
   }
   if (!provider.baseUrl) return false
+  if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth') {
+    return Boolean(await echoFlowSiHubOAuthService.accessToken(provider.credentialSource))
+  }
   if (isDeepSeekAccountProviderId(provider.id)) {
     return (await resolveDeepSeekAccountRequestHeaders()) !== null
   }

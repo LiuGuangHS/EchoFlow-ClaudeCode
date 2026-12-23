@@ -52,7 +52,13 @@ type EchoFlowTokenSelectionResponse =
   | { token: Pick<EchoFlowTokenOption, 'id' | 'name' | 'keyPreview'> }
   | { provider: { id: string } }
 
+export type EchoFlowSiHubStatus =
+  | { loggedIn: false }
+  | { loggedIn: true; subject: string; name?: string; expiresAt: number }
+
 export const echoflowApi = {
+  echoflowsihubStatus: () => api.get<EchoFlowSiHubStatus>('/api/echoflowsihub-app-oauth'),
+  echoflowsihubLogout: () => api.delete<{ revoked: boolean }>('/api/echoflowsihub-app-oauth'),
   getAccounts: () => api.get<{
     account: EchoFlowAccount | null
     accounts: Record<EchoFlowEndpoint, EchoFlowAccount | null>

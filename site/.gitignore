@@ -1,3 +1,4 @@
 dist/
+.edgeone/
 node_modules/
 src/generated/
