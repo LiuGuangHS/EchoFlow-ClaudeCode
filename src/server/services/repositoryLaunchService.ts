@@ -221,11 +221,6 @@ async function canonicalizeKnownPath(candidate: string): Promise<string> {
   }
 }
 
-function isSameOrInsidePath(root: string, candidate: string): boolean {
-  const relative = path.relative(root, candidate)
-  return relative === '' || (!!relative && !relative.startsWith('..') && !path.isAbsolute(relative))
-}
-
 function normalizeRemoteBranch(ref: string): { name: string; remoteRef: string } | null {
   if (!ref || ref.endsWith('/HEAD')) return null
   const slash = ref.indexOf('/')
@@ -428,10 +423,11 @@ export async function getRepositoryContext(workDir: string): Promise<RepositoryC
         path: await canonicalizeKnownPath(worktree.path),
       })
     }
+    const currentWorktreeRoot = gitRoot.normalize('NFC')
     const worktrees = worktreeRecords.map((worktree) => ({
       path: worktree.path,
       branch: worktree.branch,
-      current: isSameOrInsidePath(worktree.path, absWorkDir),
+      current: samePath(worktree.path, currentWorktreeRoot),
     }))
 
     return {

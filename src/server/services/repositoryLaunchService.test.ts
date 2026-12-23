@@ -16,7 +16,7 @@ afterEach(async () => {
   fixture = undefined
 })
 
-test('repository context resolves every canonical worktree beyond the directory I/O pool capacity', async () => {
+async function createRepository() {
   fixture = await realpath(await mkdtemp(join(tmpdir(), 'repository-context-batch-')))
   const main = join(fixture, 'main')
   await mkdir(main)
@@ -26,10 +26,33 @@ test('repository context resolves every canonical worktree beyond the directory 
   })
   await git('init', '--quiet', '--initial-branch=main')
   await git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '--quiet', '-m', 'fixture')
+  return { main, git, root: fixture }
+}
 
+test('a nested worktree subdirectory identifies only its own checkout and HEAD', async () => {
+  const { main, git } = await createRepository()
+  const nested = join(main, '.claude', 'worktrees', 'feature')
+  await git('worktree', 'add', '--quiet', '-b', 'feature', nested, 'HEAD')
+  await git('-C', nested, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid',
+    'commit', '--allow-empty', '--quiet', '-m', 'feature')
+  const subdirectory = join(nested, 'src')
+  await mkdir(subdirectory)
+  const context = await getRepositoryContext(subdirectory)
+  expect(context.state).toBe('ok')
+  expect(context.repoRoot).toBe(main)
+  expect(context.currentBranch).toBe('feature')
+  expect(context.headCommit).toBe((await git('rev-parse', 'refs/heads/feature')).stdout.trim())
+  expect(context.worktrees).toEqual([
+    { path: main, branch: 'main', current: false },
+    { path: nested, branch: 'feature', current: true },
+  ])
+})
+
+test('repository context resolves every canonical worktree beyond the directory I/O pool capacity', async () => {
+  const { main, git, root } = await createRepository()
   const expected = [{ path: main, branch: 'main', current: true }]
   for (let index = 1; index < 20; index++) {
-    const directory = join(fixture, `worktree-${String(index).padStart(2, '0')}`)
+    const directory = join(root, `worktree-${String(index).padStart(2, '0')}`)
     const branch = `fixture-${index}`
     await git('worktree', 'add', '--quiet', '-b', branch, directory, 'HEAD')
     expected.push({ path: directory, branch, current: false })
