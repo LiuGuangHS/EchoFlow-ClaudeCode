@@ -1410,6 +1410,29 @@ describe('ChatInput file mentions', () => {
     ])
   })
 
+  it('retains the draft after Antigravity fails until Claude is confirmed', () => {
+    render(<ChatInput />)
+    setComposerText('keep me', 7)
+    act(() => useChatStore.getState().handleServerMessage(sessionId, { type: 'antigravity_session', state: 'failed' }))
+    fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+    expect(getComposerText()).toBe('keep me')
+    expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+    act(() => useChatStore.getState().handleServerMessage(sessionId, { type: 'cli_runtime_applied', cliRuntimeId: 'bundled' }))
+    fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+    expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message', content: 'keep me' }))
+  })
+
+  it('keeps the selected Antigravity session when an empty composer has a worktree draft', () => {
+    useSessionStore.setState(state => ({ sessions: state.sessions.map(session => ({ ...session, messageCount: 0 })) }))
+    useChatStore.setState(state => ({ sessions: { [sessionId]: {
+      ...state.sessions[sessionId]!, messages: [], antigravity: { state: 'active' },
+      repositoryLaunchDraft: { workDir: '/repo', branch: 'main', useWorktree: true },
+    } } }))
+    render(<ChatInput variant="hero" />)
+    expect(screen.queryByTestId('model-selector-shell')).toBeNull()
+    expect(screen.queryByRole('button', { name: /^Location:/ })).toBeNull()
+  })
+
   it('shows branch and worktree launch controls for an empty active Git session', async () => {
     useSessionStore.setState({
       sessions: [{

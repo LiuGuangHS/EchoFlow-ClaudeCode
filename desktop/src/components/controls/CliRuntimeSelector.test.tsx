@@ -4,6 +4,29 @@ import '@testing-library/jest-dom'
 import { CliRuntimeSelector } from './CliRuntimeSelector'
 
 describe('CliRuntimeSelector', () => {
+  it('offers Claude directly after Antigravity fails in the model form', () => {
+    const onChange = vi.fn()
+    const props = { effectiveRuntime: undefined, requestedRuntime: undefined, status: undefined,
+      hasInstalledRuntime: false, onChange, onOpenAntigravity: vi.fn() }
+    const view = render(<CliRuntimeSelector {...props} antigravity={{ state: 'available' }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Antigravity CLI' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Use Antigravity' }))
+    view.rerender(<CliRuntimeSelector {...props} antigravity={{ state: 'failed' }} />)
+    fireEvent.click(screen.getByRole('button', { name: /CLI runtime/i }))
+    fireEvent.click(screen.getByRole('option', { name: 'EchoFlow Managed' }))
+    expect(onChange).toHaveBeenCalledWith('bundled')
+  })
+
+  it('submits a model ID only after explicit confirmation', () => {
+    const open = vi.fn()
+    render(<CliRuntimeSelector effectiveRuntime={undefined} requestedRuntime={undefined} status={undefined}
+      hasInstalledRuntime={false} onChange={vi.fn()} antigravity={{ state: 'available' }} onOpenAntigravity={open} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Antigravity CLI' }))
+    expect(open).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: ' large ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Use Antigravity' }))
+    expect(open).toHaveBeenCalledWith('large')
+  })
   it('sends the selected runtime through the session action', async () => {
     const onChange = vi.fn()
     render(

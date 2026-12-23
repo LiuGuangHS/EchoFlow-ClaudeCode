@@ -19,7 +19,7 @@ import {
   type TabType,
 } from '../stores/tabStore'
 import { useSessionStore } from '../stores/sessionStore'
-import { useChatStore } from '../stores/chatStore'
+import { hasRepositoryLaunchChoice, useChatStore } from '../stores/chatStore'
 import { useSessionCliRuntimeStore } from '@/stores/sessionCliRuntimeStore'
 import { CliRuntimeSelector } from '@/components/controls/CliRuntimeSelector'
 import { useCLITaskStore } from '../stores/cliTaskStore'
@@ -358,6 +358,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   const stopBackgroundTask = useChatStore((s) => s.stopBackgroundTask)
   const sessionState = useChatStore((s) => activeTabId ? s.sessions[activeTabId] : undefined)
   const setSessionCliRuntime = useChatStore((s) => s.setSessionCliRuntime)
+  const openAntigravity = useChatStore((s) => s.openAntigravity)
   const cliRuntimeEffective = useSessionCliRuntimeStore((s) =>
     activeTabId ? s.effectiveBySessionId[activeTabId] : undefined,
   )
@@ -754,6 +755,23 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
 
   if (!activeTabId) return null
 
+  const engine = sessionState?.antigravity
+  const hideEngineLaunch = (engine?.state === 'available' && !isEmpty) ||
+    ((engine?.state === 'available' || engine?.state === 'failed') && hasRepositoryLaunchChoice(sessionState?.repositoryLaunchDraft))
+  const runtimeSelector = (
+    <CliRuntimeSelector
+      key={activeTabId}
+      effectiveRuntime={cliRuntimeEffective}
+      requestedRuntime={cliRuntimeRequested}
+      status={cliRuntimeStatus}
+      hasInstalledRuntime={hasInstalledCliRuntime}
+      antigravity={hideEngineLaunch ? undefined : engine}
+      onOpenAntigravity={modelId => openAntigravity(activeTabId, modelId)}
+      disabled={sessionState?.connectionState !== 'connected'}
+      onChange={(runtimeId) => setSessionCliRuntime(activeTabId, runtimeId)}
+    />
+  )
+
   // The activity rail is an absolutely positioned overlay, so it no longer
   // squeezes the column by itself — the column yields with padding instead.
   const showActivityRail = Boolean(activityModel) &&
@@ -1000,15 +1018,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
                   )}
                   {isSessionTabState(activeTabId, activeTabType) && (
                     <div className="mt-2">
-                      <CliRuntimeSelector
-                        key={activeTabId}
-                        effectiveRuntime={cliRuntimeEffective}
-                        requestedRuntime={cliRuntimeRequested}
-                        status={cliRuntimeStatus}
-                        hasInstalledRuntime={hasInstalledCliRuntime}
-                        disabled={sessionState?.connectionState !== 'connected'}
-                        onChange={(runtimeId) => setSessionCliRuntime(activeTabId, runtimeId)}
-                      />
+                      {runtimeSelector}
                     </div>
                   )}
                   <ActiveGoalStrip
@@ -1098,6 +1108,9 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
             a waiting card marks 对话.
           */}
           <div className={showTrajectory ? 'hidden' : 'contents'} data-testid="session-composer-slot">
+            {isEmpty && engine && isSessionTabState(activeTabId, activeTabType) && (
+              <div className="mb-2 flex justify-center px-4">{runtimeSelector}</div>
+            )}
             <ChatInput
               sessionId={activeTabId ?? undefined}
               visible={active && !showTrajectory}

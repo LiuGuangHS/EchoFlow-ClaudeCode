@@ -1118,6 +1118,9 @@ export const zh: Record<TranslationKey, string> = {
   'settings.providers.compatibilityJsonError': '請求相容設定必須是包含有效選項的物件。',
   'sidebar.projectHistoryFailed': '無法載入更早的對話。',
   // ─── Common ──────────────────────────────────────
+  'settings.runtime.antigravity.open': '使用 Antigravity',
+  'settings.runtime.antigravity.model': '模型 ID（選填）',
+  'settings.runtime.antigravity.textOnly': 'Antigravity 目前僅支援文字訊息。',
   'common.cancel': '取消',
   'common.close': '關閉',
   'common.save': '儲存',

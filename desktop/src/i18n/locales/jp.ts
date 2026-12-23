@@ -1118,6 +1118,9 @@ export const jp: Record<TranslationKey, string> = {
   'settings.providers.compatibilityJsonError': 'リクエストの互換性設定は、有効な選択肢を持つオブジェクトである必要があります。',
   'sidebar.projectHistoryFailed': '以前のセッションを読み込めませんでした。',
   // ─── Common ──────────────────────────────────────
+  'settings.runtime.antigravity.open': 'Antigravity を使う',
+  'settings.runtime.antigravity.model': 'モデル ID（任意）',
+  'settings.runtime.antigravity.textOnly': 'Antigravity は現在テキストのみに対応しています。',
   'common.cancel': 'キャンセル',
   'common.close': '閉じる',
   'common.save': '保存',

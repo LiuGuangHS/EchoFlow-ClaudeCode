@@ -31,6 +31,7 @@ import { notifyDesktop } from '../lib/desktopNotifications'
 import { createAsyncRefreshCoalescer } from '../lib/asyncRefreshCoalescer'
 import { deriveSessionTitle, isPlaceholderSessionTitle } from '../lib/sessionTitle'
 import { t } from '../i18n'
+import { useUIStore } from './uiStore'
 import {
   VISUAL_SELECTION_BATCH_PROMPT_HEADER,
   VISUAL_SELECTION_PROMPT_FOOTER,
@@ -118,6 +119,16 @@ export type RepositoryLaunchDraftState = {
   branchAutomatic?: boolean
 }
 
+// Antigravity opens the existing directory and cannot apply a repository launch.
+export function hasRepositoryLaunchChoice(draft?: RepositoryLaunchDraftState | null) {
+  return Boolean(draft?.useWorktree || (draft?.branch && !draft.branchAutomatic))
+}
+
+export function isEngineUnresolved(session?: PerSessionState) {
+  const state = session?.antigravity?.state
+  return state === 'failed' || state === 'pending' || state === 'resume'
+}
+
 export type QueuedUserMessage = {
   sessionReferences?: Array<{ sessionId: string }>
   id: string
@@ -165,6 +176,7 @@ type PendingComputerUsePermission = {
 type PendingComputerUsePermissions = Record<string, PendingComputerUsePermission>
 
 export type PerSessionState = {
+  antigravity?: { state: Extract<ServerMessage, { type: 'antigravity_session' }>['state'] | 'pending'; modelId?: string }
   messages: UIMessage[]
   chatState: ChatState
   /** In-memory turn provenance; task notifications are delivered by the task notifier. */
@@ -493,6 +505,7 @@ type ChatStore = {
   ) => void
   setSessionRuntime: (sessionId: string, selection: RuntimeSelection) => void
   setSessionCliRuntime: (sessionId: string, runtimeId: ClaudeCodeRuntimeId) => void
+  openAntigravity: (sessionId: string, modelId?: string) => void
   setSessionPermissionMode: (sessionId: string, mode: PermissionMode) => void
   stopGeneration: (sessionId: string) => void
   stopBackgroundTask: (sessionId: string, taskId: string) => void
@@ -3424,6 +3437,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         sessions: updateSessionIn(s.sessions, sessionId, (session) => ({
           connectionState,
           connectionSnapshotReady: false,
+          ...(connectionState !== 'connected' && session.antigravity?.state === 'pending'
+            ? { antigravity: { state: 'failed' as const } } : {}),
           ...(automaticReconnectStarted
             ? {
                 historyStatus: 'idle' as const,
@@ -3526,6 +3541,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   },
 
   sendMessage: (sessionId, content, attachments, options) => {
+    if (isEngineUnresolved(get().sessions[sessionId])) return
     const isMemberSession = !!useTeamStore.getState().getMemberBySessionId(sessionId)
     const subagentTab = useTabStore.getState().tabs.find(
       (tab) => tab.sessionId === sessionId && tab.type === 'subagent',
@@ -3783,6 +3799,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   },
 
   setSessionRuntime: (sessionId, selection) => {
+    const engine = get().sessions[sessionId]?.antigravity?.state
+    if (engine === 'active' || engine === 'pending' || engine === 'resume') return
     const reconciled = reconcileProviderRuntimeSelection(sessionId, selection)
     if (reconciled !== selection) {
       useSessionRuntimeStore.getState().setSelection(sessionId, reconciled)
@@ -3791,6 +3809,22 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       type: 'set_runtime_config',
       ...reconciled,
     })
+  },
+
+  openAntigravity: (sessionId, modelId) => {
+    const current = get().sessions[sessionId]
+    if (!current?.antigravity || current.antigravity.state === 'pending' || current.antigravity.state === 'active' ||
+        (current.antigravity.state !== 'resume' && hasRepositoryLaunchChoice(current.repositoryLaunchDraft)) ||
+        useSessionCliRuntimeStore.getState().statusBySessionId[sessionId] === 'pending' ||
+        current.connectionState !== 'connected' || current.chatState !== 'idle' || !wsManager.isConnected(sessionId)) return
+    set(state => ({ sessions: updateSessionIn(state.sessions, sessionId, session => ({
+      ...session, antigravity: { state: 'pending', modelId },
+    })) }))
+    try {
+      wsManager.send(sessionId, { type: 'open_antigravity', modelId })
+    } catch {
+      get().handleServerMessage(sessionId, { type: 'antigravity_session', state: 'failed', modelId })
+    }
   },
 
   setSessionCliRuntime: (sessionId, runtimeId) => {
@@ -4824,7 +4858,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
   sendQueuedUserMessage: (sessionId, messageId) => {
     const session = get().sessions[sessionId]
     const queuedMessage = (session?.queuedUserMessages ?? []).find((message) => message.id === messageId)
-    if (!session || !queuedMessage) return
+    if (!session || !queuedMessage || isEngineUnresolved(session)) return
     const frame = userMessageFrame(queuedMessage.content, queuedMessage.attachments, queuedMessage.sessionReferences)
     if (!checkUserMessageBudget(frame)) return
 
@@ -5239,9 +5273,27 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         )
         break
 
+      case 'antigravity_session':
+        update(session => {
+          if (msg.state === 'available' && isEngineUnresolved(session)) return {}
+          return { antigravity: { state: msg.state, modelId: msg.modelId } }
+        })
+        if (msg.state === 'failed') {
+          useUIStore.getState().addToast({ type: 'error', message: t('settings.runtime.changeFailed') })
+        }
+        break
+
       case 'cli_runtime_applied':
         if (msg.cliRuntimeId === 'bundled' || msg.cliRuntimeId === 'installed') {
-          useSessionCliRuntimeStore.getState().apply(sessionId, msg.cliRuntimeId)
+          const runtime = useSessionCliRuntimeStore.getState()
+          runtime.apply(sessionId, msg.cliRuntimeId)
+          if (runtime.statusBySessionId[sessionId] !== 'pending' || runtime.requestedBySessionId[sessionId] === msg.cliRuntimeId) {
+            // A queued open can resolve to the CLI already selected in another window.
+            update(session => {
+              const state = session.antigravity?.state
+              return state === 'pending' || state === 'failed' ? { antigravity: undefined } : {}
+            })
+          }
         }
         break
 
@@ -5939,7 +5991,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         const cliRuntime = useSessionCliRuntimeStore.getState()
         const cliSelectionRejected = msg.code === 'CLI_RUNTIME_INVALID' || msg.code === 'CLI_RUNTIME_CHANGE_FAILED' || (
           cliRuntime.statusBySessionId[sessionId] === 'pending' && !msg.requestId &&
-          (msg.code === 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE' || msg.code === 'MIGRATION_IN_PROGRESS')
+          (msg.code === 'SESSION_ENGINE_UNAVAILABLE' ||
+            msg.code === 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE' || msg.code === 'MIGRATION_IN_PROGRESS')
         )
         if (cliSelectionRejected || msg.code === 'CLI_RESTART_FAILED') {
           cliRuntime.fail(sessionId)

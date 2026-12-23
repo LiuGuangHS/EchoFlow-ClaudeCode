@@ -1120,6 +1120,9 @@ export const kr: Record<TranslationKey, string> = {
   'settings.providers.compatibilityJsonError': '요청 호환성 설정은 유효한 옵션을 포함하는 객체여야 합니다.',
   'sidebar.projectHistoryFailed': '이전 세션을 불러오지 못했습니다.',
   // ─── Common ──────────────────────────────────────
+  'settings.runtime.antigravity.open': 'Antigravity 사용',
+  'settings.runtime.antigravity.model': '모델 ID(선택 사항)',
+  'settings.runtime.antigravity.textOnly': 'Antigravity는 현재 텍스트만 지원합니다.',
   'common.cancel': '취소',
   'common.close': '닫기',
   'common.save': '저장',

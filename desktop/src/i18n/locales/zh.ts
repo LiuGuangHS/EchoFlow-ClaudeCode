@@ -1116,6 +1116,9 @@ export const zh: Record<TranslationKey, string> = {
   'settings.providers.compatibilityJsonError': '请求兼容设置必须是包含有效选项的对象。',
   'sidebar.projectHistoryFailed': '更早的会话加载失败。',
   // ─── Common ──────────────────────────────────────
+  'settings.runtime.antigravity.open': '使用 Antigravity',
+  'settings.runtime.antigravity.model': '模型 ID（可选）',
+  'settings.runtime.antigravity.textOnly': 'Antigravity 当前仅支持文本消息。',
   'common.cancel': '取消',
   'common.close': '关闭',
   'common.save': '保存',

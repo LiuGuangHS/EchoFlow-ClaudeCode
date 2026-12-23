@@ -15,6 +15,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { useTranslation } from '../../i18n'
 import {
   hasPendingAskUserQuestion,
+  isEngineUnresolved,
   listPendingPermissions,
   useChatStore,
   type RepositoryLaunchDraftState,
@@ -388,7 +389,9 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   // Both composer branches (hero and inline) and the drop handler share this:
   // they used to spell the condition out separately, which is how one branch
   // ends up locked while the other keeps accepting text.
-  const composerDisabled = isWorkspaceMissing || launchTransitioning || isPreparingTurn || questionPending
+  const engineState = sessionState?.antigravity?.state
+  const composerDisabled = isWorkspaceMissing || launchTransitioning || isPreparingTurn || questionPending ||
+    engineState === 'pending' || engineState === 'resume'
   // A hidden composer keeps its state but is not where the user is looking, so
   // dictation started in it must not survive the switch.
   const dictation = useComposerDictation({
@@ -406,8 +409,9 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const hasWorkspaceReferences = !isMemberSession && workspaceReferences.length > 0
   const isHeroComposer = variant === 'hero' && !isMemberSession && !compact
   const resolvedWorkDir = activeSession?.workDir || gitInfo?.workDir || undefined
-  const showLaunchControls = !isMemberSession && !sideChat && messageCount === 0
-  const sideChatAvailable = !isLean && (Boolean(sideChat) || messageCount > 0)
+  const boundEngine = engineState === 'active' || engineState === 'pending' || engineState === 'resume'
+  const showLaunchControls = !boundEngine && !isMemberSession && !sideChat && messageCount === 0
+  const sideChatAvailable = !boundEngine && !isLean && (Boolean(sideChat) || messageCount > 0)
   // `useCompactControls` is about room, so it asks the column how wide it is —
   // never "is a side panel open". Until a measurement lands (jsdom, first
   // paint) it defers to the caller's `compact`, which keeps the
@@ -458,9 +462,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const pendingSlashUiAction = !isMemberSession && input.trim().startsWith('/')
     ? resolveSlashUiAction(input.trim().slice(1))
     : null
-  const canSubmit = !isWorkspaceMissing &&
-    !launchTransitioning &&
-    !isPreparingTurn &&
+  const canSubmit = !composerDisabled && engineState !== 'failed' &&
     (!showLaunchControls || launchReady || !!pendingSlashUiAction) &&
     (input.trim().length > 0 || (!isMemberSession && (attachments.length > 0 || hasWorkspaceReferences)))
   const composerAttachments = useMemo(
@@ -970,7 +972,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const handleSubmit = async () => {
     // Belt and braces: the composer is disabled too, but every send path (Enter,
     // slash-Enter, programmatic) funnels through here.
-    if (questionPending) return
+    if (composerDisabled || engineState === 'failed') return
     const text = input.trim()
     if (isLean && resolvedPermissionMode === 'plan') {
       useUIStore.getState().addToast({ type: 'info', message: t('agentProfile.planUnavailable') })
@@ -993,6 +995,10 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
 
     // Immediate local command: never enter the main turn, launch flow or queue.
     const sideQuestion = !isMemberSession ? parseSideQuestionCommand(text) : null
+    if (boundEngine && sideQuestion !== null) {
+      useUIStore.getState().addToast({ type: 'info', message: t('settings.runtime.antigravity.textOnly') })
+      return
+    }
     if (sideQuestion !== null && activeTabId) {
       void openSideChat(sideChat?.parentSessionId ?? activeTabId, { question: sideQuestion || undefined, submit: true })
       setComposerInput('', [])
@@ -1044,6 +1050,10 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     // Agent Team armed in the + menu: the model gets the team instruction, the
     // bubble keeps what the user typed.
     const sendAsTeam = capabilityMenu.agentTeamArmed && !isMemberSession
+    if (engineState === 'active' && (sendAsTeam || attachments.length || sessionReferences?.length || hasWorkspaceReferences)) {
+      useUIStore.getState().addToast({ type: 'info', message: t('settings.runtime.antigravity.textOnly') })
+      return
+    }
     const contentForModel = sendAsTeam ? withAgentTeamRequest(joinedContent) : joinedContent
     const displayContent = text || (
       workspaceReferences.length > 0
@@ -1141,7 +1151,9 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       }
     }
 
-    const targetChatState = useChatStore.getState().sessions[targetSessionId]?.chatState ?? 'idle'
+    const targetSession = useChatStore.getState().sessions[targetSessionId]
+    if (isEngineUnresolved(targetSession)) return
+    const targetChatState = targetSession?.chatState ?? 'idle'
     if (!isMemberSession && targetChatState !== 'idle') {
       queueUserMessage(targetSessionId, {
         content: contentForModel,
@@ -2034,7 +2046,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                   value={isLean ? 'lean' : 'standard'}
                 />
               )}
-              {!isMemberSession && activeTabId && (
+              {!isMemberSession && activeTabId && !boundEngine && (
                 <ModelSelector
                   ref={modelSelectorRef}
                   runtimeKey={activeTabId}

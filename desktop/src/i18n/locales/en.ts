@@ -1117,6 +1117,9 @@ export const en = {
   'settings.providers.compatibilityJsonError': 'Request compatibility must be an object with valid option values.',
   'sidebar.projectHistoryFailed': 'Could not load earlier sessions.',
   // ─── Common ──────────────────────────────────────
+  'settings.runtime.antigravity.open': 'Use Antigravity',
+  'settings.runtime.antigravity.model': 'Model ID (optional)',
+  'settings.runtime.antigravity.textOnly': 'Antigravity currently supports text only.',
   'common.cancel': 'Cancel',
   'common.close': 'Close',
   'common.save': 'Save',

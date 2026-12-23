@@ -256,6 +256,81 @@ describe('chatStore session CLI runtime', () => {
     sendMock.mockClear()
   })
 
+  it.each([
+    { branch: 'main', branchAutomatic: true, useWorktree: true },
+    { branch: 'topic', branchAutomatic: false, useWorktree: false },
+  ])('protects the repository choice before opening Antigravity: %o', choice => {
+    receive({ type: 'antigravity_session', state: 'available' })
+    const draft = { workDir: '/repo', ...choice }
+    useChatStore.getState().setRepositoryLaunchDraft(TEST_SESSION_ID, draft)
+    useChatStore.getState().openAntigravity(TEST_SESSION_ID)
+    expect(sendMock).not.toHaveBeenCalled()
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.repositoryLaunchDraft).toEqual(draft)
+  })
+
+  it.each(['bundled', 'installed'] as const)('settles a late Antigravity open with the other window’s %s CLI', cliRuntimeId => {
+    receive({ type: 'antigravity_session', state: 'available' })
+    useChatStore.getState().openAntigravity(TEST_SESSION_ID)
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.antigravity?.state).toBe('pending')
+
+    receive({ type: 'cli_runtime_applied', cliRuntimeId })
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.antigravity).toBeUndefined()
+    expect(useSessionCliRuntimeStore.getState().effectiveBySessionId[TEST_SESSION_ID]).toBe(cliRuntimeId)
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'continue')
+    expect(sendMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, expect.objectContaining({ type: 'user_message', content: 'continue' }))
+  })
+
+  it.each(['active', 'resume'] as const)('keeps Antigravity %s on a late CLI receipt', state => {
+    receive({ type: 'antigravity_session', state, modelId: 'large' })
+    receive({ type: 'cli_runtime_applied', cliRuntimeId: 'bundled' })
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.antigravity).toEqual({ state, modelId: 'large' })
+  })
+
+  it('allows an Antigravity retry when the bound engine rejects Claude selection', () => {
+    const store = useChatStore.getState()
+    receive({ type: 'antigravity_session', state: 'resume' })
+    store.openAntigravity(TEST_SESSION_ID)
+    receive({ type: 'antigravity_session', state: 'failed' })
+    store.setSessionCliRuntime(TEST_SESSION_ID, 'bundled')
+    expect(sendMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, { type: 'set_cli_runtime', cliRuntimeId: 'bundled' })
+    receive({ type: 'error', code: 'SESSION_ENGINE_UNAVAILABLE', message: 'This session requires Antigravity.' })
+
+    expect(useSessionCliRuntimeStore.getState().statusBySessionId[TEST_SESSION_ID]).toBe('failed')
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.antigravity?.state).toBe('failed')
+    store.openAntigravity(TEST_SESSION_ID)
+    expect(sendMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, expect.objectContaining({ type: 'open_antigravity' }))
+    receive({ type: 'antigravity_session', state: 'active' })
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.antigravity?.state).toBe('active')
+  })
+
+  it('unblocks failed Antigravity only after Claude is confirmed', () => {
+    receive({ type: 'antigravity_session', state: 'failed' })
+    useChatStore.getState().setSessionCliRuntime(TEST_SESSION_ID, 'bundled')
+    expect(sendMock).toHaveBeenCalledWith(TEST_SESSION_ID, { type: 'set_cli_runtime', cliRuntimeId: 'bundled' })
+    receive({ type: 'cli_runtime_applied', cliRuntimeId: 'installed' })
+    receive({ type: 'antigravity_session', state: 'available' })
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'wait')
+    expect(sendMock).toHaveBeenCalledTimes(1)
+    receive({ type: 'cli_runtime_applied', cliRuntimeId: 'bundled' })
+    useChatStore.getState().sendMessage(TEST_SESSION_ID, 'ready')
+    expect(sendMock).toHaveBeenCalledWith(TEST_SESSION_ID, expect.objectContaining({ type: 'user_message', content: 'ready' }))
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.antigravity?.state).not.toBe('failed')
+  })
+
+  it('uses a separate engine request and waits for Antigravity confirmation', () => {
+    receive({ type: 'antigravity_session', state: 'available' })
+    useChatStore.getState().setRepositoryLaunchDraft(TEST_SESSION_ID, {
+      workDir: '/repo', branch: 'main', branchAutomatic: true, useWorktree: false,
+    })
+    const current = () => useChatStore.getState().sessions[TEST_SESSION_ID]?.antigravity
+    useChatStore.getState().openAntigravity(TEST_SESSION_ID, 'large')
+    expect(sendMock).toHaveBeenCalledWith(TEST_SESSION_ID, { type: 'open_antigravity', modelId: 'large' })
+    expect(current()?.state).toBe('pending')
+    receive({ type: 'antigravity_session', state: 'active', modelId: 'large' })
+    expect(current()).toMatchObject({ state: 'active', modelId: 'large' })
+    expect(useSessionCliRuntimeStore.getState().effectiveBySessionId[TEST_SESSION_ID]).toBeUndefined()
+  })
+
   it('sends the session CLI runtime and waits for its matching server receipt', () => {
     receive({ type: 'cli_runtime_applied', cliRuntimeId: 'bundled' })
     useChatStore.getState().setSessionCliRuntime(TEST_SESSION_ID, 'installed')

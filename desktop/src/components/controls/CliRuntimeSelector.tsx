@@ -1,3 +1,6 @@
+import { useState } from 'react'
+import type { PerSessionState } from '@/stores/chatStore'
+import { Input } from '../ui/Input'
 import { Dropdown } from '../ui/Dropdown'
 import { Button } from '../ui/Button'
 import { useTranslation } from '@/i18n'
@@ -11,6 +14,8 @@ type CliRuntimeSelectorProps = {
   status: CliRuntimeStatus | undefined
   hasInstalledRuntime: boolean
   disabled?: boolean
+  antigravity?: PerSessionState['antigravity']
+  onOpenAntigravity?: (modelId?: string) => void
   onChange: (runtimeId: ClaudeCodeRuntimeId) => void
 }
 
@@ -20,9 +25,37 @@ export function CliRuntimeSelector({
   status,
   hasInstalledRuntime,
   disabled,
+  antigravity,
+  onOpenAntigravity,
   onChange,
 }: CliRuntimeSelectorProps) {
   const t = useTranslation()
+  const [editing, setEditing] = useState(false)
+  const [model, setModel] = useState('')
+  const engine = t('settings.runtime.antigravity.name')
+  if (antigravity?.state === 'active') {
+    return <span role="status" className="text-sm break-all">{[engine, antigravity.modelId].filter(Boolean).join(' · ')}</span>
+  }
+  if (antigravity?.state === 'pending') return <span role="status">{t('settings.runtime.applying')}</span>
+  if (antigravity?.state === 'resume') {
+    return <Button size="sm" disabled={disabled} onClick={() => onOpenAntigravity?.(antigravity.modelId)}>{t('settings.runtime.antigravity.open')}</Button>
+  }
+  if (antigravity && editing) {
+    return (
+      <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+        event.preventDefault()
+        if (disabled) return
+        setEditing(false)
+        onOpenAntigravity?.(model.trim() || undefined)
+      }}>
+        <Input label={t('settings.runtime.antigravity.model')} value={model} maxLength={512}
+          disabled={disabled} onChange={event => setModel(event.target.value)} />
+        <Button size="sm" type="submit" disabled={disabled}>{t('settings.runtime.antigravity.open')}</Button>
+        <Button size="sm" type="button" variant="secondary" onClick={() => setEditing(false)}>{t('common.cancel')}</Button>
+        {antigravity.state === 'failed' && <span role="alert">{t('settings.runtime.changeFailed')}</span>}
+      </form>
+    )
+  }
   // The local default and an unacknowledged request do not establish the session runtime.
   const value = (status === 'pending' ? requestedRuntime : undefined) ?? effectiveRuntime ?? ''
   const label = t('settings.runtime.cliLabel')
@@ -55,6 +88,9 @@ export function CliRuntimeSelector({
           </Button>
         )}
       />
+      {antigravity && onOpenAntigravity && (
+        <Button type="button" variant="secondary" size="sm" disabled={disabled || status === 'pending'} onClick={() => setEditing(true)}>{engine}</Button>
+      )}
       <span aria-live="polite" className="sr-only">{statusLabel === label ? '' : statusLabel}</span>
     </div>
   )
