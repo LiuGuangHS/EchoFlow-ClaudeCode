@@ -6,7 +6,7 @@ import { join, relative, sep } from 'node:path'
  *
  * `desktop/tsconfig.json` sets `noUnusedLocals` and the eslint config covers
  * `desktop/` only. `src/` has neither: the root `tsconfig.json` sets no such option,
- * and nothing installs `typescript` or `bun-types` at the root, so no tool reads it.
+ * and the root TypeScript diagnostics still include unrelated historical errors.
  * Splitting `src/server/ws/handler.ts` left nine imports behind whose symbols had all
  * moved out; every check passed and a human found them by reading the diff.
  *
