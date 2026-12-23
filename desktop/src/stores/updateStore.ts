@@ -141,6 +141,15 @@ async function setPendingUpdate(next: DesktopUpdate | null, proxyKey: string | n
   }
 }
 
+async function refreshUpdateForAction(store: UpdateStore) {
+  const expectedVersion = store.availableVersion
+  if (pendingUpdate) await setPendingUpdate(null, null)
+  const update = await store.checkForUpdates({ autoDownload: false })
+  // A different release needs a new user action on its own version and notes.
+  if (expectedVersion && update?.version !== expectedVersion) return null
+  return update
+}
+
 function shouldPromptForVersion(version: string | null) {
   return useSettingsStore.getState().autoUpdateEnabled && !!version && readDismissedUpdateVersion() !== version
 }
@@ -342,6 +351,9 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
       }
       return update
     } catch (error) {
+      // Electron clears its selection before checking, including on failure.
+      await setPendingUpdate(null, null)
+      set({ shouldPrompt: false, progressPercent: 0, downloadedBytes: 0, totalBytes: null })
       if (!silent) {
         set((state) => ({
           ...state,
@@ -365,12 +377,8 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     clearRelaunchWatchdog()
 
     let update = pendingUpdate
-    if (update && pendingUpdateProxyKey !== getUpdateProxyKey()) {
-      await setPendingUpdate(null, null)
-      update = null
-    }
-    if (!update) {
-      update = await get().checkForUpdates({ autoDownload: false })
+    if (!update || pendingUpdateProxyKey !== getUpdateProxyKey()) {
+      update = await refreshUpdateForAction(get())
       if (!update) return
     }
 
@@ -484,12 +492,8 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     if (!host) return
 
     let update = pendingUpdate
-    if (update && pendingUpdateProxyKey !== getUpdateProxyKey()) {
-      await setPendingUpdate(null, null)
-      update = null
-    }
-    if (!update) {
-      update = await get().checkForUpdates({ autoDownload: false })
+    if (!update || pendingUpdateProxyKey !== getUpdateProxyKey()) {
+      update = await refreshUpdateForAction(get())
       if (!update) return
     }
 

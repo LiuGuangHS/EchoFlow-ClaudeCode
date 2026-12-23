@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join, relative, resolve } from 'node:path'
 import { parse, stringify } from 'yaml'
+import { sha512File } from './refresh-windows-update-metadata'
 
 type UpdateFileMetadata = {
   url?: string
@@ -38,7 +39,7 @@ export type MergeUpdateMetadataResult = {
 }
 
 function usage() {
-  return 'Usage: bun run scripts/release-update-metadata.ts --metadata-dir <dir> --out-dir <dir>'
+  return 'Usage: bun run scripts/release-update-metadata.ts --metadata-dir <dir> --out-dir <dir> [--assets-dir <dir> --version <version>]'
 }
 
 function readArgValue(argv: string[], index: number, flag: string) {
@@ -49,9 +50,11 @@ function readArgValue(argv: string[], index: number, flag: string) {
   return value
 }
 
-function parseArgs(argv: string[]): MergeUpdateMetadataOptions {
+function parseArgs(argv: string[]) {
   let metadataDir: string | undefined
   let outDir: string | undefined
+  let assetsDir: string | undefined
+  let version: string | undefined
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]
@@ -65,13 +68,24 @@ function parseArgs(argv: string[]): MergeUpdateMetadataOptions {
       index += 1
       continue
     }
-  }
-
-  if (!metadataDir || !outDir) {
+    if (arg === '--assets-dir') {
+      assetsDir = readArgValue(argv, index, arg)
+      index += 1
+      continue
+    }
+    if (arg === '--version') {
+      version = readArgValue(argv, index, arg)
+      index += 1
+      continue
+    }
     throw new Error(usage())
   }
 
-  return { metadataDir, outDir }
+  if (!metadataDir || !outDir || Boolean(assetsDir) !== Boolean(version)) {
+    throw new Error(usage())
+  }
+
+  return { metadataDir, outDir, assetsDir, version }
 }
 
 function walkMetadataFiles(rootDir: string) {
@@ -199,15 +213,6 @@ function mergeEntries(entries: MetadataEntry[]) {
     throw new Error('Cannot merge an empty update metadata group')
   }
 
-  const version = first.metadata.version
-  for (const entry of entries) {
-    if (entry.metadata.version !== version) {
-      throw new Error(
-        `Cannot merge update metadata with different versions for ${entry.canonicalName}: ${version} vs ${entry.metadata.version}`,
-      )
-    }
-  }
-
   const filesByUrl = new Map<string, UpdateFileMetadata>()
   for (const entry of entries) {
     for (const file of metadataFiles(entry.metadata, entry.sourcePath)) {
@@ -215,6 +220,7 @@ function mergeEntries(entries: MetadataEntry[]) {
       if (existing && (existing.sha512 ?? existing.sha2) !== (file.sha512 ?? file.sha2)) {
         throw new Error(`Conflicting checksums for update artifact ${file.url}`)
       }
+      if (existing && existing.size !== file.size) throw new Error(`Conflicting sizes for update artifact ${file.url}`)
       filesByUrl.set(file.url ?? '', file)
     }
   }
@@ -241,19 +247,22 @@ function mergeEntries(entries: MetadataEntry[]) {
   return merged
 }
 
-export function mergeUpdateMetadataArtifacts(options: MergeUpdateMetadataOptions): MergeUpdateMetadataResult {
+function mergedChannels(options: MergeUpdateMetadataOptions) {
   const metadataDir = resolve(options.metadataDir)
-  const outDir = resolve(options.outDir)
   const metadataFiles = walkMetadataFiles(metadataDir)
   if (metadataFiles.length === 0) {
     throw new Error(`No latest*.yml metadata files found in ${metadataDir}`)
   }
 
   const groups = new Map<string, MetadataEntry[]>()
+  let version: string | undefined
   for (const sourcePath of metadataFiles) {
     const metadata = readMetadata(sourcePath)
     const canonicalName = canonicalChannelName(sourcePath, metadata)
     if (!canonicalName) continue
+    if (typeof metadata.version !== 'string' || !metadata.version.trim()) throw new Error(`Missing version in ${sourcePath}`)
+    version ??= metadata.version
+    if (metadata.version !== version) throw new Error(`Cannot merge update metadata with different versions for ${canonicalName}: ${version} vs ${metadata.version}`)
 
     const entries = groups.get(canonicalName) ?? []
     entries.push({ sourcePath, canonicalName, metadata })
@@ -264,20 +273,60 @@ export function mergeUpdateMetadataArtifacts(options: MergeUpdateMetadataOptions
     throw new Error(`No recognized update metadata files found in ${metadataDir}`)
   }
 
+  return [...groups.entries()].sort(([left], [right]) => left.localeCompare(right))
+    .map(([name, entries]) => ({ name, metadata: mergeEntries(entries) }))
+}
+
+const channelAssets: Record<string, { required: string[], optional: string[] }> = {
+  'latest.yml': { required: ['win-x64.exe', 'win-arm64.exe'], optional: [] },
+  'latest-mac.yml': { required: ['mac-x64.zip', 'mac-arm64.zip'], optional: ['mac-x64.dmg', 'mac-arm64.dmg'] },
+  'latest-linux.yml': { required: ['linux-x86_64.AppImage'], optional: ['linux-amd64.deb', 'linux-x86_64.rpm'] },
+  'latest-linux-arm64.yml': { required: ['linux-arm64.AppImage'], optional: ['linux-arm64.deb', 'linux-aarch64.rpm'] },
+}
+
+async function verifyAssets(channels: ReturnType<typeof mergedChannels>, assetsDir: string, version: string) {
+  if (!/^[0-9]+[.][0-9]+[.][0-9]+$/.test(version)) throw new Error('Invalid release version')
+  const prefix = `EchoFlow-Code-${version}-`
+  for (const { name, metadata } of channels) {
+    if (metadata.version !== version) throw new Error(`Unexpected release version in ${name}`)
+    const { required, optional } = channelAssets[name]!
+    const allowed = new Set([...required, ...optional].map(suffix => prefix + suffix))
+    const files = metadata.files ?? []
+    for (const suffix of required) {
+      if (!files.some(file => file.url === prefix + suffix)) throw new Error(`Missing ${suffix} in ${name}`)
+    }
+    for (const { url, size, sha512 } of files) {
+      if (!url || !allowed.has(url)) throw new Error(`Unexpected asset in ${name}: ${url}`)
+      const path = join(assetsDir, url)
+      const stat = lstatSync(path)
+      if (!stat.isFile() || !stat.size || stat.size !== size) throw new Error(`Invalid size for ${url}`)
+      if (await sha512File(path) !== sha512) throw new Error(`SHA-512 mismatch for ${url}`)
+    }
+  }
+}
+
+function writeChannels(outDir: string, channels: ReturnType<typeof mergedChannels>): MergeUpdateMetadataResult {
   mkdirSync(outDir, { recursive: true })
   const writtenFiles: string[] = []
-  for (const [canonicalName, entries] of [...groups.entries()].sort(([left], [right]) => left.localeCompare(right))) {
-    const outputPath = join(outDir, canonicalName)
-    writeFileSync(outputPath, stringify(mergeEntries(entries)))
+  for (const { name, metadata } of channels) {
+    const outputPath = join(outDir, name)
+    writeFileSync(outputPath, stringify(metadata))
     writtenFiles.push(outputPath)
   }
 
   return { writtenFiles }
 }
 
+export function mergeUpdateMetadataArtifacts(options: MergeUpdateMetadataOptions): MergeUpdateMetadataResult {
+  return writeChannels(resolve(options.outDir), mergedChannels(options))
+}
+
 if (import.meta.main) {
   try {
-    const result = mergeUpdateMetadataArtifacts(parseArgs(process.argv.slice(2)))
+    const options = parseArgs(process.argv.slice(2))
+    const channels = mergedChannels(options)
+    if (options.assetsDir && options.version) await verifyAssets(channels, options.assetsDir, options.version)
+    const result = writeChannels(resolve(options.outDir), channels)
     for (const file of result.writtenFiles) {
       console.log(`[release-update-metadata] wrote ${relative(process.cwd(), file)}`)
     }

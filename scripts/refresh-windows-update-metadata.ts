@@ -78,7 +78,7 @@ function fileNameFromUrl(url: string) {
   return url.replace(/\\/g, '/').split('/').at(-1)
 }
 
-async function sha512File(filePath: string) {
+export async function sha512File(filePath: string) {
   const hash = createHash('sha512')
   await new Promise<void>((resolvePromise, reject) => {
     const stream = createReadStream(filePath)

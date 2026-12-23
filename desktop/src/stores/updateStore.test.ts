@@ -261,6 +261,56 @@ describe('updateStore', () => {
     expect(useUpdateStore.getState().status).toBe('downloaded')
   })
 
+  it.each([true, false])('reselects the Electron release after a failed recheck (silent=%s)', async silent => {
+    const updater: ElectronUpdaterLike = {
+      autoDownload: true,
+      autoInstallOnAppQuit: true,
+      checkForUpdates: vi.fn()
+        .mockResolvedValueOnce({ updateInfo: { version: '0.2.0' } })
+        .mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ updateInfo: { version: '0.2.0' } }),
+      downloadUpdate: vi.fn(async () => {}),
+      quitAndInstall: vi.fn(),
+      on: () => updater,
+      off: () => updater,
+    }
+    const service = new ElectronUpdaterService(updater)
+    check.mockImplementation(async () => {
+      const info = await service.checkForUpdates()
+      return { ...info, download: () => service.downloadUpdate(() => {}), close: vi.fn() }
+    })
+    vi.resetModules()
+    const { useUpdateStore } = await import('./updateStore')
+    const store = useUpdateStore.getState()
+    await store.checkForUpdates({ autoDownload: false })
+    await store.checkForUpdates({ silent })
+    await store.downloadUpdate()
+
+    expect(check).toHaveBeenCalledTimes(3)
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(service.hasDownloadedUpdate()).toBe(true)
+    expect(useUpdateStore.getState().status).toBe('downloaded')
+  })
+
+  it.each(['downloadUpdate', 'installUpdate'] as const)('stops %s when recovery selects a different release', async action => {
+    const stale = { version: '0.2.0', download: vi.fn(), install: vi.fn(), close: vi.fn() }
+    const fresh = { version: '0.3.0', download: vi.fn(), install: vi.fn(), close: vi.fn() }
+    check.mockResolvedValueOnce(stale).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(fresh)
+    vi.resetModules()
+    const { useUpdateStore } = await import('./updateStore')
+    const store = useUpdateStore.getState()
+    await store.checkForUpdates({ autoDownload: false })
+    await store.checkForUpdates({ silent: true })
+    await store[action]()
+
+    expect(useUpdateStore.getState()).toMatchObject({ status: 'available', availableVersion: '0.3.0' })
+    expect(stale.download).not.toHaveBeenCalled()
+    expect(fresh.download).not.toHaveBeenCalled()
+    expect(invoke).not.toHaveBeenCalled()
+    await store.downloadUpdate()
+    expect(fresh.download).toHaveBeenCalledTimes(1)
+  })
+
   it('passes the configured manual update proxy to update checks', async () => {
     const update = {
       version: '0.2.0',

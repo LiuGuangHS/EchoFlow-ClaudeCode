@@ -1,6 +1,7 @@
+// @vitest-environment node
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, request, type RequestOptions } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,6 +12,7 @@ import { CancellationError, CancellationToken, CURRENT_APP_INSTALLER_FILE_NAME, 
 import { NsisUpdater } from 'electron-updater/out/NsisUpdater'
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
 import { wrapDifferentialHttpExecutor } from './differentialHttpExecutor'
+import { ElectronUpdaterService } from './updater'
 
 // 仅替换网络传输；完整包仍使用依赖自身的下载、取消及摘要验证实现。
 class LoopbackExecutor extends NodeHttpExecutor {
@@ -47,7 +49,7 @@ const blockmap = (chunks: Buffer[]) => gzipSync(JSON.stringify({
   }],
 }))
 
-async function fixture(mode: Mode) {
+async function fixture(mode: Mode, interruptFull = false) {
   const root = mkdtempSync(join(tmpdir(), 'echoflow-nsis-update-'))
   const cache = join(root, 'cache', 'fixture-updater')
   mkdirSync(cache, { recursive: true })
@@ -79,6 +81,9 @@ async function fixture(mode: Mode) {
         send(404, Buffer.alloc(0))
       } else send(200, blockmap(old ? oldChunks : newChunks))
     } else if (path === '/fixture-2.0.0.exe' && req.headers.range) {
+      if (req.headers.range === 'bytes=32-' && mode === 'valid') {
+        return send(206, artifact.subarray(32), { 'Content-Range': 'bytes 32-95/96' })
+      }
       if (cancelRange) {
         cancelRange = false
         res.writeHead(206, { 'Accept-Ranges': 'bytes', 'Content-Range': 'bytes 32-63/96', 'Content-Length': 32 })
@@ -102,6 +107,14 @@ async function fixture(mode: Mode) {
         res.end()
       } else send(206, newChunks[1]!, headers)
     } else if (path === '/fixture-2.0.0.exe') {
+      if (interruptFull) {
+        interruptFull = false
+        entry.bytes = 32
+        res.writeHead(200, { 'Content-Length': artifact.length })
+        res.write(artifact.subarray(0, 32))
+        setTimeout(() => res.destroy(), 80)
+        return
+      }
       send(200, mode === 'bad-full-digest' ? Buffer.alloc(96, 9) : artifact)
     } else send(404, Buffer.alloc(0))
   })
@@ -154,6 +167,75 @@ async function verifyArtifact(f: Awaited<ReturnType<typeof fixture>>, paths: str
 const installerRequests = (f: Awaited<ReturnType<typeof fixture>>) => f.requests.filter(r => r.path.endsWith('.exe'))
 
 describe('真实 NsisUpdater downloadUpdate / doDownloadUpdate 离线入口', () => {
+  it.each(['valid', 'wrong-range', 'range-200', 'range-416', 'corrupt'] as const)('resumes interrupted full installers with %s', async mode => {
+    const f = await fixture(mode === 'corrupt' ? 'valid' : mode, true)
+    try {
+      Object.defineProperty(f.updater, 'netSession', { value: { fetch } })
+      const service = new ElectronUpdaterService(f.updater)
+      await service.checkForUpdates()
+      await expect(service.downloadUpdate(() => {})).rejects.toThrow()
+      expect(service.hasDownloadedUpdate()).toBe(false)
+      if (mode === 'corrupt') {
+        const key = createHash('sha512').update(artifact).digest('hex')
+        writeFileSync(join(f.cache, 'echoflow-' + key + '.part'), Buffer.alloc(32, 8))
+      }
+      await service.checkForUpdates()
+      await service.downloadUpdate(() => {})
+      expect(installerRequests(f).map(r => r.range)).toEqual(
+        mode === 'valid' || mode === 'range-200' ? [undefined, 'bytes=32-'] : [undefined, 'bytes=32-', undefined],
+      )
+      await verifyArtifact(f, [f.updater.stagedInstaller!])
+      expect(service.hasStagedUpdate()).toBe(false)
+    } finally {
+      await f.close()
+    }
+  })
+
+  it('resumes from disk in a new updater after a source change with identical metadata', async () => {
+    const first = await fixture('valid', true)
+    try {
+      Object.defineProperty(first.updater, 'netSession', { value: { fetch } })
+      const service = new ElectronUpdaterService(first.updater)
+      await service.checkForUpdates()
+      await expect(service.downloadUpdate(() => {})).rejects.toThrow()
+      const next = await fixture('valid')
+      try {
+        const name = 'echoflow-' + createHash('sha512').update(artifact).digest('hex') + '.part'
+        renameSync(join(first.cache, name), join(next.cache, name))
+        Object.defineProperty(next.updater, 'netSession', { value: { fetch } })
+        const restarted = new ElectronUpdaterService(next.updater)
+        await restarted.checkForUpdates()
+        await restarted.downloadUpdate(() => {})
+        expect(installerRequests(next)).toEqual([{ path: '/fixture-2.0.0.exe', range: 'bytes=32-', bytes: 64 }])
+        expect(existsSync(join(next.cache, name))).toBe(false)
+        await verifyArtifact(next, [next.updater.stagedInstaller!])
+      } finally {
+        await next.close()
+      }
+    } finally {
+      await first.close()
+    }
+  })
+
+  it('cancels a full download without staging it or retrying on another source', async () => {
+    const f = await fixture('valid')
+    try {
+      Object.defineProperty(f.updater, 'netSession', { value: { fetch } })
+      const service = new ElectronUpdaterService(f.updater)
+      await service.checkForUpdates()
+      const token = new CancellationToken()
+      f.updater.once('download-progress', () => token.cancel())
+      await expect(f.updater.downloadUpdate(token)).rejects.toBeInstanceOf(CancellationError)
+      expect(f.downloaded).toBe(0)
+      expect(installerRequests(f)).toHaveLength(1)
+      expect(token.listenerCount('cancel')).toBe(0)
+      await service.downloadUpdate(() => {})
+      await verifyArtifact(f, [f.updater.stagedInstaller!])
+    } finally {
+      await f.close()
+    }
+  })
+
   it('正常差分仅请求变化的 32 字节，产物通过 SHA512 且没有完整包请求', async () => {
     const f = await fixture('valid')
     try {

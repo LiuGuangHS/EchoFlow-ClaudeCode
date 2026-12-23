@@ -3,8 +3,10 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { StdioOptions } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { NsisUpdater } from 'electron-updater'
+import { CancellationError } from 'builder-util-runtime'
 import type { InstallOptions } from 'electron-updater/out/BaseUpdater'
 import { clearAppManagedPortableEnv } from './appMode'
+import { enableFullUpdateResume } from './fullUpdateDownload'
 import { isVerifiedDifferentialDownloadFeed, type UpdateFeedConfig } from './updateFeed'
 
 export class DesktopNsisUpdater extends NsisUpdater {
@@ -241,6 +243,7 @@ export class ElectronUpdaterService {
   private lastFeedAttempts: ElectronUpdateFeedAttempt[] = []
   private downloaded = false
   private installRequested = false
+  private busy = false
   private proxyKey: string | null = null
 
   constructor(
@@ -281,6 +284,7 @@ export class ElectronUpdaterService {
       runtimeOptions.differentialDownload === true && !!verifiedFeed
     )
     this.updater.logger = null
+    enableFullUpdateResume(updater, () => this.pendingUpdate?.files)
   }
 
   private async applyProxy(options?: ElectronUpdateCheckOptions) {
@@ -316,8 +320,26 @@ export class ElectronUpdaterService {
     return [...this.lastFeedAttempts]
   }
 
-  async checkForUpdates(options?: ElectronUpdateCheckOptions): Promise<ElectronUpdateMetadata | null> {
+  // electron-updater shares its selected provider and release across requests.
+  private async exclusive<T>(run: () => Promise<T>): Promise<T> {
+    if (this.busy) throw new Error('Electron update operation already in progress')
+    this.busy = true
+    try {
+      return await run()
+    } finally {
+      this.busy = false
+    }
+  }
+
+  checkForUpdates(options?: ElectronUpdateCheckOptions): Promise<ElectronUpdateMetadata | null> {
+    return this.exclusive(() => this.selectUpdate(options))
+  }
+
+  private async selectUpdate(options?: ElectronUpdateCheckOptions): Promise<ElectronUpdateMetadata | null> {
     this.installRequested = false
+    this.pendingUpdate = null
+    this.downloaded = false
+    this.lastFeedAttempts = []
 
     // Without an explicit feed configuration, behave as a single-source
     // updater: no feed switching, no diagnostics fields on the result. This
@@ -336,8 +358,6 @@ export class ElectronUpdaterService {
         result = null
       }
       this.pendingUpdate = result?.isUpdateAvailable === false ? null : normalizeUpdateInfo(result?.updateInfo)
-      this.downloaded = false
-      this.lastFeedAttempts = []
       return this.pendingUpdate
     }
 
@@ -363,7 +383,6 @@ export class ElectronUpdaterService {
         const metadata = withFeedDiagnostics(update, feedUrl ?? 'default feed', attempts)
         this.lastFeedAttempts = metadata.feedAttempts ?? []
         this.pendingUpdate = metadata
-        this.downloaded = false
         return metadata
       } catch (error) {
         const missing = isMissingUpdateMetadataError(error)
@@ -377,15 +396,17 @@ export class ElectronUpdaterService {
     }
 
     this.lastFeedAttempts = attempts
-    this.pendingUpdate = null
-    this.downloaded = false
     if (firstError !== null) {
       throw withFeedAttemptErrorMessage(firstError, attempts)
     }
     return null
   }
 
-  async downloadUpdate(emit: (event: DesktopUpdateDownloadEvent) => void): Promise<void> {
+  downloadUpdate(emit: (event: DesktopUpdateDownloadEvent) => void): Promise<void> {
+    return this.exclusive(() => this.downloadSelection(emit))
+  }
+
+  private async downloadSelection(emit: (event: DesktopUpdateDownloadEvent) => void): Promise<void> {
     if (!this.pendingUpdate) {
       throw new Error('No Electron update is available to download')
     }
@@ -398,7 +419,8 @@ export class ElectronUpdaterService {
     let started = false
     const onProgress = (progress: { transferred?: number, total?: number }) => {
       const transferred = Math.max(0, progress.transferred ?? 0)
-      if (!started) {
+      if (!started || transferred < lastTransferred) {
+        lastTransferred = 0
         started = true
         emit({ event: 'Started', data: { contentLength: progress.total ?? null } })
       }
@@ -441,6 +463,8 @@ export class ElectronUpdaterService {
             attempts.push({ feedUrl, result: 'mismatched-metadata' })
             continue
           }
+          started = false
+          lastTransferred = 0
           await this.updater.downloadUpdate()
           if (!started) {
             emit({ event: 'Started', data: { contentLength: null } })
@@ -450,6 +474,7 @@ export class ElectronUpdaterService {
           this.lastFeedAttempts = attempts
           return
         } catch (error) {
+          if (error instanceof CancellationError) throw error
           lastError = error
           attempts.push({
             feedUrl,

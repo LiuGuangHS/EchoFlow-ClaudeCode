@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
+import { CancellationError } from 'builder-util-runtime'
 import { DesktopNsisUpdater, ElectronUpdaterService, normalizeUpdateInfo, updaterSessionProxyConfig, type ElectronUpdaterLike } from './updater'
 import { DIRECT_GITHUB_RELEASE_FEED_URL, resolveUpdateFeedConfig } from './updateFeed'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -419,6 +420,36 @@ describe('Electron updater service', () => {
     expect(localUpdater.quitAndInstall).toHaveBeenCalledTimes(1)
   })
 
+  it('keeps the selected release stable during downloads and rejects overlapping checks', async () => {
+    const local = fakeUpdater()
+    local.checkForUpdates.mockResolvedValue({ updateInfo: { version: '0.9.0' } })
+    const service = new ElectronUpdaterService(local)
+    const check = service.checkForUpdates()
+    await expect(service.checkForUpdates()).rejects.toThrow('in progress')
+    await check
+    let finish!: () => void
+    local.downloadUpdate.mockReturnValue(new Promise<void>(resolve => { finish = resolve }))
+    const download = service.downloadUpdate(() => {})
+    await expect(service.checkForUpdates()).rejects.toThrow('in progress')
+    await expect(service.downloadUpdate(() => {})).rejects.toThrow('in progress')
+    finish()
+    await download
+    expect(service.hasDownloadedUpdate()).toBe(true)
+    expect(local.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(local.off).toHaveBeenCalledTimes(1)
+  })
+
+  it('invalidates stale selection before a failed proxy switch', async () => {
+    const local = fakeUpdater()
+    local.checkForUpdates.mockResolvedValue({ updateInfo: { version: '0.9.0' } })
+    const apply = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('proxy failed'))
+    const service = new ElectronUpdaterService(local, { apply })
+    await service.checkForUpdates()
+    await expect(service.checkForUpdates({ proxy: 'http://localhost:1234' })).rejects.toThrow('proxy failed')
+    await expect(service.downloadUpdate(() => {})).rejects.toThrow('No Electron update')
+    expect(local.downloadUpdate).not.toHaveBeenCalled()
+  })
+
   it('does not carry install consent over to a newly checked version', async () => {
     const localUpdater = fakeUpdater()
     localUpdater.checkForUpdates
@@ -634,6 +665,22 @@ describe('Electron updater metadata fallback chain', () => {
     ])
   })
 
+  it('cancels without starting another mirror and releases the download for an explicit retry', async () => {
+    const local = fakeUpdater()
+    const files = [{ url: 'app.zip', sha512: Buffer.alloc(64).toString('base64') }]
+    local.checkForUpdates.mockResolvedValue({ updateInfo: { version: '2.0.0', files } })
+    local.downloadUpdate.mockRejectedValueOnce(new CancellationError()).mockResolvedValueOnce(undefined)
+    const service = new ElectronUpdaterService(local, undefined, {
+      downloadFeedUrls: ['https://dl1.test/', 'https://dl2.test/'],
+    })
+    await service.checkForUpdates()
+    await expect(service.downloadUpdate(() => {})).rejects.toBeInstanceOf(CancellationError)
+    expect(local.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(service.hasDownloadedUpdate()).toBe(false)
+    await service.downloadUpdate(() => {})
+    expect(service.hasDownloadedUpdate()).toBe(true)
+  })
+
   it('tries the next download feed after the primary source fails', async () => {
     const firstFeed = 'https://dl1.test/feed/'
     const secondFeed = 'https://dl2.test/feed/'
@@ -642,16 +689,24 @@ describe('Electron updater metadata fallback chain', () => {
       .mockResolvedValueOnce({ updateInfo: { version: '2.0.0', files: [{ url: 'app.zip', sha512: Buffer.alloc(64).toString('base64') }] } })
       .mockResolvedValue({ updateInfo: { version: '2.0.0', files: [{ url: 'app.zip', sha512: Buffer.alloc(64).toString('base64') }] } })
     localUpdater.downloadUpdate
-      .mockRejectedValueOnce(new Error('first source failed'))
-      .mockResolvedValueOnce(undefined)
+      .mockImplementationOnce(async () => {
+        localUpdater.emitProgress({ transferred: 8, total: 10 })
+        throw new Error('first source failed')
+      })
+      .mockImplementationOnce(async () => localUpdater.emitProgress({ transferred: 4, total: 10 }))
     const service = new ElectronUpdaterService(localUpdater, undefined, {
       metadataFeedUrl: METADATA_FEED,
       downloadFeedUrls: [firstFeed, secondFeed],
     })
     await service.checkForUpdates()
 
-    await expect(service.downloadUpdate(() => {})).resolves.toBeUndefined()
-
+    const events: unknown[] = []
+    await service.downloadUpdate(event => events.push(event))
+    expect(events.slice(-3)).toEqual([
+      { event: 'Started', data: { contentLength: 10 } },
+      { event: 'Progress', data: { chunkLength: 4 } },
+      { event: 'Finished' },
+    ])
     expect(localUpdater.downloadUpdate).toHaveBeenCalledTimes(2)
     expect(localUpdater.setFeedURL).toHaveBeenNthCalledWith(1, METADATA_FEED)
     expect(localUpdater.setFeedURL).toHaveBeenNthCalledWith(2, firstFeed)

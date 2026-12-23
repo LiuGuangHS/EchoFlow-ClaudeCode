@@ -1,19 +1,75 @@
-import { describe, expect, test } from 'bun:test'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { parse } from 'yaml'
+import { parse, stringify } from 'yaml'
 import { mergeUpdateMetadataArtifacts } from './release-update-metadata'
 
+const directories: string[] = []
 function tempDir() {
-  return mkdtempSync(join(tmpdir(), 'cc-haha-release-metadata-'))
+  const directory = mkdtempSync(join(tmpdir(), 'cc-haha-release-metadata-'))
+  directories.push(directory)
+  return directory
 }
+
+afterEach(() => {
+  for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
+})
 
 function writeYaml(path: string, content: string) {
   writeFileSync(path, content.trimStart().replace(/^ {6}/gm, ''))
 }
 
 describe('release update metadata merge', () => {
+  test('rejects mixed platform versions before writing any channel', () => {
+    const metadataDir = tempDir()
+    const outDir = tempDir()
+    writeFileSync(join(metadataDir, 'latest.yml'), stringify({ version: '0.9.0', path: 'win.exe', sha512: 'x' }))
+    writeFileSync(join(metadataDir, 'latest-linux.yml'), stringify({ version: '0.7.7', path: 'linux.AppImage', sha512: 'y' }))
+    expect(() => mergeUpdateMetadataArtifacts({ metadataDir, outDir })).toThrow('different versions')
+    expect(readdirSync(outDir)).toEqual([])
+  })
+
+  test('checks the final asset bytes and architecture layout across all channels', async () => {
+    const metadataDir = tempDir()
+    const assetsDir = tempDir()
+    const outDir = tempDir()
+    const version = '0.9.0'
+    const files = ['x64', 'arm64'].map(arch => {
+      const url = 'EchoFlow-Code-' + version + '-win-' + arch + '.exe'
+      writeFileSync(join(assetsDir, url), arch)
+      return { url, size: arch.length, sha512: createHash('sha512').update(arch).digest('base64') }
+    })
+    const channel = join(metadataDir, 'latest.yml')
+    const run = async () => {
+      const proc = Bun.spawn([process.execPath, '--no-env-file', 'scripts/release-update-metadata.ts',
+        '--metadata-dir', metadataDir, '--out-dir', outDir, '--assets-dir', assetsDir, '--version', version],
+      { stdout: 'pipe', stderr: 'pipe' })
+      const [code, error] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
+      return { code, error }
+    }
+    writeFileSync(channel, stringify({ version, files: files.slice(0, 1) }))
+    expect(await run()).toMatchObject({ code: 1, error: expect.stringContaining('arm64.exe') })
+    writeFileSync(channel, stringify({ version, files }))
+    for (const [name, suffixes] of Object.entries({
+      'latest-mac.yml': ['mac-x64.zip', 'mac-arm64.zip', 'mac-arm64.dmg'],
+      'latest-linux.yml': ['linux-x86_64.AppImage', 'linux-amd64.deb', 'linux-x86_64.rpm'],
+      'latest-linux-arm64.yml': ['linux-arm64.AppImage', 'linux-arm64.deb', 'linux-aarch64.rpm'],
+    })) {
+      const artifacts = suffixes.map(suffix => {
+        const url = 'EchoFlow-Code-' + version + '-' + suffix
+        writeFileSync(join(assetsDir, url), suffix)
+        return { url, size: suffix.length, sha512: createHash('sha512').update(suffix).digest('base64') }
+      })
+      writeFileSync(join(metadataDir, name), stringify({ version, files: artifacts }))
+    }
+    expect(await run()).toEqual({ code: 0, error: '' })
+    expect(readdirSync(outDir).sort()).toEqual(['latest-linux-arm64.yml', 'latest-linux.yml', 'latest-mac.yml', 'latest.yml'])
+    writeFileSync(join(assetsDir, files[1]!.url), 'ARM64')
+    expect(await run()).toMatchObject({ code: 1, error: expect.stringContaining('SHA-512') })
+  })
+
   test('merges namespaced macOS x64 and arm64 metadata into standard latest-mac.yml', () => {
     const inputDir = tempDir()
     const outputDir = tempDir()

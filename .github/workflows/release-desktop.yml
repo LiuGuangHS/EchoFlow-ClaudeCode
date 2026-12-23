@@ -1309,7 +1309,9 @@ jobs:
         run: rm -f artifacts/update-metadata/latest-mac*.yml
 
       - name: Merge standard update metadata
-        run: bun run scripts/release-update-metadata.ts --metadata-dir artifacts/update-metadata --out-dir artifacts/update-metadata-standard
+        env:
+          APP_VERSION: ${{ steps.version.outputs.value }}
+        run: bun run scripts/release-update-metadata.ts --metadata-dir artifacts/update-metadata --out-dir artifacts/update-metadata-standard --assets-dir artifacts/release-assets --version "$APP_VERSION"
 
       - name: Validate standard update metadata set
         shell: bash
