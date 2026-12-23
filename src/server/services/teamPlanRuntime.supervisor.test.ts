@@ -606,6 +606,90 @@ test('replacing the lead process keeps members working and restores the roster o
   }
 }, 30_000)
 
+test('two restarts retire a lost automatic retry until an explicit instruction to that member', async () => {
+  const runtime = await import('./teamPlanRuntime.js')
+  runtime.setTeamRuntimeTimingForTests({ autoContinueDelaysMs: [30_000] })
+  const h = await startHarness(['reader', 'writer'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 2, 'initial results')
+    const { listTasks, getCanonicalTeamTaskListId, updateTask } = await import('../../utils/tasks.js')
+    const listId = getCanonicalTeamTaskListId(h.teamName)
+    const done = (await listTasks(listId)).find(task => task.owner === 'writer')!
+    await updateTask(listId, done.id, { status: 'completed' })
+    h.replies.push('FIXTURE_ERROR:API Error: 502 Bad Gateway')
+    await messageMember(h, 'reader', 'team-lead', 'Check the runner')
+    await h.waitFor(async () => !!(await h.teamMember('reader'))?.autoRetry, 'retry scheduled')
+    const { mutateTeamFileAsync } = await import('../../utils/swarm/teamHelpers.js')
+    await mutateTeamFileAsync(h.teamName, team => ({
+      ...team,
+      members: team.members.map(entry => entry.name === 'reader' ? { ...entry, extension: { keep: true } } : entry),
+    }))
+    const error = (await h.teamMember('reader'))!.lastError
+    expect(error).toContain('502')
+    runtime.forgetTeamPlanRuntimesForTests()
+    await h.service.stopSessionAndWait(h.memberIds.reader!)
+    await h.service.stopSessionAndWait(h.memberIds.writer!)
+    const before = h.requests.length
+    await messageMember(h, 'reader', 'writer', 'Background handoff')
+    expect(await runtime.rehydrateTeamPlanRuntimesForSession(h.parentId)).toBe(true)
+    const reader = await h.teamMember('reader')
+    expect(reader?.autoRetry).toBeUndefined()
+    expect(reader).toMatchObject({ lastError: error, terminated: true, isActive: false })
+    expect((await userMessagesLead(h)).join(' ')).toContain(error!)
+    await new Promise(resolve => setTimeout(resolve, 650))
+    expect(h.service.hasSession(h.memberIds.reader!)).toBe(false)
+    expect(h.requests).toHaveLength(before)
+
+    runtime.forgetTeamPlanRuntimesForTests()
+    expect(await runtime.rehydrateTeamPlanRuntimesForSession(h.parentId)).toBe(true)
+    await new Promise(resolve => setTimeout(resolve, 650))
+    expect(h.service.hasSession(h.memberIds.reader!)).toBe(false)
+    expect(h.requests).toHaveLength(before)
+    expect(await h.teamMember('reader')).toMatchObject({ lastError: error, retryInterrupted: true, extension: { keep: true } })
+
+    await messageMember(h, 'reader', 'user', 'Retry just this review')
+    await h.waitFor(() => h.requests.length > before, 'explicit retry')
+    expect(h.requests.slice(before)).toMatchObject([{ agent: 'reader', resumed: h.memberIds.reader }])
+    expect(h.requests.at(-1)?.prompt).toContain('Retry just this review')
+    await h.waitFor(async () => (await h.teamMember('reader'))?.retryInterrupted === undefined, 'retry acceptance recorded')
+    const resumed = await h.teamMember('reader')
+    expect(resumed?.lastError).toBeUndefined()
+    expect(resumed).not.toHaveProperty('retryInterrupted')
+    expect(resumed).toMatchObject({ extension: { keep: true } })
+    expect(h.service.hasSession(h.memberIds.writer!)).toBe(false)
+  } finally {
+    await h.cleanup()
+  }
+}, 30_000)
+
+test('rehydration honors queued lead retries and keeps ordinary stopped members resumable by teammates', async () => {
+  const runtime = await import('./teamPlanRuntime.js')
+  const { mutateTeamFileAsync } = await import('../../utils/swarm/teamHelpers.js')
+  const h = await startHarness(['reader', 'writer'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 2, 'initial results')
+    runtime.forgetTeamPlanRuntimesForTests()
+    await h.service.stopSessionAndWait(h.memberIds.reader!)
+    await h.service.stopSessionAndWait(h.memberIds.writer!)
+    await mutateTeamFileAsync(h.teamName, team => ({
+      ...team,
+      members: team.members.map(entry => {
+        if (entry.name === 'reader') return { ...entry, lastError: '502', autoRetry: { attempt: 1, max: 2, nextAt: Date.now() + 30_000 } }
+        if (entry.name === 'writer') return { ...entry, terminated: true, lastError: 'Process exited' }
+        return entry
+      }),
+    }))
+    await messageMember(h, 'reader', 'team-lead', 'Retry the review')
+    await messageMember(h, 'writer', 'reader', 'Use this handoff')
+    expect(await runtime.rehydrateTeamPlanRuntimesForSession(h.parentId)).toBe(true)
+    await h.waitFor(() => h.memberRequests('reader').length === 2 && h.memberRequests('writer').length === 2, 'queued instructions')
+    expect(h.memberRequests('reader')[1]?.prompt).toContain('Retry the review')
+    expect(h.memberRequests('writer')[1]?.prompt).toContain('Use this handoff')
+  } finally {
+    await h.cleanup()
+  }
+}, 30_000)
+
 test('a team whose owner was lost is rehydrated dormant and its members restart on demand', async () => {
   let releaseInitialMember!: () => void
   const initialMemberReply = new Promise<void>(resolve => { releaseInitialMember = resolve })

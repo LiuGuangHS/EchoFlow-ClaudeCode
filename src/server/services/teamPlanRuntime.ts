@@ -63,6 +63,8 @@ type WorkerRuntime = {
   stoppedByUser?: boolean
   /** The app or its server restarted while the member was still at work, ending its process. */
   stoppedByRestart?: boolean
+  /** A lost retry timer must not turn queued handoffs into another attempt. */
+  retryInterrupted?: boolean
   /** Why the member's last turn ended in a failure nothing retries any more. */
   failure?: string
   /** The lead has not yet been told, with the user's next message, that this member waits to be woken. */
@@ -304,8 +306,13 @@ async function updateWorkerEntry(launch: TeamLaunch, worker: WorkerRuntime, upda
 }
 
 function withoutFailure(entry: MemberEntry): MemberEntry {
-  const { lastError: _lastError, autoRetry: _autoRetry, ...rest } = entry as MemberEntry & { lastError?: string; autoRetry?: unknown }
+  const { lastError: _lastError, autoRetry: _autoRetry, retryInterrupted: _interrupted, ...rest } = entry
   return rest
+}
+
+// Starting the process or running a slash command does not accept a retry.
+function preserveInterruptedRetry(entry: MemberEntry): MemberEntry {
+  return entry.retryInterrupted === true ? entry : withoutFailure(entry)
 }
 
 async function notifyLead(launch: TeamLaunch, worker: WorkerRuntime, options: { idleReason: 'available' | 'failed'; result?: string; failureReason?: string }): Promise<void> {
@@ -407,7 +414,7 @@ async function restartWorker(launch: TeamLaunch, worker: WorkerRuntime, reason: 
         return false
       }
       // Busy again once the next pass hands it what it was restarted for.
-      await updateWorkerEntry(launch, worker, entry => withoutFailure({ ...entry, isActive: false, terminated: false }))
+      await updateWorkerEntry(launch, worker, entry => preserveInterruptedRetry({ ...entry, isActive: false, terminated: false }))
       return true
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -477,7 +484,7 @@ async function handleWorkerResult(launch: TeamLaunch, worker: WorkerRuntime, mes
     // work. Whatever stopped it (an error, the user's Stop, a restart) stays
     // on record, so the lead still hears with the user's next message that
     // this member waits to be woken.
-    await updateWorkerEntry(launch, worker, entry => withoutFailure({ ...entry, isActive: false }))
+    await updateWorkerEntry(launch, worker, entry => preserveInterruptedRetry({ ...entry, isActive: false }))
     return
   }
   worker.commandTurnPending = false
@@ -579,6 +586,7 @@ async function notifyFailure(launch: TeamLaunch, worker: WorkerRuntime, failureR
 
 function clearFailure(worker: WorkerRuntime): void {
   worker.failure = undefined
+  worker.retryInterrupted = false
   worker.wakeNoticePending = false
   worker.stoppedByRestart = false
 }
@@ -597,7 +605,7 @@ async function deliverToWorkerOnce(launch: TeamLaunch, worker: WorkerRuntime, me
   // The message replaces any scheduled retry and answers the last failure;
   // the turn it starts records its own outcome.
   worker.stoppedByUser = false
-  await updateWorkerEntry(launch, worker, entry => withoutFailure({ ...entry, isActive: true, terminated: false }))
+  await updateWorkerEntry(launch, worker, entry => preserveInterruptedRetry({ ...entry, isActive: true, terminated: false }))
   // A member that has not started yet gets its approved instructions with the
   // first thing it is told, unless that is only to shut down.
   const starts = worker.brief !== undefined && !messages.every(message => isShutdownRequest(message.text))
@@ -612,7 +620,13 @@ async function deliverToWorkerOnce(launch: TeamLaunch, worker: WorkerRuntime, me
     await updateWorkerEntry(launch, worker, entry => ({ ...entry, isActive: false }))
     return
   }
+  const interrupted = worker.retryInterrupted
   clearFailure(worker)
+  if (interrupted) {
+    await updateWorkerEntry(launch, worker, ({ retryInterrupted: _interrupted, ...entry }) =>
+      entry.isActive ? withoutFailure(entry) : entry,
+    )
+  }
   if (starts) {
     worker.brief = undefined
     await updateWorkerEntry(launch, worker, ({ awaitingDependencies: _awaiting, ...entry }) => entry)
@@ -672,8 +686,14 @@ function isUserCommand(message: TeammateMessage): boolean {
   return message.from === 'user' && parseMemberCommand(message.text) !== null
 }
 
+function awaitingExplicitRetry(worker: WorkerRuntime, messages: TeammateMessage[]): boolean {
+  // Explicit instructions can already be in the mailbox when the server restarts.
+  return worker.retryInterrupted === true && !messages.some(message => message.from === 'user' || message.from === TEAM_LEAD_NAME)
+}
+
 /** Whether this supervisor pass leaves these messages in the inbox (the rules in superviseLaunch). */
 function isHeldThisPass(launch: TeamLaunch, worker: WorkerRuntime, messages: TeammateMessage[], leadAlive: boolean): boolean {
+  if (awaitingExplicitRetry(worker, messages)) return true
   if (launch.pausedAt !== undefined && !hasPausedLaunchResumeMessage(launch, messages)) return true
   if (worker.brief !== undefined && !messages.some(message => message.from === 'user' || isShutdownRequest(message.text))) return true
   return !conversationService.hasSession(worker.sessionId) && !leadAlive && !messages.some(message => message.from === 'user')
@@ -775,6 +795,7 @@ async function superviseLaunch(launch: TeamLaunch): Promise<void> {
       continue
     }
     const messages = commandAt === -1 ? unread : unread.slice(0, commandAt)
+    if (awaitingExplicitRetry(worker, messages)) continue
     if (launch.pausedAt) {
       // Only a new instruction resumes a paused team: the user's own message to
       // a member, or the lead's once the user has spoken to it again.
@@ -1238,11 +1259,32 @@ export async function rehydrateTeamPlanRuntime(plan: TeamPlanRecord): Promise<bo
     permissionMode: conversationService.getSessionPermissionMode(plan.sessionId), createdTaskIds: [],
   }
   launches.set(plan.planId, launch)
-  await mutateTeamFileAsync(plan.teamName, current => {
-    if (current.createdAt !== team.createdAt) return
-    const sessions = new Set(launch.children)
-    return { ...current, members: current.members.map(entry => entry.sessionId && sessions.has(entry.sessionId) && !conversationService.hasSession(entry.sessionId) ? { ...entry, isActive: false, terminated: true } : entry) }
-  }).catch(() => undefined)
+  const bySession = new Map([...workers.values()].map(worker => [worker.sessionId, worker]))
+  try {
+    await mutateTeamFileAsync(plan.teamName, current => {
+      if (current.createdAt !== team.createdAt) return
+      const members = current.members.map(entry => {
+        const worker = entry.sessionId && bySession.get(entry.sessionId)
+        if (!worker || conversationService.hasSession(worker.sessionId)) return entry
+        const { autoRetry, ...rest } = entry
+        if (autoRetry || entry.retryInterrupted === true) {
+          worker.retryInterrupted = true
+          worker.failure = entry.lastError || 'Automatic retry interrupted by restart'
+          worker.wakeNoticePending = true
+          return { ...rest, retryInterrupted: true, isActive: false, terminated: true }
+        }
+        return { ...rest, isActive: false, terminated: true }
+      })
+      return { ...current, members }
+    })
+  } catch (error) {
+    // Ordinary roster updates remain best effort, but a lost timer must be retired durably.
+    if (team.members.some(entry => (entry.autoRetry || entry.retryInterrupted === true) && entry.sessionId && bySession.has(entry.sessionId)) ||
+        [...workers.values()].some(worker => worker.retryInterrupted)) {
+      if (launches.get(plan.planId) === launch) launches.delete(plan.planId)
+      throw error
+    }
+  }
   startSupervisor(launch)
   return true
 }

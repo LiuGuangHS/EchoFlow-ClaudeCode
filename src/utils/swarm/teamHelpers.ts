@@ -110,6 +110,8 @@ export type TeamFile = {
     lastError?: string
     /** Pending automatic continuation after a transient provider failure. */
     autoRetry?: { attempt: number; max: number; nextAt: number }
+    /** The server lost the retry timer. Wait for a user or lead instruction. */
+    retryInterrupted?: boolean
     /**
      * The member has not been given its approved instructions yet: every task
      * it owns waited on unfinished work when the team started. Absent on
