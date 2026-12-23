@@ -14,7 +14,7 @@ const serverUrl = 'http://127.0.0.1:3456'
 const route = serverUrl + '/api/echoflowsihub-app-oauth/'
 
 afterEach(() => {
-  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   vi.useRealTimers()
 })
 
@@ -31,12 +31,11 @@ function open(authorizeUrl = authorize.href, startError?: string, redirect = red
   })
   const makeView = vi.fn(() => ({ webContents: contents, setVisible: vi.fn() } as unknown as WebContentsView))
   const host = new EchoFlowLoginViewHost(makeView)
-  const request = vi.fn(async (url: string, _options: RequestInit) => {
+  const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
     if (url === route + 'start' && startError) return Response.json({ error: startError }, { status: 503 })
     if (url === route + 'start') return Response.json({ authorizeUrl, state, redirectUri: redirect })
     return Response.json({ ok: true })
   })
-  vi.stubGlobal('fetch', request)
   const result = host.open(owner as unknown as BrowserWindow, 'attempt', null, signal => openEchoFlowSiHubLogin({
     signal, serverUrl, localAccessToken: 'fixture-local', bridgeToken: 'fixture-bridge',
     createWindow: partition => host.createWindow(partition),
@@ -72,6 +71,9 @@ describe('echoflowsihub HTTPS login view', () => {
 
   it.each(['cancel', 'close', 'timeout', 'bad state'])('discards the pending session on %s', async action => {
     vi.useFakeTimers()
+    // Bun counts AbortSignal.timeout for the mocked HTTP requests as fake timers.
+    // Isolate the login window's own deadline and verify that it is cleared.
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => new AbortController().signal)
     const login = open()
     await login.loading
     if (action === 'cancel') login.host.cancel('attempt')
