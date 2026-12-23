@@ -286,38 +286,41 @@ describe('release please offline dry run', () => {
     expect(pullRequest.version?.patch).toBe(3)
   })
 
-  test('uses a one-time footer with a stale manifest, then resumes patch releases', async () => {
-    const files = readRepoFiles('0.7.4', '0.7.7')
+  test.each([
+    { previous: '0.7.4', desktop: '0.7.7', target: '0.7.7', next: '0.7.8' },
+    { previous: '0.7.7', desktop: '0.7.7', target: '0.9.0', next: '0.9.1' },
+  ])('applies a one-time release footer then resumes patch releases %j', async ({ previous, desktop, target, next }) => {
+    const files = readRepoFiles(previous, desktop)
     const recoveryCommit: Commit = {
       sha: 'sha-recovery',
-      message: 'fix(desktop): repair release version coordination\n\nRelease-As: 0.7.7',
+      message: `fix(desktop): coordinate release version\n\nRelease-As: ${target}`,
       files: ['desktop/package.json', 'release-please-config.json'],
     }
     const previousRelease: Release = {
-      tagName: 'v0.7.4', sha: 'sha-v0.7.4', name: 'v0.7.4', notes: '',
+      tagName: `v${previous}`, sha: `sha-v${previous}`, name: `v${previous}`, notes: '',
     }
     const previousCommit: Commit = {
       sha: previousRelease.sha,
-      message: 'chore(main): release 0.7.4',
+      message: `chore(main): release ${previous}`,
       files: ['desktop/package.json', '.release-please-manifest.json'],
     }
     const manifest = await buildManifest(new FakeScm(files, [recoveryCommit, previousCommit], [previousRelease]))
     const pullRequests = await manifest.buildPullRequests()
     expect(pullRequests).toHaveLength(1)
     const [pullRequest] = pullRequests
-    expect(pullRequest.version?.toString()).toBe('0.7.7')
+    expect(pullRequest.version?.toString()).toBe(target)
     expect(pullRequest.updates.some(update => update.path.startsWith('mobile/'))).toBe(false)
     for (const update of pullRequest.updates) {
       if (files.has(update.path)) {
         files.set(update.path, update.updater.updateContent(files.get(update.path)!))
       }
     }
-    expect(JSON.parse(files.get('.release-please-manifest.json')!).desktop).toBe('0.7.7')
-    expect(JSON.parse(files.get('desktop/package.json')!).version).toBe('0.7.7')
+    expect(JSON.parse(files.get('.release-please-manifest.json')!).desktop).toBe(target)
+    expect(JSON.parse(files.get('desktop/package.json')!).version).toBe(target)
 
     const releasedCommit: Commit = {
-      sha: 'sha-v0.7.7',
-      message: 'chore(main): release 0.7.7',
+      sha: `sha-v${target}`,
+      message: `chore(main): release ${target}`,
       files: ['desktop/package.json', '.release-please-manifest.json'],
     }
     // Keep the old footer in history: the release boundary, not the fixture, must exclude it.
@@ -327,12 +330,12 @@ describe('release please offline dry run', () => {
       recoveryCommit,
       previousCommit,
     ], [
-      { tagName: 'v0.7.7', sha: releasedCommit.sha, name: 'v0.7.7', notes: '' },
+      { tagName: `v${target}`, sha: releasedCommit.sha, name: `v${target}`, notes: '' },
       previousRelease,
     ]))
     const nextPullRequests = await nextManifest.buildPullRequests()
     expect(nextPullRequests).toHaveLength(1)
-    expect(nextPullRequests[0].version?.toString()).toBe('0.7.8')
+    expect(nextPullRequests[0].version?.toString()).toBe(next)
   })
 
   test('keeps the config within the pinned releaser schema', () => {
