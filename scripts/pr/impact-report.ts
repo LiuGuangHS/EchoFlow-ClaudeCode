@@ -24,13 +24,6 @@ async function changedFiles() {
   return changedFilesForLocalPrCheck(files)
 }
 
-function hasMatchingTest(files: string[], predicate: (file: string) => boolean) {
-  return files.some((file) => (
-    predicate(file) &&
-    (/\.test\.[cm]?[jt]sx?$/.test(file) || file.includes('/__tests__/'))
-  ))
-}
-
 function changedProductionFiles(files: string[], predicate: (file: string) => boolean) {
   return files.filter((file) => (
     predicate(file) &&
@@ -43,27 +36,12 @@ function changedProductionFiles(files: string[], predicate: (file: string) => bo
 
 function coverageWarnings(files: string[]) {
   const warnings: string[] = []
-  const desktopProd = changedProductionFiles(files, (file) => file.startsWith('desktop/src/'))
-  const serverProd = changedProductionFiles(files, (file) => file.startsWith('src/server/'))
-  const adapterProd = changedProductionFiles(files, (file) => file.startsWith('adapters/'))
   const agentRuntimeProd = changedProductionFiles(files, (file) => (
     file.startsWith('src/server/ws/') ||
     file.startsWith('src/server/services/conversation') ||
     file.startsWith('src/tools/') ||
     file.startsWith('src/utils/')
   ))
-
-  if (desktopProd.length > 0 && !hasMatchingTest(files, (file) => file.startsWith('desktop/src/'))) {
-    warnings.push('Desktop product files changed without a desktop test file in the PR.')
-  }
-
-  if (serverProd.length > 0 && !hasMatchingTest(files, (file) => file.startsWith('src/server/'))) {
-    warnings.push('Server product files changed without a server test file in the PR.')
-  }
-
-  if (adapterProd.length > 0 && !hasMatchingTest(files, (file) => file.startsWith('adapters/'))) {
-    warnings.push('Adapter product files changed without an adapter test file in the PR.')
-  }
 
   if (agentRuntimeProd.length > 0) {
     warnings.push('Agent/model runtime path changed: prefer request-shape/mock tests in PR and maintainer live-model smoke before release.')
@@ -115,8 +93,8 @@ const dependency = dependentFilesForChangeSet(process.cwd(), files, {
 })
 const result = evaluateChangePolicy(files, labels, dependency.dependents)
 const commands = localCheckCommands(result.checks).map(command => command.join(' '))
-const warnings = [...coverageWarnings(result.files)]
-const blockingTestSignals = result.missingTestSignals
+const warnings = coverageWarnings(result.files)
+const testSignalStatus = result.labels.includes('allow-missing-tests') ? 'OVERRIDDEN' : 'BLOCKING'
 const notes = riskNotes(result.files)
 
 console.log('# PR impact report')
@@ -170,12 +148,10 @@ if (dependency.degraded) {
 
 console.log('')
 console.log('## Test coverage signals')
-if (blockingTestSignals.length > 0) {
-  for (const signal of blockingTestSignals) {
-    console.log(`- BLOCKING: ${signal}`)
-  }
+for (const signal of result.missingTestSignals) {
+  console.log(`- ${testSignalStatus}: ${signal}`)
 }
-if (warnings.length === 0 && blockingTestSignals.length === 0) {
+if (warnings.length === 0 && result.missingTestSignals.length === 0) {
   console.log('- No obvious missing-test signal from changed paths.')
 } else {
   for (const warning of warnings) {

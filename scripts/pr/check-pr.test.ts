@@ -122,6 +122,22 @@ process.exit(process.env.FIXTURE_FAIL === command ? Number(process.env.FIXTURE_E
     expect(calls()).toEqual([['bun', 'run', 'check:docs']])
   })
 
+  test('impact reports each missing-test signal once with its own approval status', async () => {
+    const args = ['--files', 'src/server/ws/handler.ts,src/utils/context.ts', '--no-dependency-graph']
+    const signal = 'Server product files changed without a server test file in the PR.'
+    const blocked = await run(impactReport, args)
+    expect(blocked.code, blocked.stderr).toBe(0)
+    expect(blocked.stdout.split(signal)).toHaveLength(2)
+    expect(blocked.stdout).toContain(`BLOCKING: ${signal}`)
+    const overridden = await run(impactReport, [...args, '--labels', 'allow-missing-tests'])
+    expect(overridden.code, overridden.stderr).toBe(0)
+    expect(overridden.stdout).toContain('Blocked: yes')
+    expect(overridden.stdout).toContain('allow-cli-core-change')
+    expect(overridden.stdout).toContain(`OVERRIDDEN: ${signal}`)
+    expect(overridden.stdout).not.toContain('BLOCKING:')
+    expect(overridden.stdout).toContain('Agent/model runtime path changed')
+  })
+
   test('expands importer surfaces without treating importers as changed files or approvals', async () => {
     write('desktop/src/shared.ts', 'export const value = 1\n')
     write('desktop/src/shared.test.ts', '// diff test signal\n')
