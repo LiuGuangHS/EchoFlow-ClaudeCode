@@ -88,6 +88,7 @@ describe('evaluateChangePolicy', () => {
     'desktop/electron/services/desktopStorageStartup.ts',
     'desktop/electron/services/dataMigrationLegacyRecovery.test.ts',
     'desktop/sidecars/installerStorageRecovery.ts',
+    'desktop/sidecars/installerStorageRecoveryMain.ts',
     'desktop/sidecars/installerStorageRecovery.test.ts',
   ])('routes single-root startup and persistent consumers to persistence checks: %s', file => {
     expect(evaluateChangePolicy([file]).checks.persistence).toBe(true)

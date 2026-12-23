@@ -128,17 +128,15 @@ test('in-place profile controls are archived without leaving a live selection', 
   expect(await fs.readFile(path.join(f.binding.root, legacyStorageArchive(f.binding.root), 'app-mode.json'), 'utf8')).toBe(f.mode)
 })
 
-test('terminal receipts retain their raw history without revalidating historical directories', async () => {
-  for (const stage of ['completed', 'failed', 'cancelled']) {
-    const f = await fixture()
-    const oldSource = path.join(f.home, 'removed historical source')
-    const oldTarget = path.join(f.home, 'removed historical target')
-    const raw = JSON.stringify({ version: 1, status: { id: 'legacy', stage, sourceDir: oldSource, targetDir: oldTarget }, oldMode: null, stagingDir: path.join(oldTarget, '.cc-haha-migration-legacy'), manifest: [], createdCredentials: [], credentials: [], unknown: { future: 42 } }, null, 2)
-    await fs.writeFile(path.join(f.profile, 'data-migration-v1.json'), raw)
-    await recoverInstallerStorage(f.request, { hooks: f.hooks })
-    expect(await fs.readFile(path.join(f.binding.root, legacyStorageArchive(f.profile), 'data-migration-v1.json'), 'utf8')).toBe(raw)
-    expect(await fs.exists(path.join(f.profile, 'data-migration-v1.json'))).toBe(false)
-  }
+test.each(['completed', 'failed', 'cancelled'])('terminal receipts retain their raw history without revalidating historical directories (%s)', async stage => {
+  const f = await fixture()
+  const oldSource = path.join(f.home, 'removed historical source')
+  const oldTarget = path.join(f.home, 'removed historical target')
+  const raw = JSON.stringify({ version: 1, status: { id: 'legacy', stage, sourceDir: oldSource, targetDir: oldTarget }, oldMode: null, stagingDir: path.join(oldTarget, '.cc-haha-migration-legacy'), manifest: [], createdCredentials: [], credentials: [], unknown: { future: 42 } }, null, 2)
+  await fs.writeFile(path.join(f.profile, 'data-migration-v1.json'), raw)
+  await recoverInstallerStorage(f.request, { hooks: f.hooks })
+  expect(await fs.readFile(path.join(f.binding.root, legacyStorageArchive(f.profile), 'data-migration-v1.json'), 'utf8')).toBe(raw)
+  expect(await fs.exists(path.join(f.profile, 'data-migration-v1.json'))).toBe(false)
 })
 
 test('a pre-transaction launcher crash reuses the shared pending request', async () => {
