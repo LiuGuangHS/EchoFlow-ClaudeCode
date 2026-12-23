@@ -1,10 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { useRef } from 'react'
+import { Popover } from '@base-ui/react/popover'
 import type { KeyboardEvent, ReactNode } from 'react'
-import { ArrowUpRight, ChevronDown, Command, Download, Laptop, Monitor } from 'lucide-react'
+import { ArrowUpRight, ChevronDown, Download } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { platforms, type Platform } from '@/components/download/PlatformSelector'
+import { ButtonLink, IconButton } from '@/components/ui/Button'
+import { PopoverPanel } from '@/components/ui/PopoverPanel'
 import { toSiteHref } from '@/content/docs'
-import { currentDesktopPlatform } from '@/lib/platform'
-import { downloadPagePath } from '@/lib/releaseDownload'
+import { downloadPagePath, platformLabel } from '@/lib/releaseDownload'
 import { landingContent } from './landingContent'
 import type { LandingLocale } from './landingContent'
 
@@ -63,73 +66,38 @@ export function ChoiceTabs({ id, label, options, selected, onSelect }: TabsProps
   )
 }
 
-// Both the mobile navigation and the platform picker are disclosures with ordinary links.
-export function useDisclosure<T extends HTMLElement>() {
-  const [open, setOpen] = useState(false)
-  const root = useRef<T>(null)
-  const trigger = useRef<HTMLButtonElement>(null)
-
-  useEffect(() => {
-    if (!open) return
-    function dismissOutside(event: Event) {
-      if (!root.current?.contains(event.target as Node)) setOpen(false)
-    }
-    function onKey(event: globalThis.KeyboardEvent) {
-      if (event.key === 'Escape') {
-        setOpen(false)
-        trigger.current?.focus()
-      }
-    }
-    document.addEventListener('pointerdown', dismissOutside)
-    document.addEventListener('focusin', dismissOutside)
-    document.addEventListener('keydown', onKey)
-    return () => {
-      document.removeEventListener('pointerdown', dismissOutside)
-      document.removeEventListener('focusin', dismissOutside)
-      document.removeEventListener('keydown', onKey)
-    }
-  }, [open])
-
-  return { open, setOpen, root, trigger }
+export function PlatformLinks({ locale }: { locale: LandingLocale }) {
+  return platforms.map(({ id, icon: Icon }) => (
+    <a key={id} href={toSiteHref(downloadPagePath(locale, id))}>
+      <Icon size={18} />{platformLabel(id)}<ArrowUpRight size={16} />
+    </a>
+  ))
 }
 
-export const platforms = [
-  { name: 'macOS', icon: Command },
-  { name: 'Windows', icon: Monitor },
-  { name: 'Linux', icon: Laptop }
-]
-
-export function DesktopDownload({ locale }: { locale: LandingLocale }) {
-  const { open, setOpen, root, trigger } = useDisclosure<HTMLDivElement>()
-  const [platform] = useState(currentDesktopPlatform)
+export function DesktopDownload({ locale, platform }: { locale: LandingLocale; platform: Platform | null }) {
+  const anchor = useRef<HTMLDivElement>(null)
+  const name = platformLabel(platform)
   const en = locale === 'en'
+  const pickerLabel = en ? 'Choose a platform' : '选择下载平台'
   const label = platform
-    ? (en ? `Download for ${platform}` : `下载 ${platform} 版`)
+    ? (en ? `Download for ${name}` : `下载 ${name} 版`)
     : landingContent[locale].downloads.desktop
 
   return (
-    <div className="wander-download" ref={root}>
-      <a href={toSiteHref(downloadPagePath(locale, platform))}>
+    <div className="wander-download" ref={anchor}>
+      <ButtonLink href={toSiteHref(downloadPagePath(locale, platform))}>
         <Download size={18} />
         <span className="wander-download__label">{label}</span>
         <span className="wander-download__compact">{en ? 'Desktop app' : '下载桌面端'}</span>
-      </a>
-      <button
-        ref={trigger}
-        aria-expanded={open}
-        aria-controls="download-platforms"
-        aria-label={en ? 'Choose a platform' : '选择下载平台'}
-        onClick={() => setOpen(!open)}
-      >
-        <ChevronDown size={17} />
-      </button>
-      <div hidden={!open} className="wander-popover" id="download-platforms">
-        {platforms.map(({ name, icon: Symbol }) => (
-          <a key={name} href={toSiteHref(downloadPagePath(locale, name))}>
-            <Symbol size={18} />{name}<ArrowUpRight size={16} />
-          </a>
-        ))}
-      </div>
+      </ButtonLink>
+      <Popover.Root>
+        <Popover.Trigger render={<IconButton aria-label={pickerLabel} />}>
+          <ChevronDown size={17} />
+        </Popover.Trigger>
+        <PopoverPanel label={pickerLabel} className="wander-popover" anchor={anchor}>
+          <PlatformLinks locale={locale} />
+        </PopoverPanel>
+      </Popover.Root>
     </div>
   )
 }

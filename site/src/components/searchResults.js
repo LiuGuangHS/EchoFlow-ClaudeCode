@@ -71,6 +71,8 @@ export function highlightParts(text, terms) {
   return parts
 }
 
-export function shouldOpenSearchResult(key, target) {
-  return key === 'Enter' && (target?.getAttribute('role') === 'combobox' || target?.getAttribute('role') === 'option')
+export function shouldOpenSearchResult(key, target, isComposing = false) {
+  if (isComposing || key !== 'Enter') return false
+  const role = target?.getAttribute('role')
+  return role === 'combobox' || role === 'option'
 }

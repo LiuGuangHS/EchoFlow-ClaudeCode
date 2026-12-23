@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import HomePage from './pages/home/HomePage'
+import { ButtonLink } from './components/ui/Button'
 import DownloadPage from './pages/download/DownloadPage'
 import { resolveLegacyRoute, toSiteHref } from './content/docs'
 import { normalizeSitePath } from './lib/locale'
@@ -22,12 +23,12 @@ function NotFound({ pathname }) {
           : '文档在 2026 年 7 月重新分区过。从下面两个入口找找看。'}
       </p>
       <div className="not-found__actions">
-        <a className="btn btn--primary" href={toSiteHref(isEnglish ? '/en/start' : '/start')}>
+        <ButtonLink href={toSiteHref(isEnglish ? '/en/start' : '/start')}>
           {isEnglish ? 'Get started' : '开始使用'}
-        </a>
-        <a className="btn btn--ghost" href={toSiteHref(isEnglish ? '/en/internals' : '/internals')}>
+        </ButtonLink>
+        <ButtonLink variant="soft" href={toSiteHref(isEnglish ? '/en/internals' : '/internals')}>
           {isEnglish ? 'Internals' : '深入原理'}
-        </a>
+        </ButtonLink>
       </div>
     </main>
   )
@@ -62,6 +63,7 @@ export default function App() {
       event.preventDefault()
       window.history.pushState({}, '', `${target.pathname}${target.search}${target.hash}`)
       setPath(currentPath())
+      if (!target.hash) window.scrollTo({ top: 0, behavior: 'instant' })
     }
 
     window.addEventListener('popstate', onPopState)

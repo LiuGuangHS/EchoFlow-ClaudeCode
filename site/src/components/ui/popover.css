@@ -1,0 +1,33 @@
+.ui-positioner { z-index: calc(var(--z-nav) + 2); }
+.ui-positioner[data-anchor-hidden] { visibility: hidden; }
+.ui-popover {
+  max-height: var(--available-height);
+  max-width: var(--available-width);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: var(--sp-2);
+  color: var(--ui-text);
+  background: var(--ui-glass);
+  border-radius: var(--r-xl);
+  backdrop-filter: blur(24px);
+  box-shadow: var(--ui-shadow);
+  font: 500 var(--fs-md)/1.4 var(--ui-font);
+  transform-origin: var(--transform-origin);
+  transition: opacity .16s, transform .2s var(--ease);
+}
+.ui-popover[data-starting-style], .ui-popover[data-ending-style] {
+  opacity: 0;
+  transform: translateY(-3px) scale(.98);
+}
+.ui-popover a:not(.ui-icon-button) {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: var(--ui-target);
+  padding-inline: var(--sp-4);
+  border-radius: var(--r-md);
+}
+.ui-popover a:hover, .ui-popover a[aria-current] {
+  background: var(--ui-tint);
+  color: var(--ui-accent);
+}

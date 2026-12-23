@@ -1,4 +1,5 @@
 import { Component } from 'react'
+import { Button, ButtonLink } from './ui/Button'
 
 const copy = {
   zh: {
@@ -40,17 +41,17 @@ export default class ErrorBoundary extends Component {
         <h1>{c.title}</h1>
         <p className="not-found__hint">{c.body}</p>
         <div className="not-found__actions">
-          <button className="btn btn--primary" onClick={() => window.location.reload()} type="button">
+          <Button onClick={() => window.location.reload()} type="button">
             {c.reload}
-          </button>
-          <a
-            className="btn btn--ghost"
+          </Button>
+          <ButtonLink
+            variant="soft"
             href="https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/issues"
             rel="noreferrer"
             target="_blank"
           >
             GitHub
-          </a>
+          </ButtonLink>
         </div>
       </main>
     )

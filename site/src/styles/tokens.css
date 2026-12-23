@@ -1,0 +1,27 @@
+/* Shared Wandor controls, including overlays rendered directly under body. */
+:root {
+  --ui-font: 'Geist', var(--font-sans);
+  --ui-target: 44px;
+  --ui-paper: color-mix(in srgb, var(--bg) 65%, white);
+  --ui-glass: rgb(255 254 248 / 92%);
+  --ui-text: oklch(24% .012 100);
+  --ui-muted: oklch(41% .02 90);
+  --ui-accent: oklch(51% .137 42);
+  --ui-ink: oklch(17% .005 95);
+  --ui-on-ink: white;
+  --ui-tint: color-mix(in srgb, var(--ui-accent) 10%, var(--ui-paper));
+  --ui-line: color-mix(in srgb, var(--ui-text) 14%, transparent);
+  --ui-ink-hover: color-mix(in srgb, var(--ui-ink), var(--ui-on-ink) 16%);
+  --ui-shadow: 0 18px 55px rgb(40 30 14 / 13%), 0 3px 10px rgb(40 30 14 / 8%);
+}
+
+:root[data-theme='dark'] {
+  --ui-paper: oklch(23% .012 98);
+  --ui-glass: rgb(38 38 30 / 94%);
+  --ui-text: oklch(97% .014 92);
+  --ui-muted: oklch(84% .019 86);
+  --ui-accent: oklch(80% .115 48);
+  --ui-ink: var(--ui-text);
+  --ui-on-ink: var(--ui-paper);
+  --ui-shadow: var(--shadow-lg);
+}

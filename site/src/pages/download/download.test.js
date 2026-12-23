@@ -14,6 +14,18 @@ describe('download page theme contract', () => {
     assert.match(pageSource, /import ['"]\.\.\/\.\.\/docs\/doc-wandor\.css['"]/)
     assert.match(pageSource, /className="docs-site dl-site"/)
     assert.match(pageSource, /className="u-skip"/)
+    assert.doesNotMatch(styleSource, /\.(site-header|site-nav|brand|header-download)\b/)
+  })
+
+  test('passes the selected platform to the shared picker and localized header link', () => {
+    assert.match(pageSource, /<PlatformSelector\s+value=\{selection\.platform\}/)
+    assert.match(pageSource, /localeHref = downloadPagePath\(en \? 'zh' : 'en', selection\.platform\)/)
+    assert.match(pageSource, /<SiteHeader\s+locale=\{locale\} localeHref=\{localeHref\} downloadPage/)
+  })
+
+  test('keeps loading, disabled and fallback actions on shared controls', () => {
+    assert.match(pageSource, /<Button\s[\s\S]*?disabled=\{busy \|\| !hasTarget\}\s+aria-busy=\{loading \|\| busy\}/)
+    assert.match(pageSource, /<ButtonLink\s+href=\{GITHUB_RELEASES_URL\}/)
   })
 
   test('places the download picker beside the introduction on desktop and stacks it first on narrow screens', () => {

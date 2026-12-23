@@ -1,23 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 import type { MouseEventHandler } from 'react'
 import {
-  ArrowUpRight, BookOpen, ChevronRight, Download, Globe2, Layers, Menu, MessageCircleQuestion,
-  MonitorSmartphone, Moon, MousePointer2, PanelsTopLeft, Pause, Play, Plus, Send, ShieldCheck,
-  Store, Sun, UsersRound, Wifi, X, ZoomIn
+  ArrowUpRight, BookOpen, ChevronRight, Download, Layers, MessageCircleQuestion,
+  MonitorSmartphone, MousePointer2, PanelsTopLeft, Pause, Play, Plus, Send, ShieldCheck,
+  Store, UsersRound, Wifi, ZoomIn
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
-import { GITHUB_URL } from '@/components/SiteHeader'
-import Icon from '@/components/icons'
+import SiteHeader from '@/components/SiteHeader'
+import { GITHUB_URL, LocaleLink } from '@/components/navigation/HeaderActions'
+import { Brand } from '@/components/navigation/Brand'
+import { GitHubIcon } from '@/components/icons'
+import { ButtonLink, IconButton } from '@/components/ui/Button'
+import { PlatformSelector, type Platform } from '@/components/download/PlatformSelector'
 import ImageViewer from '@/components/ImageViewer'
 import { toSiteHref } from '@/content/docs'
-import { rememberLocale } from '@/lib/locale'
 import { setPageMeta } from '@/lib/meta'
 import { currentDesktopPlatform } from '@/lib/platform'
-import { downloadPagePath } from '@/lib/releaseDownload'
-import { useTheme } from '@/lib/theme'
+import { DEFAULT_PLATFORM, downloadPagePath, normalizeDownloadPlatform, platformLabel } from '@/lib/releaseDownload'
 import { landingContent, MOBILE_LINKS } from './landingContent'
 import type { FeatureId, LandingLocale } from './landingContent'
-import { ChoiceTabs, DesktopDownload, GuideLink, platforms, useDisclosure } from './LandingControls'
+import { ChoiceTabs, DesktopDownload, GuideLink } from './LandingControls'
 import TaskDemo from './TaskDemo'
 import AmbientScene from './AmbientScene'
 import poster from './assets/wandor-poster.webp'
@@ -66,70 +68,7 @@ type GalleryProps = LocaleProps & {
   enlarge: (src: string, alt: string) => MouseEventHandler<HTMLButtonElement>
 }
 
-function LocaleLink({ locale }: LocaleProps) {
-  const en = locale === 'en'
-  return (
-    <a
-      className="wander-locale"
-      href={toSiteHref(en ? '/' : '/en')}
-      lang={en ? 'zh-CN' : 'en'}
-      aria-label={en ? '切换为中文' : 'Switch to English'}
-      onClick={() => rememberLocale(en ? 'zh' : 'en')}
-    >
-      <Globe2 size={16} />{en ? '中文' : 'EN'}
-    </a>
-  )
-}
-
-function Nav({ locale }: LocaleProps) {
-  const { open, setOpen, root, trigger } = useDisclosure<HTMLElement>()
-  const nav = useRef<HTMLElement>(null)
-  const { theme, toggle } = useTheme()
-  const en = locale === 'en'
-  const links = [
-    ['#discover', en ? 'Features' : '产品功能'],
-    ['#mobile', en ? 'Phone access' : '手机接力'],
-    ['#how-it-works', en ? 'Get started' : '快速上手'],
-    ['#faqs', en ? 'FAQs' : '常见问题']
-  ]
-
-  useEffect(() => {
-    if (open) nav.current?.querySelector('a')?.focus({ preventScroll: true })
-  }, [open])
-
-  return (
-    <header className="wander-header" ref={root}>
-      <a className="wander-wordmark" href={toSiteHref(en ? '/en' : '/')}>EchoFlow <span>Code</span></a>
-      <nav ref={nav} id="wander-nav" className="wander-nav" data-open={open} aria-label={en ? 'Main navigation' : '主导航'}>
-        {links.map(([href, label]) => <a key={href} href={href} onClick={() => setOpen(false)}>{label}</a>)}
-        <a className="wander-nav__docs" href={toSiteHref(en ? '/en/start' : '/start')}>
-          {en ? 'Docs' : '使用文档'}<ArrowUpRight size={16} />
-        </a>
-      </nav>
-      <div className="wander-header__actions">
-        <LocaleLink locale={locale} />
-        <button className="wander-icon" onClick={toggle} aria-label={en ? 'Toggle theme' : '切换深浅色'}>
-          {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
-        </button>
-        <a className="wander-github-link" href={GITHUB_URL} target="_blank" rel="noreferrer" aria-label="GitHub">
-          <Icon name="github" size={18} /><span>GitHub</span>
-        </a>
-        <button
-          ref={trigger}
-          className="wander-icon wander-menu"
-          aria-label={en ? 'Toggle navigation' : '切换导航'}
-          aria-expanded={open}
-          aria-controls="wander-nav"
-          onClick={() => setOpen(!open)}
-        >
-          {open ? <X size={21} /> : <Menu size={21} />}
-        </button>
-      </div>
-    </header>
-  )
-}
-
-function Hero({ locale }: LocaleProps) {
+function Hero({ locale, platform }: LocaleProps & { platform: Platform | null }) {
   const { hero } = landingContent[locale]
   const [paused, setPaused] = useState(false)
   const en = locale === 'en'
@@ -144,22 +83,22 @@ function Hero({ locale }: LocaleProps) {
           {hero.description.map(sentence => <span key={sentence}>{sentence}</span>)}
         </p>
         <div className="wander-hero__actions">
-          <DesktopDownload locale={locale} />
-          <a className="wander-secondary" href={toSiteHref(en ? '/en/start' : '/start')}>
+          <DesktopDownload locale={locale} platform={platform} />
+          <ButtonLink variant="soft" href={toSiteHref(en ? '/en/start' : '/start')}>
             <BookOpen size={18} />{en ? 'Docs' : '使用文档'}
-          </a>
+          </ButtonLink>
         </div>
       </div>
-      <TaskDemo locale={locale} />
-      <button
-        className="wander-icon wander-scenery"
+      <TaskDemo locale={locale} platform={platform} />
+      <IconButton
+        className="wander-scenery"
         aria-label={playbackLabel}
         title={playbackLabel}
         aria-pressed={paused}
         onClick={() => setPaused(!paused)}
       >
         {paused ? <Play size={16} /> : <Pause size={16} />}
-      </button>
+      </IconButton>
     </section>
   )
 }
@@ -355,37 +294,39 @@ function Faq({ locale }: LocaleProps) {
   )
 }
 
-function Closing({ locale }: LocaleProps) {
+function Closing({ locale, platform, onPlatformChange }: LocaleProps & {
+  platform: Platform
+  onPlatformChange: (platform: Platform) => void
+}) {
   const en = locale === 'en'
-  const [platform, setPlatform] = useState(() => currentDesktopPlatform() || 'macOS')
+  const name = platformLabel(platform)
   const downloadHref = toSiteHref(downloadPagePath(locale, platform))
   return (
     <footer className="wander-closing" id="download">
       <img className="wander-landscape" src={landscape} alt="" loading="lazy" />
       <div className="wander-closing__content">
         <h2>{en ? 'Get EchoFlow Code' : '下载 EchoFlow Code'}</h2>
-        <div className="wander-platforms" role="group" aria-label={en ? 'Choose your operating system' : '选择你的操作系统'}>
-          {platforms.map(({ name, icon: Symbol }) => (
-            <button key={name} aria-pressed={platform === name} onClick={() => setPlatform(name)}>
-              <Symbol size={17} />{name}
-            </button>
-          ))}
-        </div>
-        <a className="wander-primary" href={downloadHref}>
-          <Download size={18} />{en ? `Download for ${platform}` : `下载 ${platform} 版`}
-        </a>
+        <PlatformSelector
+          value={platform}
+          onChange={onPlatformChange}
+          label={en ? 'Choose your operating system' : '选择你的操作系统'}
+        />
+        <ButtonLink href={downloadHref}>
+          <Download size={18} />{en ? `Download for ${name}` : `下载 ${name} 版`}
+        </ButtonLink>
         <p>
           {en ? 'Source available · See ' : '源码可查 · 使用条款见 '}
           <a href={`${GITHUB_URL}/blob/main/LICENSE`} target="_blank" rel="noreferrer">LICENSE</a>
         </p>
       </div>
       <div className="wander-footer">
-        <a className="wander-wordmark" href="#top">EchoFlow <span>Code</span></a>
+        <Brand href="#top" />
         <nav aria-label={en ? 'Footer navigation' : '页脚导航'}>
           <a href={toSiteHref(en ? '/en/start' : '/start')}>{en ? 'Docs' : '文档'}</a>
+          <a href="#how-it-works">{en ? 'Get started' : '快速上手'}</a>
           <a href="#mobile">{en ? 'Phone access' : '手机连接'}</a>
           <a href={toSiteHref(en ? '/en/start/privacy' : '/start/privacy')}>{en ? 'Privacy' : '隐私'}</a>
-          <a href={GITHUB_URL} target="_blank" rel="noreferrer"><Icon name="github" />GitHub</a>
+          <a href={GITHUB_URL} target="_blank" rel="noreferrer"><GitHubIcon />GitHub</a>
           <LocaleLink locale={locale} />
         </nav>
       </div>
@@ -395,6 +336,7 @@ function Closing({ locale }: LocaleProps) {
 
 export default function HomePage({ locale = 'en' }: { locale?: LandingLocale }) {
   const [image, setImage] = useState<EnlargedImage | null>(null)
+  const [platform, setPlatform] = useState<Platform | null>(() => normalizeDownloadPlatform(currentDesktopPlatform()))
   const enlarge: GalleryProps['enlarge'] = (src, alt) => event => {
     setImage({ src, alt, opener: event.currentTarget })
   }
@@ -408,20 +350,22 @@ export default function HomePage({ locale = 'en' }: { locale?: LandingLocale }) 
       lang: en ? 'en' : 'zh-CN',
       title: en ? 'EchoFlow Code — One workspace, on your desktop and in your pocket' : 'EchoFlow Code — 同一个工作台，在桌面，也在口袋'
     })
+    const section = window.location.hash.slice(1)
+    if (section) document.getElementById(section)?.scrollIntoView({ behavior: 'instant' })
   }, [locale])
 
   return (
     <div id="top" className="wander-page">
       <a className="u-skip" href="#main">{locale === 'en' ? 'Skip to content' : '跳到正文'}</a>
-      <Nav key={locale} locale={locale} />
+      <SiteHeader key={locale} locale={locale} homePage platform={platform} />
       <main id="main" tabIndex={-1}>
-        <Hero locale={locale} />
+        <Hero locale={locale} platform={platform} />
         <Discover locale={locale} enlarge={enlarge} />
         <Mobile locale={locale} enlarge={enlarge} />
         <Journey locale={locale} />
         <Faq locale={locale} />
       </main>
-      <Closing locale={locale} />
+      <Closing locale={locale} platform={platform ?? DEFAULT_PLATFORM} onPlatformChange={setPlatform} />
       {image && <ImageViewer image={image} locale={locale} onClose={() => setImage(null)} />}
     </div>
   )

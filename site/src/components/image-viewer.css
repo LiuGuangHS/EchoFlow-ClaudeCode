@@ -1,0 +1,107 @@
+.ui-modal.doc-image-dialog {
+  width: min(1480px, 96vw);
+  max-height: 94dvh;
+  padding: 0;
+  overflow: hidden;
+  color: var(--ui-text);
+  background: var(--ui-paper);
+  box-shadow: var(--ui-shadow);
+  scrollbar-color: var(--ui-muted) transparent;
+}
+
+.ui-modal.doc-image-dialog .ui-modal__header {
+  gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4) var(--sp-3) var(--sp-6);
+  border-bottom: 1px solid var(--ui-line);
+}
+
+.ui-modal.doc-image-dialog .ui-modal__header h2 {
+  flex: 1;
+  min-width: 0;
+  max-height: max(3em, 24dvh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  font-size: var(--fs-lg);
+  line-height: 1.5;
+  letter-spacing: normal;
+}
+
+.ui-modal.doc-image-dialog .ui-modal__header button {
+  flex: none;
+  min-width: var(--ui-target);
+  min-height: var(--ui-target);
+}
+
+.ui-modal.doc-image-dialog .doc-image-viewer__image {
+  display: flex;
+  align-items: flex-start;
+  flex: 0 1 auto;
+  min-height: 0;
+  min-width: 0;
+  padding: var(--sp-4);
+  overflow: auto;
+  overscroll-behavior: contain;
+  background: var(--ui-tint);
+}
+
+/* A bounded grid tracks the available space after the localized title wraps. */
+.doc-image-dialog .doc-image-viewer__image[data-actual='false'] {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+
+.ui-modal.doc-image-dialog .doc-image-viewer__image:focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: -2px;
+}
+
+.ui-modal.doc-image-dialog .doc-image-viewer__image img {
+  flex: none;
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  margin: auto;
+  object-fit: contain;
+}
+
+.ui-modal.doc-image-dialog .doc-image-viewer__image[data-actual='true'] img {
+  max-width: none;
+  max-height: none;
+}
+
+.ui-modal.doc-image-dialog .doc-image-viewer__hint {
+  padding: var(--sp-2);
+  color: var(--ui-muted);
+  font-size: var(--fs-xs);
+  text-align: center;
+}
+
+@media (max-width: 620px), (pointer: coarse) {
+  .ui-modal.doc-image-dialog .doc-image-viewer__hint {
+    display: none;
+  }
+}
+
+@media (max-width: 620px) {
+  .ui-modal.doc-image-dialog {
+    border-radius: var(--r-lg);
+  }
+
+  .ui-modal.doc-image-dialog .ui-modal__header {
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--sp-1);
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .ui-modal.doc-image-dialog .ui-modal__header h2 {
+    flex-basis: 100%;
+    font-size: var(--fs-base);
+  }
+
+  .ui-modal.doc-image-dialog .doc-image-viewer__image {
+    padding: var(--sp-2);
+  }
+}

@@ -1,5 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
-import { ArrowRight, ArrowUpRight, Check, Copy, FileSearch, MousePointer2, PanelsTopLeft, X } from 'lucide-react'
+import { useState } from 'react'
+import type { Platform } from '@/components/download/PlatformSelector'
+import { Button, ButtonLink } from '@/components/ui/Button'
+import { Modal } from '@/components/ui/Modal'
+import { ArrowRight, ArrowUpRight, Check, Copy, FileSearch, MousePointer2, PanelsTopLeft } from 'lucide-react'
 import { toSiteHref } from '@/content/docs'
 import { downloadPagePath } from '@/lib/releaseDownload'
 import { ChoiceTabs } from './LandingControls'
@@ -20,30 +23,20 @@ const taskSteps = {
   }
 }
 
-type TaskPreviewProps = {
-  task: TaskSuggestion
+type TaskDemoProps = {
   locale: LandingLocale
+  platform: Platform | null
+}
+
+type TaskPreviewProps = TaskDemoProps & {
+  task: TaskSuggestion
   onClose: () => void
 }
 
-function TaskPreview({ task, locale, onClose }: TaskPreviewProps) {
-  const ref = useRef<HTMLDialogElement>(null)
+function TaskPreview({ task, locale, platform, onClose }: TaskPreviewProps) {
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState('')
   const en = locale === 'en'
-
-  useEffect(() => {
-    const dialog = ref.current!
-    const opener = document.activeElement
-    const overflow = document.body.style.overflow
-    dialog.showModal()
-    document.body.style.overflow = 'hidden'
-    return () => {
-      dialog.close()
-      document.body.style.overflow = overflow
-      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
-    }
-  }, [])
 
   async function copy() {
     try {
@@ -57,37 +50,30 @@ function TaskPreview({ task, locale, onClose }: TaskPreviewProps) {
   }
 
   return (
-    <dialog
-      ref={ref}
+    <Modal
+      title={task.label}
+      closeLabel={en ? 'Close preview' : '关闭预览'}
       className="wander-dialog"
-      aria-labelledby="task-preview-title"
-      onCancel={onClose}
-      onClick={event => { if (event.target === event.currentTarget) onClose() }}
+      onClose={onClose}
     >
-      <div className="wander-dialog__head">
-        <h2 id="task-preview-title">{task.label}</h2>
-        <button className="wander-icon" onClick={onClose} aria-label={en ? 'Close preview' : '关闭预览'}>
-          <X size={20} />
-        </button>
-      </div>
       <p>{en ? 'Example steps. Run this task in the desktop app with your own model.' : '这里预览任务步骤。连接模型后，可在桌面端运行任务。'}</p>
       <blockquote>{task.prompt}</blockquote>
       <ol>{taskSteps[locale][task.category].map(step => <li key={step}>{step}</li>)}</ol>
       <div className="wander-dialog__actions">
-        <button className="wander-secondary" onClick={copy}>
+        <Button variant="soft" onClick={copy}>
           {copied ? <Check size={17} /> : <Copy size={17} />}
           {copied ? (en ? 'Copied' : '已复制任务') : (en ? 'Copy task' : '复制任务')}
-        </button>
-        <a className="wander-primary" href={toSiteHref(downloadPagePath(locale))}>
+        </Button>
+        <ButtonLink href={toSiteHref(downloadPagePath(locale, platform))}>
           {landingContent[locale].downloads.desktop}<ArrowUpRight size={17} />
-        </a>
+        </ButtonLink>
       </div>
       <p role="status">{error || (copied ? (en ? 'Task copied to clipboard.' : '任务已复制到剪贴板。') : '')}</p>
-    </dialog>
+    </Modal>
   )
 }
 
-export default function TaskDemo({ locale }: { locale: LandingLocale }) {
+export default function TaskDemo({ locale, platform }: TaskDemoProps) {
   const [active, setActive] = useState(0)
   const [preview, setPreview] = useState(false)
   const tasks = landingContent[locale].taskSuggestions
@@ -106,10 +92,10 @@ export default function TaskDemo({ locale }: { locale: LandingLocale }) {
       <div className="wander-demo__prompt" role="tabpanel" id="task-panel" tabIndex={0} aria-labelledby={`task-${active}`}>
         {task.prompt}
       </div>
-      <button className="wander-demo__preview" onClick={() => setPreview(true)} aria-haspopup="dialog">
+      <Button size="small" className="wander-demo__preview" onClick={() => setPreview(true)} aria-haspopup="dialog">
         {en ? 'Preview steps' : '预览步骤'}<ArrowRight size={18} />
-      </button>
-      {preview && <TaskPreview locale={locale} task={task} onClose={() => setPreview(false)} />}
+      </Button>
+      {preview && <TaskPreview locale={locale} platform={platform} task={task} onClose={() => setPreview(false)} />}
     </div>
   )
 }

@@ -22,12 +22,18 @@ describe('desktop platform detection', () => {
   it('prefers client hints when the user agent string is reduced', () => {
     assert.equal(detectDesktopPlatform({ userAgent: userAgents.windowsChrome, platform: 'macOS' }), 'macOS')
     assert.equal(detectDesktopPlatform({ userAgent: '', platform: 'Windows' }), 'Windows')
+    assert.equal(detectDesktopPlatform({
+      userAgent: userAgents.macSafari,
+      userAgentData: { platform: 'Linux' },
+    }), 'Linux')
   })
 
   it('falls back for phones even though Android reports Linux', () => {
     assert.equal(detectDesktopPlatform({ userAgent: userAgents.androidChrome, platform: 'Linux armv81' }), null)
     assert.equal(detectDesktopPlatform({ userAgent: userAgents.androidChrome, platform: 'Android' }), null)
     assert.equal(detectDesktopPlatform({ userAgent: userAgents.iPhoneSafari, platform: 'iPhone' }), null)
+    assert.equal(detectDesktopPlatform({ userAgentData: { platform: 'Android' }, platform: 'Linux' }), null)
+    assert.equal(detectDesktopPlatform({ userAgentData: { mobile: true }, platform: 'Linux' }), null)
   })
 
   it('falls back for iPadOS, which presents a Mac user agent with touch support', () => {

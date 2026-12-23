@@ -1,0 +1,51 @@
+.ui-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-dialog);
+  background: var(--scrim);
+  backdrop-filter: blur(9px);
+}
+
+.ui-modal {
+  position: fixed;
+  z-index: calc(var(--z-dialog) + 1);
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  width: min(580px, 100% - var(--sp-8));
+  height: fit-content;
+  max-height: calc(100dvh - var(--sp-8));
+  margin: auto;
+  padding: clamp(20px, 3vw, 32px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-radius: var(--r-3xl);
+  background: var(--ui-paper);
+  color: var(--ui-text);
+  box-shadow: var(--ui-shadow);
+  font: var(--fs-lg)/1.65 var(--ui-font);
+  overflow-wrap: anywhere;
+  outline: none;
+}
+
+.ui-modal__header {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  flex: none;
+}
+
+.ui-modal__header h2 {
+  margin: 0 auto 0 0;
+  font: 600 var(--fs-3xl)/1.25 var(--ui-font);
+  letter-spacing: -.02em;
+}
+
+.ui-modal :focus-visible, .ui-popover :focus-visible {
+  outline: 2px solid var(--ui-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 620px) {
+  .ui-modal { font-size: var(--fs-base); line-height: 1.55; }
+}

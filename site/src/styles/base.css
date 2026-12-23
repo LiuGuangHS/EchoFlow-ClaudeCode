@@ -107,7 +107,7 @@
   --w-prose: 748px;
   --w-sidebar: 258px;
   --w-toc: 208px;
-  --h-header: 60px;
+  --h-header: 72px;
 
   /* 动效 */
   --ease: cubic-bezier(0.22, 1, 0.36, 1);
@@ -263,6 +263,8 @@
   box-sizing: border-box;
 }
 
+#root { isolation: isolate; }
+
 html {
   scroll-behavior: smooth;
   scroll-padding-top: calc(var(--h-header) + var(--sp-6));
@@ -377,56 +379,6 @@ main[tabindex='-1']:focus-visible {
   outline: none;
 }
 
-.btn {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: 10px var(--sp-5);
-  border: 1px solid transparent;
-  border-radius: var(--r-md);
-  font-size: var(--fs-base);
-  font-weight: 500;
-  white-space: nowrap;
-  transition: background var(--t-base) var(--ease), border-color var(--t-base) var(--ease),
-    color var(--t-base) var(--ease), transform var(--t-fast) var(--ease);
-}
-
-.btn:active {
-  transform: scale(0.98);
-}
-
-/* 主按钮是墨色实心，hover 才转陶土 —— 与桌面端一致 */
-.btn--primary {
-  background: var(--ink);
-  color: var(--on-ink);
-}
-
-.btn--primary:hover {
-  background: var(--brand);
-  color: var(--on-brand);
-}
-
-.btn--ghost {
-  border-color: var(--border-strong);
-  background: var(--surface);
-  color: var(--text);
-}
-
-.btn--ghost:hover {
-  border-color: var(--border-control);
-  background: var(--surface-hover);
-}
-
-.btn--quiet {
-  padding: 8px var(--sp-3);
-  color: var(--text-2);
-}
-
-.btn--quiet:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
 .u-kicker {
   margin: 0 0 var(--sp-3);
   color: var(--brand);
@@ -439,152 +391,6 @@ main[tabindex='-1']:focus-visible {
   color: var(--text-2);
   font-size: var(--fs-xl);
   line-height: 1.7;
-}
-
-/* ── 站点头（首页与文档共用一套）────────────────────────────── */
-
-.site-header {
-  position: sticky;
-  z-index: var(--z-nav);
-  top: 0;
-  border-bottom: 1px solid var(--border);
-  background: var(--glass);
-  backdrop-filter: saturate(180%) blur(12px);
-}
-
-.site-header__inner {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-  height: var(--h-header);
-  max-width: calc(var(--w-page) + 240px);
-  margin: 0 auto;
-  padding-inline: var(--sp-6);
-}
-
-.brand {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-3);
-  margin-right: auto;
-  font-size: var(--fs-md);
-  font-weight: 600;
-  letter-spacing: -0.01em;
-}
-
-.brand img {
-  width: 26px;
-  height: 26px;
-  border-radius: var(--r-sm);
-}
-
-.brand b {
-  color: var(--brand);
-  font-weight: 600;
-}
-
-.site-nav {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-
-.site-nav a {
-  padding: 7px var(--sp-3);
-  border-radius: var(--r-md);
-  color: var(--text-2);
-  font-size: var(--fs-base);
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
-}
-
-.site-nav a:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.site-nav a[aria-current='page'] {
-  color: var(--text);
-  font-weight: 500;
-}
-
-.header-tools {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-  padding-left: var(--sp-3);
-  border-left: 1px solid var(--border);
-}
-
-.icon-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: var(--r-md);
-  color: var(--text-2);
-  transition: background var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
-}
-
-.icon-btn:hover {
-  background: var(--surface-hover);
-  color: var(--text);
-}
-
-.header-menu-btn {
-  display: none;
-}
-
-@media (max-width: 900px) {
-  .site-nav {
-    position: fixed;
-    z-index: var(--z-drawer);
-    top: var(--h-header);
-    right: 0;
-    left: 0;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 2px;
-    padding: var(--sp-3);
-    border-bottom: 1px solid var(--border);
-    background: var(--bg);
-    box-shadow: var(--shadow-lg);
-    transform: translateY(-8px);
-    opacity: 0;
-    pointer-events: none;
-    /* opacity:0 挡得住鼠标，挡不住 Tab —— 收起来的菜单必须 visibility:hidden，
-       否则键盘用户会在看不见的地方连按 4 下空焦点。延迟到淡出结束再隐藏。 */
-    visibility: hidden;
-    transition: opacity var(--t-base) var(--ease), transform var(--t-base) var(--ease),
-      visibility 0s linear var(--t-base);
-  }
-
-  .site-nav[data-open='true'] {
-    transform: translateY(0);
-    opacity: 1;
-    pointer-events: auto;
-    visibility: visible;
-    transition: opacity var(--t-base) var(--ease), transform var(--t-base) var(--ease),
-      visibility 0s;
-  }
-
-  .site-nav a {
-    padding: var(--sp-3);
-    font-size: var(--fs-lg);
-  }
-
-  .header-menu-btn {
-    display: inline-flex;
-  }
-
-  .header-download {
-    display: none;
-  }
-
-  /* 下拉导航展开时锁住背景滚动，免得菜单浮在原地、正文却滑走了 */
-  html:has(.site-nav[data-open='true']) {
-    overflow: hidden;
-  }
 }
 
 /* ── 加载态与 404 ───────────────────────────────────────────── */
@@ -688,7 +494,6 @@ main[tabindex='-1']:focus-visible {
   --w-prose: 760px;
   --w-sidebar: 238px;
   --w-toc: 195px;
-  --h-header: 76px;
   --forest-deep: #17281f;
   --forest-light: #fffef6;
   --forest-muted: #ced8c5;
@@ -747,30 +552,6 @@ main[tabindex='-1']:focus-visible {
 }
 body { font-size: 15px; }
 h1, h2, h3, h4 { font-family: var(--font-sans); letter-spacing: -.035em; }
-.btn { border-radius: 40px; font-weight: 550; }
-.btn--primary { background: var(--ink); color: var(--on-ink); }
-.btn--primary:hover { background: var(--brand); color: var(--on-brand); }
-.site-header { background: var(--forest-deep); border-bottom-color: var(--forest-line); color: var(--forest-light); }
-.site-header__inner { max-width: 1536px; padding-inline: 32px; }
-.brand { font-size: 23px; font-weight: 600; letter-spacing: -.065em; }
-.brand img { border-radius: 8px; }
-.site-nav { gap: 3px; }
-.site-nav a { color: var(--forest-muted); font-size: 13px; font-weight: 450; border-radius: 40px; padding: 9px 15px; }
-.site-nav a:hover, .site-nav a[aria-current='page'] { background: var(--forest-line); color: var(--forest-light); }
-.header-tools { border-color: var(--forest-line); }
-.header-tools .icon-btn { color: var(--forest-muted); }
-.header-tools .icon-btn:hover { color: var(--forest-light); background: var(--forest-line); }
-.icon-btn { width: 40px; height: 40px; border-radius: 50%; }
-.header-download { min-height: 40px; padding-inline: 20px; background: var(--forest-light); color: var(--forest-deep); }
-.header-download:hover { background: var(--forest-gold); color: var(--forest-deep); }
-@media (max-width: 900px) {
-  .site-nav { left: 16px; right: 16px; border: 1px solid var(--forest-line); border-radius: 16px; background: var(--forest-deep); padding: 10px; }
-  .site-nav a { min-height: 44px; padding: 12px 15px; }
-}
 @media (max-width: 620px) {
-  .site-header__inner { padding-inline: 20px; gap: 8px; }
-  .brand { font-size: 21px; gap: 9px; }
-  .header-tools { gap: 0; padding-left: 4px; }
-  .header-tools .icon-btn { width: 44px; height: 44px; }
-  .header-tools > a[aria-label='GitHub'] { display: none; }
+  :root { --h-header: 64px; }
 }

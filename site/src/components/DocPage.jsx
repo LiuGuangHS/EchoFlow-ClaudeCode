@@ -14,7 +14,9 @@ import {
 import { DocPager } from './DocPager'
 import { DocSidebar } from './DocSidebar'
 import { DocToc } from './DocToc'
-import Icon from './icons'
+import { ArrowUp, PanelLeft } from 'lucide-react'
+import { Button, IconButton } from './ui/Button'
+import { SearchButton } from './navigation/HeaderActions'
 import SiteHeader from './SiteHeader'
 import ImageViewer from './ImageViewer'
 import { readingProgress, copyCode } from '../lib/readingProgress'
@@ -130,12 +132,12 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
     mainRef.current?.focus({ preventScroll: true })
   }, [doc])
 
-  // 抽屉是覆盖在正文上的，Esc 得能关掉它。
   useEffect(() => {
-    if (!navOpen) return undefined
-    const onKeyDown = (event) => { if (event.key === 'Escape') setNavOpen(false) }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    if (!navOpen) return
+    const compact = window.matchMedia('(max-width: 900px)')
+    const dismiss = () => setNavOpen(false)
+    compact.addEventListener('change', dismiss)
+    return () => compact.removeEventListener('change', dismiss)
   }, [navOpen])
 
   useEffect(() => {
@@ -148,7 +150,7 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
         const article = mainRef.current?.querySelector('article')
         if (!article) return
         const rect = article.getBoundingClientRect()
-        const headerHeight = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--h-header')) || 76
+        const headerHeight = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--h-header')) || 72
         setProgress(readingProgress({ top: rect.top, height: rect.height, viewportHeight: innerHeight, headerHeight }))
       })
     }
@@ -271,27 +273,28 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
     <div className="docs-site">
       <a className="u-skip" href="#doc-main">{locale === 'en' ? 'Skip to content' : '跳到正文'}</a>
       <SiteHeader
-        activeSection={doc.section}
         locale={locale}
         localeHref={alternateLocaleRoute(doc)}
+        renderToolbar={openSearch => (
+          <div className="doc-mobilebar">
+            <Button
+              variant="soft"
+              size="small"
+              aria-haspopup="dialog"
+              aria-controls="doc-nav"
+              aria-expanded={navOpen}
+              onClick={() => setNavOpen(true)}
+            >
+              <PanelLeft size={16} />
+              {c.menu}
+            </Button>
+            <span className="doc-mobilebar__here">{sectionLabel} · {doc.navTitle || doc.title}</span>
+            <SearchButton locale={locale} onSearch={openSearch} />
+          </div>
+        )}
       />
 
       <div className="doc-read-progress" style={{ transform: `scaleX(${progress / 100})` }} aria-hidden="true" />
-      <div className="doc-mobilebar">
-        <button
-          aria-controls="doc-nav"
-          aria-expanded={navOpen}
-          onClick={() => setNavOpen((value) => !value)}
-          type="button"
-        >
-          <Icon name="sidebar" size={16} />
-          {c.menu}
-        </button>
-        <span className="doc-mobilebar__here">{sectionLabel} · {doc.navTitle || doc.title}</span>
-      </div>
-
-      <div className="doc-scrim" data-open={navOpen} onClick={() => setNavOpen(false)} />
-
       <div className="doc-layout">
         <DocSidebar
           activeRoute={doc.path}
@@ -305,14 +308,6 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
 
         {/* tabIndex -1 让「跳到正文」和换页真的把焦点搬进来，而不是停在 body 上 */}
         <main className="doc-main" id="doc-main" ref={mainRef} tabIndex={-1}>
-          <div className="doc-reading-head">
-            <span>EchoFlow Code / {locale === 'en' ? 'FIELD GUIDE' : '使用指南'}</span>
-            <span>{locale === 'en' ? 'TAKE A CLOSER LOOK' : '从这里，走进你的工作流'}</span>
-          </div>
-          <div className="doc-cover" aria-hidden="true">
-            <span>{locale === 'en' ? 'A GUIDE FOR CURIOUS MINDS' : '给每一个好奇的你'}</span>
-            <span>{locale === 'en' ? 'YOUR NEXT CHAPTER STARTS HERE' : '下一章，从这里开始'}</span>
-          </div>
           <div className="doc-breadcrumb">
             <a
               href={toSiteHref(locale === 'en' ? '/en' : '/')}
@@ -359,7 +354,19 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
       </div>
 
       {enlargedImage && <ImageViewer image={enlargedImage} locale={locale} onClose={() => setEnlargedImage(null)} />}
-      <button className="doc-back-top" data-visible={progress > 8} tabIndex={progress > 8 ? 0 : -1} aria-label={locale === 'en' ? 'Back to top' : '回到顶部'} type="button" onClick={() => { window.scrollTo({ top: 0, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' }); mainRef.current?.focus({ preventScroll: true }) }}>↑</button>
+      <IconButton
+        className="doc-back-top"
+        data-visible={progress > 8}
+        tabIndex={progress > 8 ? 0 : -1}
+        aria-label={locale === 'en' ? 'Back to top' : '回到顶部'}
+        onClick={() => {
+          const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+          window.scrollTo({ top: 0, behavior: reducedMotion ? 'instant' : 'smooth' })
+          mainRef.current?.focus({ preventScroll: true })
+        }}
+      >
+        <ArrowUp size={18} />
+      </IconButton>
     </div>
   )
 }

@@ -1,30 +1,49 @@
-import { useEffect, useRef, useState } from 'react'
-import Icon from './icons'
+import { useState } from 'react'
+import { Shrink, ZoomIn } from 'lucide-react'
+import { Button } from './ui/Button'
+import { Modal } from './ui/Modal'
+import './image-viewer.css'
 
 export default function ImageViewer({ image, locale, onClose }) {
-  const dialogRef = useRef(null)
   const [actualSize, setActualSize] = useState(false)
   const en = locale === 'en'
-  useEffect(() => {
-    const dialog = dialogRef.current
-    const previousOverflow = document.body.style.overflow
-    dialog.showModal()
-    document.body.style.overflow = 'hidden'
-    return () => {
-      dialog.close()
-      document.body.style.overflow = previousOverflow
-      if (image.opener?.isConnected) image.opener.focus({ preventScroll: true })
-    }
-  }, [image])
+  const previewLabel = en ? 'Image preview' : '图片预览'
+  const actualSizeLabel = en ? 'Actual size' : '原始尺寸'
+  const fitLabel = en ? 'Fit to screen' : '适应屏幕'
+  const SizeIcon = actualSize ? Shrink : ZoomIn
 
-  return <dialog ref={dialogRef} className="doc-image-dialog" aria-label={en ? 'Image preview' : '图片预览'} onCancel={onClose} onClick={(event) => { if (event.target === event.currentTarget) onClose() }}>
-    <div className="doc-image-viewer">
-      <div className="doc-image-viewer__bar"><span>{image.alt || (en ? 'A closer look' : '看看细节')}</span><div>
-        <button type="button" aria-pressed={actualSize} onClick={() => setActualSize(!actualSize)}>{actualSize ? (en ? 'Fit to screen' : '适应屏幕') : (en ? 'Actual size' : '原始尺寸')}</button>
-        <button type="button" aria-label={en ? 'Close image' : '关闭图片'} onClick={onClose}><Icon name="close" size={20} /></button>
-      </div></div>
-      <div className="doc-image-viewer__image" data-actual={actualSize}><img src={image.src} alt={image.alt} /></div>
-      <p>{en ? 'Press Esc to return to reading' : '按 Esc 返回阅读'}</p>
-    </div>
-  </dialog>
+  return (
+    <Modal
+      title={image.alt || previewLabel}
+      closeLabel={en ? 'Close image' : '关闭图片'}
+      onClose={onClose}
+      finalFocus={() => image.opener}
+      className="doc-image-dialog"
+      actions={
+        <Button
+          type="button"
+          aria-pressed={actualSize}
+          variant="soft"
+          size="small"
+          onClick={() => setActualSize(current => !current)}
+        >
+          <SizeIcon size={18} aria-hidden="true" />
+          {actualSize ? fitLabel : actualSizeLabel}
+        </Button>
+      }
+    >
+      <div
+        className="doc-image-viewer__image"
+        data-actual={actualSize}
+        role="region"
+        aria-label={actualSize ? actualSizeLabel : previewLabel}
+        tabIndex={actualSize ? 0 : undefined}
+      >
+        <img src={image.src} alt={image.alt || ''} />
+      </div>
+      <p className="doc-image-viewer__hint">
+        {en ? 'Press Esc to close' : '按 Esc 关闭预览'}
+      </p>
+    </Modal>
+  )
 }

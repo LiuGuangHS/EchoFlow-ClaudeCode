@@ -37,6 +37,14 @@ test('Enter opens selected results only from the combobox or an option, never cl
   const target = (role) => ({ getAttribute: () => role })
   assert.equal(shouldOpenSearchResult('Enter', target('combobox')), true)
   assert.equal(shouldOpenSearchResult('Enter', target('option')), true)
+  assert.equal(shouldOpenSearchResult('Enter', target('listbox')), false)
+  assert.equal(shouldOpenSearchResult('Enter', target('button')), false)
   assert.equal(shouldOpenSearchResult('Enter', target(null)), false)
   assert.equal(shouldOpenSearchResult('Escape', target('combobox')), false)
+})
+
+test('typing a space or confirming an IME composition keeps the search open', () => {
+  const input = { getAttribute: () => 'combobox' }
+  assert.equal(shouldOpenSearchResult(' ', input), false)
+  assert.equal(shouldOpenSearchResult('Enter', input, true), false)
 })

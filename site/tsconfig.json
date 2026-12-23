@@ -14,5 +14,5 @@
     "types": ["vite/client"],
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src/pages/home/**/*.ts", "src/pages/home/**/*.tsx"]
+  "include": ["src/pages/home/**/*.ts", "src/pages/home/**/*.tsx", "src/pages/download/**/*.tsx", "src/components/**/*.tsx"]
 }

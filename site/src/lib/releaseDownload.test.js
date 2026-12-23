@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 
+import { detectDesktopPlatform } from './platform.js'
 import {
   DOWNLOAD_PROXY_PREFIXES,
   buildDownloadCandidates,
@@ -10,6 +11,8 @@ import {
   resolveDownloadTarget,
   resolveExtraDownloads,
   resolveInitialPlatform,
+  resolveInitialSelection,
+  selectionForPlatform,
   startDirectDownload,
 } from './releaseDownload.js'
 
@@ -75,6 +78,12 @@ describe('downloadPagePath', () => {
   test('omits the query when the platform is unknown', () => {
     assert.equal(downloadPagePath('zh', 'BeOS'), '/download')
   })
+
+  test('leaves the automatic landing page link generic for mobile visitors', () => {
+    const android = { userAgent: 'Mozilla/5.0 (Linux; Android 15; arm64) Mobile' }
+    assert.equal(downloadPagePath('en', detectDesktopPlatform(android)), '/en/download')
+    assert.deepEqual(resolveInitialSelection('', android), { platform: 'win', arch: 'x64' })
+  })
 })
 
 describe('resolveInitialPlatform', () => {
@@ -100,6 +109,47 @@ describe('resolveInitialPlatform', () => {
 
   test('falls back to the user agent when the query is malformed', () => {
     assert.equal(resolveInitialPlatform('%', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'), 'win')
+  })
+})
+
+describe('resolveInitialSelection', () => {
+  test('keeps the detected ARM64 installer with and without a matching platform link', () => {
+    for (const [platform, userAgent] of [
+      ['win', 'Mozilla/5.0 (Windows NT 10.0; ARM64)'],
+      ['linux', 'Mozilla/5.0 (X11; Linux aarch64)'],
+    ]) {
+      for (const search of ['', `?platform=${platform}`, '?platform=unknown']) {
+        const selection = resolveInitialSelection(search, { userAgent })
+        assert.deepEqual(selection, { platform, arch: 'arm64' })
+        const target = resolveDownloadTarget(MANIFEST, selection.platform, selection.arch)
+        assert.equal(target.fileName, MANIFEST.assets[`${platform}-arm64`])
+      }
+    }
+  })
+
+  test('keeps a manual choice across locale links and restores ARM64 when returning to the host platform', () => {
+    const browser = { userAgent: 'Windows NT 10.0; ARM64' }
+    const selection = selectionForPlatform('linux', browser)
+    for (const locale of ['zh', 'en']) {
+      const link = new URL(downloadPagePath(locale, selection.platform), 'https://example.test')
+      assert.deepEqual(resolveInitialSelection(link.search, browser), { platform: 'linux', arch: 'x86_64' })
+    }
+    assert.deepEqual(selectionForPlatform('win', browser), { platform: 'win', arch: 'arm64' })
+  })
+
+  test('uses the destination default when the selected platform differs from the browser', () => {
+    const browser = { userAgent: 'Mozilla/5.0 (X11; Linux aarch64)' }
+    assert.deepEqual(resolveInitialSelection('?platform=Windows', browser), { platform: 'win', arch: 'x64' })
+    assert.deepEqual(resolveInitialSelection('?platform=mac', browser), { platform: 'mac', arch: 'arm64' })
+    assert.deepEqual(resolveInitialSelection('?platform=linux', { userAgent: 'Windows ARM64' }),
+      { platform: 'linux', arch: 'x86_64' })
+  })
+
+  test('uses the same desktop hints and Windows fallback for both selectors', () => {
+    assert.equal(resolveInitialSelection('', { userAgentData: { platform: 'macOS' } }).platform, 'mac')
+    assert.deepEqual(resolveInitialSelection('', {}), { platform: 'win', arch: 'x64' })
+    assert.deepEqual(resolveInitialSelection('?platform=constructor', { userAgent: 'Linux x86_64' }),
+      { platform: 'linux', arch: 'x86_64' })
   })
 })
 

@@ -9,6 +9,8 @@
  * 这里只探测响应头，不代表完整文件下载测速或下载中断后的自动切换。
  */
 
+import { detectDesktopPlatform } from './platform.js'
+
 export const DOWNLOAD_MANIFEST_PATH = '/download/manifest.json'
 export const DOWNLOAD_PAGE_PATH = '/download'
 export const GITHUB_REPOSITORY = 'LiuGuangHS/EchoFlow-ClaudeCode'
@@ -25,7 +27,13 @@ const GITHUB_PAGES_ORIGIN = `https://${GITHUB_OWNER.toLowerCase()}.github.io/${G
 // deploy-docs.yml 上传的完整产物，作为同源 manifest 缺失时的只读副本。
 export const DOWNLOAD_MANIFEST_FALLBACK_URL = `${GITHUB_PAGES_ORIGIN}${DOWNLOAD_MANIFEST_PATH}`
 
+export const DEFAULT_PLATFORM = 'win'
 const PLATFORM_LABELS = { mac: 'macOS', win: 'Windows', linux: 'Linux' }
+export const PLATFORM_ARCHES = /** @type {const} */ ({
+  mac: ['arm64', 'x64'],
+  win: ['x64', 'arm64'],
+  linux: ['x86_64', 'arm64'],
+})
 const PLATFORM_ALIASES = {
   mac: 'mac',
   macos: 'mac',
@@ -42,7 +50,8 @@ export function platformLabel(platform) {
 /** 接受下载页的短名与落地页显示的系统名；未知值返回 null，交给 UA 或默认值。 */
 export function normalizeDownloadPlatform(value) {
   if (typeof value !== 'string') return null
-  return PLATFORM_ALIASES[value.trim().toLowerCase()] ?? null
+  const key = value.trim().toLowerCase()
+  return Object.hasOwn(PLATFORM_ALIASES, key) ? PLATFORM_ALIASES[key] : null
 }
 
 /** 落地页底部的系统选择带进下载页；未知系统不拼参数。 */
@@ -52,34 +61,31 @@ export function downloadPagePath(locale, platform) {
   return normalized ? `${route}?platform=${normalized}` : route
 }
 
-/** 合法显式选择优先；没有或非法时沿用 UA 推断。 */
 export function resolveInitialPlatform(search, userAgent = '') {
+  return resolveInitialSelection(search || '', { userAgent }).platform
+}
+
+/** 合法显式选择优先；没有或非法时沿用浏览器推断。 */
+export function resolveInitialSelection(search = globalThis.location?.search, browser = globalThis.navigator) {
   let requested = null
   try {
-    requested = normalizeDownloadPlatform(new URLSearchParams(search || '').get('platform'))
+    requested = new URLSearchParams(search || '').get('platform')
   } catch {
     requested = null
   }
-  return requested ?? pickPlatformArch(userAgent).platform
+  return selectionForPlatform(requested, browser)
 }
 
-/**
- * 浏览器 UA 分不出 Apple Silicon 和 Intel（Chrome/Firefox 在 Intel Mac 上也报 MacIntel），
- * 所以 macOS 默认给 arm64 —— 新机器的主流架构。其余平台按 UA 里的架构记号走。
- */
 export function pickPlatformArch(userAgent = '') {
-  const ua = String(userAgent || '')
+  return selectionForPlatform(null, { userAgent })
+}
 
-  if (/windows/i.test(ua)) {
-    return { platform: 'win', arch: /arm64|aarch64/i.test(ua) ? 'arm64' : 'x64' }
-  }
-  if (/mac os x|macintosh/i.test(ua)) {
-    return { platform: 'mac', arch: 'arm64' }
-  }
-  if (/linux|x11/i.test(ua)) {
-    return { platform: 'linux', arch: /aarch64|arm64/i.test(ua) ? 'arm64' : 'x86_64' }
-  }
-  return { platform: 'win', arch: 'x64' }
+/** 只在当前系统使用检测到的 ARM64。跨系统时取目标平台的默认架构，Mac 默认 Apple Silicon。 */
+export function selectionForPlatform(requested, browser = globalThis.navigator) {
+  const detected = normalizeDownloadPlatform(detectDesktopPlatform(browser))
+  const platform = normalizeDownloadPlatform(requested) ?? detected ?? DEFAULT_PLATFORM
+  const arm64 = platform === detected && /arm64|aarch64/i.test(browser.userAgent)
+  return { platform, arch: arm64 ? 'arm64' : PLATFORM_ARCHES[platform][0] }
 }
 
 function assetFileName(manifest, platform, arch) {
