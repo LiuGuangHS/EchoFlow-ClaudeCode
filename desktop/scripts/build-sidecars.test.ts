@@ -679,6 +679,9 @@ describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar local-index smok
     )
     let activeProcess: SidecarProcess | undefined
 
+    // Forced Windows termination leaves receipts behind and a later start may
+    // reuse the PID. Each writer registers a unique PID-UUID filename.
+    const previousReceipts = new Set<string>()
     const startAndVerify = async (): Promise<void> => {
       const port = await reserveLocalPort('127.0.0.1')
       const serverProcess = activeProcess = startCompiledSidecar({
@@ -699,9 +702,11 @@ describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar local-index smok
         })
         expect((await stat(databasePath)).isFile()).toBe(true)
         const writers = joinPath(configDir, 'echoflow-code', 'migrations', 'writers')
-        const receipts = await readdir(writers)
-        const owned = receipts.map(name => JSON.parse(readFileSync(joinPath(writers, name), 'utf8'))).filter(receipt => receipt.pid === activeProcess!.child.pid)
-        expect(owned).toHaveLength(1)
+        const added = (await readdir(writers)).filter(name => !previousReceipts.has(name))
+        expect(added).toHaveLength(1)
+        const receipt = JSON.parse(readFileSync(joinPath(writers, added[0]!), 'utf8'))
+        expect(receipt.pid).toBe(serverProcess.child.pid)
+        previousReceipts.add(added[0]!)
         expect(await stat(joinPath(configDir, 'cc-haha')).then(() => true, () => false)).toBe(false)
       } finally {
         await terminateCompiledSidecar(serverProcess)
