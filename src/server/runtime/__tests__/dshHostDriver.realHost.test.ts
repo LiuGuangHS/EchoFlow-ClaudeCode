@@ -6,6 +6,7 @@ import type { RuntimeEvent } from '../contract.js'
 import { createDshHostDriver } from '../dshHostDriver.js'
 import { connectDshHost } from '../../../../harness/src/hostClient.js'
 import { spawn } from 'node:child_process'
+import { resolveTestNodeExecutable } from '../../../../scripts/pr/test-environment.js'
 
 // These tests drive the driver against a real dsh Host and the official mock
 // LLM; the hand-written fake Host in dshHostDriver.test.ts cannot prove the
@@ -26,8 +27,10 @@ afterEach(async () => {
 // dsh's boot needs a real Node runtime, so the Host runs in a Node child and
 // the driver under test stays in Bun, talking to it over loopback.
 async function startNodeHost(env: Record<string, string>) {
-  const child = spawn('node', [join(harnessDir, 'src', 'hostRunner.js')], { env, stdio: ['pipe', 'pipe', 'inherit'] })
+  const node = process.env.ECHOFLOW_TEST_NODE ?? resolveTestNodeExecutable()
+  const child = spawn(node, [join(harnessDir, 'src', 'hostRunner.js')], { env, stdio: ['pipe', 'pipe', 'inherit'] })
   const line = await new Promise<string>((resolve, reject) => {
+    child.once('error', reject)
     let buffer = ''
     child.stdout!.on('data', (chunk: Buffer) => {
       buffer += chunk.toString()

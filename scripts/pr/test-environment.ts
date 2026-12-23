@@ -1,5 +1,6 @@
+import { execFileSync } from 'node:child_process'
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
 
 const SAFE_INHERITED_ENV_NAMES = new Set([
   'CI',
@@ -46,6 +47,20 @@ export function createOfflineTestEnvironment(
   }
 }
 
+const disableToolInstallation = { MISE_AUTO_INSTALL: '0', MISE_NOT_FOUND_AUTO_INSTALL: '0', MISE_OFFLINE: '1' }
+
+/** Resolve the installed binary before switching HOME, where a shim would lose its toolchain. */
+export function resolveTestNodeExecutable(): string {
+  // A piped console write can be lost on process exit under process isolation.
+  const executable = execFileSync('node', ['-e', 'require("node:fs").writeSync(1, process.execPath)'], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    env: createOfflineTestEnvironment(disableToolInstallation),
+  }).trim()
+  if (!isAbsolute(executable)) throw new Error('Could not resolve the installed Node executable before entering the test sandbox')
+  return executable
+}
+
 export function createSandboxedTestEnvironment(
   sandboxHome: string,
   overrides: Record<string, string> = {},
@@ -60,7 +75,12 @@ export function createSandboxedTestEnvironment(
     mkdirSync(directory, { recursive: true })
   }
 
+  const runtimePath: Record<string, string> = process.versions.bun && overrides.PATH === undefined
+    ? { PATH: [dirname(process.execPath), source.PATH].filter(Boolean).join(delimiter) }
+    : {}
   return createOfflineTestEnvironment({
+    ...disableToolInstallation,
+    ...runtimePath,
     HOME: sandboxHome,
     USERPROFILE: sandboxHome,
     APPDATA: configHome,

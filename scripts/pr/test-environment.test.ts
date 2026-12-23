@@ -1,13 +1,40 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import {
   createOfflineTestEnvironment,
   createSandboxedTestEnvironment,
+  resolveTestNodeExecutable,
 } from './test-environment'
 
 describe('offline test environment', () => {
+  test('runs the resolved Node binary with an empty toolchain home', () => {
+    const node = resolveTestNodeExecutable()
+    expect(isAbsolute(node)).toBe(true)
+    const directory = mkdtempSync(join(tmpdir(), 'echoflow-node-path-'))
+    try {
+      const env = createSandboxedTestEnvironment(directory, { PATH: directory })
+      expect(execFileSync(node, ['--version'], { env, encoding: 'utf8' })).toMatch(/^v[0-9]+[.]/)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  test('uses the running Bun ahead of version-manager shims inside a fresh HOME', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'echoflow-runtime-path-'))
+    try {
+      const env = createSandboxedTestEnvironment(directory)
+      expect(env.PATH.split(delimiter)[0]).toBe(dirname(process.execPath))
+      expect(env.MISE_AUTO_INSTALL).toBe('0')
+      expect(env.MISE_NOT_FOUND_AUTO_INSTALL).toBe('0')
+      expect(createSandboxedTestEnvironment(directory, { PATH: '/fixture' }).PATH).toBe('/fixture')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   test('keeps ordinary runtime variables while removing credentials and local provider state', () => {
     const environment = createOfflineTestEnvironment({
       HOME: '/tmp/test-home',

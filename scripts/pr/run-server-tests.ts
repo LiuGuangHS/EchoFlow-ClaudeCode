@@ -6,7 +6,7 @@ import { join, relative, sep } from 'node:path'
 import { loadQuarantineManifest, quarantinedPathSet } from '../quality-gate/quarantine'
 import { rootBunTestFilter } from './bun-test-filter'
 import { classifyFailedFiles, formatFlakeReport } from './server-test-flakes'
-import { createSandboxedTestEnvironment } from './test-environment'
+import { createSandboxedTestEnvironment, resolveTestNodeExecutable } from './test-environment'
 import { parseShardArg, selectShard } from './test-shard'
 
 const root = process.cwd()
@@ -79,9 +79,11 @@ function summaryCount(output: string, label: 'pass' | 'fail') {
 async function runTestFile(file: string): Promise<TestFileResult> {
   const sandboxHome = mkdtempSync(join(tmpdir(), 'cc-haha-server-test-'))
   try {
+    const env = createSandboxedTestEnvironment(sandboxHome)
+    if (file.endsWith('/dshHostDriver.realHost.test.ts')) env.ECHOFLOW_TEST_NODE = resolveTestNodeExecutable()
     const proc = Bun.spawn(
       [
-        'bun',
+        process.execPath,
         '--no-env-file',
         'test',
         '--max-concurrency=1',
@@ -90,7 +92,7 @@ async function runTestFile(file: string): Promise<TestFileResult> {
       ],
       {
         cwd: root,
-        env: createSandboxedTestEnvironment(sandboxHome),
+        env,
         stdout: 'pipe',
         stderr: 'pipe',
       },
