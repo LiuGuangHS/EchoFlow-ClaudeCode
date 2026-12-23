@@ -30,6 +30,37 @@ test('launch opens only EchoFlowCode, an unexpected browser callback never forwa
   assert.doesNotMatch(await fallback.text(), /sensitive/)
 })
 
+test('uses the Makers public host for launch, callback and login behind the internal origin', async () => {
+  const headers = { 'eo-pages-host': 'code.echoflow.cn', 'x-forwarded-proto': 'https' }
+  const forwarded = (path, init) => onRequest({
+    request: new Request('http://internal.example/oauth/' + path, { headers, ...init }),
+    env, clientIp: '192.0.2.4',
+  })
+  const launch = await forwarded('launch')
+  assert.equal(launch.status, 302)
+  assert.equal(launch.headers.get('location'), 'echoflowcode://open')
+  assert.equal((await forwarded('callback')).status, 200)
+  const start = await forwarded('start', {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ state, codeChallenge }),
+  })
+  assert.equal(start.status, 200)
+  assert.equal((await forwarded('launch', { headers: { 'eo-pages-host': 'code.echoflow.cn' } })).status, 302)
+})
+
+test('refuses preview hosts, plain HTTP and untrusted forwarding headers', async () => {
+  for (const [base, headers] of [
+    [origin, { 'eo-pages-host': 'preview.example' }],
+    [origin, { 'eo-pages-host': 'code.echoflow.cn', 'x-forwarded-proto': 'http' }],
+    [origin, { 'eo-pages-host': 'code.echoflow.cn,preview.example' }],
+    ['https://preview.example', { 'x-forwarded-host': 'code.echoflow.cn' }],
+    ['http://code.echoflow.cn', {}],
+  ]) {
+    const request = new Request(base + '/oauth/launch', { headers })
+    assert.equal((await onRequest({ request, env })).status, 403)
+  }
+})
+
 test('accepts a standard Fetch request as well as the pre-parsed Makers body', async () => {
   const start = body => onRequest({
     request: new Request(origin + '/oauth/start', {
