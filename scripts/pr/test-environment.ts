@@ -55,7 +55,7 @@ export function resolveTestNodeExecutable(): string {
   const executable = execFileSync('node', ['-e', 'require("node:fs").writeSync(1, process.execPath)'], {
     encoding: 'utf8',
     timeout: 5_000,
-    env: createOfflineTestEnvironment(disableToolInstallation),
+    env: { ...createOfflineTestEnvironment(disableToolInstallation), NODE_ENV: 'test' },
   }).trim()
   if (!isAbsolute(executable)) throw new Error('Could not resolve the installed Node executable before entering the test sandbox')
   return executable
