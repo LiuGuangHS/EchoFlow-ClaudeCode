@@ -6,6 +6,25 @@ const workflowDir = '.github/workflows'
 const files = readdirSync(workflowDir).filter(name => name.endsWith('.yml') || name.endsWith('.yaml'))
 
 describe('workflow YAML', () => {
+  test('excludes private docs from deployment and patch notes from native builds', () => {
+    const deploy = parse(readFileSync('.github/workflows/deploy-docs.yml', 'utf8'))
+    const native = parse(readFileSync('.github/workflows/native-computer-use.yml', 'utf8'))
+    const matches = (paths: string[], file: string) => paths.reduce((selected, pattern) => {
+      const negative = pattern.startsWith('!')
+      return new Bun.Glob(negative ? pattern.slice(1) : pattern).match(file) ? !negative : selected
+    }, false)
+    const paths = deploy.on.push.paths
+    expect(matches(paths, 'docs/_internal/plan.md')).toBe(false)
+    expect(matches(paths, 'docs/en/_internal/release.md')).toBe(false)
+    expect(matches(paths, 'docs/en/guide/setup.md')).toBe(true)
+    expect(matches(paths, 'site/src/main.tsx')).toBe(true)
+    for (const event of [native.on.pull_request, native.on.push]) {
+      expect(matches(event.paths, 'native/agent-desktop/PATCHES.md')).toBe(false)
+      expect(matches(event.paths, 'native/agent-desktop/src/main.rs')).toBe(true)
+      expect(matches(event.paths, 'native/agent-desktop/Cargo.lock')).toBe(true)
+    }
+  })
+
   test('docs deployment mirrors release metadata before uploading the site', () => {
     const workflow = parse(readFileSync(`${workflowDir}/deploy-docs.yml`, 'utf8'))
     expect(workflow.on.workflow_call.inputs.release_tag).toMatchObject({ type: 'string', required: false })

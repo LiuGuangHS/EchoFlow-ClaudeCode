@@ -14,7 +14,8 @@ const root = process.cwd()
 // shared services, tools, and utils all ship in the same Bun product. Keeping a
 // single src root prevents approved CLI/core changes from receiving a green
 // server check without their existing tests ever being discovered.
-const roots = ['src']
+const skillsOnly = process.argv.slice(2).includes('--skills-only')
+const roots = skillsOnly ? ['src/skills'] : ['src']
 const excludedFiles = quarantinedPathSet(loadQuarantineManifest())
 const TEST_PROCESS_CONCURRENCY = 4
 const TEST_FILE_PATTERN = /\.test\.[cm]?[jt]sx?$/
@@ -54,6 +55,7 @@ for (const testRoot of roots) {
 testFiles.sort()
 
 if (testFiles.length === 0) {
+  if (skillsOnly) throw new Error('No runnable skill tests found')
   console.log('No server-side test files found.')
   process.exit(0)
 }

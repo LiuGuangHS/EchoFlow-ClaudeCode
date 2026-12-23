@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'native/agent-desktop/**'
+      - '!native/agent-desktop/PATCHES.md'
       - 'src/utils/computerUse/agentDesktop*'
       - 'src/vendor/computer-use-mcp/agentDesktop*'
       - 'desktop/scripts/native-agent-desktop*'
@@ -13,6 +14,7 @@ on:
     branches: [main]
     paths:
       - 'native/agent-desktop/**'
+      - '!native/agent-desktop/PATCHES.md'
       - 'src/utils/computerUse/agentDesktop*'
       - 'src/vendor/computer-use-mcp/agentDesktop*'
       - 'desktop/scripts/native-agent-desktop*'

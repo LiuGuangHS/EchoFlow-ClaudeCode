@@ -335,7 +335,7 @@ describe('PR quality workflow', () => {
     }
   })
 
-  test('requires macOS Swift checks alongside the selected Linux native packaging lane', () => {
+  test('enforces independently selected Swift and native packaging checks', () => {
     const jobs = workflowJobs(readFileSync('.github/workflows/pr-quality.yml', 'utf8'))
     const packageJson = JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string> }
     const macos = jobs['macos-swift-checks']!
@@ -343,9 +343,10 @@ describe('PR quality workflow', () => {
     const gate = jobs['pr-quality-technical']!
     expect(macos['runs-on']).toBe('macos-latest')
     expect(linux['runs-on']).toBe('ubuntu-22.04')
+    expect(macos.if).toBe("needs.scope-plan.outputs.swift_checks == 'true'")
+    expect(linux.if).toBe("needs.scope-plan.outputs.desktop_native_checks == 'true'")
     for (const job of [macos, linux]) {
       expect(job.needs).toBe('scope-plan')
-      expect(job.if).toBe("needs.scope-plan.outputs.desktop_native_checks == 'true'")
       expect(job['continue-on-error']).not.toBe(true)
     }
     expect(macos.steps?.some(step => step.run === 'bun run check:swift')).toBe(true)
@@ -361,6 +362,8 @@ describe('PR quality workflow', () => {
   })
 
   test.each([
+    { selected: true, swift: false, macos: 'skipped', linux: 'success', exit: 0 },
+    { selected: false, swift: true, macos: 'failure', linux: 'skipped', exit: 1 },
     { selected: true, macos: 'success', linux: 'success', exit: 0 },
     { selected: true, macos: 'failure', linux: 'success', exit: 1 },
     { selected: true, macos: 'skipped', linux: 'success', exit: 1 },
@@ -372,6 +375,7 @@ describe('PR quality workflow', () => {
     const gateScript = jobs['pr-quality-technical']!.steps!.find(step => step.run?.includes('require_selected'))!.run!
     const script = gateScript.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_match, expression: string) => {
       if (expression === 'needs.scope-plan.outputs.desktop_native_checks') return String(scenario.selected)
+      if (expression === 'needs.scope-plan.outputs.swift_checks') return String(scenario.swift ?? scenario.selected)
       if (expression.startsWith('needs.scope-plan.outputs.')) return 'false'
       if (expression === 'needs.macos-swift-checks.result') return scenario.macos
       if (expression === 'needs.desktop-native-checks.result') return scenario.linux
@@ -569,25 +573,36 @@ describe('PR quality workflow', () => {
     }
   })
 
+  test('the focused skill lane uses the isolated server runner and reports to the required gate', () => {
+    const jobs = workflowJobs(readFileSync('.github/workflows/pr-quality.yml', 'utf8'))
+    const skills = jobs['skill-tests']!
+    expect(jobs['scope-plan']!.steps!.find(step => step.id === 'policy')!.run).toContain('--focus-skill-tests')
+    expect(skills.if).toBe("needs.scope-plan.outputs.skill_tests == 'true'")
+    expect(skills.steps!.some(step => step.run === 'bun install --frozen-lockfile')).toBe(true)
+    expect(skills.steps!.at(-1)?.run).toBe('bun run check:server --skills-only')
+    expect(jobs['pr-quality-technical']!.needs).toContain('skill-tests')
+  })
+
   test.each([
-    { agentE2e: 'success', exit: 0 },
-    { agentE2e: 'failure', exit: 1 },
-    { agentE2e: 'skipped', exit: 1 },
-  ])('requires the selected mock-LLM agent lane: %j', scenario => {
+    { output: 'agent_e2e_checks', job: 'agent-e2e-checks' },
+    { output: 'skill_tests', job: 'skill-tests' },
+  ])('requires the selected job to succeed: %j', ({ output, job }) => {
     const jobs = workflowJobs(readFileSync('.github/workflows/pr-quality.yml', 'utf8'))
     const gateScript = jobs['pr-quality-technical']!.steps!.find(step => step.run?.includes('require_selected'))!.run!
-    const script = gateScript.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_match, expression: string) => {
-      if (expression === 'needs.scope-plan.outputs.agent_e2e_checks') return 'true'
-      if (expression.startsWith('needs.scope-plan.outputs.')) return 'false'
-      if (expression === 'needs.agent-e2e-checks.result') return scenario.agentE2e
-      if (expression === 'needs.scope-plan.result' || expression === 'needs.policy-enforcement.result') return 'success'
-      return 'skipped'
-    })
-    const result = Bun.spawnSync(['bash', '-c', script], {
-      env: { PATH: process.env.PATH ?? '' },
-      stdout: 'pipe', stderr: 'pipe',
-    })
-    expect(result.exitCode, new TextDecoder().decode(result.stdout)).toBe(scenario.exit)
+    for (const outcome of ['success', 'failure', 'skipped', 'cancelled']) {
+      const script = gateScript.replace(/\$\{\{\s*([^}]+?)\s*\}\}/g, (_match, expression: string) => {
+        if (expression === 'needs.scope-plan.outputs.' + output) return 'true'
+        if (expression.startsWith('needs.scope-plan.outputs.')) return 'false'
+        if (expression === 'needs.' + job + '.result') return outcome
+        if (expression === 'needs.scope-plan.result' || expression === 'needs.policy-enforcement.result') return 'success'
+        return 'skipped'
+      })
+      const result = Bun.spawnSync(['bash', '-c', script], {
+        env: { PATH: process.env.PATH ?? '' },
+        stdout: 'pipe', stderr: 'pipe',
+      })
+      expect(result.exitCode, new TextDecoder().decode(result.stdout)).toBe(outcome === 'success' ? 0 : 1)
+    }
   })
 
   test('re-checks main after every merge, scoped to the pushed range', () => {
@@ -597,7 +612,8 @@ describe('PR quality workflow', () => {
     const collect = (jobs['scope-plan'].steps ?? []).find((step) => step.name === 'Collect changed files')!.run!
 
     expect(parsed.on.push?.branches).toEqual(['main'])
-    expect(collect).toContain('git diff --name-only -z "$PUSH_BEFORE" "$PUSH_AFTER"')
+    expect(collect).toContain('git diff --no-renames --name-only -z "$PUSH_BEFORE" "$PUSH_AFTER"')
+    expect(collect.match(/git diff --no-renames --name-only -z/g)).toHaveLength(3)
     // Pushes to main must not cancel one another: each merge gets its own verdict.
     expect(workflow).toContain("cancel-in-progress: ${{ github.event_name == 'pull_request' }}")
   })

@@ -67,7 +67,7 @@
 - `pull_request_target` 仅用可信 base 检查元数据，禁止执行 PR head、安装 PR 控制的依赖或暴露 secrets。
 - 禁止削弱覆盖率、测试路由、CODEOWNERS 或分支保护。Override 须维护者明确留档。仓库设置、ruleset、secrets 和必需检查变更另需授权。
 - 全量检查由发版候选调用或维护者手动触发，调整触发方式和频率须维护者决定。
-- 同一交付汇总改动和本地验证后集中推送。PR 按影响面运行必需检查，用候选完整 SHA、head/base、实际测试 SHA、Actions 链接与所选结果证明门禁。发布另按[发布验收](docs/internals/contributing.md#release-门禁)执行。
+- 同一交付汇总改动和本地验证后集中推送。涉及可执行生产代码时，推送前按本次交付的起始基线核对增量覆盖，补齐缺口并复验。PR 按影响面运行必需检查，用候选完整 SHA、head/base、实际测试 SHA、Actions 链接与所选结果证明门禁。发布另按[发布验收](docs/internals/contributing.md#release-门禁)执行。
 
 ## 验证与交接
 

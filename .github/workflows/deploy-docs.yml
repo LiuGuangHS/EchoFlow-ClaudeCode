@@ -5,6 +5,8 @@ on:
     branches: [main]
     paths:
       - 'docs/**'
+      - '!docs/_internal/**'
+      - '!docs/*/_internal/**'
       - 'site/**'
       - 'package.json'
       - '.github/workflows/deploy-docs.yml'

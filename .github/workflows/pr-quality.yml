@@ -1,5 +1,5 @@
 name: PR Quality
-run-name: ${{ github.event.label && 'Labels' || 'Code' }} PR ${{ github.event.pull_request.number || 0 }} @ ${{ github.sha }}
+run-name: ${{ github.event_name == 'push' && 'Main · Quality' || format('{0} PR {1}', github.event.label && 'Labels' || 'Code', github.event.pull_request.number) }} @ ${{ github.sha }}
 
 # Also runs after every merge to main, scoped to what that push changed. A gate
 # that only ever looks at pull requests lets main drift red unnoticed, and then
@@ -30,6 +30,8 @@ jobs:
       desktop_checks: ${{ steps.policy.outputs.desktop_checks }}
       mobile_checks: ${{ steps.policy.outputs.mobile_checks }}
       server_checks: ${{ steps.policy.outputs.server_checks }}
+      skill_tests: ${{ steps.policy.outputs.skill_tests }}
+      swift_checks: ${{ steps.policy.outputs.swift_checks }}
       adapter_checks: ${{ steps.policy.outputs.adapter_checks }}
       desktop_native_checks: ${{ steps.policy.outputs.desktop_native_checks }}
       provider_contract_checks: ${{ steps.policy.outputs.provider_contract_checks }}
@@ -68,7 +70,7 @@ jobs:
             # The PR files API stops at 3000 paths. Checkout includes both commits.
             git cat-file -e "${PR_BASE_SHA}^{commit}"
             git cat-file -e "${PR_HEAD_SHA}^{commit}"
-            git diff --name-only -z "${PR_BASE_SHA}...${PR_HEAD_SHA}" > changed-files.nul
+            git diff --no-renames --name-only -z "${PR_BASE_SHA}...${PR_HEAD_SHA}" > changed-files.nul
             jq -r '.pull_request.labels[].name' "$GITHUB_EVENT_PATH" > labels.txt
             # A CODEOWNER's own PR needs no maintainer-approval label. Owners come
             # from the base branch, so a PR cannot add its author to the list.
@@ -78,9 +80,9 @@ jobs:
             # A push to main: scope the run to what the push brought in. A new branch
             # or a force push has no usable "before", so fall back to the last commit.
             if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-              git diff --name-only -z "$PUSH_BEFORE" "$PUSH_AFTER" > changed-files.nul
+              git diff --no-renames --name-only -z "$PUSH_BEFORE" "$PUSH_AFTER" > changed-files.nul
             else
-              git diff --name-only -z "${PUSH_AFTER}~1" "$PUSH_AFTER" > changed-files.nul
+              git diff --no-renames --name-only -z "${PUSH_AFTER}~1" "$PUSH_AFTER" > changed-files.nul
             fi
             : > labels.txt
           fi
@@ -88,7 +90,7 @@ jobs:
       - name: Build deterministic scope plan
         id: policy
         if: ${{ !github.event.label }}
-        run: &plan bun run scripts/pr/change-policy.ts --files0 changed-files.nul --labels-file labels.txt --author-file author.txt --codeowners-file codeowners.txt --plan-only
+        run: &plan bun run scripts/pr/change-policy.ts --files0 changed-files.nul --labels-file labels.txt --author-file author.txt --codeowners-file codeowners.txt --plan-only --focus-skill-tests
 
       - name: Read label requirements and coverage scope
         id: metadata
@@ -236,17 +238,21 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: package.json
-      - name: Install ripgrep
+      - &install-rg
+        name: Install ripgrep
         run: sudo apt-get update && sudo apt-get install -y ripgrep
-      - name: Record Bun version
+      - &bun-version
+        name: Record Bun version
         id: bun-cache-version
         run: printf 'version=%s\n' "$(bun --version)" >> "$GITHUB_OUTPUT"
-      - name: Cache Bun downloads
+      - &cache-bun
+        name: Cache Bun downloads
         uses: actions/cache@v5
         with:
           path: ~/.bun/install/cache
           key: bun-downloads-${{ runner.os }}-${{ runner.arch }}-${{ steps.bun-cache-version.outputs.version }}-${{ github.workflow }}-${{ github.job }}-${{ hashFiles('**/bun.lock', '**/bun.lockb') }}
-      - name: Install root dependencies
+      - &install-root
+        name: Install root dependencies
         run: bun install --frozen-lockfile
       - name: Install desktop dependencies
         working-directory: desktop
@@ -255,15 +261,36 @@ jobs:
         working-directory: adapters
         run: bun install --frozen-lockfile
       # The real Host regression uses harness's locked packages and Node >=24.9.
-      - uses: actions/setup-node@v5
+      - &harness-node
+        uses: actions/setup-node@v5
         with:
           node-version: 24
           cache: npm
           cache-dependency-path: harness/package-lock.json
-      - name: Install harness dependencies
+      - &install-harness
+        name: Install harness dependencies
         run: npm --prefix harness ci
       - name: Run root runtime checks
         run: bun run check:server --shard=${{ matrix.shard }}/3
+
+  skill-tests:
+    needs: scope-plan
+    if: needs.scope-plan.outputs.skill_tests == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - *install-rg
+      - *bun-version
+      - *cache-bun
+      - *install-root
+      - *harness-node
+      - *install-harness
+      - run: bun run check:server --skills-only
 
   harness-checks:
     name: harness-checks
@@ -497,7 +524,7 @@ jobs:
   macos-swift-checks:
     name: macos-swift-checks
     needs: scope-plan
-    if: needs.scope-plan.outputs.desktop_native_checks == 'true'
+    if: needs.scope-plan.outputs.swift_checks == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v5
@@ -623,6 +650,7 @@ jobs:
       - desktop-checks
       - mobile-checks
       - server-checks
+      - skill-tests
       - provider-contract-checks
       - chat-contract-checks
       - agent-flow-checks
@@ -670,6 +698,7 @@ jobs:
           require_selected "desktop-checks" "${{ needs.scope-plan.outputs.desktop_checks }}" "${{ needs.desktop-checks.result }}"
           require_selected "mobile-checks" "${{ needs.scope-plan.outputs.mobile_checks }}" "${{ needs.mobile-checks.result }}"
           require_selected "server-checks" "${{ needs.scope-plan.outputs.server_checks }}" "${{ needs.server-checks.result }}"
+          require_selected "skill-tests" "${{ needs.scope-plan.outputs.skill_tests }}" "${{ needs.skill-tests.result }}"
           require_selected "provider-contract-checks" "${{ needs.scope-plan.outputs.provider_contract_checks }}" "${{ needs.provider-contract-checks.result }}"
           require_selected "chat-contract-checks" "${{ needs.scope-plan.outputs.chat_contract_checks }}" "${{ needs.chat-contract-checks.result }}"
           require_selected "agent-flow-checks" "${{ needs.scope-plan.outputs.agent_flow_checks }}" "${{ needs.agent-flow-checks.result }}"
@@ -677,7 +706,7 @@ jobs:
           require_selected "harness-checks" "${{ needs.scope-plan.outputs.harness_checks }}" "${{ needs.harness-checks.result }}"
           require_selected "adapter-checks" "${{ needs.scope-plan.outputs.adapter_checks }}" "${{ needs.adapter-checks.result }}"
           require_selected "desktop-native-checks" "${{ needs.scope-plan.outputs.desktop_native_checks }}" "${{ needs.desktop-native-checks.result }}"
-          require_selected "macos-swift-checks" "${{ needs.scope-plan.outputs.desktop_native_checks }}" "${{ needs.macos-swift-checks.result }}"
+          require_selected "macos-swift-checks" "${{ needs.scope-plan.outputs.swift_checks }}" "${{ needs.macos-swift-checks.result }}"
           require_selected "persistence-checks" "${{ needs.scope-plan.outputs.persistence_checks }}" "${{ needs.persistence-checks.result }}"
           require_selected "docs-checks" "${{ needs.scope-plan.outputs.docs_checks }}" "${{ needs.docs-checks.result }}"
 

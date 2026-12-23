@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
-import { existsSync, readFileSync, appendFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, appendFileSync } from 'node:fs'
+import { quarantinedPathSet } from '../quality-gate/quarantine'
 import { dependentFilesForChangeSet } from './module-graph'
 
 export type ChangeArea =
@@ -242,7 +243,10 @@ const policyPrefixes = [
   'src/',
 ]
 
+const nativePatchNotes = 'native/agent-desktop/PATCHES.md'
+
 const policyExactPaths = new Set([
+  nativePatchNotes,
   '.agents/workflows/issue-router.md',
   '.easignore',
   '.github/CODEOWNERS',
@@ -463,7 +467,7 @@ export function evaluateChangePolicy(
     file.startsWith('desktop/src/') || desktopWebExactPaths.has(file)
   ))
   const touchesDesktopNative = selectionFiles.some((file) => (
-    file.startsWith('native/') ||
+    (file.startsWith('native/') && file !== nativePatchNotes) ||
     file.startsWith('desktop/electron/') ||
     file.startsWith('desktop/scripts/') ||
     file.startsWith('desktop/src-tauri/') ||
@@ -652,7 +656,29 @@ function formatSummary(result: ChangePolicyResult) {
   return lines.join('\n')
 }
 
-function writeGithubOutputs(result: ChangePolicyResult) {
+// The CI diff includes both sides of renames. Keep the full plan for a missing
+// file, an excluded test, a shared import, or any uncertainty about the graph.
+export function canFocusSkillTests(files: string[], dependents: string[]) {
+  if (files.length !== 1 || dependents.length > 0) return false
+  const file = files[0]!
+  return /^src\/skills\/(?:bundled\/|__tests__\/)?[\w.-]+\.test\.ts$/.test(file) &&
+    lstatSync(file, { throwIfNoEntry: false })?.isFile() === true &&
+    !quarantinedPathSet().has(file)
+}
+
+export function requiresSwift(result: ChangePolicyResult, dependents: string[]) {
+  const paths = [...result.files, ...dependents]
+  if (paths.some(file => file.startsWith('scripts/pr/run-swift-checks'))) return true
+  // Shared protocol, build configuration and unknown native inputs stay broad.
+  return result.checks.desktopNative && paths.some(file => (
+    !file.startsWith('native/agent-desktop/crates/windows/') &&
+    !file.startsWith('native/agent-desktop/crates/linux/') &&
+    file !== 'desktop/scripts/build-windows-x64.ps1' &&
+    file !== 'desktop/scripts/build-linux.sh'
+  ))
+}
+
+function writeGithubOutputs(result: ChangePolicyResult, skillTests: boolean, swift: boolean) {
   const outputPath = process.env.GITHUB_OUTPUT
   if (!outputPath) {
     return
@@ -668,6 +694,8 @@ function writeGithubOutputs(result: ChangePolicyResult) {
     desktop_checks: String(result.checks.desktop),
     mobile_checks: String(result.checks.mobile),
     server_checks: String(result.checks.server),
+    skill_tests: String(skillTests),
+    swift_checks: String(swift),
     adapter_checks: String(result.checks.adapters),
     desktop_native_checks: String(result.checks.desktopNative),
     provider_contract_checks: String(result.checks.providerContract),
@@ -719,9 +747,18 @@ if (import.meta.main) {
   const author = authorPath && existsSync(authorPath) ? readFileSync(authorPath, 'utf8').trim() : undefined
   const codeOwners = codeOwnersPath && existsSync(codeOwnersPath) ? codeOwnerLogins(readFileSync(codeOwnersPath, 'utf8')) : []
   const result = evaluateChangePolicy(files, labels, resolution.dependents, { author, codeOwners })
+  const skillTests = args.has('--focus-skill-tests') && !!files0Path && !args.has('--no-dependency-graph') &&
+    !resolution.degraded && canFocusSkillTests(files, resolution.dependents)
+  if (skillTests) {
+    console.log('  Independent skill test: running the complete skills module in place of server shards and agent E2E.')
+    result.checks.server = false
+    result.checks.agentE2e = false
+  }
+  const swift = requiresSwift(result, resolution.dependents)
   console.log(formatSummary(result))
+  console.log('  Workflow checks: skill-tests=' + skillTests + ', swift=' + swift)
   console.log(`  Dependent files: ${resolution.dependents.length}${resolution.degraded ? ' (degraded fallback)' : ''}`)
-  writeGithubOutputs(result)
+  writeGithubOutputs(result, skillTests, swift)
 
   if (result.blocked && !args.has('--plan-only')) {
     process.exit(1)

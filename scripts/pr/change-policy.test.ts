@@ -2,9 +2,58 @@ import { describe, expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { codeOwnerLogins, evaluateChangePolicy } from './change-policy'
+import { canFocusSkillTests, codeOwnerLogins, evaluateChangePolicy, requiresSwift } from './change-policy'
 import { dependentFilesForChangeSet, WIDE_NET_FALLBACK_FILES } from './module-graph'
 import { createSandboxedTestEnvironment } from './test-environment'
+import { AGENT_DESKTOP_LICENSE_FILES, AGENT_DESKTOP_UPSTREAM_COMMIT, stageNativeAgentDesktopLicenses } from '../../desktop/scripts/native-agent-desktop'
+
+test('native patch notes select attribution validation and preserve packaging for mixed changes', async () => {
+  const source = 'native/agent-desktop'
+  const notes = source + '/PATCHES.md'
+  expect(evaluateChangePolicy([notes]).checks).toMatchObject({ policy: true, desktopNative: false })
+  expect(evaluateChangePolicy([notes, source + '/Cargo.toml']).checks.desktopNative).toBe(true)
+  const upstream = JSON.parse(readFileSync(join(source, 'UPSTREAM.json'), 'utf8'))
+  expect(upstream.commit).toBe(AGENT_DESKTOP_UPSTREAM_COMMIT)
+  const stage = mkdtempSync(join(tmpdir(), 'agent-desktop-notices-'))
+  try {
+    await stageNativeAgentDesktopLicenses(source, stage)
+    const licenses = join(stage, 'agent-desktop-licenses')
+    const stagedNotes = readFileSync(join(licenses, 'PATCHES.md'), 'utf8')
+    expect(stagedNotes).toContain(upstream.repository + '/tree/' + upstream.commit)
+    expect(stagedNotes).toContain(upstream.license)
+    for (const file of AGENT_DESKTOP_LICENSE_FILES) {
+      expect(readFileSync(join(licenses, file))).toEqual(readFileSync(join(source, file)))
+    }
+  } finally {
+    rmSync(stage, { recursive: true, force: true })
+  }
+})
+
+test('only a single existing skill test without import consumers qualifies for module checks', () => {
+  const file = 'src/skills/bundled/triggerScope.test.ts'
+  expect(canFocusSkillTests([file], [])).toBe(true)
+  expect(canFocusSkillTests([file], ['src/commands/skills.ts'])).toBe(false)
+  expect(canFocusSkillTests([file], WIDE_NET_FALLBACK_FILES)).toBe(false)
+  expect(canFocusSkillTests([file, 'src/skills/bundled/loop.ts'], [])).toBe(false)
+  expect(canFocusSkillTests(['src/skills/bundled/deleted.test.ts'], [])).toBe(false)
+  expect(canFocusSkillTests(['src/skills/fixtures/shared.test.ts'], [])).toBe(false)
+  expect(canFocusSkillTests(['src/skills/bundled/loop.ts'], [])).toBe(false)
+})
+
+test('platform-specific builds retain native packaging while shared changes also require Swift', () => {
+  const windows = 'native/agent-desktop/crates/windows/src/lib.rs'
+  const swift = 'native/cu-helper/Package.swift'
+  for (const file of [windows, 'desktop/scripts/build-linux.sh']) {
+    const plan = evaluateChangePolicy([file])
+    expect(plan.checks.desktopNative).toBe(true)
+    expect(requiresSwift(plan, [])).toBe(false)
+    expect(requiresSwift(plan, [swift])).toBe(true)
+  }
+  for (const file of [swift, 'native/agent-desktop/crates/core/src/lib.rs', 'desktop/electron/main.ts', 'scripts/pr/run-swift-checks.ts']) {
+    expect(requiresSwift(evaluateChangePolicy([file]), [])).toBe(true)
+  }
+  expect(requiresSwift(evaluateChangePolicy([windows, swift]), [])).toBe(true)
+})
 
 describe('evaluateChangePolicy', () => {
   test.each([
