@@ -128,7 +128,11 @@ async function readGrantRequest(request, schema) {
 
 export async function onRequest({ request, env, clientIp }) {
   const url = new URL(request.url)
-  if (url.origin !== origin) return reply({ error: 'forbidden' }, 403)
+  // Makers rewrites Host to the internal origin and supplies the public host separately.
+  const publicHost = request.headers.get('eo-pages-host')
+  const protocol = request.headers.get('x-forwarded-proto') ?? 'https'
+  const publicOrigin = publicHost === null ? url.origin : protocol + '://' + publicHost.toLowerCase()
+  if (publicOrigin !== origin) return reply({ error: 'forbidden' }, 403)
   if (request.method === 'GET' && url.pathname === '/oauth/launch' && !url.search) {
     return new Response(null, { status: 302, headers: { ...headers, Location: 'echoflowcode://open' } })
   }
