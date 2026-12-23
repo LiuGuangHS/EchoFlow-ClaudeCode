@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { PRODUCT_NAME } from '../../utils/productIdentity.generated.js'
 import { getDefaultAppState } from '../../state/AppStateStore.js'
 import type { ToolUseContext } from '../../Tool.js'
 import { getAgentProfile, setAgentProfile } from '../../utils/agentProfile.js'
@@ -134,7 +135,7 @@ describe('lean Agent contract', () => {
     })
     await expect(stream.next()).rejects.toBe(stop)
     const prompt = JSON.stringify(captured?.systemPrompt)
-    expect(prompt).toContain('You are cc-haha')
+    expect(prompt).toContain(`You are ${PRODUCT_NAME}, a coding assistant.`)
     expect(prompt).toContain('You are a subagent completing the assigned task')
     expect(prompt).not.toMatch(/CUSTOM_PROMPT_SENTINEL|OLD_PROMPT_SENTINEL|UNSELECTED_SKILL_SENTINEL/)
     expect(captured?.toolUseContext.options.tools.map(tool => tool.name)).toEqual(['Read', 'Write', 'WebSearch'])

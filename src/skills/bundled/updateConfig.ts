@@ -440,7 +440,7 @@ export function registerUpdateConfigSkill(): void {
   registerBundledSkill({
     name: 'update-config',
     description:
-      'Use this skill to configure the Claude Code harness via settings.json. Automated behaviors ("from now on when X", "each time X", "whenever X", "before/after X") require hooks configured in settings.json - the harness executes these, not Claude, so memory/preferences cannot fulfill them. Also use for: permissions ("allow X", "add permission", "move permission to"), env vars ("set X=Y"), hook troubleshooting, or any changes to settings.json/settings.local.json files. Examples: "allow npm commands", "add bq permission to global settings", "move permission to user settings", "set DEBUG=true", "when claude stops show X". For simple settings like theme/model, use Config tool.',
+      'Configure settings.json or settings.local.json, permissions, environment variables, or execution hooks. Use hooks for requested automatic actions on events. A working preference alone does not request a hook. Use Config for simple theme or model changes.',
     allowedTools: ['Read'],
     userInvocable: true,
     async getPromptForCommand(args) {

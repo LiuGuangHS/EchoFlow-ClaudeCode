@@ -1,6 +1,6 @@
 ---
 name: imagegen
-description: Generate original images, artwork, product visuals, diagrams, or other raster assets with the desktop's configured image provider. Use whenever the user asks to create or generate an image.
+description: Generate or edit raster images with the configured desktop image provider. Use for artwork, photos and bitmap assets. Skip image analysis, deterministic rendering, and requests for editable SVG, HTML or chart code.
 allowed-tools: ImageGen, ImageEdit
 ---
 

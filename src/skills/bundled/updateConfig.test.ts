@@ -93,13 +93,18 @@ describe('bundled update-config skill', () => {
     expect(prompt).not.toContain(SCHEMA_HEADING)
   })
 
-  test('an unrelated bundled skill still generates its prompt', async () => {
+  test('simplify preserves review scope without mandating delegation', async () => {
     registerSimplifySkill()
     const skill = getBundledSkills().find(command => command.name === 'simplify')
     if (skill?.type !== 'prompt') throw new Error('Expected the bundled simplify prompt skill')
 
     const blocks = await skill.getPromptForCommand('review this fixture', {} as ToolUseContext)
     expect(blocks).toEqual([{ type: 'text', text: expect.stringContaining('review this fixture') }])
+    const block = blocks[0]
+    if (block?.type !== 'text') throw new Error('Expected review instructions')
+    expect(block.text).toContain('Respect read-only and review-only requests')
+    expect(block.text).toContain('When edits are authorized')
+    expect(block.text).not.toContain('launch all three agents')
   })
 
   test('prompt generation leaves runtime validation and unknown-field preservation unchanged', async () => {

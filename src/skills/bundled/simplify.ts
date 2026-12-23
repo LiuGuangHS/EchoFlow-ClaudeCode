@@ -3,17 +3,11 @@ import { registerBundledSkill } from '../bundledSkills.js'
 
 const SIMPLIFY_PROMPT = `# Simplify: Code Review and Cleanup
 
-Review all changed files for reuse, quality, and efficiency. Fix any issues found.
+Review the requested scope for reuse, quality, and efficiency. Respect read-only and review-only requests.
 
-## Phase 1: Identify Changes
+Inspect relevant staged, unstaged, and new files against the requested baseline. Preserve unrelated work. When authorized and useful, use the ${AGENT_TOOL_NAME} tool for independent reviews with the context each reviewer needs. Follow any required independent review process.
 
-Run \`git diff\` (or \`git diff HEAD\` if there are staged changes) to see what changed. If there are no git changes, review the most recently modified files that the user mentioned or that you edited earlier in this conversation.
-
-## Phase 2: Launch Three Review Agents in Parallel
-
-Use the ${AGENT_TOOL_NAME} tool to launch all three agents concurrently in a single message. Pass each agent the full diff so it has the complete context.
-
-### Agent 1: Code Reuse Review
+## Code Reuse Review
 
 For each change:
 
@@ -21,7 +15,7 @@ For each change:
 2. **Flag any new function that duplicates existing functionality.** Suggest the existing function to use instead.
 3. **Flag any inline logic that could use an existing utility** — hand-rolled string manipulation, manual path handling, custom environment checks, ad-hoc type guards, and similar patterns are common candidates.
 
-### Agent 2: Code Quality Review
+## Code Quality Review
 
 Review the same changes for hacky patterns:
 
@@ -33,7 +27,7 @@ Review the same changes for hacky patterns:
 6. **Unnecessary JSX nesting**: wrapper Boxes/elements that add no layout value — check if inner component props (flexShrink, alignItems, etc.) already provide the needed behavior
 7. **Unnecessary comments**: comments explaining WHAT the code does (well-named identifiers already do that), narrating the change, or referencing the task/caller — delete; keep only non-obvious WHY (hidden constraints, subtle invariants, workarounds)
 
-### Agent 3: Efficiency Review
+## Efficiency Review
 
 Review the same changes for efficiency:
 
@@ -45,18 +39,16 @@ Review the same changes for efficiency:
 6. **Memory**: unbounded data structures, missing cleanup, event listener leaks
 7. **Overly broad operations**: reading entire files when only a portion is needed, loading all items when filtering for one
 
-## Phase 3: Fix Issues
+## Resolve findings
 
-Wait for all three agents to complete. Aggregate their findings and fix each issue directly. If a finding is a false positive or not worth addressing, note it and move on — do not argue with the finding, just skip it.
-
-When done, briefly summarize what was fixed (or confirm the code was already clean).
+Collect any delegated reviews and verify findings against the intended behavior. For review-only requests, report findings with locations and impact. When edits are authorized, fix confirmed issues in scope, verify affected behavior, and report changes, evidence, and unresolved risks.
 `
 
 export function registerSimplifySkill(): void {
   registerBundledSkill({
     name: 'simplify',
     description:
-      'Review changed code for reuse, quality, and efficiency, then fix any issues found.',
+      'Review changed code for reuse, quality, and efficiency, and fix confirmed issues when authorized.',
     userInvocable: true,
     async getPromptForCommand(args) {
       let prompt = SIMPLIFY_PROMPT

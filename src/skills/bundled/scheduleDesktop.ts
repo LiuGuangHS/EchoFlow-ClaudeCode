@@ -5,7 +5,7 @@ export function registerScheduleDesktopSkill(): void {
   registerBundledSkill({
     name: 'schedule',
     description: 'Create, edit, pause, delete, or inspect desktop scheduled tasks and their execution results.',
-    whenToUse: 'When the user asks to continue later, set a reminder, schedule recurring work, or read scheduled task results.',
+    whenToUse: 'When the user requests a future run, reminder, recurring work, or management of desktop scheduled tasks and results. A pause in the current conversation alone does not schedule work.',
     argumentHint: '[task or question]',
     userInvocable: true,
     isEnabled: isDesktopScheduleAvailable,

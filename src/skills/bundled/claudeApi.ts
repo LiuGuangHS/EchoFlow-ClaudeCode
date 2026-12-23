@@ -182,8 +182,8 @@ export function registerClaudeApiSkill(): void {
     name: 'claude-api',
     description:
       'Build apps with the Claude API or Anthropic SDK.\n' +
-      'TRIGGER when: code imports `anthropic`/`@anthropic-ai/sdk`/`claude_agent_sdk`, or user asks to use Claude API, Anthropic SDKs, or Agent SDK.\n' +
-      'DO NOT TRIGGER when: code imports `openai`/other AI SDK, general programming, or ML/data-science tasks.',
+      'Use for implementing, migrating, or debugging Claude API, Anthropic SDK, or Agent SDK integrations. An import alone is insufficient.\n' +
+      'DO NOT TRIGGER when: unrelated SDK work, general programming, or ML/data-science tasks.',
     allowedTools: ['Read', 'Grep', 'Glob', 'WebFetch'],
     userInvocable: true,
     async getPromptForCommand(args) {

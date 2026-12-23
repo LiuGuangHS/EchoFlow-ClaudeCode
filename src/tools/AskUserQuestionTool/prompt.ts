@@ -29,11 +29,7 @@ Preview content must be a self-contained HTML fragment (no <html>/<body> wrapper
 `,
 } as const
 
-export const ASK_USER_QUESTION_TOOL_PROMPT = `Use this tool when you need to ask the user questions during execution. This allows you to:
-1. Gather user preferences or requirements
-2. Clarify ambiguous instructions
-3. Get decisions on implementation choices as you work
-4. Offer choices to the user about what direction to take.
+export const ASK_USER_QUESTION_TOOL_PROMPT = `Ask when missing information materially affects the outcome, authorization, or an irreversible decision and cannot be resolved from available context. Reuse decisions already made. Make reasonable reversible choices and continue independent work while waiting.
 
 Usage notes:
 - Users will always be able to select "Other" to provide custom text input

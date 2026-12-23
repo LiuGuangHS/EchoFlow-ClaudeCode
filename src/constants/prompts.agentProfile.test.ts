@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../scripts/pr/test-environment.js'
+import { PRODUCT_NAME } from '../utils/productIdentity.generated.js'
 import { filterAgentProfileTools, setAgentProfile } from '../utils/agentProfile.js'
 
 const originalEnv = { ...process.env }
@@ -47,6 +48,32 @@ function toolPools() {
   return { leanTools, unavailable }
 }
 
+test('memory prompts preserve scope, substitution and tool limits', async () => {
+  const { buildSessionMemoryUpdatePrompt } = await import('../services/SessionMemory/prompts.js')
+  const { buildExtractAutoOnlyPrompt } = await import('../services/extractMemories/prompts.js')
+  const notesPath = join(sandboxHome, 'notes.md')
+  const prompt = await buildSessionMemoryUpdatePrompt('Review this revision only', notesPath)
+  expect(prompt).toContain(notesPath)
+  expect(prompt).toContain('Review this revision only')
+  expect(prompt).toContain('task-specific instructions with their scope')
+  expect(prompt).toContain('Do not call any other tools')
+  const extraction = buildExtractAutoOnlyPrompt(7, '')
+  expect(extraction).toContain('last ~7 messages')
+  expect(extraction).toContain('inside the memory directory only')
+  expect(extraction).toContain('one-off instructions')
+})
+
+test('standard planning tool preserves approval and allows clear multi-file work', async () => {
+  setAgentProfile('standard')
+  const context = getEmptyToolPermissionContext()
+  const tools = getTools(context)
+  const plan = tools.find(tool => tool.name === 'EnterPlanMode')!
+  const prompt = await plan.prompt({ getToolPermissionContext: async () => context, tools, agents: [] })
+  expect(prompt).toContain('REQUIRES user approval')
+  expect(prompt).toContain('straightforward even if it touches multiple files')
+  expect(prompt).not.toContain("unless they're simple")
+})
+
 test('lean prompt assembly skips MCP instructions and restores standard behavior', async () => {
   const clients = [{
     type: 'connected', name: 'fixture', instructions: 'MCP_INSTRUCTION_SENTINEL',
@@ -57,7 +84,7 @@ test('lean prompt assembly skips MCP instructions and restores standard behavior
   const before = await build()
   setAgentProfile('lean')
   const lean = (await build()).join('\n')
-  expect(lean).toContain('You are cc-haha')
+  expect(lean).toContain(`You are ${PRODUCT_NAME}`)
   expect(lean).toContain('/fixture/extra')
   expect(lean).not.toContain('MCP_INSTRUCTION_SENTINEL')
   expect(lean).not.toContain('# MCP Server Instructions')

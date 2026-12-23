@@ -8,6 +8,14 @@ import { SkillTool } from './SkillTool.js'
 
 afterEach(() => setAgentProfile('standard'))
 
+test('standard Skill distinguishes execution from reviewing a command', async () => {
+  setAgentProfile('standard')
+  const prompt = await SkillTool.prompt({} as Parameters<typeof SkillTool.prompt>[0])
+  expect(prompt).toContain('explain, review, or edit')
+  expect(prompt).toContain('ALREADY been loaded')
+  expect(prompt).not.toContain('BLOCKING REQUIREMENT')
+})
+
 test('lean Skill schema describes explicit invocation without discovery instructions', async () => {
   setAgentProfile('lean')
   const prompt = await SkillTool.prompt({} as Parameters<typeof SkillTool.prompt>[0])

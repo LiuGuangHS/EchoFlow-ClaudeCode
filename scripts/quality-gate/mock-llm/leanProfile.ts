@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { PRODUCT_NAME } from '../../../src/utils/productIdentity.generated.js'
 import { createQualityGateSandbox } from '../sandbox'
 import { ensureEchoFlowConfigRoot } from '../../../src/utils/echoFlowConfigRoot'
 import { startMockLlmServer } from './server'
@@ -466,7 +467,7 @@ async function runLeanCapabilitiesScenario(rootDir: string, artifactDir: string)
     }
     for (const request of childRequests) {
       const system = JSON.stringify(request.system)
-      assert.ok(system.includes('You are cc-haha'), 'child did not inherit the lean system prompt')
+      assert.ok(system.includes(`You are ${PRODUCT_NAME}, a coding assistant.`), 'child did not inherit the lean system prompt')
       assert.ok(!request.tools!.some(tool => tool.name === 'Agent'), 'child can recursively spawn agents')
       assert.ok(!system.includes('## Types of memory'), 'child restored the standard memory guide')
       assert.ok(Buffer.byteLength(system) <= LEAN_REQUEST_BUDGET.childSystemBytes, `child system prompt exceeded lean budget: ${Buffer.byteLength(system)}`)
