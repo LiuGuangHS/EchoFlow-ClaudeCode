@@ -1,7 +1,10 @@
+import { createHash } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
 import { isAbsolute, win32 } from 'node:path'
 import { z } from 'zod/v4'
 import { ApiError } from '../middleware/errorHandler.js'
-import type { DriverId, EngineId } from '../runtime/contract.js'
+import type { DriverId, EngineId, NewSessionInput, ResumeSessionInput, RuntimeInstallation, RuntimeSession } from '../runtime/contract.js'
+import type { SessionService } from './sessionService.js'
 import type { ClaudeCodeRuntimeId } from './claudeCodeRuntimeService.js'
 
 const engines = {
@@ -21,6 +24,9 @@ const bindingSchema = z.looseObject({
   engineId: z.enum(Object.values(engines)),
   installationId: identifier,
   nativeSessionId: identifier.optional(),
+  modelId: identifier.optional(),
+  accountFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  installationFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   cwd: z.string().max(32768).refine(value => !value.includes('\0') && absoluteWorkspace(value)),
 }).refine(binding => engines[binding.driverId] === binding.engineId)
 
@@ -85,6 +91,8 @@ export function updateExecutionBinding(
     const next = readExecutionBinding(sessionId, cwd, cliRuntimeId, requested.executionBinding).executionBinding!
     const changesOwner = previous && (previous.driverId !== next.driverId ||
       previous.installationId !== next.installationId ||
+      (previous.accountFingerprint && previous.accountFingerprint !== next.accountFingerprint) ||
+      (previous.installationFingerprint && previous.installationFingerprint !== next.installationFingerprint) ||
       (previous.nativeSessionId && previous.nativeSessionId !== next.nativeSessionId))
     const claimsHistory = !previous && stored?.transcriptMessageCount && next.driverId !== 'legacy-echoflow-runtime'
     if (requested.executionBinding.cwd !== cwd || changesOwner || claimsHistory) {
@@ -103,4 +111,40 @@ export function clearedExecutionBinding(binding?: SessionExecutionBinding): Sess
   if (!binding || binding.driverId === 'legacy-echoflow-runtime') return binding
   const { nativeSessionId: _nativeSessionId, ...cleared } = binding
   return cleared
+}
+
+export async function prepareRuntimeBinding(
+  sessions: SessionService, installation: RuntimeInstallation, request: NewSessionInput | ResumeSessionInput,
+) {
+  if (installation.driverId !== 'antigravity-acp') return
+  const { sessionId, cwd } = request
+  const info = await sessions.getSessionLaunchInfo(sessionId)
+  const binding = info?.executionBinding
+  const nativeSessionId = 'nativeSessionId' in request ? request.nativeSessionId : undefined
+  if (!info || info.workDir !== cwd || info.cliRuntimeId || (info.transcriptMessageCount && !binding) ||
+      (binding && (binding.driverId !== installation.driverId || binding.installationId !== installation.installationId)) ||
+      binding?.nativeSessionId !== nativeSessionId) {
+    throw ApiError.conflict('Session binding does not match this runtime request')
+  }
+  const installationFingerprint = createHash('sha256').update(await realpath(installation.executablePath)).digest('hex')
+  if ((nativeSessionId || binding?.installationFingerprint) && binding?.installationFingerprint !== installationFingerprint) {
+    throw ApiError.conflict('Restore the original Antigravity installation before resuming')
+  }
+  return async (session: RuntimeSession) => {
+    const { accountFingerprint } = session
+    if (!accountFingerprint || ((nativeSessionId || binding?.accountFingerprint) && binding?.accountFingerprint !== accountFingerprint)) {
+      throw ApiError.conflict('Verify the original Antigravity account before continuing')
+    }
+    if (nativeSessionId && nativeSessionId !== session.nativeSessionId) throw ApiError.conflict('Runtime resumed a different session')
+    if (binding?.modelId && binding.modelId !== session.modelId) throw ApiError.conflict('Runtime model changed during recovery')
+    await sessions.appendSessionMetadata(sessionId, {
+      workDir: cwd,
+      executionBinding: {
+        ...binding, schemaVersion: 1, engineId: installation.engineId, driverId: installation.driverId,
+        installationId: installation.installationId, cwd, nativeSessionId: session.nativeSessionId,
+        accountFingerprint, installationFingerprint,
+        ...(session.modelId ? { modelId: session.modelId } : {}),
+      },
+    }, info)
+  }
 }

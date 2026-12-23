@@ -62,6 +62,7 @@ export function createMemoryContractDriver(): RuntimeDriver {
           },
           onEngineTurn() { return () => {} },
           async respondApproval() { throw new UnsupportedRuntimeCapabilityError('approval.tool') },
+          async updateQueue() { throw new UnsupportedRuntimeCapabilityError('prompt.queue') },
           async interrupt() { return { status: active ? 'unsupported' : 'not-running', forcedTerminate: false } },
           async close() { active = false },
         }

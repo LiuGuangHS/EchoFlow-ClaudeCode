@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
+import { createRuntimeHost } from '../runtime/controlPlane.js'
 import { conversationService } from '../services/conversationService.js'
 import { ProviderService } from '../services/providerService.js'
 import { sessionService } from '../services/sessionService.js'
@@ -116,6 +117,7 @@ describe.skipIf(process.platform === 'win32')('WebSocket CLI runtime transitions
 
   afterEach(async () => {
     __resetWebSocketHandlerStateForTests()
+    await ws.data.runtimeHost?.close()
     mock.restore()
     for (const key of Object.keys(process.env)) delete process.env[key]
     Object.assign(process.env, previousEnv)
@@ -130,6 +132,47 @@ describe.skipIf(process.platform === 'win32')('WebSocket CLI runtime transitions
   async function drainTransitions() {
     await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
   }
+
+  it('keeps failed engine selection visible across windows and reconnect until a valid CLI is applied', async () => {
+    running = false
+    launchInfo.transcriptMessageCount = 0
+    process.env.ECHOFLOW_AGY_EXECUTABLE = join(root, 'missing-agy')
+    ws.data.localRuntimeControl = true
+    ws.data.runtimeHost = createRuntimeHost()
+    const otherFrames: Record<string, unknown>[] = []
+    const other: SessionConnection = {
+      ...ws, data: { ...ws.data },
+      send: mock(payload => { otherFrames.push(JSON.parse(String(payload))); return 1 }),
+    }
+    handleWebSocket.open(ws)
+    handleWebSocket.open(other)
+    await flushMicrotasks()
+    expect(otherFrames).toContainEqual({ type: 'antigravity_session', state: 'available' })
+
+    handleWebSocket.message(ws, JSON.stringify({ type: 'open_antigravity' }))
+    await drainTransitions()
+    const failure = { type: 'antigravity_session', state: 'failed' }
+    expect(sent).toContainEqual(failure)
+    expect(otherFrames).toContainEqual(failure)
+    handleWebSocket.close(ws, 1000, 'reconnect')
+    sent.length = 0
+    ws = { ...ws, data: { ...ws.data } }
+    handleWebSocket.open(ws)
+    await flushMicrotasks()
+    expect(sent.filter(frame => frame.type === 'antigravity_session')).toEqual([failure])
+
+    handleWebSocket.message(ws, JSON.stringify({ type: 'set_cli_runtime', cliRuntimeId: 'bundled' }))
+    await drainTransitions()
+    expect(otherFrames).toContainEqual({ type: 'cli_runtime_applied', cliRuntimeId: 'bundled' })
+    sent.length = 0
+    handleWebSocket.message(ws, JSON.stringify({ type: 'open_antigravity' }))
+    await drainTransitions()
+    expect(sent).toEqual([{ type: 'cli_runtime_applied', cliRuntimeId: 'bundled' }])
+    handleWebSocket.message(ws, JSON.stringify({ type: 'sync_state' }))
+    await flushMicrotasks()
+    expect(sent).not.toContainEqual(expect.objectContaining({ type: 'antigravity_session' }))
+    expect(lifecycle).toEqual([])
+  })
 
   it('rejects CLI selection on a different engine before stopping or publishing a replacement', async () => {
     launchInfo.executionBinding = {

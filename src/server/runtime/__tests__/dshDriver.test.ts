@@ -90,6 +90,25 @@ describe('dshDriver over a real ACP child process', () => {
     await connection.close()
   })
 
+  test('keeps an approval pending for a valid option and accepts only one concurrent response', async () => {
+    const { connection, session } = await open()
+    try {
+      const events = []
+      for await (const event of session.send({ text: 'needs-approval' })) {
+        events.push(event)
+        if (event.kind !== 'approval.requested') continue
+        const id = event.request.requestId
+        await expect(session.respondApproval(id, 'other')).rejects.toThrow('option')
+        const responses = await Promise.allSettled([session.respondApproval(id, 'deny'), session.respondApproval(id, 'allow')])
+        expect(responses.map(response => response.status)).toEqual(['fulfilled', 'rejected'])
+      }
+      expect(events.filter(event => event.kind === 'approval.resolved')).toHaveLength(1)
+      expect(lastDelta(events)).toMatchObject({ text: 'denied' })
+    } finally {
+      await connection.close()
+    }
+  })
+
   test('continues with the deny outcome when the user denies', async () => {
     const { connection, session } = await open()
     const events = []

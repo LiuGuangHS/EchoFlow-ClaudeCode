@@ -3,6 +3,8 @@ import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionService } from './sessionService.js'
+import { prepareRuntimeBinding } from './sessionExecutionBinding.js'
+import type { RuntimeSession } from '../runtime/contract.js'
 import { registerSideChat, closeSideChatsForParent } from './sideChatRegistry.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 import { sanitizePath } from '../../utils/sessionStoragePortable.js'
@@ -116,6 +118,22 @@ test('concurrent writers cannot replace the installation or the native conversat
   expect(results.map(result => result.status)).toEqual(['fulfilled', 'rejected'])
   await expect(service.appendSessionMetadata(id, { workDir, executionBinding: { ...executionBinding, nativeSessionId: 'other' } })).rejects.toThrow(/binding/i)
   expect((await new SessionService().getSessionLaunchInfo(id))?.executionBinding).toEqual(executionBinding)
+})
+
+test('clearing a session during ACP resume invalidates the pending registration', async () => {
+  const { sessionId: id } = await service.createSession(directory)
+  const installation = {
+    installationId: 'local', engineId: 'antigravity', driverId: 'antigravity-acp',
+    executablePath: process.execPath, location: { kind: 'local' }, distribution: 'custom', version: null,
+  } as const
+  const input = { sessionId: id, cwd: directory }
+  const session = { nativeSessionId: 'native', accountFingerprint: 'a'.repeat(64) } as RuntimeSession
+  const create = await prepareRuntimeBinding(service, installation, input)
+  await create!(session)
+  const resume = await prepareRuntimeBinding(service, installation, { ...input, nativeSessionId: 'native' })
+  await service.clearSessionTranscript(id, directory)
+  await expect(resume!(session)).rejects.toThrow(/binding/i)
+  expect((await service.getSessionLaunchInfo(id))?.executionBinding?.nativeSessionId).toBeUndefined()
 })
 
 test('a future binding prevents rewriting the transcript while its summary stays accessible', async () => {

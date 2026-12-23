@@ -11,7 +11,10 @@ import { handleScheduledTaskToolsApi } from './api/scheduledTaskTools.js'
  */
 
 import { handleApiRequest } from './router.js'
-import { handleWebSocket, revokeSessionAdmissionsForMigration, drainSessionWritesForMigration, type WebSocketData } from './ws/handler.js'
+import { handleWebSocket, revokeSessionAdmissionsForMigration, drainSessionWritesForMigration, runtimePermissionMessage, runtimeRequestId, scheduleDisconnectedRuntimeApprovalCleanup, sendToSession, type SessionConnection, type WebSocketData } from './ws/handler.js'
+import { createRuntimeHost, type RuntimeHost } from './runtime/controlPlane.js'
+import { createAntigravityDriver } from './runtime/dshDriver.js'
+import { emitRuntimeTurnEvent } from './services/sessionTurnEvents.js'
 import { createResumableSocketHandler, parseResumeRequest } from './ws/resumableStreams.js'
 import { P2PBroker, p2pStateDiagnostic } from './p2p/broker.js'
 import type { ServerWebSocket } from 'bun'
@@ -37,6 +40,7 @@ import { hahaOpenAIOAuthService } from './services/hahaOpenAIOAuthService.js'
 import { handlePreviewFs } from './api/previewFs.js'
 import { handleLocalFile } from './api/localFile.js'
 import { sessionService } from './services/sessionService.js'
+import { prepareRuntimeBinding } from './services/sessionExecutionBinding.js'
 import { localIndexCoordinator } from './services/localIndex/coordinator.js'
 import { searchContentCoordinator } from './services/localIndex/searchContentCoordinator.js'
 import { conversationService } from './services/conversationService.js'
@@ -148,6 +152,12 @@ export async function startBackgroundIndexesInPriorityOrder(
 
 const publicAccessServers = new Set<PublicAccessServer>()
 const h5ShutdownHandlers = new Set<() => void>()
+const runtimeHosts = new Set<RuntimeHost>()
+
+async function closeRuntimeHost(host: RuntimeHost) {
+  await host.close()
+  runtimeHosts.delete(host)
+}
 
 let backgroundIndexStartupController: AbortController | undefined
 let backgroundIndexStartup: Promise<void> | undefined
@@ -287,7 +297,14 @@ export function startServer(port = PORT, host = HOST) {
 
   // One stream registry for both listeners: a client reattaches on whichever
   // path it can reach, and the gateway can end a revoked device's streams.
-  const sessionSockets = createResumableSocketHandler(handleWebSocket)
+  let runtimeHost: RuntimeHost
+  const sessionSockets = createResumableSocketHandler({
+    ...handleWebSocket,
+    open(ws: SessionConnection) {
+      if (ws.data.channel === 'client') ws.data.runtimeHost = runtimeHost
+      handleWebSocket.open(ws)
+    },
+  })
   // Phone ↔ desktop direct connections, signaled through the gateway and
   // carried by the desktop's WebRTC endpoint (see p2p/broker.ts).
   let p2pBroker: P2PBroker | undefined
@@ -566,6 +583,7 @@ export function startServer(port = PORT, host = HOST) {
               clientKind: petAccessAuthorized ? 'pet' : 'full',
               ...(h5Authorization ? { h5Authorization } : {}),
               powerActivityLeaseAuthorized,
+              localRuntimeControl: powerActivityLeaseAuthorized && !h5Authorization,
               ...(replyOwner && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(replyOwner) ? { replyOwner } : {}),
               sdkToken: null,
               serverPort,
@@ -783,8 +801,24 @@ export function startServer(port = PORT, host = HOST) {
     })
     const disposeCollaboration = configureSessionCollaborationHost(localConnectHost, server.port)
     const disposeScheduledTaskHost = configureScheduledTaskHost(localConnectHost, server.port)
+    runtimeHost = createRuntimeHost({
+      prepareSession: (installation, request) => prepareRuntimeBinding(sessionService, installation, request),
+      onApprovalRetired(sessionId, turnId, requestId) {
+        sendToSession(sessionId, { type: 'permission_resolved', requestId: runtimeRequestId(turnId, requestId), permissionType: 'tool' })
+      },
+      assertAvailable: () => migrationMaintenance.assertAvailable(),
+      onTurnEvent(event, turnId, origin) {
+        const message = emitRuntimeTurnEvent(event, turnId, origin)
+        sendToSession(event.sessionId, message)
+        const permission = runtimePermissionMessage(event, turnId)
+        if (permission) sendToSession(event.sessionId, permission)
+        if (event.kind === 'approval.requested') scheduleDisconnectedRuntimeApprovalCleanup(event.sessionId, runtimeHost)
+      },
+    })
+    runtimeHost.registerDriver(createAntigravityDriver())
     const stop = server.stop.bind(server)
-    server.stop = (closeActiveConnections?: boolean) => {
+    server.stop = async (closeActiveConnections?: boolean) => {
+      const closing = closeRuntimeHost(runtimeHost)
       disposeH5Connections()
       apiPerformanceMonitor.stop()
       disposeCollaboration()
@@ -792,11 +826,12 @@ export function startServer(port = PORT, host = HOST) {
       publicAccess.disable()
       broker.closeAll()
       publicAccessServers.delete(publicAccess)
-      return stop(closeActiveConnections)
+      await Promise.all([stop(closeActiveConnections), closing])
     }
     serverPort = server.port
     ProviderService.setServerPort(serverPort)
     apiPerformanceMonitor.start()
+    runtimeHosts.add(runtimeHost)
   } catch (error) {
     disposeH5Connections()
     publicAccess.disable()
@@ -826,7 +861,7 @@ export function startServer(port = PORT, host = HOST) {
   })
 
   console.log(`[Server] Claude Code API server running at http://${host}:${serverPort}`)
-  return server
+  return Object.assign(server, { runtimeHost })
 }
 
 // ─── Graceful shutdown: kill all CLI subprocesses on exit ────────────────────
@@ -844,6 +879,7 @@ export function quiesceServerRuntimeForMigration(ignoreExternalProcesses = false
   migrationMaintenance.begin()
   revokeSessionAdmissionsForMigration()
   const operation = (async () => {
+    await Promise.all([...runtimeHosts].map(closeRuntimeHost))
     const inventory = await migrationRuntimePreview()
     if (!ignoreExternalProcesses && inventory.externalProcesses > 0) throw new Error('Close external CLI sessions before migrating data')
     for (const remote of publicAccessServers) remote.disable()
@@ -880,7 +916,7 @@ export async function stopServerRuntimeForShutdown(
   options: { waitForCli?: boolean } = {},
 ): Promise<void> {
   for (const dispose of [...h5ShutdownHandlers]) dispose()
-  await stopMobilePushServices()
+  await Promise.all([stopMobilePushServices(), ...[...runtimeHosts].map(closeRuntimeHost)])
   for (const remote of publicAccessServers) remote.disable()
   publicAccessServers.clear()
   teamWatcher.stop()

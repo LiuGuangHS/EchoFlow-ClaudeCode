@@ -1,11 +1,10 @@
 /**
- * The dsh runtime driver: one ACP child process per connection.
- *
- * dsh speaks ACP; this file is the only place that knows it. Everything leaves
- * here as contract events, so the upper layers never import an ACP type.
+ * Shared ACP lifecycle for dsh and Antigravity. Each connection owns one
+ * child process. The upper layers only receive product contract events.
  */
 import { spawn as nodeSpawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { antigravityEnvironment } from '../../shared/antigravityEnvironment.js'
 import {
   AGENT_METHODS,
   CLIENT_METHODS,
@@ -13,6 +12,12 @@ import {
   client,
   ndJsonStream,
   type ActiveSession,
+  type SessionConfigOption,
+  type ContentBlock,
+  type PromptResponse,
+  type NewSessionResponse,
+  type ResumeSessionResponse,
+  type SetSessionConfigOptionResponse,
 } from '@agentclientprotocol/sdk'
 import { dshBaselineCapabilities } from './capabilitySnapshot.js'
 import { projectSessionUpdate } from './acpProjection.js'
@@ -23,6 +28,7 @@ import {
   type ApprovalDecision,
   type InterruptResult,
   type McpServerSpec,
+  type NewSessionInput,
   type RuntimeConnection,
   type RuntimeCapabilities,
   type RuntimeDriver,
@@ -66,7 +72,10 @@ type PermissionResponse =
   | { outcome: { outcome: 'cancelled' } }
   | { outcome: { outcome: 'selected'; optionId: string } }
 
-type PendingApproval = (decision: { optionId: string | null; decidedBy: ApprovalDecision['decidedBy'] }) => void
+type PendingApproval = {
+  options: Set<string>
+  resolve(decision: { optionId: string | null; decidedBy: ApprovalDecision['decidedBy'] }): void
+}
 
 type TurnReason = Extract<RuntimeEventBody, { kind: 'turn.completed' }>['reason']
 
@@ -77,6 +86,7 @@ type TurnChannel = {
 }
 
 type TurnState = {
+  interruptRequested?: boolean
   channel: TurnChannel
   finished: Promise<void>
   settle(): void
@@ -189,7 +199,7 @@ function capabilitiesFromHandshake(
   return capabilities
 }
 
-type PromptContent = Parameters<ActiveSession['prompt']>[0]
+type PromptContent = ContentBlock[]
 
 /** Text first, then attachments, then references — the order the user built. */
 function promptBlocks(turn: UserTurn): PromptContent {
@@ -218,13 +228,13 @@ function toAcpMcpServer(server: McpServerSpec) {
     : { name: server.name, command: server.command, args: server.args ?? [], env: pairs(server.env) }
 }
 
-function approvalEffect(kind: string) {  switch (kind) {
+function approvalEffect(kind: string) {
+  switch (kind) {
     case 'allow_once':
       return 'allow-once' as const
     case 'allow_always':
       return 'allow-always' as const
     case 'reject_once':
-    case 'reject_always':
       return 'deny' as const
     default:
       return 'other' as const
@@ -244,11 +254,31 @@ function turnReason(stopReason: string): TurnReason {
   }
 }
 
+function antigravityAccountFingerprint(response: NewSessionResponse): string | undefined {
+  const record = (value: unknown) => value && typeof value === 'object' ? value as Record<string, unknown> : undefined
+  const metadata = record(response._meta?.antigravity)
+  const account = record(record(response)?.account) ?? record(metadata?.account) ?? record(metadata?.user)
+  const id = typeof account?.id === 'string' ? account.id.trim() : ''
+  const email = typeof account?.email === 'string' ? account.email.trim().toLowerCase() : ''
+  if (!id && !email) return undefined
+  return createHash('sha256').update(id ? 'id:' + id : 'email:' + email).digest('hex')
+}
+
 export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
+  return createAcpDriver('dsh', options)
+}
+
+export function createAntigravityDriver(options: DshDriverOptions = {}): RuntimeDriver {
+  return createAcpDriver('antigravity', options)
+}
+
+function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOptions): RuntimeDriver {
+  const antigravity = engineId === 'antigravity'
   const spawn = options.spawn ?? nodeSpawn
   const now = options.now ?? Date.now
   const newApprovalId = options.newApprovalId ?? (() => randomUUID())
-  const resolveCommand = options.resolveCommand ?? ((installation) => [installation.executablePath])
+  const resolveCommand = options.resolveCommand ?? ((installation) => antigravity
+    ? [installation.executablePath, 'acp', '--stdio'] : [installation.executablePath])
   const interruptTimeoutMs = options.interruptTimeoutMs ?? 5_000
   const closeTimeoutMs = options.closeTimeoutMs ?? 10_000
   const sessionCloseTimeoutMs = options.sessionCloseTimeoutMs ?? 2_000
@@ -257,10 +287,11 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
   const turnBufferLimit = options.turnBufferLimit ?? 2_000
 
   async function connect(input: RuntimeStartInput): Promise<RuntimeConnection> {
+    if (antigravity && input.installation.location.kind !== 'local') throw new Error('Antigravity requires a local installation')
     const [command, ...args] = resolveCommand(input.installation)
     const child = spawn(command, args, {
       cwd: input.cwd,
-      env: { ...process.env, ...input.env },
+      env: { ...(antigravity ? antigravityEnvironment(process.env) : process.env), ...input.env },
       stdio: ['pipe', 'pipe', 'pipe'],
     })
 
@@ -338,7 +369,7 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
       startupReject?.(new RuntimeStartupError(message, stderr))
     }
     child.once('exit', (code, signal) => {
-      failStartup(`the dsh runtime exited during startup (code ${String(code)}, signal ${String(signal)})`)
+      failStartup(`the ${engineId} runtime exited during startup (code ${String(code)}, signal ${String(signal)})`)
     })
     child.once('error', (error: Error) => {
       recordExit({ code: null, signal: null })
@@ -346,7 +377,12 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
     })
 
     const app = client({ name: 'echoflow-code' })
-    const sessions = new Map<string, { approve(params: PermissionParams): Promise<PermissionResponse> }>()
+    const sessions = new Map<string, ReturnType<typeof createSession>>()
+    if (antigravity) {
+      app.onNotification(CLIENT_METHODS.session_update, ({ params }) => {
+        sessions.get(params.sessionId)?.update(params.update)
+      })
+    }
     app.onRequest(CLIENT_METHODS.session_request_permission, async (ctx) => {
       const session = sessions.get(ctx.params.sessionId)
       if (session === undefined) return { outcome: { outcome: 'cancelled' as const } }
@@ -367,7 +403,7 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
     let handshakeTimer: ReturnType<typeof setTimeout> | null = null
     const handshakeTimeout = new Promise<never>((_, reject) => {
       handshakeTimer = setTimeout(
-        () => reject(new RuntimeStartupError('the dsh runtime did not answer the ACP handshake', stderr)),
+        () => reject(new RuntimeStartupError(`the ${engineId} runtime did not answer the ACP handshake`, stderr)),
         input.startupTimeoutMs ?? STARTUP_TIMEOUT_MS,
       )
       handshakeTimer.unref?.()
@@ -389,7 +425,7 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
       // Anything else may answer our initialize; its replies are not ours to read.
       if (answered.protocolVersion !== PROTOCOL_VERSION) {
         throw new RuntimeStartupError(
-          `the dsh runtime answered ACP protocol ${String(answered.protocolVersion)}, this driver speaks ${PROTOCOL_VERSION}`,
+          `the ${engineId} runtime answered ACP protocol ${String(answered.protocolVersion)}, this driver speaks ${PROTOCOL_VERSION}`,
           stderr,
         )
       }
@@ -413,8 +449,12 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
 
     function createSession(
       sessionId: string,
-      active: ActiveSession,
-    ): { session: RuntimeSession; approve(params: PermissionParams): Promise<PermissionResponse> } {
+      nativeSessionId: string,
+      active?: ActiveSession,
+      sessionCapabilities = structuredClone(capabilities),
+      accountFingerprint?: string,
+      modelId?: string,
+    ) {
       const stamp = createEventStamper({ sessionId, runId: input.runId, now })
       const pendingApprovals = new Map<string, PendingApproval>()
       const engineListeners = new Set<(events: AsyncIterable<RuntimeEvent>) => void>()
@@ -426,7 +466,7 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
       function cancelPendingApprovals() {
         const pending = [...pendingApprovals.values()]
         pendingApprovals.clear()
-        for (const resolve of pending) resolve({ optionId: null, decidedBy: 'cancelled' })
+        for (const { resolve } of pending) resolve({ optionId: null, decidedBy: 'cancelled' })
       }
 
       function completeTurn(state: TurnState, reason: TurnReason) {
@@ -466,7 +506,7 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
       })
 
       /** The session's single reader of the update cursor: one pump, always on. */
-      async function pump() {
+      async function pump(active: ActiveSession) {
         for (;;) {
           let message
           try {
@@ -489,11 +529,16 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
             else finishEngineTurn(turnReason(message.stopReason))
             continue
           }
-          const body = projectSessionUpdate(message.update)
-          if (body === null) continue
-          if (activeTurn !== null) activeTurn.channel.push(stamp(body))
-          else pushEngineEvent(body)
+          update(message.update)
         }
+      }
+
+      function update(message: unknown) {
+        if (closed || engineGone || activeTurn?.interruptRequested) return
+        const body = projectSessionUpdate(message)
+        if (!body) return
+        if (activeTurn !== null) activeTurn.channel.push(stamp(body))
+        else pushEngineEvent(body)
       }
 
       function newTurnChannel(): TurnChannel {
@@ -596,22 +641,27 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
         // reports a failure only by rejecting the prompt. A dead one is refused
         // before the prompt is sent.
         if (engineGone) return failTurn(state, new Error('the engine is not running'))
-        void active.prompt(promptBlocks(turn)).catch((error: unknown) => failTurn(state, error))
+        if (active) {
+          void active.prompt(promptBlocks(turn)).catch((error: unknown) => failTurn(state, error))
+          return
+        }
+        void connection.agent.request<PromptResponse>(AGENT_METHODS.session_prompt, {
+          sessionId: nativeSessionId, prompt: promptBlocks(turn),
+        }).then(response => completeTurn(state, turnReason(response.stopReason)), error => failTurn(state, error))
       }
 
       async function interruptTurn(state: TurnState): Promise<InterruptResult> {
         if (activeTurn !== state) return { status: 'not-running', forcedTerminate: false }
+        state.interruptRequested = true
+        // Revoke outstanding decisions before another client can answer during cancellation.
+        cancelPendingApprovals()
         try {
-          await connection.agent.notify(AGENT_METHODS.session_cancel, { sessionId: active.sessionId })
+          await connection.agent.notify(AGENT_METHODS.session_cancel, { sessionId: nativeSessionId })
         } catch {
           // the engine may already be gone; the await below still settles
         }
         if (await settleWithin(state.finished, interruptTimeoutMs)) {
-          // The engine has not acknowledged the cancel. Answering pending
-          // approvals is the only lever left, and the turn is still running —
-          // claiming it stopped would make the UI lie and the next send race a
-          // second pump on the same update queue.
-          cancelPendingApprovals()
+          // Keep the turn busy until the engine actually acknowledges cancellation.
           return { status: 'cancelling', residualWork: ['prompt'], forcedTerminate: false }
         }
         return { status: 'cancelled', forcedTerminate: false }
@@ -627,12 +677,12 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
         const state = activeTurn
         // A request with no turn to show it in can never be answered: say so
         // instead of leaving the engine waiting.
-        if (state === null) return { outcome: { outcome: 'cancelled' } }
+        if (state === null || state.interruptRequested) return { outcome: { outcome: 'cancelled' } }
 
         const requestId = newApprovalId()
         const decision = new Promise<{ optionId: string | null; decidedBy: ApprovalDecision['decidedBy'] }>(
           (resolve) => {
-            pendingApprovals.set(requestId, resolve)
+            pendingApprovals.set(requestId, { resolve, options: new Set(params.options.map(option => option.optionId)) })
           },
         )
         state.channel.push(
@@ -666,6 +716,7 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
       }
 
       function send(turn: UserTurn): AsyncIterable<RuntimeEvent> {
+        if (closed) throw new Error('The ACP session is closed')
         if (activeTurn !== null) throw new RuntimeBusyError()
         if ((turn.attachments?.length ?? 0) > 0 && capabilities.prompt.image.state !== 'native') {
           throw new UnsupportedRuntimeCapabilityError('prompt.image')
@@ -699,8 +750,10 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
       }
 
       const session: RuntimeSession = {
-        nativeSessionId: active.sessionId,
-        capabilities: capabilitiesFromHandshake(answered),
+        nativeSessionId,
+        ...(accountFingerprint ? { accountFingerprint } : {}),
+        ...(modelId ? { modelId } : {}),
+        capabilities: sessionCapabilities,
         send,
         onEngineTurn(listener) {
           if (engineListeners.size > 0) throw new Error('an engine turn listener is already registered')
@@ -713,10 +766,11 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
           }
         },
         async respondApproval(requestId, optionId) {
-          const resolve = pendingApprovals.get(requestId)
-          if (resolve === undefined) throw new Error(`unknown approval request: ${requestId}`)
+          const pending = pendingApprovals.get(requestId)
+          if (!pending) throw new Error(`unknown approval request: ${requestId}`)
+          if (!pending.options.has(optionId)) throw new Error('Unknown approval option')
           pendingApprovals.delete(requestId)
-          resolve({ optionId, decidedBy: 'user' })
+          pending.resolve({ optionId, decidedBy: 'user' })
         },
         async updateQueue() {
           throw new UnsupportedRuntimeCapabilityError('prompt.queue')
@@ -731,24 +785,100 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
           // the local router — the engine keeps the session until close lands.
           const teardown = Promise.allSettled([
             activeTurn === null ? Promise.resolve() : interrupt(),
-            connection.agent.request(AGENT_METHODS.session_close, { sessionId: active.sessionId }),
+            closeNativeSession(nativeSessionId),
           ])
           await settleWithin(teardown, sessionCloseTimeoutMs)
           // Unlike interrupt(), a session being torn down has no reader left to
           // lie to, so the turn is laid down locally once the budget runs out.
           if (activeTurn !== null) completeTurn(activeTurn, 'cancelled')
-          active.dispose()
-          sessions.delete(active.sessionId)
+          active?.dispose()
+          sessions.delete(nativeSessionId)
         },
       }
 
-      void pump()
+      if (active) void pump(active)
 
-      return { session, approve }
+      return { session, approve, update }
     }
 
     let closing: Promise<void> | null = null
     const capabilities = capabilitiesFromHandshake(answered)
+    const resuming = new Set<string>()
+    if (antigravity) {
+      const session = answered.agentCapabilities?.sessionCapabilities as { close?: unknown, resume?: unknown } | undefined
+      const unsupported = { state: 'unsupported', source: 'protocol-baseline' } as const
+      const native = { state: 'native', source: 'handshake' } as const
+      capabilities.session.resume = session?.resume ? native : unsupported
+      capabilities.session.close = session?.close ? native : unsupported
+      capabilities.config.model = unsupported
+      capabilities.config.reasoningEffort = unsupported
+      capabilities.observability.usage = unsupported
+      capabilities.observability.contextPressure = unsupported
+    }
+
+    async function closeNativeSession(sessionId: string) {
+      if (capabilities.session.close.state === 'native') {
+        await connection.agent.request(AGENT_METHODS.session_close, { sessionId })
+      }
+    }
+
+    // The SDK builder only starts new sessions. Route both AGY operations
+    // through the same notification handler so resume never creates a new id.
+    async function openAntigravity(request: NewSessionInput, existing?: string) {
+      const { sessionId, cwd, model, reasoningEffort, mcpServers = [] } = request
+      if (cwd !== input.cwd) throw new Error('Antigravity workspace does not match the connection')
+      const deadline = now() + sessionOpenTimeoutMs
+      const params = { cwd, mcpServers: mcpServers.map(toAcpMcpServer) }
+      const opening = existing === undefined
+        ? connection.agent.request<NewSessionResponse>(AGENT_METHODS.session_new, params)
+        : connection.agent.request<ResumeSessionResponse>(AGENT_METHODS.session_resume, { ...params, sessionId: existing })
+          .then(response => ({ ...response, sessionId: existing }))
+      const result = await withBudget(opening, sessionOpenTimeoutMs, 'Antigravity session open timed out').catch(error => {
+        void opening.then(late => {
+          if (!sessions.has(late.sessionId)) return closeNativeSession(late.sessionId)
+        }).catch(() => {})
+        throw error
+      })
+      const id = result.sessionId
+      if (!id || sessions.has(id)) throw new Error('Invalid or duplicate Antigravity session id')
+      const negotiated = structuredClone(capabilities)
+      let catalog: SessionConfigOption[] = result.configOptions ?? []
+      async function select(category: string, value?: string) {
+        const option = catalog.find(entry => entry.category === category || entry.id === category)
+        if (option?.type !== 'select') {
+          if (value !== undefined) throw new UnsupportedRuntimeCapabilityError('config.' + category)
+          return
+        }
+        if (value !== undefined && option.currentValue !== value) {
+          const available = option.options.some(item => 'options' in item
+            ? item.options.some(choice => choice.value === value) : item.value === value)
+          if (!available) throw new Error('Unknown Antigravity ' + category)
+          const remaining = deadline - now()
+          if (remaining <= 0) throw new Error('Antigravity configuration timed out')
+          const response = await withBudget(connection.agent.request<SetSessionConfigOptionResponse>(
+            AGENT_METHODS.session_set_config_option, { sessionId: id, configId: option.id, value },
+          ), remaining, 'Antigravity configuration timed out')
+          catalog = response.configOptions
+          if (!catalog.some(entry => entry.id === option.id && entry.currentValue === value)) {
+            throw new Error('Antigravity did not confirm ' + category)
+          }
+        }
+        return { state: 'native', source: 'handshake' } as const
+      }
+      try {
+        negotiated.config.model = await select('model', model?.model) ?? negotiated.config.model
+        negotiated.config.reasoningEffort = await select('thought_level', reasoningEffort) ?? negotiated.config.reasoningEffort
+        if (closing || exit) throw new Error('Antigravity connection closed')
+        const selected = catalog.find(option => option.category === 'model' || option.id === 'model')
+        const modelId = selected?.type === 'select' ? selected.currentValue : undefined
+        const created = createSession(sessionId, id, undefined, negotiated, antigravityAccountFingerprint(result), modelId)
+        sessions.set(id, created)
+        return created.session
+      } catch (error) {
+        await settleWithin(closeNativeSession(id), sessionCloseTimeoutMs)
+        throw error
+      }
+    }
     const handshake = { protocolVersion: PROTOCOL_VERSION, agentVersion: answered.agentInfo?.version ?? null }
 
     return {
@@ -760,6 +890,7 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
         if ((mcpServers ?? []).some((server) => server.kind === 'http') && capabilities.extensions.mcpHttp.state !== 'native') {
           throw new UnsupportedRuntimeCapabilityError('extensions.mcpHttp')
         }
+        if (antigravity) return openAntigravity({ sessionId, cwd, mcpServers, model, reasoningEffort })
         let builder = connection.agent.buildSession(cwd)
         for (const server of mcpServers ?? []) builder = builder.withMcpServer(toAcpMcpServer(server))
         // One budget covers the whole open: session/new and the config options
@@ -830,13 +961,21 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
           active.dispose()
           throw error
         }
-        const created = createSession(sessionId, active)
+        const created = createSession(sessionId, active.sessionId, active)
         sessions.set(active.sessionId, created)
         return created.session
       },
 
-      async resumeSession() {
-        throw new UnsupportedRuntimeCapabilityError('session.resume')
+      async resumeSession(request) {
+        if (!antigravity || capabilities.session.resume.state !== 'native') throw new UnsupportedRuntimeCapabilityError('session.resume')
+        const id = request.nativeSessionId
+        if (!id.trim() || sessions.has(id) || resuming.has(id)) throw new Error('Invalid or duplicate Antigravity session id')
+        resuming.add(id)
+        try {
+          return await openAntigravity(request, id)
+        } finally {
+          resuming.delete(id)
+        }
       },
 
       // eslint-disable-next-line require-yield
@@ -873,8 +1012,8 @@ export function createDshDriver(options: DshDriverOptions = {}): RuntimeDriver {
   }
 
   return {
-    engineId: 'dsh',
-    driverId: 'dsh-acp',
+    engineId,
+    driverId: antigravity ? 'antigravity-acp' : 'dsh-acp',
 
     async probe(installation): Promise<RuntimeProbe> {
       try {

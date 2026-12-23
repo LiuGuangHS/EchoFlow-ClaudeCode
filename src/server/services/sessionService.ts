@@ -1926,7 +1926,7 @@ export class SessionService {
       handle = await fs.open(filePath, constants.O_WRONLY | constants.O_APPEND |
         (entry.type === 'session-meta' ? constants.O_CREAT : 0))
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT' && entry.type !== 'user' && entry.type !== 'assistant') return
       throw error
     }
     try {
@@ -5660,6 +5660,30 @@ export class SessionService {
     }
   }
 
+  async appendRuntimeMessage(
+    sessionId: string,
+    owner: { nativeSessionId: string; accountFingerprint?: string },
+    message: { text: string; uuid: string; parentUuid?: string },
+  ): Promise<void> {
+    return this.withMetadataMutation(sessionId, async () => {
+      const launch = await this.getSessionLaunchInfo(sessionId)
+      const binding = launch?.executionBinding
+      if (!launch || binding?.driverId !== 'antigravity-acp' || !owner.accountFingerprint ||
+          binding.accountFingerprint !== owner.accountFingerprint || binding.nativeSessionId !== owner.nativeSessionId) {
+        throw ApiError.conflict('Runtime no longer owns this session')
+      }
+      const role = message.parentUuid ? 'assistant' : 'user'
+      await this.appendJsonlEntry(launch.filePath, {
+        sessionId, cwd: launch.workDir, timestamp: new Date().toISOString(), isSidechain: false,
+        type: role, uuid: message.uuid, parentUuid: message.parentUuid ?? null,
+        message: role === 'user' ? { role, content: message.text } : {
+          role, type: 'message', id: message.uuid, content: [{ type: 'text', text: message.text }],
+        },
+      })
+      this.invalidateSessionListCache()
+    })
+  }
+
   async appendSessionMetadata(
     sessionId: string,
     metadata: {
@@ -5674,10 +5698,12 @@ export class SessionService {
       runtimeModelId?: string
       effortLevel?: string
       openAIFastMode?: boolean
-    }
+    },
+    expectedRuntime?: Pick<SessionLaunchInfo, 'workDir' | 'executionBinding' | 'transcriptMessageCount'>,
   ): Promise<void> {
     return this.withMetadataMutation(sessionId, async () => {
       if (isSideChatId(sessionId)) {
+        if (expectedRuntime) throw ApiError.conflict('Side chat cannot claim a runtime binding')
         const side = getSideChat(sessionId)
         if (side && !side.closed) {
           const selection = updateExecutionBinding(side.cliSessionId, metadata.workDir, side.launchInfo, metadata)
@@ -5692,6 +5718,15 @@ export class SessionService {
       }
       const persist = this.shouldPersistSession()
       const storedInfo = await this.getSessionLaunchInfo(sessionId)
+      // Opening ACP can take long enough for another client to clear or move the session.
+      if (expectedRuntime) {
+        if (!storedInfo || storedInfo.workDir !== expectedRuntime.workDir || storedInfo.cliRuntimeId ||
+            storedInfo.transcriptMessageCount !== expectedRuntime.transcriptMessageCount ||
+            !isDeepStrictEqual(storedInfo.executionBinding, expectedRuntime.executionBinding)) {
+          throw ApiError.conflict('Session binding changed during runtime startup')
+        }
+        if (expectedRuntime.executionBinding?.nativeSessionId) return
+      }
       let additionalDirectories = normalizeAdditionalDirectories(metadata.additionalDirectories ?? storedInfo?.additionalDirectories)
       if (storedInfo?.agentProfile === 'lean' && metadata.permissionMode === 'plan') throw new Error('Plan mode is unavailable in lean sessions. Choose another permission mode.')
       if (storedInfo) this.knownSessionKeys.add(this.memorySessionKey(sessionId))
@@ -5726,6 +5761,7 @@ export class SessionService {
         return
       }
       const matches = await this.findSessionFiles(sessionId)
+      if (expectedRuntime && !matches.length) throw ApiError.conflict('Session disappeared during runtime binding')
       if (matches.length === 0) return
 
       let repository = metadata.repository

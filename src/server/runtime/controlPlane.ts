@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import {
+  RuntimeBusyError,
   UnsupportedRuntimeCapabilityError,
   type Capability,
   type DriverId,
@@ -75,6 +76,13 @@ export class RuntimeInstallationConflictError extends Error {
   }
 }
 
+type PendingApproval = {
+  claimed?: boolean
+  event: Extract<RuntimeEvent, { kind: 'approval.requested' }>
+  turnId: string
+  origin: 'user' | 'engine'
+}
+
 export type RuntimeHost = {
   registerDriver(driver: RuntimeDriver): void
   connect(input: {
@@ -86,25 +94,45 @@ export type RuntimeHost = {
   openSession(input: NewSessionInput & { installationId: InstallationId }): Promise<RuntimeSession>
   resumeSession(input: ResumeSessionInput & { installationId: InstallationId }): Promise<RuntimeSession>
   getSession(sessionId: string): RuntimeSession
+  hasSession(sessionId: string): boolean
   capabilitiesOf(sessionId: string): RuntimeCapabilities
   /** Throws `UnsupportedRuntimeCapabilityError` unless the engine claims the capability natively. */
   requireCapability(sessionId: string, path: CapabilityPath): void
   send(sessionId: string, turn: UserTurn): AsyncIterable<RuntimeEvent>
-  respondApproval(sessionId: string, requestId: string, optionId: string): Promise<void>
+  onEngineTurn(sessionId: string, listener: (events: AsyncIterable<RuntimeEvent>) => void | Promise<void>): () => void
+  pendingApprovals(sessionId: string): PendingApproval[]
+  respondApproval(sessionId: string, requestId: string, optionId: string, owner?: { runId: string, turnId: string }): Promise<void>
   interrupt(sessionId: string): Promise<InterruptResult>
-  closeSession(sessionId: string): Promise<void>
+  closeSession(sessionId: string, releaseConnection?: boolean): Promise<void>
+  closeIdleConnection(installationId: InstallationId, runId: string): Promise<void>
   onConnectionExit(listener: (event: { installationId: InstallationId; exit: RuntimeExit }) => void): () => void
   close(): Promise<void>
 }
 
 export type RuntimeHostOptions = {
+  onApprovalRetired?: (sessionId: string, turnId: string, requestId: string) => void
+  prepareSession?: (installation: RuntimeInstallation, request: NewSessionInput | ResumeSessionInput) =>
+    Promise<((session: RuntimeSession) => Promise<void>) | undefined>
   newRunId?: () => string
+  assertAvailable?: () => void
+  onTurnEvent?: (event: RuntimeEvent, turnId: string, origin: 'user' | 'engine') => void
 }
 
 type ConnectionContext = {
   installation: RuntimeInstallation
   cwd: string
   env: Record<string, string | undefined>
+}
+
+type SessionEntry = {
+  approvals: Map<string, PendingApproval>
+  session: RuntimeSession
+  installationId: InstallationId
+  runId: string
+  dispose?: () => void
+  foreground?: () => void
+  background?: () => void
+  lastSeq: number
 }
 
 export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost {
@@ -115,54 +143,203 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
     runId: string
     context: ConnectionContext
   }>()
-  const sessions = new Map<string, { session: RuntimeSession; installationId: InstallationId }>()
+  const sessions = new Map<string, SessionEntry>()
+  const releasing = new Map<Promise<void>, InstallationId>()
   const exitListeners = new Set<(event: { installationId: InstallationId; exit: RuntimeExit }) => void>()
   const exitSubscriptions = new Map<InstallationId, () => void>()
   const connecting = new Map<InstallationId, {
     operation: Promise<{ runId: string; connection: RuntimeConnection }>
     context: ConnectionContext
   }>()
-  const openingSessions = new Map<string, Promise<RuntimeSession>>()
+  const openingSessions = new Map<string, { installationId: InstallationId; opening: Promise<RuntimeSession> }>()
   let closing: Promise<void> | null = null
 
-  function forgetSessions(installationId: InstallationId) {
+  function releaseSession(entry: SessionEntry): Promise<void> {
+    const operation = (async () => {
+      try {
+        entry.foreground?.()
+        entry.background?.()
+        entry.dispose?.()
+      } finally {
+        await entry.session.close()
+      }
+    })()
+    releasing.set(operation, entry.installationId)
+    const done = () => releasing.delete(operation)
+    void operation.then(done, done)
+    return operation
+  }
+
+  function releaseSessions(installationId: InstallationId) {
     for (const [sessionId, entry] of sessions) {
-      if (entry.installationId === installationId) sessions.delete(sessionId)
+      if (entry.installationId !== installationId) continue
+      sessions.delete(sessionId)
+      void releaseSession(entry)
     }
   }
 
-  function requireSession(sessionId: string): RuntimeSession {
+  function requireEntry(sessionId: string): SessionEntry {
     const entry = sessions.get(sessionId)
     if (entry === undefined) throw new UnknownRuntimeSessionError(sessionId)
-    return entry.session
+    if (closing !== null) throw new RuntimeHostClosedError()
+    return entry
+  }
+
+  function requireSession(sessionId: string): RuntimeSession {
+    return requireEntry(sessionId).session
+  }
+
+  function ownedEvents(sessionId: string, entry: SessionEntry, events: AsyncIterable<RuntimeEvent>, origin: 'user' | 'engine'): AsyncIterable<RuntimeEvent> {
+    const slot = origin === 'user' ? 'foreground' : 'background'
+    const current = () => closing === null && sessions.get(sessionId) === entry && entry[slot] === retire
+    const iterator = events[Symbol.asyncIterator]()
+    const turnId = randomUUID()
+    let done = false
+    let started = false
+    let completed = false
+    function retireApprovals() {
+      for (const [id, approval] of entry.approvals) {
+        if (approval.turnId !== turnId) continue
+        entry.approvals.delete(id)
+        options.onApprovalRetired?.(sessionId, turnId, id)
+      }
+    }
+    function retire(reason: 'cancelled' | 'error' = 'error') {
+      if (entry[slot] !== retire) return
+      retireApprovals()
+      entry[slot] = undefined
+      // A disconnected driver cannot send its terminal frame. Settle only
+      // a turn the product has seen, before handing its slot to another run.
+      if (started && !completed) {
+        options.onTurnEvent?.({
+          sessionId, runId: entry.runId, eventId: randomUUID(), at: Date.now(), seq: ++entry.lastSeq,
+          source: 'echoflow', kind: 'turn.completed', reason, native: null,
+        }, turnId, origin)
+      }
+    }
+    entry[slot] = retire
+    async function finish() {
+      if (!done) {
+        done = true
+        retire('cancelled')
+        await iterator.return?.()
+      }
+      return { done: true as const, value: undefined }
+    }
+    // Check both sides of the await. A replacement may finish while the
+    // old engine is waiting for a frame, even with the same product id.
+    async function next(): Promise<IteratorResult<RuntimeEvent>> {
+      while (!done && current()) {
+        let result: IteratorResult<RuntimeEvent>
+        try {
+          result = await iterator.next()
+        } catch (error) {
+          retire()
+          throw error
+        }
+        if (result.done) {
+          done = true
+          retire()
+          return result
+        }
+        if (done || !current()) break
+        const event = result.value
+        if (event.sessionId !== sessionId || event.runId !== entry.runId) continue
+        if (completed && !(event.kind === 'session.state' && event.state === 'idle')) continue
+        started = true
+        if (event.kind === 'turn.completed') {
+          completed = true
+          retireApprovals()
+        }
+        entry.lastSeq = Math.max(entry.lastSeq + 1, event.seq)
+        const outgoing = { ...event, seq: entry.lastSeq }
+        if (outgoing.kind === 'approval.requested') {
+          entry.approvals.set(outgoing.request.requestId, { event: outgoing, turnId, origin })
+        } else if (outgoing.kind === 'approval.resolved') {
+          const approval = entry.approvals.get(outgoing.requestId)
+          if (approval?.turnId === turnId) {
+            const effect = approval.event.request.options.find(option => option.id === outgoing.decision.optionId)?.effect
+            outgoing.decision = { ...outgoing.decision, effect }
+            entry.approvals.delete(outgoing.requestId)
+          }
+        }
+        options.onTurnEvent?.(outgoing, turnId, origin)
+        return result
+      }
+      return finish()
+    }
+    return { [Symbol.asyncIterator]: () => ({ next, return: finish }) }
+  }
+
+  function onEngineTurn(sessionId: string, listener: Parameters<RuntimeSession['onEngineTurn']>[0]) {
+    const entry = requireEntry(sessionId)
+    if (entry.dispose) throw new Error('an engine turn listener is already registered')
+    let disposed = false
+    const unsubscribe = entry.session.onEngineTurn(events => {
+      if (disposed || closing || sessions.get(sessionId) !== entry || entry.foreground) return
+      entry.background?.()
+      return listener(ownedEvents(sessionId, entry, events, 'engine'))
+    })
+    entry.dispose = () => {
+      if (disposed) return
+      disposed = true
+      entry.dispose = undefined
+      entry.background?.()
+      unsubscribe()
+    }
+    return entry.dispose
   }
 
   async function openOrResumeSession(
     installationId: InstallationId,
-    sessionId: string,
+    request: NewSessionInput | ResumeSessionInput,
     open: (connection: RuntimeConnection) => Promise<RuntimeSession>,
   ): Promise<RuntimeSession> {
+    const { sessionId } = request
     if (closing !== null) throw new RuntimeHostClosedError()
+    options.assertAvailable?.()
     const entry = connections.get(installationId)
     if (entry === undefined) throw new UnknownRuntimeInstallationError(installationId)
     if (sessions.has(sessionId) || openingSessions.has(sessionId)) throw new RuntimeSessionAlreadyOpenError(sessionId)
     const opening = (async () => {
+      const current = () => connections.get(installationId) === entry && closing === null
+      const commit = options.prepareSession ? await options.prepareSession(entry.context.installation, request) : undefined
+      if (!current()) throw new UnknownRuntimeInstallationError(installationId)
       const session = await open(entry.connection)
       // The connection may have been replaced, or the host may have closed,
       // while the engine was opening: such a session belongs to an engine
       // nobody owns any more, so it is closed instead of registered.
-      if (connections.get(installationId)?.connection !== entry.connection || closing !== null) {
+      try {
+        if (!current()) throw new UnknownRuntimeInstallationError(installationId)
+        if (commit) {
+          options.assertAvailable?.()
+          await commit(session)
+          if (!current()) throw new UnknownRuntimeInstallationError(installationId)
+        }
+      } catch (error) {
         await session.close()
-        throw new UnknownRuntimeInstallationError(installationId)
+        throw error
       }
-      sessions.set(sessionId, { session, installationId })
+      sessions.set(sessionId, { session, installationId, runId: entry.runId, lastSeq: 0, approvals: new Map() })
+      if (options.onTurnEvent) {
+        try {
+          onEngineTurn(sessionId, async events => {
+            // Engine-initiated turns have no caller to pull their event stream.
+            for await (const _event of events) { /* published by ownedEvents */ }
+          })
+        } catch (error) {
+          sessions.delete(sessionId)
+          await session.close()
+          throw error
+        }
+      }
       return session
     })()
-    openingSessions.set(sessionId, opening)
+    openingSessions.set(sessionId, { installationId, opening })
     try {
       return await opening
     } finally {
-      if (openingSessions.get(sessionId) === opening) openingSessions.delete(sessionId)
+      if (openingSessions.get(sessionId)?.opening === opening) openingSessions.delete(sessionId)
     }
   }
 
@@ -175,6 +352,7 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
       const installation = structuredClone(requested)
       const installationId = installation.installationId
       if (closing !== null) throw new RuntimeHostClosedError()
+      options.assertAvailable?.()
       // Drivers overlay these values on the parent environment. An explicit undefined removes an inherited key.
       const env = { ...rawEnv }
       const context = { installation, cwd, env }
@@ -199,8 +377,10 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
           exitSubscriptions.get(installationId)?.()
           exitSubscriptions.delete(installationId)
           connections.delete(installationId)
-          forgetSessions(installationId)
+          releaseSessions(installationId)
+          const pendingRelease = [...releasing].filter(([, id]) => id === installationId).map(([task]) => task)
           await previous.connection.close()
+          await Promise.allSettled(pendingRelease)
           if (closing !== null) throw new RuntimeHostClosedError()
         }
         const runId = newRunId()
@@ -215,7 +395,7 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
             connections.delete(installationId)
             exitSubscriptions.get(installationId)?.()
             exitSubscriptions.delete(installationId)
-            forgetSessions(installationId)
+            releaseSessions(installationId)
             for (const listener of exitListeners) listener({ installationId, exit })
           }),
         )
@@ -230,14 +410,15 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
     },
 
     openSession({ installationId, ...sessionInput }) {
-      return openOrResumeSession(installationId, sessionInput.sessionId, connection => connection.openSession(sessionInput))
+      return openOrResumeSession(installationId, sessionInput, connection => connection.openSession(sessionInput))
     },
 
     resumeSession({ installationId, ...sessionInput }) {
-      return openOrResumeSession(installationId, sessionInput.sessionId, connection => connection.resumeSession(sessionInput))
+      return openOrResumeSession(installationId, sessionInput, connection => connection.resumeSession(sessionInput))
     },
 
     getSession: requireSession,
+    hasSession: sessionId => sessions.has(sessionId),
 
     capabilitiesOf(sessionId) {
       return requireSession(sessionId).capabilities
@@ -250,22 +431,59 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
     },
 
     send(sessionId, turn) {
-      return requireSession(sessionId).send(turn)
+      const entry = requireEntry(sessionId)
+      options.assertAvailable?.()
+      if (entry.foreground) throw new RuntimeBusyError()
+      const events = entry.session.send(turn)
+      return ownedEvents(sessionId, entry, events, 'user')
     },
 
-    respondApproval(sessionId, requestId, optionId) {
-      return requireSession(sessionId).respondApproval(requestId, optionId)
+    onEngineTurn,
+
+    pendingApprovals(sessionId) {
+      return closing ? [] : Array.from(sessions.get(sessionId)?.approvals.values() ?? []).filter(item => !item.claimed)
+    },
+
+    respondApproval(sessionId, requestId, optionId, owner) {
+      const entry = requireEntry(sessionId)
+      options.assertAvailable?.()
+      const approval = entry.approvals.get(requestId)
+      if (!approval || approval.claimed || (owner && (entry.runId !== owner.runId || approval.turnId !== owner.turnId)) ||
+          !approval.event.request.options.some(option => option.id === optionId)) {
+        return Promise.reject(new Error('Invalid or expired runtime approval'))
+      }
+      // Claim synchronously. An uncertain transport result must not replay the decision.
+      approval.claimed = true
+      return entry.session.respondApproval(requestId, optionId)
     },
 
     interrupt(sessionId) {
       return requireSession(sessionId).interrupt()
     },
 
-    async closeSession(sessionId) {
+    async closeSession(sessionId, releaseConnection = false) {
       const entry = sessions.get(sessionId)
       if (entry === undefined) return
       sessions.delete(sessionId)
-      await entry.session.close()
+      await releaseSession(entry)
+      if (releaseConnection) await this.closeIdleConnection(entry.installationId, entry.runId)
+    },
+
+    async closeIdleConnection(installationId, runId) {
+      const entry = connections.get(installationId)
+      if (closing || entry?.runId !== runId || connecting.has(installationId)) return
+      for (const open of openingSessions.values()) if (open.installationId === installationId) return
+      for (const live of sessions.values()) if (live.installationId === installationId) return
+      connections.delete(installationId)
+      exitSubscriptions.get(installationId)?.()
+      exitSubscriptions.delete(installationId)
+      const operation = entry.connection.close()
+      releasing.set(operation, installationId)
+      try {
+        await operation
+      } finally {
+        releasing.delete(operation)
+      }
     },
 
     onConnectionExit(listener) {
@@ -280,12 +498,19 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
       closing = (async () => {
         await Promise.all([...connecting.values()].map(({ operation }) => operation.catch(() => {})))
         const live = [...connections.values()]
+        for (const entry of sessions.values()) void releaseSession(entry)
         sessions.clear()
         // The engines close first: a session open still in flight is only
         // aborted by the connection it waits on, so waiting for it before the
         // close would hang forever on an engine that never answers.
-        await Promise.all(live.map(({ connection }) => connection.close()))
-        await Promise.all([...openingSessions.values()].map((operation) => operation.catch(() => {})))
+        const results = await Promise.allSettled(live.map(async ({ connection }) => connection.close()))
+        connections.clear()
+        for (const dispose of exitSubscriptions.values()) dispose()
+        exitSubscriptions.clear()
+        exitListeners.clear()
+        const failure = results.find(result => result.status === 'rejected')
+        if (failure) throw failure.reason
+        await Promise.allSettled([...Array.from(openingSessions.values(), item => item.opening), ...releasing.keys()])
       })()
       return closing
     },

@@ -183,6 +183,7 @@ export type ApprovalRequest = {
 
 export type ApprovalDecision = {
   requestId: string
+  effect?: ApprovalRequest['options'][number]['effect']
   /** `null` when the engine's request was cancelled: ACP's cancel outcome has no option. */
   optionId: string | null
   decidedBy: 'user' | 'policy' | 'engine-auto' | 'timeout' | 'cancelled'
@@ -266,6 +267,8 @@ export type RuntimeConnection = {
 
 export type RuntimeSession = {
   readonly nativeSessionId: string
+  readonly modelId?: string
+  readonly accountFingerprint?: string
   readonly capabilities: RuntimeCapabilities
 
   send(input: UserTurn): AsyncIterable<RuntimeEvent>

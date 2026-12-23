@@ -42,15 +42,15 @@ function createHost(options: {
             push(sessionId, { seq: 1, type: 'assistant/message', time: 1, data: { text: 'hello' } })
             if (options.promptGate) return options.promptGate.promise
             push(sessionId, { seq: 2, type: 'turn/end', time: 2, data: { reason: 'end_turn' } })
-            return { value: { accepted: true } }
+            return { value: { accepted: true as const } }
           },
           async updateQueue(itemId: string, action: unknown) {
             calls.push(`queue:${itemId}:${JSON.stringify(action)}`)
-            return { value: { accepted: true } }
+            return { value: { accepted: true as const } }
           },
           async cancel() {
             calls.push('cancel')
-            return { value: { accepted: true } }
+            return { value: { accepted: true as const } }
           },
         }
         const binding = { session, eventSource: source }
@@ -65,7 +65,6 @@ function createHost(options: {
         }
       },
     },
-    remote: { session: {} },
     close: async () => {},
   }
   function push(sessionId: string, event: HostRecord) {
@@ -248,6 +247,50 @@ describe('dsh Host runtime driver', () => {
     expect(received.some(event => event.kind === 'assistant.delta' && event.text === 'background')).toBe(true)
   })
 
+  test('starts an engine listener after the existing Host history', async () => {
+    const host = createHost()
+    const driver = createDshHostDriver({ connectHost: async () => host.client })
+    const connection = await driver.start({ installation: {} as never, runId: 'run-1', cwd: '/tmp' })
+    const session = await connection.openSession({ sessionId: 'same', cwd: '/tmp' })
+    host.push('host-1', { seq: 1, type: 'assistant/message', time: 1, data: { text: 'old' } })
+    const received: RuntimeEvent[] = []
+    const stop = session.onEngineTurn(async events => {
+      for await (const event of events) received.push(event)
+    })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(received).toHaveLength(0)
+    host.push('host-1', { seq: 2, type: 'assistant/message', time: 2, data: { text: 'new' } })
+    await new Promise(resolve => setTimeout(resolve, 0))
+    stop()
+    expect(received.map(event => event.kind === 'assistant.delta' ? event.text : event.kind))
+      .toContain('new')
+    expect(received.map(event => event.kind === 'assistant.delta' ? event.text : event.kind))
+      .not.toContain('old')
+  })
+
+  test('one subscription follows multiple Host turns across and within snapshots', async () => {
+    const host = createHost()
+    const driver = createDshHostDriver({ connectHost: async () => host.client })
+    const connection = await driver.start({ installation: {} as never, runId: 'run-1', cwd: '/tmp' })
+    const session = await connection.openSession({ sessionId: 'same', cwd: '/tmp' })
+    const turns: string[][] = []
+    const stop = session.onEngineTurn(async events => {
+      const kinds: string[] = []
+      for await (const event of events) kinds.push(event.kind)
+      turns.push(kinds)
+    })
+    host.push('host-1', { seq: 1, type: 'turn/start' })
+    await Bun.sleep(0)
+    host.push('host-1', { seq: 2, type: 'assistant/message', data: { text: 'note' } })
+    host.push('host-1', { seq: 3, type: 'turn/end' })
+    host.push('host-1', { seq: 4, type: 'turn/start' })
+    host.push('host-1', { seq: 5, type: 'turn/end' })
+    await Bun.sleep(0)
+    stop()
+    await connection.close()
+    expect(turns).toEqual([['turn.started', 'assistant.delta', 'turn.completed'], ['turn.started', 'turn.completed']])
+  })
+
   test('background listeners do not consume foreground turn events', async () => {
     const gate = deferred<HostRemoteResult<{ accepted: true }>>()
     const host = createHost({ promptGate: gate })
@@ -306,7 +349,10 @@ describe('dsh Host runtime driver', () => {
     const iterator = session.send({ text: 'hello' })[Symbol.asyncIterator]()
     await iterator.next()
     await iterator.return?.()
-    await expect(session.send({ text: 'retry' }).next()).resolves.toMatchObject({ value: { kind: 'session.state', state: 'running' }, done: false })
+    const retry = session.send({ text: 'retry' })[Symbol.asyncIterator]()
+    await expect(retry.next()).resolves.toMatchObject({ value: { kind: 'session.state', state: 'running' }, done: false })
+    await retry.return?.()
+    await connection.close()
   })
 
   test('close releases a reference idempotently', async () => {

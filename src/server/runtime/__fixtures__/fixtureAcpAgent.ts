@@ -8,9 +8,9 @@
  * `die-midturn`, `die-midturn-leaky`, `reject-prompt`, `config-update`, `flood`.
  */
 import { spawn } from 'node:child_process'
-import { appendFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, renameSync, writeFileSync } from 'node:fs'
 import { Readable, Writable } from 'node:stream'
-import { AGENT_METHODS, CLIENT_METHODS, PROTOCOL_VERSION, agent, ndJsonStream } from '@agentclientprotocol/sdk'
+import { AGENT_METHODS, CLIENT_METHODS, PROTOCOL_VERSION, agent, ndJsonStream, type RequestPermissionResponse } from '@agentclientprotocol/sdk'
 
 const marker = process.env.FIXTURE_PERMISSION_MARKER
 const callsMarker = process.env.FIXTURE_CALLS_MARKER
@@ -41,7 +41,13 @@ const options = [
 
 const agentCapabilities = JSON.parse(process.env.FIXTURE_AGENT_CAPABILITIES ?? '{}')
 // Handshake knobs ride on argv so probe(), which passes no env, can vary them.
-const handshake = JSON.parse(process.argv[2] ?? '{}')
+const antigravity = process.argv[2] === 'acp' && process.argv[3] === '--stdio'
+const accountMeta = { antigravity: { account: { email: process.env.FIXTURE_ACCOUNT ?? 'fixture@example.test' } } }
+const handshake = antigravity ? {} : JSON.parse(process.argv[2] ?? '{}')
+const modelOption = {
+  id: 'fixture-model', category: 'model', type: 'select' as const, name: 'Model', currentValue: 'small',
+  options: [{ value: 'small', name: 'Small' }, { value: 'large', name: 'Large' }],
+}
 
 app.onRequest(AGENT_METHODS.initialize, () => ({
   protocolVersion: handshake.protocolVersion ?? PROTOCOL_VERSION,
@@ -54,11 +60,22 @@ app.onRequest(AGENT_METHODS.session_new, async (ctx) => {
   if (stallSessionNew) await new Promise<void>(() => {})
   if (lateSessionNewMs > 0) await new Promise<void>(resolve => setTimeout(resolve, lateSessionNewMs))
   sessionCounter += 1
+  if (antigravity) return { sessionId: 'agy-' + sessionCounter, configOptions: [modelOption], _meta: accountMeta }
   return { sessionId: `fixture-native-${sessionCounter}` }
+})
+
+app.onRequest(AGENT_METHODS.session_resume, ctx => {
+  record('session/resume', ctx.params)
+  if (!['agy-1', 'agy-2'].includes(ctx.params.sessionId)) throw new Error('Unknown native session')
+  return { configOptions: [modelOption], _meta: accountMeta }
 })
 
 app.onRequest(AGENT_METHODS.session_set_config_option, async (ctx) => {
   record('session/set_config_option', ctx.params)
+  if (antigravity) {
+    if (ctx.params.configId !== modelOption.id || typeof ctx.params.value !== 'string') throw new Error('Bad model selection')
+    return { configOptions: [{ ...modelOption, currentValue: ctx.params.value }] }
+  }
   if (rejectConfigIds.has(ctx.params.configId)) throw new Error(`unsupported config: ${ctx.params.configId}`)
   if (lateConfigMs > 0) await new Promise<void>(resolve => setTimeout(resolve, lateConfigMs))
   return { configOptions: [] }
@@ -117,11 +134,12 @@ app.onRequest(AGENT_METHODS.session_prompt, async (ctx) => {
       return { stopReason: 'end_turn' as const }
 
     case 'needs-approval': {
-      const response = await ctx.client.request(CLIENT_METHODS.session_request_permission, {
+      const response = await ctx.client.request<RequestPermissionResponse>(CLIENT_METHODS.session_request_permission, {
         sessionId,
         toolCall: { toolCallId: 'tool-1', title: 'Run a tool' },
         options,
       })
+      record('permission/outcome', response.outcome)
       const approved = response.outcome.outcome === 'selected' && response.outcome.optionId === 'allow'
       await send(approved ? 'approved' : 'denied')
       return { stopReason: 'end_turn' as const }
@@ -152,13 +170,16 @@ app.onRequest(AGENT_METHODS.session_prompt, async (ctx) => {
       // turn to attach it to and must answer 'cancelled' rather than hang.
       setTimeout(() => {
         void ctx.client
-          .request(CLIENT_METHODS.session_request_permission, {
+          .request<RequestPermissionResponse>(CLIENT_METHODS.session_request_permission, {
             sessionId,
             toolCall: { toolCallId: 'tool-2', title: 'Stray tool' },
             options,
           })
           .then((response) => {
-            if (marker !== undefined) writeFileSync(marker, response.outcome.outcome)
+            if (marker !== undefined) {
+              writeFileSync(marker + '.tmp', response.outcome.outcome)
+              renameSync(marker + '.tmp', marker)
+            }
           })
       }, 50)
       return { stopReason: 'end_turn' as const }
@@ -271,7 +292,7 @@ app.onRequest(AGENT_METHODS.session_prompt, async (ctx) => {
 
 const stream = ndJsonStream(
   Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
-  Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,
+  Readable.toWeb(process.stdin) as unknown as ReadableStream<Uint8Array>,
 )
 const connection = app.connect(stream)
 

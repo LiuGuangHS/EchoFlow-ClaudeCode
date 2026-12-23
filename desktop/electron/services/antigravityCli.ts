@@ -9,19 +9,12 @@ import { AGENT_METHODS, PROTOCOL_VERSION, RequestError, client, ndJsonStream } f
 import type { AntigravityRequest, AntigravityResult } from '../../src/lib/desktopHost/types'
 import { findAntigravityExecutable, probeAntigravityVersion } from './runtimeDiscovery'
 import { killSidecar } from './sidecarManager'
+import { antigravityEnvironment } from '../../../src/shared/antigravityEnvironment'
 
 const CALLBACK = 'https://antigravity.google/oauth-callback'
 const MANIFEST_ROOT = 'https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests'
 const LOGIN_TTL = 5 * 60_000
 const VERSION_TTL = 20 * 60_000
-const environmentKeys = new Set([
-  'HOME', 'USERPROFILE', 'USER', 'LOGNAME', 'SHELL', 'PATH', 'TMPDIR', 'TEMP', 'TMP', 'LANG',
-  'APPDATA', 'LOCALAPPDATA', 'SYSTEMROOT', 'COMSPEC', 'WINDIR', 'PATHEXT', 'PROGRAMFILES',
-  'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR',
-  'DBUS_SESSION_BUS_ADDRESS', 'GEMINI_HOME', 'AGY_ADC_AUTH', 'GOOGLE_APPLICATION_CREDENTIALS',
-  'GOOGLE_CLOUD_PROJECT', 'GOOGLE_CLOUD_LOCATION', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY',
-  'ALL_PROXY', 'SSL_CERT_FILE', 'SSL_CERT_DIR',
-])
 
 type Failure = Extract<AntigravityResult, { state: 'error' }>
 function failure(reason: Failure['reason']): Failure {
@@ -76,7 +69,7 @@ function accountLabel(result: unknown): string | undefined {
 // Only management commands run here. Model turns are owned by the server runtime.
 function startProcess(binary: string, args: string[], source: NodeJS.ProcessEnv, timeoutMs: number) {
   const cwd = mkdtempSync(join(tmpdir(), 'echoflow-agy-'))
-  const env = Object.fromEntries(Object.entries(source).filter(([key]) => environmentKeys.has(key.toUpperCase())))
+  const env = antigravityEnvironment(source)
   let child: ChildProcessWithoutNullStreams
   const cleanup = () => rm(cwd, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {})
   try {

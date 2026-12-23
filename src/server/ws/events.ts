@@ -1,4 +1,5 @@
 import type { ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
+import type { ApprovalRequest, RuntimeEvent, RuntimeEventEnvelope } from '../runtime/contract.js'
 /**
  * WebSocket event type definitions
  *
@@ -44,6 +45,7 @@ export type ClientMessage =
   | { type: 'set_permission_mode'; mode: PermissionMode }
   | { type: 'set_runtime_config'; providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean }
   | { type: 'set_cli_runtime'; cliRuntimeId: 'bundled' | 'installed' }
+  | { type: 'open_antigravity'; modelId?: string }
   | { type: 'stop_generation' }
   | { type: 'ask_user_question_activity'; requestId: string }
   | { type: 'stop_background_task'; taskId: string }
@@ -65,8 +67,26 @@ export type AttachmentRef = {
 export const RUNTIME_CONFIG_APPLIED_EVENT = 'runtime_config_applied' as const
 export const CLI_RUNTIME_APPLIED_EVENT = 'cli_runtime_applied' as const
 
+export type RuntimeTurnMessage = {
+  type: 'runtime_turn'
+  runtime: RuntimeEventEnvelope & {
+    turnId: string
+    origin: 'user' | 'engine'
+    kind: RuntimeEvent['kind']
+    text?: string
+    state?: string
+    reason?: string
+    toolCallId?: string
+    requestId?: string
+    optionId?: string | null
+    approval?: Pick<ApprovalRequest, 'title' | 'kind' | 'options'>
+  }
+}
+
 export type ServerMessage =
+  | RuntimeTurnMessage
   | { type: 'connected'; sessionId: string }
+  | { type: 'antigravity_session'; state: 'available' | 'active' | 'resume' | 'failed'; modelId?: string }
   | {
       type: 'session_state'
       turnState: 'running' | 'idle'

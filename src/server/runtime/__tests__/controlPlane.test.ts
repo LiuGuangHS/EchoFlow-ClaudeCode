@@ -3,6 +3,7 @@ import { createFakeDshShapedDriver } from '../__fixtures__/fakeDrivers.js'
 import {
   UnsupportedRuntimeCapabilityError,
   type RuntimeDriver,
+  type RuntimeEvent,
   type RuntimeInstallation,
 } from '../contract.js'
 import {
@@ -293,6 +294,121 @@ describe('runtime control plane', () => {
       .rejects.toBeInstanceOf(RuntimeHostClosedError)
   })
 
+  test('host close releases open sessions before closing their connection', async () => {
+    const base = createFakeDshShapedDriver()
+    const closed: string[] = []
+    const host = createRuntimeHost()
+    host.registerDriver({
+      ...base,
+      async start(input) {
+        const connection = await base.start(input)
+        return {
+          ...connection,
+          async openSession(request) {
+            const session = await connection.openSession(request)
+            return {
+              ...session,
+              async close() { closed.push('session'); await session.close() },
+            }
+          },
+          async close() { closed.push('connection'); await connection.close() },
+        }
+      },
+    })
+    await host.connect({ installation, cwd: '/tmp' })
+    await host.openSession({ installationId: 'inst-1', sessionId: 'session-1', cwd: '/tmp' })
+    await host.close()
+    expect(closed).toEqual(['session', 'connection'])
+  })
+
+  test('replacing a connection releases its sessions before starting the replacement', async () => {
+    const base = createFakeDshShapedDriver()
+    const lifecycle: string[] = []
+    const host = createRuntimeHost()
+    host.registerDriver({
+      ...base,
+      async start(input) {
+        lifecycle.push('start')
+        const connection = await base.start(input)
+        return {
+          ...connection,
+          async openSession(request) {
+            const session = await connection.openSession(request)
+            return { ...session, async close() { lifecycle.push('session-close'); await session.close() } }
+          },
+        }
+      },
+    })
+    await host.connect({ installation, cwd: '/tmp' })
+    await host.openSession({ installationId: 'inst-1', sessionId: 'session-1', cwd: '/tmp' })
+    await host.connect({ installation, cwd: '/tmp/other', replace: true })
+    expect(lifecycle).toEqual(['start', 'session-close', 'start'])
+    await host.close()
+  })
+
+  test('host routes engine turns and disposes their listener with the session', async () => {
+    const base = createFakeDshShapedDriver()
+    let emitEngineTurn: ((events: AsyncIterable<RuntimeEvent>) => void | Promise<void>) | undefined
+    let listenerDisposals = 0
+    const host = createRuntimeHost()
+    host.registerDriver({
+      ...base,
+      async start(input) {
+        const connection = await base.start(input)
+        return {
+          ...connection,
+          async openSession(request) {
+            const session = await connection.openSession(request)
+            return {
+              ...session,
+              onEngineTurn(listener) {
+                emitEngineTurn = listener
+                return () => { listenerDisposals += 1 }
+              },
+            }
+          },
+        }
+      },
+    })
+    const { runId } = await host.connect({ installation, cwd: '/tmp' })
+    await host.openSession({ installationId: 'inst-1', sessionId: 'session-1', cwd: '/tmp' })
+    const received: RuntimeEvent[] = []
+    host.onEngineTurn('session-1', async events => {
+      for await (const event of events) received.push(event)
+    })
+    const event: RuntimeEvent = {
+      kind: 'assistant.delta', text: 'scheduled', eventId: 'event-1', sessionId: 'session-1',
+      runId, seq: 1, at: 1, source: 'engine',
+    }
+    await emitEngineTurn?.((async function* () {
+      yield { ...event, runId: 'other' }
+      yield { ...event, sessionId: 'other' }
+      yield event
+    })())
+    expect(received).toEqual([event])
+    await host.closeSession('session-1')
+    expect(listenerDisposals).toBe(1)
+    await emitEngineTurn?.((async function* () { yield event })())
+    expect(received).toEqual([event])
+    await host.close()
+  })
+
+  test('a suspended turn cannot finish in a reopened product session', async () => {
+    const { host } = await hostWithSession()
+    const old = host.send('session-1', { text: 'hello' })[Symbol.asyncIterator]()
+    expect((await old.next()).value).toMatchObject({ state: 'running' })
+    await host.closeSession('session-1')
+    await host.openSession({ installationId: 'inst-1', sessionId: 'session-1', cwd: '/tmp' })
+    expect((await old.next()).done).toBe(true)
+    const next = host.send('session-1', { text: 'hello' })[Symbol.asyncIterator]()
+    await next.next()
+    await next.return?.()
+    expect(await collect(host.send('session-1', { text: 'hello' }))).toHaveLength(5)
+    const closing = host.close()
+    expect(() => host.send('session-1', { text: 'late' })).toThrow(RuntimeHostClosedError)
+    await closing
+  })
+
   test('an open finishing after connection replacement is closed and never registered', async () => {
     const base = createFakeDshShapedDriver()
     let release!: () => void
@@ -454,7 +570,7 @@ describe('runtime control plane', () => {
 
   test('a connection exit is forwarded once and forgets its sessions', async () => {
     const { host } = await hostWithSession()
-    const exits: Array<{ installationId: string }> = []
+    const exits: Array<{ installationId: string, exit: { code: number | null, signal: string | null } }> = []
     host.onConnectionExit((event) => exits.push(event))
     await host.close()
     expect(exits).toEqual([{ installationId: 'inst-1', exit: { code: 0, signal: null } }])

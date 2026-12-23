@@ -10,12 +10,16 @@ import { migrationMaintenance } from '../migrationMaintenance.js'
  */
 
 import type { ServerWebSocket } from 'bun'
+import { createHash } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
 import { sessionMessageUuid } from '../../utils/sessionMessageInbox.js'
 import { parseSessionCollaborationEnvelope } from '../../utils/sessionCollaborationEnvelope.js'
 import { isShutdownTeamPrompt } from '../../utils/swarm/teamShutdownPrompt.js'
 import { isTeamLeadNotice } from '../../utils/swarm/teamLeadNotice.js'
-import { admitSessionUserTurn, emitSessionTurnEvent } from '../services/sessionTurnEvents.js'
+import { admitSessionUserTurn, emitSessionTurnEvent, runtimeTurnMessage } from '../services/sessionTurnEvents.js'
+import type { RuntimeHost } from '../runtime/controlPlane.js'
+import type { RuntimeEvent } from '../runtime/contract.js'
 import { SessionTurnOwnership } from '../services/sessionTurnOwnership.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import type { SessionRuntimeSelection } from '../../shared/sessionDelegation.js'
@@ -247,6 +251,7 @@ type RuntimeOverride = {
 const strictCollaborationRuntimeSessions = new Set<string>()
 
 type ActiveUserTurnState = {
+  runtimeHost?: RuntimeHost
   powerCompletionRecorded?: boolean
   admissionPending?: boolean
   messageSent: boolean
@@ -293,6 +298,7 @@ const deferredRuntimeRestarts = new Map<string, RuntimeOverride>()
 const cliRuntimeOverrides = new Map<string, ClaudeCodeRuntimeId>()
 const deferredCliRuntimeRestarts = new Map<string, { runtimeId: ClaudeCodeRuntimeId; requester: SessionConnection }>()
 const rejectedCliRuntimeConfigs = new Map<string, string>()
+const ANTIGRAVITY_OPEN_FAILED = 'Antigravity could not open the selected session.'
 const deferredPermissionModes = new Map<string, PermissionMode>()
 
 export type SessionChatActivityState =
@@ -896,6 +902,8 @@ function translateCliUsage(usage: unknown): TokenUsage {
 }
 
 export type WebSocketData = {
+  runtimeHost?: RuntimeHost
+  localRuntimeControl?: boolean
   sessionId: string
   connectedAt: number
   /** `p2p` is the desktop WebRTC endpoint's relay link; index.ts routes it to the P2P broker. */
@@ -1076,6 +1084,11 @@ export const handleWebSocket = {
 
       switch (message.type) {
         case 'user_message': {
+          if (ws.data.runtimeHost?.hasSession(ws.data.sessionId) && activeUserTurns.has(ws.data.sessionId) && message.content.trim() !== '/clear') {
+            releaseAcceptedPowerLease(ws, message.powerActivityLeaseId)
+            sendMessage(ws, { type: 'error', code: 'RUNTIME_BUSY', message: 'A runtime turn is already active.', replyAnchor: message.replyAnchor })
+            break
+          }
           const activeTurn: ActiveUserTurnState = { messageSent: false }
           const powerLeaseId = message.powerActivityLeaseId
           migrationMaintenance.track(handleUserMessage(ws, message, activeTurn)).catch((err) => {
@@ -1135,6 +1148,10 @@ export const handleWebSocket = {
 
         case 'set_cli_runtime':
           void migrationMaintenance.track(handleSetCliRuntime(ws, message))
+          break
+
+        case 'open_antigravity':
+          void migrationMaintenance.track(openAntigravitySession(ws, message.modelId))
           break
 
         case 'prewarm_session':
@@ -1223,15 +1240,15 @@ export const handleWebSocket = {
       // A turn blocked on permission cannot finish without user input. Keep the
       // completion watcher for early cleanup, but also enforce the existing
       // pending-permission maximum so an abandoned prompt cannot pin the CLI.
-      if (conversationService.getPendingPermissionRequests(sessionId).length > 0) {
-        scheduleDisconnectCleanup(sessionId)
+      if (conversationService.getPendingPermissionRequests(sessionId).length > 0 || ws.data.runtimeHost?.pendingApprovals(sessionId).length) {
+        scheduleDisconnectCleanup(sessionId, ws.data.runtimeHost)
       }
       console.log(`[WS] Session ${sessionId} still running after disconnect; keeping CLI alive until active work finishes`)
       watchTurnCompletionForCleanup(sessionId)
       return
     }
 
-    scheduleDisconnectCleanup(sessionId)
+    scheduleDisconnectCleanup(sessionId, ws.data.runtimeHost)
     watchTurnCompletionForCleanup(sessionId)
   },
 
@@ -1246,6 +1263,50 @@ export const handleWebSocket = {
 
 function releaseAcceptedPowerLease(ws: SessionConnection, leaseId: unknown): void {
   if (ws.data.powerActivityLeaseAuthorized === true) releasePowerActivityLease(leaseId)
+}
+
+async function runBoundRuntimeTurn(host: RuntimeHost, sessionId: string, turn: ActiveUserTurnState, text: string) {
+  const owner = host.getSession(sessionId)
+  turn.runtimeHost = host
+  const uuid = turn.expectedReplayUuid!
+  const current = () => activeUserTurns.get(sessionId) === turn && !turn.cancelled
+  await sessionService.appendRuntimeMessage(sessionId, owner, { text, uuid })
+  if (!current()) return
+  let reply = ''
+  let completed = false
+  try {
+    if (host.getSession(sessionId) !== owner) throw new Error('Runtime changed during admission')
+    const events = host.send(sessionId, { text })
+    turn.messageSent = true
+    emitSessionTurnEvent({ type: 'input-committed', sessionId })
+    for await (const event of events) {
+      if (!current()) continue
+      if (event.kind === 'assistant.delta' && event.text) {
+        if (!reply) sendToSession(sessionId, { type: 'content_start', blockType: 'text' })
+        reply += event.text
+        sendToSession(sessionId, { type: 'content_delta', text: event.text })
+      } else if (event.kind === 'assistant.thinking') {
+        sendToSession(sessionId, { type: 'thinking', text: event.text })
+      } else if (event.kind === 'turn.completed') {
+        completed = event.reason === 'end_turn'
+      }
+    }
+    if (!current()) return
+    if (reply) await sessionService.appendRuntimeMessage(sessionId, owner, { text: reply, uuid: crypto.randomUUID(), parentUuid: uuid })
+  } catch {
+    // The prompt may already have been consumed. Never reroute or suggest automatic retry.
+    completed = false
+  } finally {
+    if (current()) {
+      const result = { type: 'result', is_error: !completed, result: reply }
+      settleSessionChatActivity(sessionId, result)
+      emitSessionTurnEvent({ type: 'output', sessionId, message: result })
+      if (completed) sendToSession(sessionId, { type: 'message_complete', usage: translateCliUsage(undefined) })
+      else sendToSession(sessionId, { type: 'error', code: 'RUNTIME_TURN_INCOMPLETE', message: 'Check the session before sending again.', retryable: false })
+      sendToSession(sessionId, { type: 'status', state: 'idle' })
+    }
+    releaseUserTurnWithoutResult(sessionId, turn)
+  }
 }
 
 async function handleUserMessage(
@@ -1331,6 +1392,15 @@ async function handleUserMessage(
     }
     if (initialRuntimeTransition.waited) {
       sendMessage(ws, { type: 'status', state: 'thinking', verb: 'Thinking' })
+    }
+
+    const host = ws.data.runtimeHost
+    if (host?.hasSession(sessionId)) {
+      if (delivery || desktopSlashCommand || message.attachments?.length || message.sessionReferences?.length) {
+        throw ApiError.conflict('This runtime currently accepts ordinary text messages only')
+      }
+      await runBoundRuntimeTurn(host, sessionId, activeTurn, content)
+      return
     }
 
     // Track and emit the first placeholder title before CLI startup/streaming.
@@ -1769,7 +1839,7 @@ function clearActiveUserTurn(sessionId: string, activeTurn: ActiveUserTurnState)
 function releaseUserTurnWithoutResult(sessionId: string, activeTurn: ActiveUserTurnState): void {
   if (activeUserTurns.get(sessionId) !== activeTurn) return
   clearActiveUserTurn(sessionId, activeTurn)
-  scheduleDisconnectedSessionCleanupIfIdle(sessionId)
+  scheduleDisconnectedSessionCleanupIfIdle(sessionId, activeTurn.runtimeHost)
 }
 
 function matchesActiveTurnReplay(activeTurn: ActiveUserTurnState, cliMsg: any): boolean {
@@ -2043,7 +2113,11 @@ async function performDesktopClearCommand(
   }
 
   try {
+    const host = ws.data.runtimeHost
+    const runtime = host?.hasSession(sessionId) ? host.getSession(sessionId) : undefined
+    if (runtime) await host?.closeSession(sessionId, true)
     await sessionService.clearSessionTranscript(sessionId, workDir || undefined, permissionMode)
+    if (runtime) sendToSession(sessionId, { type: 'antigravity_session', state: 'resume', modelId: runtime.modelId })
   } catch (err) {
     sessionClearInProgress.delete(sessionId)
     resumeAgentFinalizationAfterFailedClear(sessionId, agentTasks)
@@ -2108,6 +2182,7 @@ async function handlePrewarmSession(ws: SessionConnection) {
     return
   }
 
+  if (launchInfo?.executionBinding?.driverId === 'antigravity-acp' || runtimeTransitionPromises.has(sessionId)) return
   if (launchInfo?.repository) {
     console.log(`[WS] Skipping prewarm for pending repository launch session ${sessionId}`)
     return
@@ -2170,6 +2245,17 @@ function retireImReplyReceipt(sessionId: string, messageUuid: string): void {
 
 function syncPermissionRequests(ws: SessionConnection): void {
   const { sessionId } = ws.data
+  const runtimeIds: string[] = []
+  if (ws.data.clientKind !== 'pet') {
+    for (const { event, turnId, origin } of ws.data.runtimeHost?.pendingApprovals(sessionId) ?? []) {
+      sendMessage(ws, runtimeTurnMessage(event, turnId, origin))
+      const permission = runtimePermissionMessage(event, turnId)
+      if (permission?.type === 'permission_request') {
+        sendMessage(ws, permission)
+        runtimeIds.push(permission.requestId)
+      }
+    }
+  }
   const owner = imReplyOwner(ws)
   if (owner) {
     for (const receipt of imReplyReceipts.get(sessionId)?.values() ?? []) {
@@ -2180,9 +2266,9 @@ function syncPermissionRequests(ws: SessionConnection): void {
   sendMessage(ws, { type: 'input_turn_snapshot', messageUuids: executingInput?.replyUuids ?? [] })
   sendMessage(ws, {
     type: 'permission_requests_snapshot',
-    toolRequestIds: replayPendingPermissionRequests(ws, sessionId),
+    toolRequestIds: [...replayPendingPermissionRequests(ws, sessionId), ...runtimeIds],
     computerUseRequestIds: replayPendingComputerUsePermissionRequests(ws, sessionId),
-    turnActive: Boolean(executingInput) || hasLiveUserTurnForClient(sessionId),
+    turnActive: runtimeIds.length > 0 || Boolean(executingInput) || hasLiveUserTurnForClient(sessionId),
   })
 }
 
@@ -2192,9 +2278,23 @@ async function syncCliRuntime(ws: SessionConnection): Promise<void> {
     const launchInfo = conversationService.hasSession(sessionId)
       ? null : await sessionService.getSessionLaunchInfo(sessionId)
     if (!activeSessions.get(sessionId)?.has(ws)) return
+    // The send gate belongs to the session, so every window must see the same failure.
+    if (rejectedCliRuntimeConfigs.get(sessionId) === ANTIGRAVITY_OPEN_FAILED) {
+      sendMessage(ws, { type: 'antigravity_session', state: 'failed' })
+      return
+    }
     const cliRuntimeId = conversationService.hasSession(sessionId)
       ? conversationService.getSessionCliRuntimeId(sessionId) : launchInfo?.cliRuntimeId
     if (cliRuntimeId) sendMessage(ws, { type: CLI_RUNTIME_APPLIED_EVENT, cliRuntimeId })
+    if (!ws.data.localRuntimeControl || !launchInfo || runtimeTransitionPromises.has(sessionId)) return
+    const binding = launchInfo.executionBinding
+    if (binding?.driverId === 'antigravity-acp') {
+      const state = ws.data.runtimeHost?.hasSession(sessionId) ? 'active' : 'resume'
+      sendMessage(ws, { type: 'antigravity_session', state, modelId: binding.modelId })
+    } else if (process.env.ECHOFLOW_AGY_EXECUTABLE && !cliRuntimeId && !binding && !launchInfo.transcriptMessageCount &&
+        !launchInfo.repository && !isSideChatId(sessionId) && !activeUserTurns.has(sessionId)) {
+      sendMessage(ws, { type: 'antigravity_session', state: 'available' })
+    }
   } catch {
     // An unreadable transcript must not prevent reconnecting.
   }
@@ -2236,11 +2336,57 @@ function finalizePermissionResponse(
   return resolved
 }
 
+// Reuse the desktop, mobile and IM tool card. The turn scopes the wire id,
+// even if two native sessions use the same request id.
+export function runtimeRequestId(turnId: string, requestId: string) {
+  return 'runtime:' + turnId + ':' + requestId
+}
+
+export function runtimePermissionMessage(event: RuntimeEvent, turnId: string): ServerMessage | undefined {
+  if (event.kind === 'approval.requested' && event.request.kind === 'tool') {
+    return {
+      type: 'permission_request', requestId: runtimeRequestId(turnId, event.request.requestId),
+      toolName: 'RuntimeTool', description: event.request.title, input: { title: event.request.title },
+    }
+  }
+  if (event.kind === 'approval.resolved') {
+    return {
+      type: 'permission_resolved', requestId: runtimeRequestId(turnId, event.requestId), permissionType: 'tool',
+      allowed: event.decision.effect?.startsWith('allow-') ?? false,
+    }
+  }
+}
+
+async function respondRuntimePermission(ws: SessionConnection, message: Extract<ClientMessage, { type: 'permission_response' }>) {
+  const { runtimeHost, sessionId } = ws.data
+  const pending = runtimeHost?.pendingApprovals(sessionId).find(({ event, turnId }) =>
+    runtimeRequestId(turnId, event.request.requestId) === message.requestId)
+  const reject = (approvalOutcome: 'rejected' | 'uncertain') => sendMessage(ws, {
+    type: 'error', code: 'RUNTIME_APPROVAL_SYNC_REQUIRED', requestId: message.requestId, permissionType: 'tool',
+    message: 'Synchronize the session to check the approval outcome.', approvalOutcome,
+  })
+  if (!pending || !runtimeHost) return reject('uncertain')
+  const { event, turnId } = pending
+  const effect = message.allowed ? 'allow-once' : 'deny'
+  const option = event.request.options.find(item => item.effect === effect)
+  if (!option || event.request.kind !== 'tool' || typeof message.allowed !== 'boolean' || message.rule ||
+      message.permissionUpdates?.length || message.runtimeOverride || message.updatedInput) return reject('rejected')
+  try {
+    await runtimeHost.respondApproval(sessionId, event.request.requestId, option.id, { runId: event.runId, turnId })
+  } catch {
+    reject('uncertain')
+  }
+}
+
 function handlePermissionResponse(
   ws: SessionConnection,
   message: Extract<ClientMessage, { type: 'permission_response' }>
 ) {
   const { sessionId } = ws.data
+  if (typeof message.requestId === 'string' && /^runtime:[a-f0-9-]{36}:/.test(message.requestId)) {
+    void migrationMaintenance.track(respondRuntimePermission(ws, message))
+    return
+  }
   const toolName = conversationService.getPendingPermissionToolName(sessionId, message.requestId)
   if (!toolName) return
   const transitions = planApprovalTransitions.get(sessionId) ?? new Set<string>()
@@ -2657,6 +2803,65 @@ async function normalizeRuntimeOverrideInput(
   }
 }
 
+async function openAntigravitySession(ws: SessionConnection, modelId?: string) {
+  const { sessionId, runtimeHost: host, localRuntimeControl } = ws.data
+  const executablePath = process.env.ECHOFLOW_AGY_EXECUTABLE
+  const failed = () => sendMessage(ws, { type: 'antigravity_session', state: 'failed' })
+  if (!localRuntimeControl || !host || !executablePath || !isAbsolute(executablePath) ||
+      isSideChatId(sessionId)) return failed()
+  await enqueueRuntimeTransition(sessionId, async () => {
+    try {
+      const info = await sessionService.getSessionLaunchInfo(sessionId)
+      const binding = info?.executionBinding
+      // Another window may have committed the binding while this selection was queued.
+      if (binding?.driverId === 'antigravity-acp' && host.hasSession(sessionId)) {
+        sendMessage(ws, { type: 'antigravity_session', state: 'active', modelId: host.getSession(sessionId).modelId })
+        return
+      }
+      if (info?.cliRuntimeId) {
+        sendMessage(ws, { type: CLI_RUNTIME_APPLIED_EVENT, cliRuntimeId: info.cliRuntimeId })
+        return
+      }
+      if (activeUserTurns.has(sessionId)) return failed()
+      if (!info || info.repository || (info.transcriptMessageCount && !binding) ||
+          (binding && binding.driverId !== 'antigravity-acp') || (binding && modelId && binding.modelId !== modelId) ||
+          (modelId !== undefined && (typeof modelId !== 'string' || !modelId.trim() || modelId.length > 512 || /[\x00-\x1f\x7f]/.test(modelId)))) {
+        throw ApiError.conflict('Invalid Antigravity selection')
+      }
+      const cwd = info.workDir
+      const installationId = 'agy:' + createHash('sha256').update(cwd).digest('hex')
+      const selected = binding?.modelId ?? modelId
+      if (!host.hasSession(sessionId)) {
+        const startup = sessionStartupPromises.get(sessionId)
+        if (startup) await startup.catch(() => {})
+        if (conversationService.hasSession(sessionId)) {
+          if (!prewarmedSessions.has(sessionId) && !prewarmPendingSessions.has(sessionId)) throw ApiError.conflict('CLI already started')
+          await conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true })
+          clearPrewarmState(sessionId)
+        }
+        const { runId } = await host.connect({ cwd, installation: {
+          engineId: 'antigravity', driverId: 'antigravity-acp', installationId, executablePath,
+          distribution: 'system', location: { kind: 'local' }, version: null,
+        } })
+        const request = { cwd, installationId, sessionId }
+        try {
+          if (binding?.nativeSessionId) await host.resumeSession({ ...request, nativeSessionId: binding.nativeSessionId })
+          else await host.openSession({ ...request, model: selected ? { provider: 'antigravity', model: selected } : undefined })
+        } catch (error) {
+          await host.closeIdleConnection(installationId, runId)
+          throw error
+        }
+      }
+      rejectedCliRuntimeConfigs.delete(sessionId)
+      rejectedRuntimeConfigs.delete(sessionId)
+      sendToSession(sessionId, { type: 'antigravity_session', state: 'active', modelId: host.getSession(sessionId).modelId })
+    } catch {
+      rejectedCliRuntimeConfigs.set(sessionId, ANTIGRAVITY_OPEN_FAILED)
+      sendToSession(sessionId, { type: 'antigravity_session', state: 'failed' })
+    }
+  })
+}
+
 async function handleSetCliRuntime(
   ws: SessionConnection,
   message: Extract<ClientMessage, { type: 'set_cli_runtime' }>,
@@ -2745,6 +2950,10 @@ async function handleSetRuntimeConfig(
   // A user message arriving in that async admission window must wait for the
   // selected runtime instead of entering the previous provider's CLI process.
   await enqueueRuntimeTransition(sessionId, async () => {
+    if (ws.data.runtimeHost?.hasSession(sessionId)) {
+      sendMessage(ws, { type: 'error', code: 'RUNTIME_CONFIG_INVALID', message: 'This session uses its bound runtime model.' })
+      return
+    }
     // A missing provider may fall back to the active default for durable chats,
     // but that must not disguise a forbidden provider change on a live side chat.
     if (rejectStartedSideChatProviderChange(ws, message.providerId)) return
@@ -3091,6 +3300,9 @@ function handleStopGeneration(
 
   if (stoppedTurn) {
     sessionStopRequested.add(sessionId)
+    if (stoppedTurn.messageSent && stoppedTurn.runtimeHost?.hasSession(sessionId)) {
+      void stoppedTurn.runtimeHost.interrupt(sessionId).catch(() => {})
+    }
   }
   if (stoppedTurn || agentTasks.length > 0) {
     const computerUseRequestIds = computerUseApprovalService
@@ -5225,11 +5437,17 @@ function hasLiveUserTurnForClient(sessionId: string): boolean {
   return Boolean(activeTurn && !activeTurn.cancelled)
 }
 
+export function scheduleDisconnectedRuntimeApprovalCleanup(sessionId: string, host: RuntimeHost): void {
+  // Keep the first unanswered approval's deadline even if more tools ask later.
+  if (hasActiveClients(sessionId) || sessionCleanupTimers.has(sessionId)) return
+  if (host.pendingApprovals(sessionId).length) scheduleDisconnectCleanup(sessionId, host)
+}
+
 /**
  * Start the idle grace timer for a disconnected, idle session. If no client
  * reconnects before it fires, the CLI subprocess is stopped.
  */
-function scheduleDisconnectCleanup(sessionId: string): void {
+function scheduleDisconnectCleanup(sessionId: string, host?: RuntimeHost): void {
   if (migrationMaintenance.isActive) return
   computerUseApprovalService.cancelSession(sessionId)
   // A newer schedule owns the decision a startup-deferred one was waiting on.
@@ -5238,10 +5456,11 @@ function scheduleDisconnectCleanup(sessionId: string): void {
   const existing = sessionCleanupTimers.get(sessionId)
   if (existing) clearTimeout(existing)
 
-  const cleanupDelayMs = getDisconnectCleanupDelayMs(sessionId)
+  const cleanupDelayMs = host?.pendingApprovals(sessionId).length ? PENDING_PERMISSION_DISCONNECT_CLEANUP_MS : getDisconnectCleanupDelayMs(sessionId)
   const cleanupTimer = setTimeout(() => {
+    if (sessionCleanupTimers.get(sessionId) !== cleanupTimer) return
     sessionCleanupTimers.delete(sessionId)
-    finishDisconnectCleanup(sessionId, cleanupDelayMs)
+    finishDisconnectCleanup(sessionId, cleanupDelayMs, host)
   }, cleanupDelayMs)
   sessionCleanupTimers.set(sessionId, cleanupTimer)
 }
@@ -5256,6 +5475,7 @@ function scheduleDisconnectCleanup(sessionId: string): void {
 function finishDisconnectCleanup(
   sessionId: string,
   cleanupDelayMs: number,
+  host?: RuntimeHost,
   settledStartup?: Promise<void>,
 ): void {
   if (migrationMaintenance.isActive || hasActiveClients(sessionId)) return
@@ -5268,12 +5488,17 @@ function finishDisconnectCleanup(
     const decideAfterStartup = () => {
       if (startupDeferredDisconnectCleanups.get(sessionId) !== decision) return
       startupDeferredDisconnectCleanups.delete(sessionId)
-      finishDisconnectCleanup(sessionId, cleanupDelayMs, pendingStartup)
+      finishDisconnectCleanup(sessionId, cleanupDelayMs, host, pendingStartup)
     }
     void pendingStartup.then(decideAfterStartup, decideAfterStartup)
     return
   }
 
+  if (host?.hasSession(sessionId) && (!hasActiveSessionWork(sessionId) || host.pendingApprovals(sessionId).length)) {
+    void host.closeSession(sessionId, true).catch(error => console.error('[WS] Runtime cleanup failed', error))
+    cleanupSessionRuntimeState(sessionId, { preserveRetryableAgentStops: true })
+    return
+  }
   const permissionBoundExpired = conversationService
     .getPendingPermissionRequests(sessionId).length > 0
   if (
@@ -5300,7 +5525,7 @@ function finishDisconnectCleanup(
   cleanupSessionRuntimeState(sessionId, { preserveRetryableAgentStops: true })
 }
 
-function scheduleDisconnectedSessionCleanupIfIdle(sessionId: string): void {
+function scheduleDisconnectedSessionCleanupIfIdle(sessionId: string, host?: RuntimeHost): void {
   refreshBackgroundTaskDisconnectCeiling(sessionId)
   if (
     hasActiveClients(sessionId) ||
@@ -5310,7 +5535,7 @@ function scheduleDisconnectedSessionCleanupIfIdle(sessionId: string): void {
   }
 
   cancelSessionDisconnectWatcher(sessionId)
-  scheduleDisconnectCleanup(sessionId)
+  scheduleDisconnectCleanup(sessionId, host)
   watchTurnCompletionForCleanup(sessionId)
 }
 

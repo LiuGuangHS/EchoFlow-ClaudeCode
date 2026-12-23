@@ -1,5 +1,43 @@
 import { EventEmitter } from 'node:events'
 import { migrationMaintenance } from '../migrationMaintenance.js'
+import type { RuntimeEvent } from '../runtime/contract.js'
+import type { RuntimeTurnMessage } from '../ws/events.js'
+
+// The outer seq belongs to resumable WebSocket delivery. Only expose known
+// product fields, never the engine's native records or approval payloads.
+export function runtimeTurnMessage(event: RuntimeEvent, turnId: string, origin: 'user' | 'engine'): RuntimeTurnMessage {
+  const { sessionId, runId, eventId, at, seq, source, kind } = event
+  const runtime: RuntimeTurnMessage['runtime'] = { sessionId, runId, eventId, at, seq, source, kind, turnId, origin }
+  switch (event.kind) {
+    case 'assistant.delta':
+    case 'assistant.thinking':
+    case 'assistant.message': runtime.text = event.text; break
+    case 'session.state': runtime.state = event.state; break
+    case 'turn.completed': runtime.reason = event.reason; break
+    case 'tool.started':
+    case 'tool.updated':
+    case 'tool.completed': runtime.toolCallId = event.toolCallId; break
+    case 'approval.requested':
+      runtime.requestId = event.request.requestId
+      runtime.approval = {
+        title: event.request.title,
+        kind: event.request.kind,
+        options: event.request.options.map(({ id, label, effect }) => ({ id, label, effect })),
+      }
+      break
+    case 'approval.resolved':
+      runtime.requestId = event.requestId
+      runtime.optionId = event.decision.optionId
+      break
+  }
+  return { type: 'runtime_turn', runtime }
+}
+
+export function emitRuntimeTurnEvent(event: RuntimeEvent, turnId: string, origin: 'user' | 'engine'): RuntimeTurnMessage {
+  const message = runtimeTurnMessage(event, turnId, origin)
+  emitSessionTurnEvent({ type: 'output', sessionId: event.sessionId, message })
+  return message
+}
 
 export type SessionTurnEvent =
   | { type: 'user-input' | 'input-committed' | 'stopped' | 'deleted'; sessionId: string }

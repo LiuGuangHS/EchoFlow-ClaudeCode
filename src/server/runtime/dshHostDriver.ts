@@ -46,7 +46,6 @@ export type HostClientLike = {
     create(options?: { cwd?: string; sessionId?: string }): Promise<string>
     retain(sessionId: string, options: { source: string }): HostSessionReference
   }
-  remote: { session: Record<string, unknown> }
   close(): Promise<void>
 }
 
@@ -115,6 +114,7 @@ export function createDshHostDriver(options: DshHostDriverOptions): RuntimeDrive
         let cancelRequested = false
         let closeRequested = false
         let unsubscribe: (() => void) | undefined
+        let stopEngineListener: (() => void) | undefined
         const wakeEvents = new Set<() => void>()
 
         const recordKey = (record: HostRecord) => `${String(record.eventId ?? record.type)}:${record.seq}:${record.time ?? ''}`
@@ -127,6 +127,7 @@ export function createDshHostDriver(options: DshHostDriverOptions): RuntimeDrive
             if (state.seen.has(key)) continue
             state.seen.add(key)
             for (const body of projectHostRecord(entry.event)) projected.push(eventStamp(body))
+            if (entry.event.type === 'turn/end') break
           }
           return projected
         }
@@ -210,23 +211,42 @@ export function createDshHostDriver(options: DshHostDriverOptions): RuntimeDrive
             }
           },
           onEngineTurn(listener) {
+            if (stopEngineListener) throw new Error('an engine turn listener is already registered')
             let stopped = false
-            const state = { cursor: 0, seen: new Set<string>() }
-            const events = async function* () {
-              while (!released && !stopped) {
-                const projected = readProjected(state)
-                if (projected.length) {
-                  for (const event of projected) yield event
-                  return
+            // The listener observes future engine turns. Existing Host records
+            // belong to earlier turns and must not be replayed on registration.
+            const state = { cursor: reference.binding.eventSource.getSnapshot().entries.length, seen: new Set<string>() }
+            const deliver = async () => {
+              while (!stopped && !released) {
+                const first = readProjected(state)
+                if (!first.length) {
+                  await waitForEvents()
+                  continue
                 }
-                await waitForEvents()
+                async function* turn() {
+                  let batch = first
+                  while (!stopped && !released) {
+                    for (const event of batch) {
+                      if (stopped || released) return
+                      yield event
+                      if (event.kind === 'turn.completed') return
+                    }
+                    batch = readProjected(state)
+                    if (!batch.length) await waitForEvents()
+                  }
+                }
+                await listener(turn())
               }
-            }()
-            void listener(events)
-            return () => {
+            }
+            const stop = () => {
+              if (stopped) return
               stopped = true
+              stopEngineListener = undefined
               notifyEvents()
             }
+            stopEngineListener = stop
+            void deliver().catch(stop)
+            return stop
           },
           async respondApproval() {
             throw new UnsupportedRuntimeCapabilityError('approval.tool')
@@ -247,6 +267,7 @@ export function createDshHostDriver(options: DshHostDriverOptions): RuntimeDrive
             if (released) return
             released = true
             closeRequested = true
+            stopEngineListener?.()
             notifyEvents()
             unsubscribe?.()
             unsubscribe = undefined

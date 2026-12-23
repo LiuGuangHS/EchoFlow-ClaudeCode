@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { findAntigravityExecutable } from './runtimeDiscovery'
 import { randomBytes } from 'node:crypto'
 import { resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
 import { countExternalMigrationProcesses } from '../../../src/server/migrationInventory'
@@ -420,6 +421,7 @@ export class ElectronServerRuntime {
     const env = this.withServerAccessTokens({
       ...await this.resolveSidecarBaseEnv(),
       ...this.sidecarEnv,
+      ECHOFLOW_AGY_EXECUTABLE: findAntigravityExecutable() ?? '',
     })
     this.assertCurrentGeneration(generation)
     const plan = createServerPlan({
