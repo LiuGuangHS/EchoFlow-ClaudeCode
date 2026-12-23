@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { spawnSync } from 'node:child_process'
+import { execFile, spawnSync } from 'node:child_process'
+import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createSandboxedTestEnvironment } from './test-environment'
@@ -162,7 +163,7 @@ SectionEnd
     expect(availability).toBeGreaterThan(reset)
   })
 
-  test.skipIf(process.platform !== 'win32')('drops an inherited foreign PSModulePath before PowerShell children start in native NSIS', () => {
+  test.skipIf(process.platform !== 'win32')('drops an inherited foreign PSModulePath before PowerShell children start in native NSIS', async () => {
     const compiler = process.env.CC_HAHA_TEST_MAKENSIS ?? path.join(
       process.env.LOCALAPPDATA ?? '', 'electron-builder', 'Cache', 'nsis',
       'nsis-3.0.4.1-nsis-3.0.4.1', 'Bin', 'makensis.exe',
@@ -239,7 +240,7 @@ Section
   StrCpy $PowerShellPath "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
   ${fixture.reset ? '!insertmacro CcHahaUseDefaultPowerShellModulePath' : ''}
   FileOpen $journalHandle "${journal}" w
-  nsExec::Exec ${backtick}"$PowerShellPath" -NoLogo -NoProfile -NonInteractive -Command "if ($$env:PSModulePath -like '*foreign-modules*') { exit 1 } else { exit 0 }"${backtick}
+  nsExec::Exec /TIMEOUT=60000 ${backtick}"$PowerShellPath" -NoLogo -NoProfile -NonInteractive -Command "if ($$env:PSModulePath -like '*foreign-modules*') { exit 1 } else { exit 0 }"${backtick}
   Pop $0
   FileWrite $journalHandle "foreign=$0$\n"
   FileClose $journalHandle
@@ -250,9 +251,8 @@ SectionEnd
         const compile = spawnSync(compiler, ['/V2', source], { env, encoding: 'utf8', timeout: 15_000 })
         expect(compile.error, compile.stderr || compile.stdout).toBeUndefined()
         expect(compile.status, compile.stderr || compile.stdout).toBe(0)
-        const run = spawnSync(executable, ['/S'], { env, timeout: 30_000, windowsHide: true })
-        expect(run.error).toBeUndefined()
-        expect(run.status, fixture.name).toBe(0)
+        // Let nsExec record a cold PowerShell startup timeout before the parent kills NSIS.
+        await promisify(execFile)(executable, ['/S'], { env, timeout: 75_000, windowsHide: true })
         // Without the reset the child still sees the foreign path, proving the
         // fixture reproduces the inheritance the reset removes.
         expect(readFileSync(journal, 'utf8'), fixture.name).toContain(fixture.expected)
@@ -260,7 +260,7 @@ SectionEnd
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
-  }, 90_000)
+  }, 190_000)
 
   test('uses a directory-boundary-aware process helper', () => {
     // A Windows checkout has CRLF line endings.
