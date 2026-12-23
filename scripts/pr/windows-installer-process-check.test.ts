@@ -6,6 +6,14 @@ import path from 'node:path'
 import { createSandboxedTestEnvironment } from './test-environment'
 import { renderInstallProcessHelperNsh } from '../../desktop/scripts/generate-install-process-helper-nsh'
 
+// The process probes include installer.nsh but never invoke storage recovery.
+// Embedding the Bun runtime makes makensis compress it for every case.
+function unusedRecoveryBinary(root: string) {
+  const file = path.join(root, 'unused-recovery.exe')
+  writeFileSync(file, 'Process probe only')
+  return file
+}
+
 function decodeFileWrites(nsh: string): string {
   return [...nsh.matchAll(/^\s*FileWrite \$0 "(.*)"$/gm)]
     .map(([, literal]) => literal!.replace(/\$(\$|\\"|\\n)/g, (_, escape: string) =>
@@ -71,6 +79,7 @@ describe('Windows installer process matching', () => {
       { name: 'running-app-with-stale-error', target: 'locked', result: 22, exit: 2 },
     ]
     try {
+      const recovery = unusedRecoveryBinary(root)
       for (const fixture of cases) {
         const executable = path.join(root, `${fixture.name}.exe`)
         const journal = path.join(root, `${fixture.name}.log`)
@@ -88,7 +97,7 @@ OutFile "${executable}"
 !define APP_FILENAME "isolated-test"
 !define PRODUCT_FILENAME "isolated-test"
 !define BUILD_RESOURCES_DIR "${path.resolve('desktop/build')}"
-!define ECHOFLOW_INSTALLER_RECOVERY_BINARY "${process.execPath}"
+!define ECHOFLOW_INSTALLER_RECOVERY_BINARY "${recovery}"
 !include "${path.resolve('desktop/build/installer.nsh')}"
 LoadLanguageFile "${'${NSISDIR}'}\Contrib\Language files\English.nlf"
 LangString uninstallFailed 1033 "Uninstall failed"
@@ -200,6 +209,7 @@ SectionEnd
     // variable for the release smoke this test gates.
     const backtick = '`'
     try {
+      const recovery = unusedRecoveryBinary(root)
       for (const fixture of [
         { name: 'inherited-module-path', reset: false, expected: 'foreign=1' },
         { name: 'reset-module-path', reset: true, expected: 'foreign=0' },
@@ -218,7 +228,7 @@ OutFile "${executable}"
 !define APP_FILENAME "isolated-test"
 !define PRODUCT_FILENAME "isolated-test"
 !define BUILD_RESOURCES_DIR "${path.resolve('desktop/build')}"
-!define ECHOFLOW_INSTALLER_RECOVERY_BINARY "${process.execPath}"
+!define ECHOFLOW_INSTALLER_RECOVERY_BINARY "${recovery}"
 !include "${path.resolve('desktop/build/installer.nsh')}"
 !include "allowOnlyOneInstallerInstance.nsh"
 LoadLanguageFile "${'${NSISDIR}'}\Contrib\Language files\English.nlf"
