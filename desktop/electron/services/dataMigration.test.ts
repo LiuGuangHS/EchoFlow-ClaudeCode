@@ -9,7 +9,7 @@ import nativeFs from 'node:fs/promises'
 import { syncBuiltinESMExports } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it, vi, type MockedFunction } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockedFunction } from 'vitest'
 import { DataMigration, type DataMigrationHooks } from './dataMigration'
 import type { AppModeAppLike } from './appMode'
 import { buildEchoFlowOwnershipMarker, getDefaultEchoFlowConfigDir, resolveStorageBinding, type StorageBinding } from '../../../src/utils/echoFlowConfigRoot'
@@ -115,68 +115,74 @@ describe('desktop OpenAI sign-in migration', () => {
     return { ...f, file, bytes, tokens, target, restart, choose: async () => file }
   }
 
-  it.each(['default', 'relocated'])('moves only the confirmed file into the %s directory in cold startup', async location => {
-    const f = await oauthFixture()
-    const root = location === 'relocated' ? f.binding.root : f.source
-    if (location === 'relocated') {
-      await f.start()
-      await f.cold()
-    }
-    const env = { CLAUDE_CONFIG_DIR: root }
-    const binding = resolveStorageBinding({ env })
-    const appPaths = { getPath: (name: Parameters<AppModeAppLike['getPath']>[0]) => name === 'userData' ? root : f.app.getPath(name) }
-    recordDesktopStorageLaunch(binding, { roots: [] }, env)
-    const migration = new DataMigration(appPaths, f.hooks, env)
-    const target = path.join(binding.internalDir, 'openai-oauth.json')
-    const confirm = vi.fn(async () => true)
-    const lease = await acquireStorageWriter(binding)
-    try {
-      await migration.prepareOpenAiOauth(f.choose, confirm)
-      await migration.wait()
-      expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ sourceDir: f.file, targetDir: target, files: 1, bytes: f.bytes.length }))
-      expect(migration.status?.stage).toBe('restarting')
-      await expect(fs.readFile(f.file, 'utf8')).resolves.toBe(f.bytes)
-      await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' })
-    } finally { await lease.release() }
+  describe.each(['default', 'relocated'])('%s profile', location => {
+    let f: Awaited<ReturnType<typeof oauthFixture>>
+    beforeEach(async () => {
+      f = await oauthFixture()
+      if (location === 'relocated') {
+        await f.start()
+        await f.cold()
+      }
+    })
 
-    const [relaunchRoot, request] = f.restart.mock.calls[0]!
-    expect(relaunchRoot).toBe(root)
-    const args = desktopStorageAdoptionRelaunchArgs(['main.cjs', '--', 'positional'], request)
-    expect(args.slice(-2)).toEqual(['--', 'positional'])
-    const switches = new Map(args.slice(1, -2).map(arg => [arg.slice(2, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]))
-    const app = { ...appPaths, commandLine: { hasSwitch: (name: string) => switches.has(name), getSwitchValue: (name: string) => switches.get(name) ?? '' } }
-    const launch = discoverDesktopStorage(app, {}, 'linux', f.home)
-    const validate = vi.fn(async () => {
-      await expect(fs.readFile(target, 'utf8')).resolves.toBe(f.bytes)
-      await expect(fs.readFile(f.file, 'utf8')).resolves.toBe(f.bytes)
-    })
-    const admitted = await initializeDesktopStorage(launch, { platform: 'linux', assertQuiescent: f.hooks.assertQuiescent! }, validate)
-    await admitted.release()
-    expect(admitted.binding.root).toBe(root)
-    expect(validate).toHaveBeenCalledOnce()
-    await promisify(execFile)('bun', ['--no-env-file', '--eval', `
-      import assert from 'node:assert/strict'
-      import { EchoFlowOpenAIOAuthService } from './src/server/services/echoFlowOpenAIOAuthService.ts'
-      import { buildOpenAIOfficialRuntimeEnv } from './src/server/services/openaiOfficialProvider.ts'
-      import { getOpenAIOAuthTokens } from './src/services/openaiAuth/storage.ts'
-      import { shouldUseOpenAICodexAuth } from './src/services/openaiAuth/fetch.ts'
-      const expected = ${JSON.stringify(f.tokens)}
-      assert.deepEqual(await new EchoFlowOpenAIOAuthService().loadTokens(), expected)
-      Object.assign(process.env, buildOpenAIOfficialRuntimeEnv())
-      assert.equal(process.env.OPENAI_CODEX_OAUTH_FILE, ${JSON.stringify(target)})
-      assert.deepEqual(getOpenAIOAuthTokens(), {
-        accessToken: expected.accessToken,
-        refreshToken: expected.refreshToken,
-        expiresAt: expected.expiresAt,
+    it('moves only the confirmed file into the selected directory in cold startup', async () => {
+      const root = location === 'relocated' ? f.binding.root : f.source
+      const env = { CLAUDE_CONFIG_DIR: root }
+      const binding = resolveStorageBinding({ env })
+      const appPaths = { getPath: (name: Parameters<AppModeAppLike['getPath']>[0]) => name === 'userData' ? root : f.app.getPath(name) }
+      recordDesktopStorageLaunch(binding, { roots: [] }, env)
+      const migration = new DataMigration(appPaths, f.hooks, env)
+      const target = path.join(binding.internalDir, 'openai-oauth.json')
+      const confirm = vi.fn(async () => true)
+      const lease = await acquireStorageWriter(binding)
+      try {
+        await migration.prepareOpenAiOauth(f.choose, confirm)
+        await migration.wait()
+        expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ sourceDir: f.file, targetDir: target, files: 1, bytes: f.bytes.length }))
+        expect(migration.status?.stage).toBe('restarting')
+        await expect(fs.readFile(f.file, 'utf8')).resolves.toBe(f.bytes)
+        await expect(fs.lstat(target)).rejects.toMatchObject({ code: 'ENOENT' })
+      } finally { await lease.release() }
+
+      const [relaunchRoot, request] = f.restart.mock.calls[0]!
+      expect(relaunchRoot).toBe(root)
+      const args = desktopStorageAdoptionRelaunchArgs(['main.cjs', '--', 'positional'], request)
+      expect(args.slice(-2)).toEqual(['--', 'positional'])
+      const switches = new Map(args.slice(1, -2).map(arg => [arg.slice(2, arg.indexOf('=')), arg.slice(arg.indexOf('=') + 1)]))
+      const app = { ...appPaths, commandLine: { hasSwitch: (name: string) => switches.has(name), getSwitchValue: (name: string) => switches.get(name) ?? '' } }
+      const launch = discoverDesktopStorage(app, {}, 'linux', f.home)
+      const validate = vi.fn(async () => {
+        await expect(fs.readFile(target, 'utf8')).resolves.toBe(f.bytes)
+        await expect(fs.readFile(f.file, 'utf8')).resolves.toBe(f.bytes)
       })
-      assert.equal(shouldUseOpenAICodexAuth(), true)
-    `], {
-      cwd: path.resolve(import.meta.dirname, '../../..'),
-      env: { ...createSandboxedTestEnvironment(f.home), CLAUDE_CONFIG_DIR: root },
-      timeout: 10_000,
+      const admitted = await initializeDesktopStorage(launch, { platform: 'linux', assertQuiescent: f.hooks.assertQuiescent! }, validate)
+      await admitted.release()
+      expect(admitted.binding.root).toBe(root)
+      expect(validate).toHaveBeenCalledOnce()
+      await promisify(execFile)('bun', ['--no-env-file', '--eval', `
+        import assert from 'node:assert/strict'
+        import { EchoFlowOpenAIOAuthService } from './src/server/services/echoFlowOpenAIOAuthService.ts'
+        import { buildOpenAIOfficialRuntimeEnv } from './src/server/services/openaiOfficialProvider.ts'
+        import { getOpenAIOAuthTokens } from './src/services/openaiAuth/storage.ts'
+        import { shouldUseOpenAICodexAuth } from './src/services/openaiAuth/fetch.ts'
+        const expected = ${JSON.stringify(f.tokens)}
+        assert.deepEqual(await new EchoFlowOpenAIOAuthService().loadTokens(), expected)
+        Object.assign(process.env, buildOpenAIOfficialRuntimeEnv())
+        assert.equal(process.env.OPENAI_CODEX_OAUTH_FILE, ${JSON.stringify(target)})
+        assert.deepEqual(getOpenAIOAuthTokens(), {
+          accessToken: expected.accessToken,
+          refreshToken: expected.refreshToken,
+          expiresAt: expected.expiresAt,
+        })
+        assert.equal(shouldUseOpenAICodexAuth(), true)
+      `], {
+        cwd: path.resolve(import.meta.dirname, '../../..'),
+        env: { ...createSandboxedTestEnvironment(f.home), CLAUDE_CONFIG_DIR: root },
+        timeout: 10_000,
+      })
+      await expect(fs.lstat(f.file)).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(fs.readFile(path.join(path.dirname(f.file), 'unrelated.json'), 'utf8')).resolves.toBe('keep')
     })
-    await expect(fs.lstat(f.file)).rejects.toMatchObject({ code: 'ENOENT' })
-    await expect(fs.readFile(path.join(path.dirname(f.file), 'unrelated.json'), 'utf8')).resolves.toBe('keep')
   })
 
   it.each(['refreshToken', 'expiresAt'] as const)('retains the original when %s is null', async field => {
@@ -424,35 +430,71 @@ describe('desktop durable cold handoff', () => {
     } finally { await release() }
   })
 
-  it.each(['new directory', 'previous directory'] as const)('recovers a second move to a %s and refuses fallback if the profile goes offline', async destination => {
-    const f = await fixture(true)
-    await f.start()
-    await f.cold()
-    const app = { getPath: (name: 'exe' | 'home' | 'userData') => name === 'userData' ? f.target : f.app.getPath(name) }
-    const env = { CLAUDE_CONFIG_DIR: f.target }
-    const next = destination === 'previous directory' ? f.source : path.join(f.root, 'next profile')
-    recordDesktopStorageLaunch(f.binding, { roots: [] }, env)
-    const migration = new DataMigration(app, f.hooks, env)
-    await migration.start((await migration.prepare(next)).id)
-    await migration.wait()
-    const request = (f.hooks.restart as MockedFunction<typeof f.hooks.restart>).mock.calls.at(-1)?.[1]!
-    const switches: Record<string, string> = { 'user-data-dir': next, 'echoflow-move-source': request.source, 'echoflow-move-request': request.id, 'echoflow-move-proof': request.proof }
-    const cold = discoverDesktopStorage({ ...app, commandLine: { hasSwitch: name => name in switches, getSwitchValue: name => switches[name]! } }, {}, 'linux', f.home)
+  describe.each(['new directory', 'previous directory'] as const)('previously relocated profile moving to a %s', destination => {
+    let f: Awaited<ReturnType<typeof fixture>>
+    let next: string
+    let app: AppModeAppLike
     const hooks = { platform: 'linux' as const, assertQuiescent: async () => {} }
-    await expect(initializeDesktopStorage(cold, {
-      ...hooks, cleanupResources: async () => { throw new Error('interrupted cleanup') },
-    }, async () => {})).rejects.toThrow('interrupted cleanup')
-    const ordinary = { ...app, commandLine: { hasSwitch: () => false, getSwitchValue: () => '' } }
-    const launch = discoverDesktopStorage(ordinary, {}, 'linux', f.home)
-    expect(launch.binding.root).toBe(next)
-    const admitted = await initializeDesktopStorage(launch, hooks, async () => { throw new Error('accepted validation must not replay') })
-    await admitted.release()
-    expect(await fs.readFile(path.join(next, 'uploads/session/file.txt'), 'utf8')).toBe('attachment bytes')
-    for (const root of [f.source, f.target].filter(root => root !== next)) await expect(fs.lstat(root)).rejects.toMatchObject({ code: 'ENOENT' })
-    await fs.rename(next, `${next}-offline`)
-    expect(() => discoverDesktopStorage(ordinary, {}, 'linux', f.home)).toThrow('unavailable or was replaced')
-    await fs.mkdir(next)
-    expect(() => discoverDesktopStorage(ordinary, {}, 'linux', f.home)).toThrow('unavailable or was replaced')
+    const timings: Record<string, number> = {}
+    let phaseStart: number
+    const mark = (stage: string) => {
+      const now = performance.now()
+      timings[stage] = Math.round(now - phaseStart)
+      phaseStart = now
+    }
+    afterEach(() => {
+      if (Object.values(timings).some(ms => ms >= 1000)) console.info('Second move timings (ms)', destination, timings)
+    })
+    // Complete the first durable transaction before timing the second one.
+    beforeEach(async () => {
+      phaseStart = performance.now()
+      f = await fixture(true)
+      await f.start()
+      await f.cold()
+      mark('initialMove')
+    })
+
+    // Reach the interrupted journal state before exercising recovery on an ordinary launch.
+    beforeEach(async () => {
+      app = { getPath: name => name === 'userData' ? f.target : f.app.getPath(name) }
+      const env = { CLAUDE_CONFIG_DIR: f.target }
+      next = destination === 'previous directory' ? f.source : path.join(f.root, 'next profile')
+      recordDesktopStorageLaunch(f.binding, { roots: [] }, env)
+      const migration = new DataMigration(app, {
+        ...f.hooks,
+        quiesce: async () => {
+          await f.hooks.quiesce()
+          mark('quiesce')
+        },
+      }, env)
+      const preview = await migration.prepare(next)
+      mark('prepare')
+      await migration.start(preview.id)
+      await migration.wait()
+      mark('restartRequest')
+      const request = (f.hooks.restart as MockedFunction<typeof f.hooks.restart>).mock.calls.at(-1)?.[1]!
+      const switches: Record<string, string> = { 'user-data-dir': next, 'echoflow-move-source': request.source, 'echoflow-move-request': request.id, 'echoflow-move-proof': request.proof }
+      const cold = discoverDesktopStorage({ ...app, commandLine: { hasSwitch: name => name in switches, getSwitchValue: name => switches[name]! } }, {}, 'linux', f.home)
+      await expect(initializeDesktopStorage(cold, {
+        ...hooks, cleanupResources: async () => { throw new Error('interrupted cleanup') },
+      }, async () => mark('coldValidation'))).rejects.toThrow('interrupted cleanup')
+      mark('acceptBeforeInterruption')
+    })
+
+    it('recovers a second move and refuses fallback if the profile goes offline', async () => {
+      const ordinary = { ...app, commandLine: { hasSwitch: () => false, getSwitchValue: () => '' } }
+      const launch = discoverDesktopStorage(ordinary, {}, 'linux', f.home)
+      expect(launch.binding.root).toBe(next)
+      const admitted = await initializeDesktopStorage(launch, hooks, async () => { throw new Error('accepted validation must not replay') })
+      await admitted.release()
+      mark('restartAndCleanup')
+      expect(await fs.readFile(path.join(next, 'uploads/session/file.txt'), 'utf8')).toBe('attachment bytes')
+      for (const root of [f.source, f.target].filter(root => root !== next)) await expect(fs.lstat(root)).rejects.toMatchObject({ code: 'ENOENT' })
+      await fs.rename(next, `${next}-offline`)
+      expect(() => discoverDesktopStorage(ordinary, {}, 'linux', f.home)).toThrow('unavailable or was replaced')
+      await fs.mkdir(next)
+      expect(() => discoverDesktopStorage(ordinary, {}, 'linux', f.home)).toThrow('unavailable or was replaced')
+    })
   })
 
   it('keeps the source protected when publishing the active location fails', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -11,11 +11,11 @@ afterEach(() => {
   for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
 })
 
-async function startup(body: string, seed?: string) {
+function createStartup() {
   const home = mkdtempSync(join(tmpdir(), 'echoflow-headless-migration-'))
   homes.push(home)
   const root = join(home, 'selected')
-  const run = async (body: string) => {
+  return async (body: string) => {
     const child = Bun.spawn([process.execPath, '--no-env-file', '--eval', `
     import { mock } from 'bun:test'
     import fs from 'node:fs/promises'
@@ -57,6 +57,10 @@ async function startup(body: string, seed?: string) {
     ])
     return { stdout, stderr, code }
   }
+}
+
+async function startup(body: string, seed?: string) {
+  const run = createStartup()
   if (seed) expect(await run(seed)).toEqual({ stdout: '', stderr: '', code: 0 })
   return await run(body)
 }
@@ -140,41 +144,50 @@ describe('default headless migration admission', () => {
     expect(result).toEqual({ stdout: '', stderr: '', code: 0 })
   })
 
-  test.each(['none', 'owned', 'unowned'])('cold recovery rediscovers sources after accepted cleanup: %s', async variant => {
-    const result = await startup(`
-      const variant = ${JSON.stringify(variant)}
-      const retired = path.join(home, '.claude/cc-haha')
-      const appeared = path.join(process.env.XDG_CONFIG_HOME, 'claude-code-desktop')
-      let injected = false
-      onInventory = async () => {
-        if (injected || variant === 'none') return
-        injected = true
-        if (variant === 'owned') await put(path.join(appeared, 'app.json'), JSON.stringify(buildEchoFlowOwnershipMarker()))
-        await put(path.join(appeared, 'projects/new.jsonl'), 'new source')
-      }
-      let failure
-      try { await initializeProcessStorage() } catch (error) { failure = String(error) }
-      if (variant === 'unowned') {
-        if (!failure?.includes('Unproven or future storage ownership')) throw new Error('Unexpected admission result: ' + failure)
-        if (await fs.readFile(path.join(appeared, 'projects/new.jsonl'), 'utf8') !== 'new source') throw new Error('Unknown owner changed')
-      } else {
-        if (failure) throw new Error(failure)
-        if (variant === 'owned' && await fs.readFile(path.join(root, 'projects/new.jsonl'), 'utf8') !== 'new source') throw new Error('New source not discovered')
-        if (await fs.stat(appeared).catch(error => { if (error.code === 'ENOENT') return null; throw error })) throw new Error('New owned source retained')
-        await releaseProcessStorage()
-      }
-      if (await fs.stat(retired).catch(error => { if (error.code === 'ENOENT') return null; throw error })) throw new Error('Accepted source not retired')
-      if (await fs.readFile(path.join(root, 'echoflow-code/opaque.bin'), 'utf8') !== 'accepted bytes') throw new Error('Accepted target changed')
-      const transactions = path.join(root, 'echoflow-code/migrations')
-      const ids = (await fs.readdir(transactions)).filter(name => /^[a-f0-9-]{36}$/.test(name))
-      if (ids.length !== (variant === 'owned' ? 2 : 1)) throw new Error('Unexpected reimport transaction')
-      const writers = await fs.readdir(path.join(transactions, 'writers')).catch(error => { if (error.code === 'ENOENT') return []; throw error })
-      if (writers.length) throw new Error('Writer leaked or unowned source admitted')
-      console.log('protected')
-    `, pendingAcceptedMigration)
-    expect(result.stderr).toBe('')
-    expect(result.code).toBe(0)
-    expect(result.stdout.trim()).toBe('protected')
+  describe('accepted cleanup', () => {
+    let recover: ReturnType<typeof createStartup>
+
+    beforeEach(async () => {
+      recover = createStartup()
+      expect(await recover(pendingAcceptedMigration)).toEqual({ stdout: '', stderr: '', code: 0 })
+    })
+
+    test.each(['none', 'owned', 'unowned'])('cold recovery rediscovers sources after accepted cleanup: %s', async variant => {
+      const result = await recover(`
+        const variant = ${JSON.stringify(variant)}
+        const retired = path.join(home, '.claude/cc-haha')
+        const appeared = path.join(process.env.XDG_CONFIG_HOME, 'claude-code-desktop')
+        let injected = false
+        onInventory = async () => {
+          if (injected || variant === 'none') return
+          injected = true
+          if (variant === 'owned') await put(path.join(appeared, 'app.json'), JSON.stringify(buildEchoFlowOwnershipMarker()))
+          await put(path.join(appeared, 'projects/new.jsonl'), 'new source')
+        }
+        let failure
+        try { await initializeProcessStorage() } catch (error) { failure = String(error) }
+        if (variant === 'unowned') {
+          if (!failure?.includes('Unproven or future storage ownership')) throw new Error('Unexpected admission result: ' + failure)
+          if (await fs.readFile(path.join(appeared, 'projects/new.jsonl'), 'utf8') !== 'new source') throw new Error('Unknown owner changed')
+        } else {
+          if (failure) throw new Error(failure)
+          if (variant === 'owned' && await fs.readFile(path.join(root, 'projects/new.jsonl'), 'utf8') !== 'new source') throw new Error('New source not discovered')
+          if (await fs.stat(appeared).catch(error => { if (error.code === 'ENOENT') return null; throw error })) throw new Error('New owned source retained')
+          await releaseProcessStorage()
+        }
+        if (await fs.stat(retired).catch(error => { if (error.code === 'ENOENT') return null; throw error })) throw new Error('Accepted source not retired')
+        if (await fs.readFile(path.join(root, 'echoflow-code/opaque.bin'), 'utf8') !== 'accepted bytes') throw new Error('Accepted target changed')
+        const transactions = path.join(root, 'echoflow-code/migrations')
+        const ids = (await fs.readdir(transactions)).filter(name => /^[a-f0-9-]{36}$/.test(name))
+        if (ids.length !== (variant === 'owned' ? 2 : 1)) throw new Error('Unexpected reimport transaction')
+        const writers = await fs.readdir(path.join(transactions, 'writers')).catch(error => { if (error.code === 'ENOENT') return []; throw error })
+        if (writers.length) throw new Error('Writer leaked or unowned source admitted')
+        console.log('protected')
+      `)
+      expect(result.stderr).toBe('')
+      expect(result.code).toBe(0)
+      expect(result.stdout.trim()).toBe('protected')
+    })
   })
 
   test('cold ready startup still blocks a recreated retired source', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -269,26 +269,33 @@ test('an approved exact file from an unowned parent is adopted with backup, narr
   expect(relocations.mappings).toEqual([{ from: file, to: 'echoflow-code/adopted/oauth.json' }])
 })
 
-test('a later root move preserves approvals as history rather than activating them on the new root', async () => {
-  const f = await fixture()
+describe('previously imported external approval', () => {
   const id = '11111111-2222-4333-8444-555555555565'
-  const file = path.join(f.external, 'oauth.json')
-  await f.put(file, '{"fixture":true}')
-  const source = await armApprovedFileSource(f.binding, id, { destination: 'echoflow-code/adopted', files: [file] })
-  const imported = await executeStorageMigration({ binding: f.binding, sources: [source], hooks: f.hooks })
-  expect((await completeStorageMigration(f.binding, imported.id!, f.hooks)).state).toBe('ready')
-  const receipt = await fs.readFile(path.join(f.binding.internalDir, 'storage-approvals', `${id}.json`), 'utf8')
+  let f: Awaited<ReturnType<typeof fixture>>
+  let receipt: string
 
-  const binding = resolveStorageBinding({ env: {}, roots: [path.join(f.home, 'moved')] })
-  const moved = await executeStorageMigration({ binding, sources: [{ directory: f.binding.root, markerRoot: f.binding.root }], hooks: f.hooks })
-  expect(moved.state).toBe('validation-required')
-  expect((await completeStorageMigration(binding, moved.id!, f.hooks)).state).toBe('ready')
-  expect(await fs.exists(f.binding.root)).toBe(false)
-  expect(await fs.exists(path.join(binding.internalDir, 'storage-approvals'))).toBe(false)
-  const history = await fs.readdir(path.join(binding.internalDir, 'migration-history'))
-  expect(history).toHaveLength(1)
-  expect(await fs.readFile(path.join(binding.internalDir, 'migration-history', history[0]!, 'storage-approvals', `${id}.json`), 'utf8')).toBe(receipt)
-  expect(await fs.readFile(path.join(binding.internalDir, 'adopted', 'oauth.json'), 'utf8')).toBe('{"fixture":true}')
+  beforeEach(async () => {
+    f = await fixture()
+    const file = path.join(f.external, 'oauth.json')
+    await f.put(file, '{"fixture":true}')
+    const source = await armApprovedFileSource(f.binding, id, { destination: 'echoflow-code/adopted', files: [file] })
+    const imported = await executeStorageMigration({ binding: f.binding, sources: [source], hooks: f.hooks })
+    expect((await completeStorageMigration(f.binding, imported.id!, f.hooks)).state).toBe('ready')
+    receipt = await fs.readFile(path.join(f.binding.internalDir, 'storage-approvals', `${id}.json`), 'utf8')
+  })
+
+  test('a later root move preserves approvals as history rather than activating them on the new root', async () => {
+    const binding = resolveStorageBinding({ env: {}, roots: [path.join(f.home, 'moved')] })
+    const moved = await executeStorageMigration({ binding, sources: [{ directory: f.binding.root, markerRoot: f.binding.root }], hooks: f.hooks })
+    expect(moved.state).toBe('validation-required')
+    expect((await completeStorageMigration(binding, moved.id!, f.hooks)).state).toBe('ready')
+    expect(await fs.exists(f.binding.root)).toBe(false)
+    expect(await fs.exists(path.join(binding.internalDir, 'storage-approvals'))).toBe(false)
+    const history = await fs.readdir(path.join(binding.internalDir, 'migration-history'))
+    expect(history).toHaveLength(1)
+    expect(await fs.readFile(path.join(binding.internalDir, 'migration-history', history[0]!, 'storage-approvals', `${id}.json`), 'utf8')).toBe(receipt)
+    expect(await fs.readFile(path.join(binding.internalDir, 'adopted', 'oauth.json'), 'utf8')).toBe('{"fixture":true}')
+  })
 })
 
 test('changed approved bytes block adoption and preserve the original', async () => {
