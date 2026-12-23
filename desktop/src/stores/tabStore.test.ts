@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { sessionsApi } from '../api/sessions'
 import { ApiError } from '../api/client'
+import { DESKTOP_PERSISTENCE_VERSION_KEY, runDesktopPersistenceMigrations } from '../lib/persistenceMigrations'
 import { useSessionRuntimeStore } from './sessionRuntimeStore'
 import { useSessionStore } from './sessionStore'
 import { useUIStore } from './uiStore'
@@ -35,6 +36,43 @@ function historicalSummary(id = 'historical-session') {
 }
 
 describe('tabStore', () => {
+  it('keeps extension fields through migration, restore, reorder and a second launch', async () => {
+    const key = 'cc-haha-open-tabs'
+    localStorage.setItem('echoflow-code-open-tabs', JSON.stringify({
+      layout: { split: 0.6 },
+      openTabs: [
+        { sessionId: CONNECTORS_TAB_ID, title: 'Plugins', badge: { count: 3 } },
+        { sessionId: SETTINGS_TAB_ID, title: 'Preferences', accent: 'blue' },
+      ],
+      activeTabId: CONNECTORS_TAB_ID,
+    }))
+    runDesktopPersistenceMigrations()
+    await useTabStore.getState().restoreTabs()
+    useTabStore.getState().moveTab(1, 0)
+    useTabStore.getState().saveTabs()
+    runDesktopPersistenceMigrations()
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
+      layout: { split: 0.6 },
+      openTabs: [
+        { sessionId: SETTINGS_TAB_ID, title: 'Preferences', type: 'settings', accent: 'blue' },
+        { sessionId: MARKET_TAB_ID, title: 'Plugins', type: 'market', badge: { count: 3 } },
+      ],
+      activeTabId: MARKET_TAB_ID,
+    })
+  })
+
+  it.each(['desktop', 'tabs'])('leaves a future %s schema byte-identical even after a save', async domain => {
+    const key = 'cc-haha-open-tabs'
+    const raw = domain === 'desktop' ? '{ "openTabs": [] }' : '{ "version": 999, "openTabs": [], "extra": true }'
+    if (domain === 'desktop') localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '999')
+    localStorage.setItem(key, raw)
+    expect(runDesktopPersistenceMigrations().status).toBe('unsupported')
+    await useTabStore.getState().restoreTabs()
+    useTabStore.getState().openTab('new', 'New')
+    useTabStore.getState().saveTabs()
+    expect(localStorage.getItem(key)).toBe(raw)
+  })
+
   it('migrates an untyped connector tab identity and restores it without a server session', async () => {
     localStorage.setItem('cc-haha-open-tabs', JSON.stringify({ openTabs: [{ sessionId: CONNECTORS_TAB_ID, title: 'Connectors' }], activeTabId: CONNECTORS_TAB_ID }))
     await useTabStore.getState().restoreTabs()
@@ -46,7 +84,7 @@ describe('tabStore', () => {
   beforeEach(() => {
     vi.restoreAllMocks()
     useUIStore.setState({ toasts: [] })
-    useTabStore.setState({ tabs: [], activeTabId: null, closedSessionTabs: [] })
+    useTabStore.setState({ tabs: [], activeTabId: null, closedSessionTabs: [], pendingRestore: null })
     useSessionStore.setState({ ...initialSessionState, sessions: [], historicalSessionIds: new Set() })
     localStorage.clear()
     useSessionRuntimeStore.setState({ selections: {} })
@@ -563,6 +601,78 @@ describe('tabStore', () => {
     await useTabStore.getState().restoreTabs()
     expect(localStorage.getItem('cc-haha-open-tabs')).toBe(saved)
     expect(useUIStore.getState().toasts[0]).toMatchObject({ type: 'error', action: { onClick: expect.any(Function) } })
+  })
+
+  it('keeps the v0.7.7 layout and live tabs across a failed restore and retry', async () => {
+    const key = 'cc-haha-open-tabs'
+    const saved = JSON.stringify({
+      openTabs: [{ sessionId: 'old', title: 'Saved', type: 'session' }],
+      activeTabId: 'old',
+    })
+    localStorage.setItem(key, saved)
+    vi.mocked(sessionsApi.list).mockRejectedValueOnce(new Error('timeout'))
+    const store = useTabStore.getState()
+    await store.restoreTabs()
+    const terminal = store.openTerminalTab('/tmp')
+    expect(localStorage.getItem(key)).toBe(saved)
+    store.openTab('new', 'New')
+    expect(JSON.parse(localStorage.getItem(key)!).openTabs).toMatchObject([{ sessionId: 'old' }, { sessionId: 'new' }])
+
+    vi.mocked(sessionsApi.getSummary).mockResolvedValueOnce(historicalSummary('old'))
+    useUIStore.getState().toasts[0]!.action!.onClick()
+    await vi.waitFor(() => expect(useTabStore.getState().tabs.map(tab => tab.sessionId)).toEqual(['old', terminal, 'new']))
+    expect(useTabStore.getState().activeTabId).toBe('new')
+    store.closeTab('old')
+    expect(JSON.parse(localStorage.getItem(key)!).openTabs).toEqual([{ sessionId: 'new', title: 'New', type: 'session' }])
+  })
+
+  it('honors tabs opened and closed while retrying a failed restore', async () => {
+    const key = 'cc-haha-open-tabs'
+    localStorage.setItem(key, JSON.stringify({
+      openTabs: [{ sessionId: 'old', title: 'Saved' }, { sessionId: 'closed', title: 'Closed' }],
+      activeTabId: 'closed',
+    }))
+    vi.mocked(sessionsApi.list).mockRejectedValueOnce(new Error('timeout'))
+    const store = useTabStore.getState()
+    await store.restoreTabs()
+    vi.mocked(sessionsApi.list).mockResolvedValueOnce({ sessions: [historicalSummary('old'), historicalSummary('closed')], total: 2 })
+    const retry = store.restoreTabs()
+    store.openTab('closed', 'Reopened')
+    store.closeTab('closed')
+    store.openTab(SETTINGS_TAB_ID, 'Settings', 'settings')
+    await retry
+    expect(useTabStore.getState().tabs.map(tab => tab.sessionId)).toEqual(['old', SETTINGS_TAB_ID])
+    expect(useTabStore.getState().activeTabId).toBe(SETTINGS_TAB_ID)
+    expect(JSON.parse(localStorage.getItem(key)!).openTabs).toMatchObject([{ sessionId: 'old' }, { sessionId: SETTINGS_TAB_ID }])
+  })
+
+  it.each(['before', 'during'])('restores B when A is closed %s its retry lookup', async timing => {
+    const key = 'cc-haha-open-tabs'
+    localStorage.setItem(key, JSON.stringify({
+      openTabs: [{ sessionId: 'A', title: 'A' }, { sessionId: 'B', title: 'B' }],
+      activeTabId: 'A',
+    }))
+    vi.mocked(sessionsApi.list).mockRejectedValueOnce(new Error('timeout'))
+    const store = useTabStore.getState()
+    await store.restoreTabs()
+    let rejectA!: (error: Error) => void
+    vi.mocked(sessionsApi.getSummary).mockImplementation(async id => {
+      if (id === 'A' && timing === 'during') return new Promise<never>((_, reject) => { rejectA = reject })
+      return historicalSummary(id)
+    })
+    const retry = store.restoreTabs()
+    if (timing === 'during') {
+      await vi.waitFor(() => expect(sessionsApi.getSummary).toHaveBeenCalledWith('A'))
+    }
+    store.openTab('A', 'Reopened')
+    store.closeTab('A')
+    if (timing === 'during') rejectA(new Error('timeout'))
+    await retry
+
+    if (timing === 'before') expect(sessionsApi.getSummary).not.toHaveBeenCalledWith('A')
+    expect(useTabStore.getState().tabs.map(tab => tab.sessionId)).toEqual(['B'])
+    expect(useTabStore.getState().activeTabId).toBe('B')
+    expect(JSON.parse(localStorage.getItem(key)!).openTabs).toMatchObject([{ sessionId: 'B' }])
   })
 
   it('reports storage write failures and offers to retry saving current tabs', async () => {

@@ -1,6 +1,19 @@
 export const TAB_BEHAVIOR_STORAGE_KEY = 'cc-haha-tab-behavior'
 export const TAB_BEHAVIOR_VERSION = 1
 
+// Open tabs have only shipped as an array or an unversioned object.
+export function unsupportedTabLayout(value: unknown): boolean {
+  return value !== null && typeof value === 'object' && ('version' in value || 'schemaVersion' in value)
+}
+
+export function tabExtensions(tab: Record<string, unknown>): Record<string, unknown> {
+  const fields = { ...tab }
+  for (const key of ['sessionId', 'title', 'type', 'traceSessionId', 'status', 'terminalRuntimeId', 'runtimeId', 'browserTabId']) {
+    delete fields[key]
+  }
+  return fields
+}
+
 /** Presets rather than a free number: each is a count people actually keep. */
 export const SESSION_TAB_LIMIT_OPTIONS = [5, 8, 12, 20] as const
 export type SessionTabLimit = (typeof SESSION_TAB_LIMIT_OPTIONS)[number]

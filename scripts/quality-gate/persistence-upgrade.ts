@@ -178,6 +178,7 @@ const checks: Check[] = [
       'src/theme/systemAppearance.test.ts',
       'src/theme/bootstrapScript.test.ts',
       'src/stores/uiStore.test.ts',
+      'src/stores/tabStore.test.ts',
       'src/stores/settingsStore.test.ts',
       'src/pages/settings/H5Settings.test.tsx',
       'src/pages/settings/GeneralSettingsTheme.test.tsx',

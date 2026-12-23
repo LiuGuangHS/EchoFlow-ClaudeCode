@@ -6,7 +6,8 @@ import { destroyTerminalRuntime } from '../lib/terminalRuntime'
 import { useSessionRuntimeStore } from './sessionRuntimeStore'
 import { t } from '../i18n'
 import { teamMemberSessionId } from '../types/team'
-import { readTabBehavior } from '../lib/tabBehavior'
+import { readTabBehavior, tabExtensions, unsupportedTabLayout } from '../lib/tabBehavior'
+import { CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION, DESKTOP_PERSISTENCE_VERSION_KEY } from '../lib/legacyPreferenceMigration'
 import { useUIStore } from './uiStore'
 
 const TAB_STORAGE_KEY = 'cc-haha-open-tabs'
@@ -72,9 +73,22 @@ type TabPersistence = {
   activeTabId: string | null
 }
 
+function readSavedTabs(): TabPersistence | null | undefined {
+  // undefined means that the current client must leave this layout untouched.
+  if (Number(localStorage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY)) > CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION) return undefined
+  const raw = localStorage.getItem(TAB_STORAGE_KEY)
+  if (!raw) return null
+  const parsed = JSON.parse(raw)
+  if (unsupportedTabLayout(parsed)) return undefined
+  if (Array.isArray(parsed)) return { openTabs: parsed, activeTabId: null }
+  if (!parsed || !Array.isArray(parsed.openTabs)) throw new Error('Invalid saved tabs')
+  return parsed
+}
+
 type TabStore = {
   tabs: Tab[]
   activeTabId: string | null
+  pendingRestore: TabPersistence | null
   /** Chat tabs closed in this run, newest last. Kept in memory only. */
   closedSessionTabs: ClosedSessionTab[]
 
@@ -169,6 +183,7 @@ function getPersistedSessionId(tab: PersistedTab): string | null {
 export const useTabStore = create<TabStore>((set, get) => ({
   tabs: [],
   activeTabId: null,
+  pendingRestore: null,
   closedSessionTabs: [],
 
   openTab: (sessionId, title, type) => {
@@ -476,15 +491,36 @@ export const useTabStore = create<TabStore>((set, get) => ({
       : detachedOrigin && persistableTabs.some((tab) => tab.sessionId === detachedOrigin)
         ? detachedOrigin
         : (persistableTabs[0]?.sessionId ?? null)
-    const data: TabPersistence = {
-      openTabs: persistableTabs.map((t) => ({
-        sessionId: t.sessionId,
-        title: t.title,
-        type: t.type,
-      })),
-      activeTabId: persistedActiveTabId,
-    }
     try {
+      const saved = readSavedTabs()
+      if (saved === undefined) return
+      const previous = new Map<string, PersistedTab>()
+      for (const tab of saved?.openTabs ?? []) {
+        if (!tab || typeof tab.sessionId !== 'string') continue
+        const normalized = normalizeLegacyPersistedTab(tab)
+        if (!normalized) continue
+        const special = getPersistentSpecialTabType(normalized)
+        const id = special ? PERSISTENT_SPECIAL_TAB_IDS[special] : normalized.sessionId
+        if (!previous.has(id)) previous.set(id, tab)
+      }
+      // Once a saved tab is opened manually, its live state owns subsequent closes.
+      const pending = get().pendingRestore
+      const liveIds = pending && new Set(tabs.map(tab => tab.sessionId))
+      const retained = pending?.openTabs.filter(tab => !liveIds?.has(tab.sessionId)) ?? []
+      const retainedActive = retained.find(tab => tab.sessionId === pending?.activeTabId) ?? retained[0]
+      if (pending && retained.length !== pending.openTabs.length) {
+        set({ pendingRestore: { ...pending, openTabs: retained } })
+      }
+      const data: TabPersistence = {
+        ...saved,
+        openTabs: [
+          ...retained.map(tab => previous.get(tab.sessionId) ?? tab),
+          ...persistableTabs.map(({ sessionId, title, type }) => ({
+            ...tabExtensions(previous.get(sessionId) ?? {}), sessionId, title, type,
+          })),
+        ],
+        activeTabId: persistedActiveTabId ?? retainedActive?.sessionId ?? null,
+      }
       localStorage.setItem(TAB_STORAGE_KEY, JSON.stringify(data))
     } catch (error) {
       console.error('[tabs] Saving tabs failed:', error)
@@ -504,49 +540,66 @@ export const useTabStore = create<TabStore>((set, get) => ({
       const runtimeSelections = useSessionRuntimeStore.getState().selections
       const restoreStillCurrent = () => {
         const current = get()
+        // An explicit retry merges with live edits. Initial launch still yields to navigation.
+        if (restoreStartedWith.pendingRestore) return current.pendingRestore !== null
         return current.tabs === restoreStartedWith.tabs &&
           current.activeTabId === restoreStartedWith.activeTabId
       }
       // Opting out of restore leaves the saved tabs in place, so turning it
       // back on brings back the tabs of the last run rather than nothing.
       if (!readTabBehavior().restoreOnLaunch) return
-      const raw = localStorage.getItem(TAB_STORAGE_KEY)
-      if (!raw) return
-
-      const parsed = JSON.parse(raw) as TabPersistence
-      if (!parsed || !Array.isArray(parsed.openTabs) || parsed.openTabs.some((tab) => (
+      const parsed = restoreStartedWith.pendingRestore ?? readSavedTabs()
+      if (!parsed) return
+      if (parsed.openTabs.some((tab) => (
         !tab || typeof tab.sessionId !== 'string' || typeof tab.title !== 'string'
       ))) throw new Error('Invalid saved tabs')
       const data: TabPersistence = {
-        openTabs: Array.isArray(parsed.openTabs)
-          ? parsed.openTabs.flatMap((tab) => {
-              const normalized = normalizeLegacyPersistedTab(tab)
-              return normalized ? [normalized] : []
-            })
-          : [],
+        openTabs: parsed.openTabs.flatMap((tab) => {
+          const normalized = normalizeLegacyPersistedTab(tab)
+          if (!normalized) return []
+          const special = getPersistentSpecialTabType(normalized)
+          return special ? [{ ...normalized, sessionId: PERSISTENT_SPECIAL_TAB_IDS[special], type: special }] : [normalized]
+        }),
         activeTabId: normalizeLegacyActiveTabId(parsed.activeTabId),
       }
+      const activeTab = parsed.openTabs.find(tab => tab.sessionId === parsed.activeTabId)
+      const special = activeTab && getPersistentSpecialTabType(activeTab)
+      if (special) data.activeTabId = PERSISTENT_SPECIAL_TAB_IDS[special]
       if (data.openTabs.length === 0) {
+        if (restoreStartedWith.pendingRestore) {
+          set({ pendingRestore: null })
+          return
+        }
         set({ tabs: [], activeTabId: null })
-        localStorage.removeItem(TAB_STORAGE_KEY)
+        if (Object.keys(parsed).every(key => key === 'openTabs' || key === 'activeTabId')) {
+          localStorage.removeItem(TAB_STORAGE_KEY)
+        }
         return
       }
 
+      set({ pendingRestore: data })
       const { sessions } = await sessionsApi.list({ limit: 200 })
       if (!restoreStillCurrent()) return
       const sessionsById = new Map(sessions.map((session) => [session.id, session]))
       const missingIds = new Set<string>()
+      const stillPending = (sessionId: string) => {
+        const pending = get().pendingRestore
+        return pending === data || pending?.openTabs.some(tab => getPersistedSessionId(tab) === sessionId)
+      }
       // The recent page cannot prove an old saved tab was deleted. Resolve
       // only missing saved ids, sequentially so large tab sets stay bounded.
       for (const tab of data.openTabs) {
         const sessionId = getPersistedSessionId(tab)
         if (!sessionId || sessionsById.has(sessionId) || missingIds.has(sessionId)) continue
+        if (!stillPending(sessionId)) continue
         try {
           const session = await sessionsApi.getSummary(sessionId)
           if (!restoreStillCurrent()) return
+          if (!stillPending(sessionId)) continue
           sessionsById.set(sessionId, session)
         } catch (error) {
           if (!restoreStillCurrent()) return
+          if (!stillPending(sessionId)) continue
           if (error instanceof ApiError && error.status === 404) {
             missingIds.add(sessionId)
           } else {
@@ -560,9 +613,11 @@ export const useTabStore = create<TabStore>((set, get) => ({
       // be no await between reconciliation and activating the restored tabs.
       const { useSessionStore, reconcileSessionSnapshots } = await import('./sessionStore')
       if (!restoreStillCurrent()) return
+      const pending = get().pendingRestore
+      if (!pending) return
       const recentSessions = reconcileSessionSnapshots(sessions, useSessionStore.getState().sessions)
       for (const session of recentSessions) sessionsById.set(session.id, session)
-      const restoredSessionIds = new Set(data.openTabs.flatMap((tab) => {
+      const restoredSessionIds = new Set(pending.openTabs.flatMap((tab) => {
         const id = getPersistedSessionId(tab)
         return id ? [id] : []
       }))
@@ -577,7 +632,7 @@ export const useTabStore = create<TabStore>((set, get) => ({
       for (const session of hydrated) sessionsById.set(session.id, session)
       useSessionRuntimeStore.getState().syncFromSessions(recentSessions, runtimeSelections)
 
-      const validTabs: Tab[] = data.openTabs
+      const validTabs: Tab[] = pending.openTabs
         .filter((t) => {
           // Special tabs are always valid
           if (getPersistentSpecialTabType(t)) return true
@@ -599,21 +654,23 @@ export const useTabStore = create<TabStore>((set, get) => ({
 
       const uniqueTabs = validTabs.filter((tab, index) => validTabs.findIndex(other => other.sessionId === tab.sessionId) === index)
       if (uniqueTabs.length === 0) {
-        set({ tabs: [], activeTabId: null })
         // A restore attempt is not permission to discard the last saved layout.
         // Keep it available for another attempt, even if every lookup was 404.
-        if (data.openTabs.some((tab) => getPersistedSessionId(tab))) {
+        if (restoredSessionIds.size > 0) {
           throw new Error('Saved sessions are unavailable')
         }
+        set({ pendingRestore: null })
         return
       }
 
-      const legacyActive = data.openTabs.find(tab => tab.sessionId === data.activeTabId)
-      const activeType = legacyActive && getPersistentSpecialTabType(legacyActive)
-      const normalizedActive = activeType ? PERSISTENT_SPECIAL_TAB_IDS[activeType] : data.activeTabId
-      const activeId = normalizedActive && uniqueTabs.some(tab => tab.sessionId === normalizedActive) ? normalizedActive : uniqueTabs[0]!.sessionId
-
-      set({ tabs: uniqueTabs, activeTabId: activeId })
+      const activeId = uniqueTabs.find(tab => tab.sessionId === data.activeTabId)?.sessionId ?? uniqueTabs[0]!.sessionId
+      const { tabs: live, activeTabId } = get()
+      const liveIds = new Set(live.map(tab => tab.sessionId))
+      set({
+        tabs: [...uniqueTabs.filter(tab => !liveIds.has(tab.sessionId)), ...live],
+        activeTabId: activeTabId ?? activeId,
+        pendingRestore: null,
+      })
     } catch (error) {
       console.error('[tabs] Restoring tabs failed:', error)
       useUIStore.getState().addToast({

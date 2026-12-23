@@ -26,6 +26,7 @@ type WebviewElement = HTMLElement & { getWebContentsId(): number }
 type GuestRecord = {
   tabId: string
   slot: HTMLDivElement
+  wasMounted: boolean
   webview: WebviewElement
   webContentsId: number | null
   attach: Promise<number> | null
@@ -83,7 +84,8 @@ export function ensureWorkspaceBrowserGuest(
   register: (webContentsId: number) => Promise<void>,
 ): Promise<void> {
   let record = guests.get(tabId)
-  if (record && !record.slot.isConnected) {
+  // Before the first append, concurrent callers share the pending registration.
+  if (record?.wasMounted && !record.slot.isConnected) {
     forget(record)
     record = undefined
   }
@@ -175,6 +177,7 @@ function createGuest(tabId: string): GuestRecord {
   const record: GuestRecord = {
     tabId,
     slot,
+    wasMounted: false,
     webview,
     webContentsId: null,
     attach: null,
@@ -212,6 +215,7 @@ function attachGuest(record: GuestRecord): Promise<number> {
     }
     record.webview.addEventListener('dom-ready', onReady)
     target.appendChild(record.slot)
+    record.wasMounted = true
     applyPlacement(record.tabId)
   }))
   return record.attach

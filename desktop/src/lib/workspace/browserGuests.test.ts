@@ -47,6 +47,22 @@ async function settle() {
 }
 
 describe('workspace browser guests', () => {
+  it.each(['ready', 'waiting'])('shares concurrent registration before mounting with the layer %s', async state => {
+    if (state === 'ready') registry.setWorkspaceBrowserGuestLayer(layer)
+    const register = vi.fn(async (_id: number) => {})
+    const first = registry.ensureWorkspaceBrowserGuest('tab-a', register)
+    const second = registry.ensureWorkspaceBrowserGuest('tab-a', register)
+    if (state === 'waiting') registry.setWorkspaceBrowserGuestLayer(layer)
+    await settle()
+
+    expect(webviews()).toHaveLength(1)
+    const id = attach(webviews()[0]!)
+    await Promise.all([first, second])
+    expect(register).toHaveBeenCalledTimes(1)
+    expect(register).toHaveBeenCalledWith(id)
+    expect(registry.isWorkspaceBrowserGuestRegistered('tab-a')).toBe(true)
+  })
+
   it('creates one blank, partitioned webview per page and registers the guest it got', async () => {
     registry.setWorkspaceBrowserGuestLayer(layer)
     const register = vi.fn(async (_id: number) => {})

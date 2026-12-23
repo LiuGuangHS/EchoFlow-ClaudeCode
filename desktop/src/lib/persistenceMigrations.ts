@@ -13,6 +13,7 @@ import {
 
 import { CHAT_APPEARANCE_STORAGE_KEY, CHAT_APPEARANCE_VERSION, migrateChatAppearance } from './chatAppearance'
 import { PREVENT_SLEEP_STORAGE_KEY } from './preventSleepPreference'
+import { tabExtensions, unsupportedTabLayout } from './tabBehavior'
 import {
   THEME_STORAGE_KEY as CURRENT_THEME_STORAGE_KEY,
   FOLLOW_SYSTEM_THEME_STORAGE_KEY as CURRENT_FOLLOW_SYSTEM_THEME_STORAGE_KEY,
@@ -126,6 +127,10 @@ function migrateTabs(storage: StorageLike, report: DesktopMigrationReport): void
     report.migratedKeys.push(TAB_STORAGE_KEY)
     return
   }
+  if (unsupportedTabLayout(parsed)) {
+    report.unsupportedKeys.push(TAB_STORAGE_KEY)
+    return
+  }
   const rawTabs = Array.isArray(parsed)
     ? parsed
     : isRecord(parsed) && Array.isArray(parsed.openTabs)
@@ -141,6 +146,7 @@ function migrateTabs(storage: StorageLike, report: DesktopMigrationReport): void
       const specialType = getPersistedSpecialTabType(tab)
       const tracedSessionId = getLegacyTraceSessionId(tab)
       return {
+        ...tabExtensions(tab),
         sessionId: specialType
           ? PERSISTED_SPECIAL_TAB_IDS[specialType]
           : tracedSessionId ?? tab.sessionId as string,
@@ -164,10 +170,12 @@ function migrateTabs(storage: StorageLike, report: DesktopMigrationReport): void
       ? normalizedActive
       : (openTabs[0]?.sessionId ?? null)
 
-  if (openTabs.length === 0) {
+  const layout = isRecord(parsed) ? parsed : {}
+  const hasExtensions = Object.keys(layout).some(key => key !== 'openTabs' && key !== 'activeTabId')
+  if (openTabs.length === 0 && !hasExtensions) {
     storage.removeItem(TAB_STORAGE_KEY)
   } else {
-    const next = JSON.stringify({ openTabs, activeTabId })
+    const next = JSON.stringify({ ...layout, openTabs, activeTabId })
     if (raw === next) return
     storage.setItem(TAB_STORAGE_KEY, next)
   }
