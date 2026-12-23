@@ -1,12 +1,31 @@
 import tempfile
 import unittest
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
-from release_poster import PALETTE, check_spec, chinese_release_section, render, scan, wrap_lines
+from release_poster import (
+    PALETTE, check_spec, chinese_release_section, get_avatar, new_output, render, scan, wrap_lines,
+)
 
 
 class ReleasePosterTest(unittest.TestCase):
+    def test_output_preserves_original_and_cleans_failed_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "poster.png"
+            with self.assertRaises(RuntimeError):
+                with new_output(path) as stream:
+                    stream.write(b"partial")
+                    raise RuntimeError("render failed")
+            self.assertEqual(list(path.parent.iterdir()), [])
+            with new_output(path) as stream:
+                stream.write(b"original")
+            with self.assertRaises(FileExistsError):
+                with new_output(path) as stream:
+                    stream.write(b"replacement")
+            self.assertEqual(path.read_bytes(), b"original")
+            self.assertEqual(list(path.parent.iterdir()), [path])
+
     def test_latest_semver_and_chinese_credits(self):
         with tempfile.TemporaryDirectory() as directory:
             repo = Path(directory)
@@ -26,7 +45,7 @@ class ReleasePosterTest(unittest.TestCase):
         english_first = title + "English changes here.\n<details>\n<summary>中文版本</summary>\n" + title + "这里是中文修复内容和版本更新。\n</details>"
         chinese_first = title + "这里是中文修复内容和版本更新。\n<details>\n<summary>English</summary>\n" + title + "English changes here.\n</details>"
         no_details = title + "这里是中文修复内容和版本更新。\n" + title + "English changes here.\n"
-        for markdown in (english_first, chinese_first, no_details):
+        for markdown in (english_first, chinese_first, no_details, no_details.replace("Claude Code Haha", "EchoFlow Code")):
             selected = chinese_release_section(markdown)
             self.assertIn("这里是中文修复内容", selected)
             self.assertNotIn("English changes", selected)
@@ -60,6 +79,22 @@ class ReleasePosterTest(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "未在 release note 中文部分明确署名"):
             check_spec(spec, source)
+
+    def test_verified_avatar_decodes_in_memory_and_reports_bad_images(self):
+        from PIL import Image
+
+        person = {"login": "author"}
+        profile = b'{"login":"Author","avatar_url":"https://avatars.example/u/1"}'
+        image = BytesIO()
+        Image.new("RGB", (3, 3), "red").save(image, format="PNG")
+        image.seek(0)
+        with patch("release_poster.urlopen", side_effect=[BytesIO(profile), image]) as fetch:
+            avatar = get_avatar(person, Path("spec.json"))
+            self.assertEqual(avatar.getpixel((0, 0)), (255, 0, 0))
+            self.assertEqual(fetch.call_args.args[0].full_url, "https://avatars.example/u/1?s=256")
+        with patch("release_poster.urlopen", side_effect=[BytesIO(profile), BytesIO(b"invalid")]):
+            with self.assertRaisesRegex(RuntimeError, "@author"):
+                get_avatar(person, Path("spec.json"))
 
     def test_offline_avatar_requires_explicit_test_mode(self):
         source = {"version": "0.6.7", "mentions": [{"login": "actual-author", "credit_candidate": True}]}

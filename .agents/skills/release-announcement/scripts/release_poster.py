@@ -4,19 +4,24 @@
 import argparse
 import hashlib
 import json
+import os
+import tempfile
+from contextlib import contextmanager
+from io import BytesIO
 import re
 import subprocess
 import sys
 from collections import deque
 from pathlib import Path
-from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
 
 VERSION_RE = re.compile(r"^release-notes/v(\d+)\.(\d+)\.(\d+)\.md$")
 LOGIN_RE = re.compile(r"(?<![A-Za-z0-9._%+-])@([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?)")
-RELEASE_HEADING_RE = re.compile(r"(?m)^#\s+Claude Code Haha v\d+\.\d+\.\d+\s*$")
+PRODUCT = json.loads((Path(__file__).resolve().parents[4] / "product.json").read_text(encoding="utf-8"))
+USER_AGENT = PRODUCT["slug"] + "-release-announcement"
+RELEASE_HEADING_RE = re.compile(rf"(?m)^#\s+(?:{re.escape(PRODUCT['name'])}|Claude Code Haha) v\d+\.\d+\.\d+\s*$")
 CLOSING_PUNCTUATION = set("，。、；：！？）》」』】〕”’％")
 OPENING_PUNCTUATION = set("（《「『【〔“‘")
 POSTER_WIDTH = 1080
@@ -42,12 +47,14 @@ FONT_CANDIDATES = {
         ("/System/Library/Fonts/STHeiti Light.ttc", 1),
         ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", 2),
         ("C:/Windows/Fonts/msyh.ttc", 0),
+        ("/mnt/c/Windows/Fonts/msyh.ttc", 0),
     ],
     "bold": [
         ("/System/Library/Fonts/Hiragino Sans GB.ttc", 2),
         ("/System/Library/Fonts/STHeiti Medium.ttc", 1),
         ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 2),
         ("C:/Windows/Fonts/msyhbd.ttc", 0),
+        ("/mnt/c/Windows/Fonts/msyhbd.ttc", 0),
     ],
     "heavy": [
         ("/usr/share/fonts/opentype/noto/NotoSansCJK-Black.ttc", 2),
@@ -55,6 +62,7 @@ FONT_CANDIDATES = {
         ("/System/Library/Fonts/STHeiti Medium.ttc", 1),
         ("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 2),
         ("C:/Windows/Fonts/msyhbd.ttc", 0),
+        ("/mnt/c/Windows/Fonts/msyhbd.ttc", 0),
     ],
     # Latin-only numerals: version, item numbers.
     "display": [
@@ -62,6 +70,7 @@ FONT_CANDIDATES = {
         ("/System/Library/Fonts/Avenir Next Condensed.ttc", 8),
         ("/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed-Bold.ttf", 0),
         ("C:/Windows/Fonts/arialbd.ttf", 0),
+        ("/mnt/c/Windows/Fonts/arialbd.ttf", 0),
     ],
 }
 
@@ -223,7 +232,7 @@ def check_spec(spec, scan_data, allow_offline_avatars=False):
     if not isinstance(spec, dict):
         raise ValueError("poster spec 必须是 JSON 对象")
     if spec.get("version") != scan_data.get("version"):
-        raise ValueError("poster spec 的 version 与最新 release note 不一致")
+        raise ValueError("poster spec 的 version 与所选 release note 不一致")
     for field in ("features", "fixes", "contributors"):
         if not isinstance(spec.get(field), list):
             raise ValueError(f"poster spec 缺少数组字段 {field}")
@@ -257,7 +266,7 @@ def check_spec(spec, scan_data, allow_offline_avatars=False):
             raise ValueError("extras 每项需要 title、headline、body")
 
 
-def get_avatar(person, spec_path, avatar_dir, allow_offline_avatars=False):
+def get_avatar(person, spec_path, allow_offline_avatars=False):
     from PIL import Image
 
     login = person["login"]
@@ -271,7 +280,7 @@ def get_avatar(person, spec_path, avatar_dir, allow_offline_avatars=False):
 
     request = Request(
         "https://api.github.com/users/" + quote(login),
-        headers={"Accept": "application/vnd.github+json", "User-Agent": "cc-haha-release-announcement"},
+        headers={"Accept": "application/vnd.github+json", "User-Agent": USER_AGENT},
     )
     try:
         with urlopen(request, timeout=20) as response:
@@ -281,15 +290,27 @@ def get_avatar(person, spec_path, avatar_dir, allow_offline_avatars=False):
         url = profile.get("avatar_url")
         if not url:
             raise ValueError(f"@{login} 没有公开头像地址")
-        image_request = Request(url + "&s=256", headers={"User-Agent": "cc-haha-release-announcement"})
+        separator = "&" if "?" in url else "?"
+        image_request = Request(url + separator + "s=256", headers={"User-Agent": USER_AGENT})
         with urlopen(image_request, timeout=20) as response:
             content = response.read()
-    except (HTTPError, URLError, TimeoutError) as exc:
+        with Image.open(BytesIO(content)) as photo:
+            return photo.convert("RGB")
+    except (OSError, json.JSONDecodeError) as exc:
         raise RuntimeError(f"获取 @{login} 的 GitHub 头像失败：{exc}") from exc
-    avatar_dir.mkdir(parents=True, exist_ok=True)
-    path = avatar_dir / (login + ".png")
-    path.write_bytes(content)
-    return Image.open(path).convert("RGB")
+
+
+@contextmanager
+def new_output(path):
+    """Publish complete files without replacing an existing revision."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    stream = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    try:
+        with stream:
+            yield stream
+        os.link(stream.name, path)
+    finally:
+        Path(stream.name).unlink(missing_ok=True)
 
 
 def render(spec, scan_data, spec_path, output, allow_offline_avatars=False):
@@ -299,7 +320,7 @@ def render(spec, scan_data, spec_path, output, allow_offline_avatars=False):
     p = PALETTE
     margin, right, content_width = MARGIN, RIGHT, CONTENT_WIDTH
     body_x, body_width = margin + 160, content_width - 160
-    product = str(spec.get("product") or "Claude Code Haha")
+    product = str(spec.get("product") or PRODUCT["name"])
     features, extras, fixes, people = spec["features"], spec.get("extras", []), spec["fixes"], spec["contributors"]
     faces, strokes, avatars = {}, {}, {}
 
@@ -315,7 +336,7 @@ def render(spec, scan_data, spec_path, output, allow_offline_avatars=False):
 
     def avatar(person):
         if person["login"] not in avatars:
-            photo = get_avatar(person, spec_path, output.parent / "avatars", allow_offline_avatars)
+            photo = get_avatar(person, spec_path, allow_offline_avatars)
             avatars[person["login"]] = ImageOps.fit(photo, (96, 96), method=Image.Resampling.LANCZOS)
         return avatars[person["login"]]
 
@@ -513,8 +534,8 @@ def render(spec, scan_data, spec_path, output, allow_offline_avatars=False):
         if bottom > top:
             background.rectangle((0, top, POSTER_WIDTH - 1, bottom - 1), fill=color)
     layout(canvas, paint=True)
-    output.parent.mkdir(parents=True, exist_ok=True)
-    canvas.crop((0, 0, POSTER_WIDTH, height)).save(output, optimize=True)
+    with new_output(output) as stream:
+        canvas.crop((0, 0, POSTER_WIDTH, height)).save(stream, format="PNG", optimize=True)
     return (POSTER_WIDTH, height)
 
 
@@ -523,7 +544,7 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     scan_cmd = commands.add_parser("scan", help="查找最新 release note，并输出中文内容与署名候选")
     scan_cmd.add_argument("--repo", type=Path, default=Path.cwd())
-    scan_cmd.add_argument("--version", help="指定旧版本进行复测，例如 0.6.6；默认选最新版本")
+    scan_cmd.add_argument("--version", help="指定版本号（可带 v 前缀），默认选最新版本")
     scan_cmd.add_argument("--out", type=Path, required=True)
     render_cmd = commands.add_parser("render", help="从经过审核的 JSON 绘制微信群长图")
     render_cmd.add_argument("--scan", type=Path, required=True)
@@ -534,8 +555,8 @@ def main():
     try:
         if args.command == "scan":
             data = scan(args.repo.resolve(), args.version)
-            args.out.parent.mkdir(parents=True, exist_ok=True)
-            args.out.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            with new_output(args.out) as stream:
+                stream.write((json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
             credited = sum(mention["credit_candidate"] for mention in data["mentions"])
             print(f"v{data['version']} | {data['source']}:{data['path']} | {credited} credits / {len(data['mentions'])} mentions | {args.out}")
         else:
