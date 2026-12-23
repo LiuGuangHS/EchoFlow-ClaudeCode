@@ -4873,6 +4873,18 @@ describe('chatStore history mapping', () => {
     )
   })
 
+  it('checks serialized bytes before optimistic send or replacing an existing queued prompt', () => {
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession({ chatState: 'idle' }) } })
+    const store = useChatStore.getState()
+    const large = '界'.repeat(5600000)
+    store.sendMessage(TEST_SESSION_ID, large)
+    expect(sendMock).not.toHaveBeenCalled()
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.chatState).toBe('idle')
+    const id = store.queueUserMessage(TEST_SESSION_ID, { content: 'keep', displayContent: 'keep' })
+    expect(store.updateQueuedUserMessage(TEST_SESSION_ID, id, large)).toBe(false)
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.queuedUserMessages?.[0]?.content).toBe('keep')
+  })
+
   it('keeps queued message model context when editing the visible prompt text', () => {
     useChatStore.setState({
       sessions: {

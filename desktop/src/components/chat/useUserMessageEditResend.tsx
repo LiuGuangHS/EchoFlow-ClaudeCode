@@ -4,6 +4,7 @@ import type { ActionDialogAction } from '@/components/ui/ActionDialog'
 import type { TranslationKey } from '../../i18n/locales/en'
 import { useChatStore } from '../../stores/chatStore'
 import { useUIStore } from '../../stores/uiStore'
+import { checkUserMessageBudget, userMessageFrame } from '../../lib/userMessageBudget'
 import type { UIMessage } from '../../types/chat'
 import { describeRewindResult, getApiErrorMessage, rewindToTurnCheckpoint } from './turnRewind'
 import type { UserMessageEditAction } from './UserMessage'
@@ -233,6 +234,7 @@ export function useUserMessageEditResend({
     const payload = buildUserMessageResendPayload(draft, { contextReferencesOnly })
     if (!payload) return
     draftsRef.current.set(JSON.stringify([sessionId, messageId]), draft)
+    if (!checkUserMessageBudget(userMessageFrame(payload.content, payload.attachments, payload.options.sessionReferences))) return
 
     if ('unconfirmed' in card) {
       // Nothing was committed anywhere, so there is nothing to confirm: swap

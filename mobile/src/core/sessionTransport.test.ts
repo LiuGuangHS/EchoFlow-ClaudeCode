@@ -1527,6 +1527,27 @@ describe('resumable streams', () => {
     return { socket, next }
   }
 
+  test('checks the numbered command before sending and drops rejected frames from the replay queue', async () => {
+    const h = harness(undefined, undefined, undefined, { streams: true })
+    const { socket, next } = await readyStream(h)
+    const frame = { type: 'user_message' as const, content: '' }
+    frame.content = 'a'.repeat(8 * 1024 * 1024 - JSON.stringify(frame).length - 1)
+    expect(h.transport.send(frame)).toBe(false)
+    expect(h.transport.state.turnActive).toBe(false)
+    expect(socket.sent.some(item => item.type === 'user_message')).toBe(false)
+    expect(h.errors.at(-1)?.message).toContain('8 MB')
+    socket.drop(1001)
+    h.timers.advance(1000)
+    await flush()
+    const second = h.sockets.at(-1)!
+    second.open()
+    second.attach({ resumed: true, next, last: next - 1, cack: 0 })
+    expect(second).not.toBe(socket)
+    expect(second.sent).toEqual([])
+    expect(h.transport.send({ type: 'user_message', content: 'small' })).toBe(true)
+    h.transport.dispose()
+  })
+
   test('a stream that was in sync resumes on a new socket without reading history or reopening', async () => {
     const h = harness(undefined, undefined, undefined, { streams: true })
     const { socket, next } = await readyStream(h)

@@ -1,5 +1,6 @@
 import { ApiError, type ApiClient } from './client'
 import { buildSocketOptions } from './connection'
+import { validateEncodedMessageSize } from './chatComposer'
 import { resumeAction } from './resume'
 import {
   CommandOutbox,
@@ -334,6 +335,7 @@ export class SessionTransport {
     )
       return false
     const encoded = this.#encode(message)
+    if (!encoded) return false
     try {
       this.#socket.send(encoded.text)
       if (
@@ -410,6 +412,7 @@ export class SessionTransport {
     )
       return false
     const encoded = this.#encode(message)
+    if (!encoded) return false
     try {
       this.#socket.send(encoded.text)
       // 先显示在消息流里；服务端回放同一段文字时会按 pending 匹配并确认，
@@ -1308,8 +1311,17 @@ export class SessionTransport {
   #streamActive() {
     return !this.#streamsUnsupported && !!this.#stream?.epoch && !this.#awaitingAttach
   }
-  #encode(message: ClientMessage): { text: string; cseq?: number } {
-    return this.#streamActive() ? this.#outbox.encode(message) : { text: JSON.stringify(message) }
+  #encode(message: ClientMessage): { text: string; cseq?: number } | undefined {
+    const frame: { text: string; cseq?: number } = this.#streamActive()
+      ? this.#outbox.encode(message) : { text: JSON.stringify(message) }
+    try {
+      validateEncodedMessageSize(frame.text, this.#options.client.host.auth)
+      return frame
+    } catch (error) {
+      if (frame.cseq !== undefined) this.#outbox.drop(frame.cseq)
+      this.#options.onError(error instanceof Error ? error : new Error(String(error)))
+      return undefined
+    }
   }
   /**
    * 当场没发出去的命令：撤回编号（界面已告诉用户它没发出、不会自动重试，续传后也不能悄悄补发），

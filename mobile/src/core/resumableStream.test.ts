@@ -56,6 +56,16 @@ describe('stream protocol pieces', () => {
     }
   })
 
+  test('a retry preserves the bytes that were first sent even if the caller edits the object', () => {
+    const outbox = new CommandOutbox()
+    const message = { type: 'user_message' as const, content: 'original' }
+    const first = outbox.encode(message)
+    message.content = 'different'
+    const [retry] = outbox.unacknowledged(0)
+    expect(retry?.text).toBe(first.text)
+    expect(retry?.message).toEqual({ type: 'user_message', content: 'original' })
+  })
+
   test('the outbox numbers commands first, forgets acknowledged ones and keeps their numbers for a resend', () => {
     const outbox = new CommandOutbox()
     const first = outbox.encode({ type: 'sync_state' })

@@ -8,6 +8,7 @@ import { normalizeSessionReferences, splitSessionReferenceContext } from '@/lib/
 import { create } from 'zustand'
 import { boundActivityText, CHAT_TERMINAL_ACTIVITY_MAX_PER_SESSION, CHAT_TERMINAL_ACTIVITY_MAX_TOTAL } from '../lib/chatHistoryBudget'
 import { wsManager } from '../api/websocket'
+import { checkUserMessageBudget, userMessageFrame } from '../lib/userMessageBudget'
 import { sessionsApi, type SessionHistoryPage } from '../api/sessions'
 import { ApiError, ApiResponseParseError } from '../api/client'
 import { subagentsApi } from '../api/subagents'
@@ -543,7 +544,7 @@ type ChatStore = {
     sessionId: string,
     message: Omit<QueuedUserMessage, 'id' | 'createdAt'>,
   ) => string
-  updateQueuedUserMessage: (sessionId: string, messageId: string, content: string) => void
+  updateQueuedUserMessage: (sessionId: string, messageId: string, content: string) => boolean
   removeQueuedUserMessage: (sessionId: string, messageId: string) => void
   sendQueuedUserMessage: (sessionId: string, messageId: string) => void
   clearMessages: (sessionId: string) => void
@@ -3533,6 +3534,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       subagentTab?.sourceSessionId && subagentTab.subagentToolUseId,
     )
     const isDirectAgentSession = isMemberSession || isSubagentSession
+    const frame = userMessageFrame(content, attachments, options?.sessionReferences)
+    if (!isDirectAgentSession && !checkUserMessageBudget(frame)) return
     const hideDisplayContent = !isDirectAgentSession && options?.hideDisplayContent === true
     const userFacingContent =
       hideDisplayContent
@@ -3720,7 +3723,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         get().setSessionRuntime(sessionId, defaultSelection)
       }
     }
-    wsManager.send(sessionId, { type: 'user_message', content, attachments, ...(options?.sessionReferences?.length ? { sessionReferences: options.sessionReferences } : {}) })
+    wsManager.send(sessionId, frame)
   },
 
   respondToPermission: (sessionId, requestId, allowed, options) => {
@@ -4791,19 +4794,23 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
   updateQueuedUserMessage: (sessionId, messageId, content) => {
     const nextContent = content.trim()
-    if (!nextContent) return
+    const queued = get().sessions[sessionId]?.queuedUserMessages?.find(message => message.id === messageId)
+    if (!nextContent || !queued) return false
+    const edited = replaceQueuedMessageDisplayContent(queued, nextContent)
+    if (!checkUserMessageBudget(userMessageFrame(edited, queued.attachments, queued.sessionReferences))) return false
     set((state) => ({
       sessions: updateSessionIn(state.sessions, sessionId, (session) => ({
         queuedUserMessages: (session.queuedUserMessages ?? []).map((message) =>
           message.id === messageId
             ? {
                 ...message,
-                content: replaceQueuedMessageDisplayContent(message, nextContent),
+                content: edited,
                 displayContent: nextContent,
               }
             : message),
       })),
     }))
+    return true
   },
 
   removeQueuedUserMessage: (sessionId, messageId) => {
@@ -4818,6 +4825,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     const session = get().sessions[sessionId]
     const queuedMessage = (session?.queuedUserMessages ?? []).find((message) => message.id === messageId)
     if (!session || !queuedMessage) return
+    const frame = userMessageFrame(queuedMessage.content, queuedMessage.attachments, queuedMessage.sessionReferences)
+    if (!checkUserMessageBudget(frame)) return
 
     if (session.chatState === 'idle') {
       get().removeQueuedUserMessage(sessionId, messageId)
@@ -4851,12 +4860,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       }),
     }))
 
-    wsManager.send(sessionId, {
-      type: 'user_message',
-      content: queuedMessage.content,
-      attachments: queuedMessage.attachments,
-      ...(queuedMessage.sessionReferences?.length ? { sessionReferences: queuedMessage.sessionReferences } : {}),
-    })
+    wsManager.send(sessionId, frame)
   },
 
   clearMessages: (sessionId) => {

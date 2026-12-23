@@ -767,6 +767,20 @@ describe('ChatInput file mentions', () => {
     })
   })
 
+  it('retains the draft and attachment when the serialized message exceeds the transport limit', async () => {
+    act(() => useChatStore.getState().queueComposerPrefill(sessionId, {
+      text: 'keep my draft',
+      attachments: [{ type: 'image', name: 'large.png', mimeType: 'image/png', data: 'A'.repeat(16 * 1024 * 1024) }],
+    }))
+    render(<ChatInput compact />)
+    await waitFor(() => expect(getComposerText()).toBe('keep my draft'))
+    fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+    expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+    expect(getComposerText()).toBe('keep my draft')
+    expect(screen.getByAltText('large.png')).toBeInTheDocument()
+    expect(useUIStore.getState().toasts.at(-1)?.message).toContain('16 MiB')
+  })
+
   it('appends a delayed browser screenshot without clearing an unsent draft after remount', async () => {
     const { unmount } = render(<ChatInput compact />)
 

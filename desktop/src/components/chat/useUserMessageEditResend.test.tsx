@@ -91,6 +91,16 @@ describe('useUserMessageEditResend session and recovery boundaries', () => {
     expect(useChatStore.getState().sendMessage).not.toHaveBeenCalled()
   })
 
+  it('rejects oversized UTF-8 content before rewinding or discarding the original', async () => {
+    const { result } = setup()
+    await act(async () => result.current.editActionByMessageId.get('shared-user')!.onSubmit({
+      ...draft, text: '🌏'.repeat(4 * 1024 * 1024),
+    }))
+    expect(sessionsApi.rewind).not.toHaveBeenCalled()
+    expect(useChatStore.getState().sendMessage).not.toHaveBeenCalled()
+    expect(useUIStore.getState().toasts.at(-1)?.type).toBe('error')
+  })
+
   it('ignores a stale preview even after switching back to its original session', async () => {
     const pending = deferred<SessionRewindResponse>()
     vi.mocked(sessionsApi.rewind).mockReturnValueOnce(pending.promise)

@@ -3792,6 +3792,7 @@ export const zh: Record<TranslationKey, string> = {
   'chat.editResendConversationOnly': '僅回滾對話並傳送',
   'chat.editResendWithCode': '回滾程式碼和對話並傳送',
   'chat.editResendConversation': '回滾對話並傳送',
+  'chat.messageTooLarge': '訊息和附件超過 {limit} MiB，請縮短內容或移除附件。',
   'chat.editResendFailed': '編輯後重新傳送失敗，對話沒有變化。詳情：{detail}',
   'chat.editResendPrefilled': '對話已回滾，但修改後的訊息沒能自動傳送，已放回輸入框。',
   'chat.editResendStale': '這則訊息剛被接收，已無法直接取代。請稍候再試。',

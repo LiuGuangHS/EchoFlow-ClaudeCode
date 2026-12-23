@@ -4,8 +4,11 @@ const messageBytes = new WeakMap<UIMessage, number>()
 
 export function copyChatPreview(value: string, maxChars: number, tail = false): string {
   if (value.length <= maxChars) return value
-  const slice = tail ? value.slice(-maxChars) : value.slice(0, maxChars)
-  return new TextDecoder().decode(new TextEncoder().encode(slice))
+  if (maxChars <= 0) return ''
+  let boundary = tail ? value.length - maxChars : maxChars
+  if ((value.codePointAt(boundary - 1) ?? 0) > 0xffff) boundary += tail ? 1 : -1
+  const slice = tail ? value.slice(boundary) : value.slice(0, boundary)
+  return new TextDecoder('utf-8', { ignoreBOM: true }).decode(new TextEncoder().encode(slice))
 }
 
 /** Estimate retention without serializing or modifying an operational payload. */

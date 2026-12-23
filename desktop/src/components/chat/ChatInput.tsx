@@ -79,6 +79,7 @@ import {
 import { useMobileViewport } from '../../hooks/useMobileViewport'
 import { useElementWidth } from '../../hooks/useElementWidth'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
+import { checkUserMessageBudget, userMessageFrame } from '../../lib/userMessageBudget'
 import {
   filesToComposerAttachments,
   getDataTransferFiles,
@@ -1089,6 +1090,9 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       })),
     ]
 
+    const payload = [...uploadAttachmentPayload, ...workspaceAttachmentPayload]
+    if (!isMemberSession && !checkUserMessageBudget(userMessageFrame(contentForModel, payload, sessionReferences))) return
+
     let targetSessionId = activeTabId!
     // A chat can wait a long time for its first message, and the server switches
     // the checkout to any launch branch that is not the current one. A branch the
@@ -1142,12 +1146,12 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
       queueUserMessage(targetSessionId, {
         content: contentForModel,
         sessionReferences,
-        attachments: [...uploadAttachmentPayload, ...workspaceAttachmentPayload],
+        attachments: payload,
         displayContent,
         displayAttachments: visibleAttachmentPayload,
       })
     } else {
-      sendMessage(targetSessionId, contentForModel, [...uploadAttachmentPayload, ...workspaceAttachmentPayload], {
+      sendMessage(targetSessionId, contentForModel, payload, {
         sessionReferences,
         displayContent,
         displayAttachments: visibleAttachmentPayload,
@@ -1371,7 +1375,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     if (!activeTabId || !editingQueuedMessageId) return
     const nextContent = editingQueuedMessageText.trim()
     if (!nextContent) return
-    updateQueuedUserMessage(activeTabId, editingQueuedMessageId, nextContent)
+    if (!updateQueuedUserMessage(activeTabId, editingQueuedMessageId, nextContent)) return
     setEditingQueuedMessageId(null)
     setEditingQueuedMessageText('')
   }

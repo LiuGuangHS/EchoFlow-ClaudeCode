@@ -138,7 +138,12 @@ export function validateMessageSize(
   message: ClientMessage,
   auth: Host['auth']
 ) {
-  const bytes = new TextEncoder().encode(JSON.stringify(message)).length
+  // A queued draft may be sent later with a longer command sequence number.
+  validateEncodedMessageSize(JSON.stringify({ cseq: Number.MAX_SAFE_INTEGER, ...message }), auth)
+}
+
+export function validateEncodedMessageSize(text: string, auth: Host['auth']) {
+  const bytes = new TextEncoder().encode(text).length
   const limit = MESSAGE_LIMIT_BYTES[auth === 'remote' ? 'remote' : 'lan']
   if (bytes >= limit)
     throw new Error(

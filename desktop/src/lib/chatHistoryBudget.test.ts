@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { boundActivityText } from './chatHistoryBudget'
+import { boundActivityText, copyChatPreview } from './chatHistoryBudget'
 
 describe('chat activity retention', () => {
+  it('keeps complete code points at both preview boundaries and honors an empty tail', () => {
+    expect(copyChatPreview('a🌏b', 2)).toBe('a')
+    expect(copyChatPreview('a🌏b', 2, true)).toBe('b')
+    expect(copyChatPreview('a🌏b', 3, true)).toBe('🌏b')
+    expect(copyChatPreview('a🌏b', 0, true)).toBe('')
+  })
+
   it('retains recent terminal records and every active lifecycle, including active-to-terminal transitions', () => {
     const records = Object.fromEntries(Array.from({ length: 700 }, (_, index) => [String(index), {
       taskId: String(index), status: 'completed', updatedAt: index,

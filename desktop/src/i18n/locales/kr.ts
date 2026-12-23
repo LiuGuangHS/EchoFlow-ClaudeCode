@@ -3795,6 +3795,7 @@ export const kr: Record<TranslationKey, string> = {
   'chat.editResendConversationOnly': '대화만 되돌리고 보내기',
   'chat.editResendWithCode': '코드와 대화를 되돌리고 보내기',
   'chat.editResendConversation': '대화를 되돌리고 보내기',
+  'chat.messageTooLarge': '메시지와 첨부 파일이 {limit} MiB를 초과합니다. 내용을 줄이거나 첨부 파일을 삭제하세요.',
   'chat.editResendFailed': '편집한 메시지를 다시 보내지 못했습니다. 대화는 변경되지 않았습니다. 세부 정보: {detail}',
   'chat.editResendPrefilled': '대화는 되돌렸지만 편집한 메시지를 자동으로 보내지 못해 입력창에 다시 넣었습니다.',
   'chat.editResendStale': '이 메시지가 방금 접수되어 더 이상 바꿀 수 없습니다. 잠시 후 다시 시도하세요.',

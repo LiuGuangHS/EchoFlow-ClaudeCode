@@ -3793,6 +3793,7 @@ export const jp: Record<TranslationKey, string> = {
   'chat.editResendConversationOnly': '会話のみ巻き戻して送信',
   'chat.editResendWithCode': 'コードと会話を巻き戻して送信',
   'chat.editResendConversation': '会話を巻き戻して送信',
+  'chat.messageTooLarge': 'メッセージと添付ファイルが {limit} MiB を超えています。本文を短くするか、添付ファイルを削除してください。',
   'chat.editResendFailed': '編集したメッセージを再送信できませんでした。会話は変更されていません。詳細：{detail}',
   'chat.editResendPrefilled': '会話は巻き戻されましたが、編集したメッセージを自動送信できなかったため、入力欄に戻しました。',
   'chat.editResendStale': 'このメッセージは直前に受理されたため、置き換えられなくなりました。少し待ってからもう一度お試しください。',

@@ -118,7 +118,7 @@ export const MAX_COMMAND_RESENDS = 2
 /** 发出去、电脑还没确认执行的命令。 */
 export class CommandOutbox {
   #next = 0
-  #pending: { cseq: number; message: ClientMessage; resends: number }[] = []
+  #pending: { cseq: number; text: string; resends: number }[] = []
 
   /**
    * 给命令编号并记下，返回编号和要发出的文本（编号必须在最前面，服务端按前缀识别）。
@@ -126,8 +126,9 @@ export class CommandOutbox {
    */
   encode(message: ClientMessage) {
     const cseq = ++this.#next
-    this.#pending.push({ cseq, message, resends: 0 })
-    return { cseq, text: JSON.stringify({ cseq, ...message }) }
+    const text = JSON.stringify({ cseq, ...message })
+    this.#pending.push({ cseq, text, resends: 0 })
+    return { cseq, text }
   }
 
   /** 电脑按顺序执行命令：确认了这一条，之前的也都执行过了。 */
@@ -138,10 +139,10 @@ export class CommandOutbox {
   /** 续传接上后还没执行的命令（原编号重发，电脑会去重）。 */
   unacknowledged(cack: number) {
     this.acknowledge(cack)
-    return this.#pending.map((item) => ({
-      ...item,
-      text: JSON.stringify({ cseq: item.cseq, ...item.message }),
-    }))
+    return this.#pending.map((item) => {
+      const { cseq, ...message } = JSON.parse(item.text) as ClientMessage & { cseq: number }
+      return { cseq, text: item.text, resends: item.resends, message: message as ClientMessage }
+    })
   }
 
   /** 记下又重发了一次。 */

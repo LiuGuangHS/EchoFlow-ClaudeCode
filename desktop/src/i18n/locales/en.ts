@@ -3792,6 +3792,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'chat.editResendConversationOnly': 'Roll back conversation only and send',
   'chat.editResendWithCode': 'Roll back code and conversation and send',
   'chat.editResendConversation': 'Roll back conversation and send',
+  'chat.messageTooLarge': 'The message and attachments exceed {limit} MiB. Shorten the message or remove an attachment.',
   'chat.editResendFailed': 'Could not resend the edited message. The conversation was not changed. Details: {detail}',
   'chat.editResendPrefilled': 'The conversation was rolled back, but the edited message could not be sent automatically. It is back in the input box.',
   'chat.editResendStale': 'This message was just acknowledged and can no longer be replaced. Wait a moment and try again.',
