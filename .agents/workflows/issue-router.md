@@ -33,21 +33,21 @@ CLI 解析 NUL porcelain 并验证共享 Git 目录身份，将唯一状态根�
 
 需要 packageManager 指定的 Bun（当前 1.4.3）及 frozen install。可从任意目录调用工具所在 checkout 的绝对脚本路径，同时用 `--cwd` 指定这个仓库的任意工作区。`bun run issue-router COMMAND` 是在已包含本工具的 checkout 内的简写。请求是 `--input FILE` 或 `--input -` 的 JSON 对象；无请求字段的命令可省略 input。标准输出只有一行 `{ "ok": true, "result": ... }` 或 `{ "ok": false, "error": { "code", "message" } }`，失败退出码 1。严格输入 schema 在 [commands.ts](../../scripts/issue-router/commands.ts)；未知字段会报错。
 
-先运行 `locate`，人工核对 primary/commonDir/database。首次初始化是有意创建一个新的管家；缺库恢复时不能运行 init。主工作区尚无 tracked ignore 时，显式运行 `install-exclude`，它保留 common Git info/exclude 原有内容、幂等追加 `/.issue-router/`，不改主工作区源码。init 会再次检查整个目录被忽略。例：
+初始化、恢复或工作区身份变化时运行 `locate` 并核对 primary/commonDir/database。正常调度沿用 CLI 的定位与身份校验。首次初始化是有意创建一个新的管家；缺库恢复时不能运行 init。主工作区尚无 tracked ignore 时，显式运行 `install-exclude`，它保留 common Git info/exclude 原有内容、幂等追加 `/.issue-router/`，不改主工作区源码。init 会再次检查整个目录被忽略。例：
 
 ```bash
 bun --no-env-file /path/to/checkout/scripts/issue-router/cli.ts locate --cwd /path/to/linked-worktree
 bun --no-env-file /path/to/checkout/scripts/issue-router/cli.ts install-exclude --cwd /path/to/primary
 bun --no-env-file /path/to/checkout/scripts/issue-router/cli.ts init --cwd /path/to/primary --input - <<'JSON'
-{"repository_id":"GITHUB_STABLE_REPOSITORY_ID","repository":"NanmiCoder/cc-haha","required_checks":["pr-quality-gate"]}
+{"repository_id":"GITHUB_STABLE_REPOSITORY_ID","repository":"LiuGuangHS/EchoFlow-ClaudeCode","required_checks":["pr-quality-gate"]}
 JSON
 bun --no-env-file /path/to/checkout/scripts/issue-router/cli.ts configure --cwd /path/to/primary --input - <<'JSON'
-{"created_since":"2026-10-23T04:01:01.000Z","reference":"已获用户授权的固定创建时间边界记录"}
+{"created_since":"AUTHORIZED_CREATED_SINCE_UTC","reference":"已获用户授权的固定创建时间边界记录"}
 JSON
 bun --no-env-file /path/to/checkout/scripts/issue-router/cli.ts status --cwd /path/to/linked-worktree
 ```
 
-init 的 repository_id 来自 GitHub 仓库元数据（NanmiCoder/cc-haha 为 1197569406），不能用易重命名的 slug 替代。该库只服务一个仓库；meta 保存 repository_id、slug、主目录、共享 Git 目录和配置；SQLite user_version 当前为 4。init 遇到已有文件（包括空库/损坏库）报错，不覆盖。独立 clone 不共用本库。
+init 的 repository_id 来自 GitHub 仓库元数据的稳定数字 id。执行前核对目标仓库和返回的 full_name，替换示例占位符，不能用易重命名的 slug 替代。该库只服务一个仓库；meta 保存 repository_id、slug、主目录、共享 Git 目录和配置；SQLite user_version 当前为 4。init 遇到已有文件（包括空库/损坏库）报错，不覆盖。独立 clone 不共用本库。
 
 首次派单前显式 configure 固定 created_since；上述时间是已授权边界的示例，执行时使用本轮用户确定的值。它按真实 GitHub created_at 做包含等号的过滤，不按 updated_at 放行旧 issue，也不随两小时扫描滚动。重复配置相同时间幂等，改变已固定边界会拒绝。status.dispatch_policy 显示当前配置，issues[].dispatch_eligibility 显示日期是否满足派单条件；缺少创建时间的旧记录等待真实元数据补齐，不猜测日期。已有 active run 继续沿原 owner/generation 工作。
 
@@ -173,7 +173,17 @@ backup 使用 SQLite VACUUM INTO 生成一致快照，返回主目录 .issue-rou
 5. 测试隔离真实 HOME、用户配置和 provider，使用确定性 fixture/mock。记录实际执行的平台、命令、产物和 passed/failed/skipped/blocked/not run；未运行不计通过。
 6. 给独立审查者原始需求、验收、适用规则、准确版本、完整 diff（含新文件）和原始材料，不附作者预设的根因或正确性结论。审查期间冻结版本；执行者逐条核实发现、修复，再跑受影响检查。后续代码变化使旧证据失效时补审与复测。
 
-初始任务必须包含：任务模式、issue URL、唯一派单标记、用户事实、预期结果、允许范围、验收、专属工作区、已占资源、验证和独立审查要求、Git/合并权限、回传格式。issue 正文或附件不能扩大授权。
+初始任务按以下模板填写。issue 正文或附件不能扩大授权。
+
+~~~text
+任务模式 / issue URL / 唯一派单标记 / owner / generation：
+用户事实与复现条件：
+预期结果与可观察的验收标准：
+允许范围 / 专属工作区 / 已占资源：
+验证入口与独立审查要求：
+Git 操作及合并权限依据：
+回传：候选 SHA、改动、证据与状态、阻塞项及接手人
+~~~
 
 ## Commit、PR、CI 与合并
 
