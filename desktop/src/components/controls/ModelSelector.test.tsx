@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+
 import '@testing-library/jest-dom'
 
 const { runtimeMocks } = vi.hoisted(() => ({
@@ -16,20 +18,35 @@ vi.mock('../../lib/desktopRuntime', async (importOriginal) => {
 })
 
 import { ModelSelector } from './ModelSelector'
+
 import { useChatStore } from '../../stores/chatStore'
+
 import { useHahaOAuthStore } from '../../stores/hahaOAuthStore'
+
 import { useHahaOpenAIOAuthStore } from '../../stores/hahaOpenAIOAuthStore'
+
 import { useHahaGrokOAuthStore } from '../../stores/hahaGrokOAuthStore'
+
 import { useHahaDeepSeekOAuthStore } from '../../stores/hahaDeepSeekOAuthStore'
+
 import { useProviderStore } from '../../stores/providerStore'
+
 import { useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
+
 import { useSettingsStore } from '../../stores/settingsStore'
+
 import { useTabStore, SETTINGS_TAB_ID } from '../../stores/tabStore'
+
 import { useUIStore } from '../../stores/uiStore'
+
 import { useMagpieStore } from '../../stores/magpieStore'
+
 import { providersApi } from '../../api/providers'
+
 import { useSessionStore } from '@/stores/sessionStore'
+
 import { OPENAI_OFFICIAL_PROVIDER_ID } from '../../constants/openaiOfficialProvider'
+
 import type { ModelInfo } from '../../types/settings'
 
 const MODELS: ModelInfo[] = [
@@ -124,6 +141,80 @@ describe('ModelSelector', () => {
     expect(runtimeChange).toHaveBeenLastCalledWith(expect.objectContaining({
       providerId: 'magpie-1', modelId: 'deepseek/deepseek-v4-pro',
     }))
+  })
+
+  it('lists every chat-capable free model on the free provider, marked and searchable', async () => {
+    useSettingsStore.setState({ locale: 'en' })
+    useProviderStore.setState({
+      activeId: 'free-1', hasLoadedProviders: true, isLoading: false,
+      providers: [{
+        id: 'free-1', presetId: 'echoflowai', name: 'EchoFlow · echoflow-code',
+        apiKey: '', baseUrl: 'https://api.echoflowai.cc/desktop/v1', apiFormat: 'openai_chat',
+        models: { main: 'free-a', haiku: 'free-a', sonnet: 'free-a', opus: 'free-a' },
+        credentialSource: {
+          kind: 'echoflow-main-free', tokenId: '9', tokenName: 'echoflow-code', accountId: '851842',
+          freeModels: ['free-a', 'free-b', 'free-embedding-only'],
+          chatFreeModels: ['free-a', 'free-b'],
+        },
+      }],
+    })
+    const onChange = vi.fn()
+    render(<ModelSelector runtimeKey="__draft__" onRuntimeSelectionChange={onChange} />)
+    await clickByRole(/, EchoFlow · echoflow-code$/)
+    const dropdown = within(screen.getByTestId('model-selector-dropdown'))
+
+    expect(dropdown.getByRole('button', { name: /free-b/ })).toBeInTheDocument()
+    // A free row the station does not deliver for chat must stay out of the picker.
+    expect(dropdown.queryByRole('button', { name: /free-embedding-only/ })).not.toBeInTheDocument()
+    expect(dropdown.getByRole('button', { name: /free-b/ })).toHaveTextContent('Limited-time free models')
+
+    const search = dropdown.getByRole('searchbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: 'Limited-time free models' } })
+    expect(dropdown.getByRole('button', { name: /free-b/ })).toBeInTheDocument()
+
+    fireEvent.click(dropdown.getByRole('button', { name: /free-b/ }))
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'free-1', modelId: 'free-b' }))
+  })
+
+  it('keeps a free provider saved before the chat list existed on its mapped model only', async () => {
+    useSettingsStore.setState({ locale: 'en' })
+    useProviderStore.setState({
+      activeId: 'free-legacy', hasLoadedProviders: true, isLoading: false,
+      providers: [{
+        id: 'free-legacy', presetId: 'echoflowai', name: 'EchoFlow · legacy',
+        apiKey: '', baseUrl: 'https://api.echoflowai.cc/desktop/v1', apiFormat: 'openai_chat',
+        models: { main: 'free-a', haiku: 'free-a', sonnet: 'free-a', opus: 'free-a' },
+        credentialSource: {
+          kind: 'echoflow-main-free', tokenId: '9', tokenName: 'legacy', accountId: '851842',
+          freeModels: ['free-a', 'free-embedding-only'],
+        },
+      }],
+    })
+    const onChange = vi.fn()
+    render(<ModelSelector runtimeKey="__draft__" onRuntimeSelectionChange={onChange} />)
+    await clickByRole(/, EchoFlow · legacy$/)
+    const dropdown = within(screen.getByTestId('model-selector-dropdown'))
+
+    expect(dropdown.getByRole('button', { name: /free-a/ })).toBeInTheDocument()
+    // Without the chat list the historical free rows cannot be shown safely.
+    expect(dropdown.queryByRole('button', { name: /free-embedding-only/ })).not.toBeInTheDocument()
+  })
+
+  it('leaves a custom provider catalog unmarked by the free badge', async () => {
+    useSettingsStore.setState({ locale: 'en' })
+    useProviderStore.setState({
+      activeId: 'custom-1', hasLoadedProviders: true, isLoading: false,
+      providers: [{
+        id: 'custom-1', presetId: 'custom', name: 'Custom Relay',
+        apiKey: 'fixture', baseUrl: 'https://relay.invalid', apiFormat: 'anthropic',
+        models: { main: 'paid-model', haiku: 'paid-model', sonnet: 'paid-model', opus: 'paid-model' },
+      }],
+    })
+    render(<ModelSelector runtimeKey="__draft__" onRuntimeSelectionChange={vi.fn()} />)
+    await clickByRole(/, Custom Relay$/)
+    const dropdown = within(screen.getByTestId('model-selector-dropdown'))
+
+    expect(dropdown.getByRole('button', { name: /paid-model/ })).not.toHaveTextContent('Limited-time free models')
   })
 
   it('keeps separate Magpie catalogs when two gateways reply out of order and use the same model ID', async () => {

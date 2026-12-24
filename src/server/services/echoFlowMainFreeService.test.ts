@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { EchoFlowApiError, type EchoFlowApiService } from './echoflowApiService.js'
 import { EchoFlowMainFreeService } from './echoFlowMainFreeService.js'
 import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot.js'
+import { EchoFlowMainFreeSourceSchema, ProvidersIndexSchema } from '../types/provider.js'
 
 let configDir: string
 let oldConfigDir: string | undefined
@@ -168,5 +169,43 @@ describe('main free-tier service', () => {
     expect(requests).toContainEqual({ pathname: expect.stringContaining('/api/desktop/attest?device_id='), method: 'DELETE' })
     const raw = await fs.readFile(path.join(getEchoFlowInternalDir(getEchoFlowConfigDir()), 'echoflow-main-free.json'), 'utf8')
     expect(JSON.parse(raw)).not.toHaveProperty('attest')
+  })
+
+  test('records the chat-capable free models on the configured provider', async () => {
+    stubDelivery(['model-free-a', 'model-free-b'], { chatModels: ['model-free-b'] })
+    const { service } = createService()
+    const provider = await service.prepareProvider({})
+    expect(provider.source).toMatchObject({
+      freeModels: ['model-free-a', 'model-free-b'],
+      chatFreeModels: ['model-free-b'],
+    })
+  })
+})
+
+describe('main free-tier stored provider shape', () => {
+  test('accepts a provider saved before chatFreeModels existed', () => {
+    const parsed = EchoFlowMainFreeSourceSchema.safeParse({
+      kind: 'echoflow-main-free', tokenId: '9', tokenName: 'legacy', accountId: '851842',
+      freeModels: ['free-a'],
+    })
+    expect(parsed.success).toBe(true)
+    expect(parsed.success && parsed.data.chatFreeModels).toBeUndefined()
+  })
+
+  test('accepts a provider that carries chatFreeModels', () => {
+    const parsed = EchoFlowMainFreeSourceSchema.safeParse({
+      kind: 'echoflow-main-free', tokenId: '9', tokenName: 'current', accountId: '851842',
+      freeModels: ['free-a', 'free-b'], chatFreeModels: ['free-a'],
+    })
+    expect(parsed.success).toBe(true)
+    expect(parsed.success && parsed.data.chatFreeModels).toEqual(['free-a'])
+  })
+
+  test('keeps an unknown future field on a stored provider index', () => {
+    const parsed = ProvidersIndexSchema.safeParse({
+      activeId: null, providers: [], providerOrder: [], officialProviderModels: {},
+      futureField: { keep: true },
+    })
+    expect(parsed.success).toBe(true)
   })
 })

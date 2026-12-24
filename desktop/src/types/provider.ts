@@ -82,6 +82,8 @@ export type CredentialSource = {
   tokenName: string
   accountId?: string
   freeModels: string[]
+  /** Chat-capable free models captured at configuration time; absent on older records. */
+  chatFreeModels?: string[]
 }
 
 export type SavedProvider = {

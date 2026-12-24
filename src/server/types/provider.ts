@@ -184,6 +184,12 @@ export const EchoFlowMainFreeSourceSchema = z.object({
   tokenName: z.string().min(1),
   accountId: z.string().min(1).optional(),
   freeModels: z.array(z.string().trim().min(1)).min(1),
+  /**
+   * Free models the station also delivers for chat, captured when the provider
+   * was configured. Absent on providers saved before this field existed, and
+   * only advisory: inference revalidates against the live station list.
+   */
+  chatFreeModels: z.array(z.string().trim().min(1)).min(1).optional(),
 })
 export type EchoFlowMainFreeSource = z.infer<typeof EchoFlowMainFreeSourceSchema>
 export const ProviderCredentialSourceSchema = z.discriminatedUnion('kind', [

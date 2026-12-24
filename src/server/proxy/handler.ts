@@ -20,6 +20,16 @@ import { createGunzip, createInflate } from 'node:zlib'
 import { isProcessProxyReference, ProviderService } from '../services/providerService.js'
 import { echoFlowSiHubOAuthService } from '../services/echoFlowSiHubOAuthService.js'
 import { EchoFlowMainFreeError, echoFlowMainFreeService } from '../services/echoFlowMainFreeService.js'
+import {
+  ECHOFLOW_MAIN_FREE_STREAM_IDLE_TIMEOUT_MS,
+  classifyEchoFlowMainFreeFailure,
+  classifyEchoFlowMainFreeHttpFailure,
+  echoFlowMainFreeRetryAfterMs,
+  runEchoFlowMainFreeWithRetry,
+  type EchoFlowMainFreeAttemptResult,
+  type EchoFlowMainFreeFailure,
+} from './echoFlowMainFreeRetry.js'
+import { peekEchoFlowMainFreeStream } from './echoFlowMainFreeStream.js'
 import { diagnosticsService } from '../services/diagnosticsService.js'
 import type { ProviderAuthStrategy } from '../types/provider.js'
 import { resolvePromptCacheKey } from './promptCacheKey.js'
@@ -471,10 +481,16 @@ async function forwardProxyRequest(
       // retried on a paid endpoint. `networkSettings.bindingSignal` also
       // cancels in-flight work when the provider binding is revoked.
       networkSettings.bindingSignal = config.bindingSignal ? AbortSignal.any([req.signal, config.bindingSignal]) : req.signal
-      return await handleOpenaiChat(
-        body, resolved.baseUrl, resolved.skKey, isStream, networkSettings, traceContext,
-        requestOptions, resolved.headers,
-      )
+      return await handleEchoFlowMainFreeChat({
+        body,
+        baseUrl: resolved.baseUrl,
+        apiKey: resolved.skKey,
+        isStream,
+        networkSettings,
+        traceContext,
+        requestOptions,
+        upstreamHeaders: resolved.headers,
+      })
     }
     if (apiFormat === 'anthropic') {
       // Anthropic-format providers normally connect directly to the upstream
@@ -1213,6 +1229,152 @@ async function handleOpenaiChat(
     })
   }
   return Response.json(anthropicResponse, { status: policyError ? 403 : 200 })
+}
+
+type EchoFlowMainFreeChatInput = {
+  body: AnthropicRequest
+  baseUrl: string
+  apiKey: string
+  isStream: boolean
+  networkSettings: ProxyNetworkSettings
+  traceContext: ProxyTraceContext | null
+  requestOptions: RequestCompatibilityOptions
+  upstreamHeaders: Record<string, string>
+}
+
+/**
+ * Run one free-tier inference with the station's own recovery budget.
+ *
+ * Every attempt targets the same free endpoint: a transient relay failure is
+ * replayed there, never moved to a paid route. A streaming attempt is held
+ * back until its first visible output, so a failure before that point can be
+ * replayed without the caller seeing anything twice, and a failure after it
+ * is never replayed at all.
+ */
+async function handleEchoFlowMainFreeChat(input: EchoFlowMainFreeChatInput): Promise<Response> {
+  const signal = input.networkSettings.bindingSignal
+  // Streaming relays are watched for a 90s idle gap between frames, so a
+  // stalled stream reaches the retry policy while the user is still watching.
+  // Non-streaming calls keep the user's own budget because a slow completed
+  // answer is still a single body, not a stalled stream.
+  const settings: ProxyNetworkSettings = input.isStream
+    ? { ...input.networkSettings, aiRequestTimeoutMs: ECHOFLOW_MAIN_FREE_STREAM_IDLE_TIMEOUT_MS }
+    : input.networkSettings
+  let lastHttpFailure: Response | undefined
+  try {
+    return await runEchoFlowMainFreeWithRetry<Response>({
+      signal,
+      onRetry: ({ retry, delayMs, failure }) => {
+        void diagnosticsService.recordEvent({
+          type: 'echoflow_main_free_retry',
+          severity: 'warn',
+          summary: `Retrying the free-tier request after ${failure.code} (attempt ${retry})`,
+          details: { retry, delayMs, code: failure.code, status: failure.status },
+        })
+      },
+      attempt: async (): Promise<EchoFlowMainFreeAttemptResult<Response>> => {
+        let response: Response
+        try {
+          response = await handleOpenaiChat(
+            input.body, input.baseUrl, input.apiKey, input.isStream, settings,
+            input.traceContext, input.requestOptions, input.upstreamHeaders,
+          )
+        } catch (error) {
+          // A throw here happened before any body reached the caller: the
+          // connection failed, or the completed response could not be
+          // converted. Both are replayable while the free endpoint is the
+          // only one this path ever targets.
+          if (signal?.aborted) throw error
+          const message = error instanceof Error ? error.message : String(error)
+          return {
+            outcome: 'failure',
+            failure: { code: classifyEchoFlowMainFreeFailure(message), message: message.slice(0, 500) },
+            outputStarted: false,
+          }
+        }
+        if (!response.ok) {
+          lastHttpFailure = response
+          const detail = await response.clone().text().catch(() => '')
+          const failure = classifyEchoFlowMainFreeHttpFailure(response.status, detail)
+          const retryAfterMs = echoFlowMainFreeRetryAfterMs(response.headers)
+          return {
+            outcome: 'failure',
+            failure: retryAfterMs === undefined ? failure : { ...failure, retryAfterMs },
+            // An HTTP failure never carried a body to the caller.
+            outputStarted: false,
+          }
+        }
+        lastHttpFailure = undefined
+        if (!input.isStream || !response.body) {
+          // A completed answer with zero content blocks is the station's
+          // EMPTY_RESPONSE, which it retries on the free route like a relay
+          // hiccup rather than handing the user an empty turn.
+          const completed = await response.clone().json().catch(() => null) as { content?: Array<{ type?: string; text?: string }>; stop_reason?: string } | null
+          const blocks = completed?.content
+          const hasVisibleBlock = Array.isArray(blocks) && blocks.some(
+            block => block.type !== 'text' || (typeof block.text === 'string' && block.text.trim() !== ''),
+          )
+          if (completed && completed.stop_reason === 'end_turn' && Array.isArray(blocks) && !hasVisibleBlock) {
+            return {
+              outcome: 'failure',
+              failure: { code: 'EMPTY_RESPONSE', message: `model "${input.body.model}" returned a completed response with no content` },
+              outputStarted: false,
+            }
+          }
+          return { outcome: 'success', value: response }
+        }
+        const peeked = await peekEchoFlowMainFreeStream(response.body, signal)
+        if (peeked.outcome === 'failure') {
+          return { outcome: 'failure', failure: peeked.failure, outputStarted: false }
+        }
+        return {
+          outcome: 'success',
+          value: new Response(peeked.body, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          }),
+        }
+      },
+    })
+  } catch (error) {
+    // A cancelled turn (caller disconnect or binding revocation) must never be
+    // turned into an upstream failure response.
+    if (signal?.aborted) throw error
+    if (error instanceof RequestCompatibilityError) {
+      return Response.json(
+        { type: 'error', error: { type: 'invalid_request_error', message: error.message } },
+        { status: 400 },
+      )
+    }
+    const policyError = getOpenAIPolicyError(error)
+    if (policyError) {
+      return Response.json(
+        { type: 'error', error: { type: 'permission_error', ...policyError } },
+        { status: 403 },
+      )
+    }
+    const failure = (error as { failure?: EchoFlowMainFreeFailure } | null)?.failure
+    if (lastHttpFailure && failure?.status && lastHttpFailure.status === failure.status) {
+      return lastHttpFailure
+    }
+    if (failure?.status && failure.status >= 400 && failure.status < 600) {
+      return Response.json(
+        { type: 'error', error: { type: 'api_error', message: `Upstream returned HTTP ${failure.status}: ${failure.message ?? ''}` } },
+        { status: failure.status },
+      )
+    }
+    return Response.json(
+      {
+        type: 'error',
+        error: {
+          type: 'api_error',
+          message: error instanceof Error ? error.message : String(error),
+        },
+      },
+      { status: 502 },
+    )
+  }
 }
 
 function shouldUseDeepSeekReasoningCompat(baseUrl: string): boolean {

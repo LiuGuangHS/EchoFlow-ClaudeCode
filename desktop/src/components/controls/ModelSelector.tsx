@@ -49,6 +49,7 @@ import {
   buildDeepSeekAccountProvider,
 } from '../../constants/deepseekAccountProvider'
 import { MobileBottomSheet } from '@/components/ui/MobileBottomSheet'
+import { Badge } from '@/components/ui/Badge'
 import { SearchField } from '@/components/ui/SearchField'
 import { ReasoningEffortPopover } from './ReasoningEffortPopover'
 import { useUIStore } from '../../stores/uiStore'
@@ -192,6 +193,7 @@ function mergeOfficialModels(availableModels: ModelInfo[]): ModelInfo[] {
 function buildProviderModels(
   provider: SavedProvider,
   labels: Record<ModelSlot, string>,
+  freeBadge?: string,
 ): ModelInfo[] {
   const entries = MODEL_SLOTS.map(slot => ({
     id: resolveProviderSlotModelId(provider, slot),
@@ -216,8 +218,22 @@ function buildProviderModels(
       if (!byId.has(id)) byId.set(id, { id, labels: [] })
     }
   }
+  // A free provider maps all four slots to one model, so its other chat-capable
+  // free rows only reach the picker through the list captured at configuration
+  // time. Providers saved before that list existed keep showing just the slot.
+  if (provider.credentialSource?.kind === 'echoflow-main-free') {
+    for (const id of provider.credentialSource.chatFreeModels ?? []) {
+      if (!byId.has(id)) byId.set(id, { id, labels: [] })
+    }
+  }
   return [...byId.values()].map((entry) =>
-    buildProviderModelRow(provider, entry.id, entry.id, entry.labels.join(' · ')))
+    buildProviderModelRow(
+      provider,
+      entry.id,
+      entry.id,
+      entry.labels.join(' · '),
+      provider.credentialSource?.kind === 'echoflow-main-free' ? freeBadge : undefined,
+    ))
 }
 
 /**
@@ -240,6 +256,7 @@ function buildProviderModelRow(
   id: string,
   name: string,
   description: string,
+  badge?: string,
 ): ModelInfo {
   const reasoningProfile = resolveModelReasoningProfile(
     id,
@@ -256,6 +273,7 @@ function buildProviderModelRow(
     ...(reasoningProfile?.defaultReasoningEffort
       ? { defaultReasoningEffort: reasoningProfile.defaultReasoningEffort }
       : {}),
+    ...(badge ? { badge } : {}),
   }
 }
 
@@ -275,6 +293,7 @@ function buildProviderChoices(
   deepSeekAccountLoggedIn: boolean,
   magpieCatalogs: ReadonlyMap<SavedProvider, MagpieModel[]>,
   describeMagpieModel: (model: MagpieModel) => string = (model) => model.displayName,
+  freeBadge = '',
 ): ModelProviderChoice[] {
   const claudeOfficialModels = activeId === null && availableModels.length > 0
     ? mergeOfficialModels(availableModels)
@@ -319,7 +338,7 @@ function buildProviderChoices(
       isDefault: activeId === provider.id,
       models: magpieCatalog?.length
         ? buildMagpieProviderModels(provider, labels, magpieCatalog, describeMagpieModel)
-        : buildProviderModels(provider, labels),
+        : buildProviderModels(provider, labels, freeBadge),
     })
   }
 
@@ -327,7 +346,7 @@ function buildProviderChoices(
 }
 
 function modelMatchesSearch(model: ModelInfo, query: string): boolean {
-  return [model.id, model.name, model.description]
+  return [model.id, model.name, model.description, model.badge ?? '']
     .some(value => value.toLocaleLowerCase().includes(query))
 }
 
@@ -619,6 +638,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
       deepSeekOAuthStatus?.loggedIn === true && !savedProvidersOnly,
       magpieCatalogs,
       describeMagpieModel,
+      t('settings.echoflowAPIOfficialLogin.freeTier'),
     ))],
     [
       magpieCatalogs,
@@ -1049,8 +1069,15 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                         <div className="grid min-w-0 flex-1 gap-px">
                           {/* Model ids are identifiers, so they sit in the
                               mono face alongside paths and token counts. */}
-                          <div className="truncate font-mono text-[13px] text-[var(--color-text-primary)]">
-                            {model.name}
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="truncate font-mono text-[13px] text-[var(--color-text-primary)]">
+                              {model.name}
+                            </span>
+                            {model.badge && (
+                              <Badge tone="success" size="xs" className="flex-shrink-0">
+                                {model.badge}
+                              </Badge>
+                            )}
                           </div>
                           {model.description && (
                             <div className="truncate pr-[6px] text-xs text-[var(--color-text-tertiary)]">
@@ -1088,7 +1115,16 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                   className={`${COMPOSER_MENU_ITEM} ${isMobileBrowser ? 'min-h-[56px] py-3' : ''} ${isSelected ? COMPOSER_MENU_ITEM_ACTIVE : ''}`}
                 >
                   <div className="grid min-w-0 flex-1 gap-px">
-                    <div className="truncate font-mono text-[13px] text-[var(--color-text-primary)]">{model.name}</div>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <span className="truncate font-mono text-[13px] text-[var(--color-text-primary)]">
+                        {model.name}
+                      </span>
+                      {model.badge && (
+                        <Badge tone="success" size="xs" className="flex-shrink-0">
+                          {model.badge}
+                        </Badge>
+                      )}
+                    </div>
                     {model.description && (
                       <div className="truncate text-xs text-[var(--color-text-tertiary)]">
                         {model.description}

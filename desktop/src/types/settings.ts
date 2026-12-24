@@ -150,6 +150,8 @@ export type ModelInfo = {
   maxOutputTokens?: number
   defaultReasoningEffort?: ReasoningEffortLevel
   supportedReasoningEfforts?: ReasoningEffortLevel[]
+  /** Short qualifier shown beside the model and matched by search, e.g. a free-tier mark. */
+  badge?: string
 }
 
 /** 缺省或 null 表示不限；配置上限时必须使用正安全整数。 */

@@ -433,6 +433,7 @@ export class EchoFlowMainFreeService {
             tokenName: selected.name,
             accountId: account.userId,
             freeModels: deliveryModels,
+            chatFreeModels: chatModels,
           }),
           main,
           baseUrl: ECHOFLOW_MAIN_FREE_BASE_URL,
