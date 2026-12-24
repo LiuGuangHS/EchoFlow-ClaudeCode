@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'yaml'
 import { PRODUCT_IDENTITY } from '../src/utils/productIdentity.generated'
-import { buildMessage, carryForwardApk, deliverBuild, EAS_CLI_VERSION, findReusableBuild, fingerprintInputs, isBuildInput, parseDelivery, planDelivery, selectReusableBuild, submissionAlreadyFinished, type Delivery } from './mobile-release'
+import { buildMessage, carryForwardApk, deliverBuild, describeApk, EAS_CLI_VERSION, findReusableBuild, fingerprintInputs, isBuildInput, parseDelivery, planDelivery, selectReusableBuild, submissionAlreadyFinished, type Delivery } from './mobile-release'
 
 const commit = 'a'.repeat(40)
 const fingerprint = 'b'.repeat(64)
@@ -110,6 +110,23 @@ describe('mobile release planning', () => {
     expect(() => parseDelivery({ ...delivery, commit: 'main' })).toThrow('Invalid')
     expect(() => parseDelivery({ ...delivery, platform: 'android', destination: 'github-release' })).toThrow('Invalid')
   })
+  test('only complete APK metadata bound to this release can be offered for installation', () => {
+    const asset = `${PRODUCT_IDENTITY.mobileArtifactPrefix}-0.1.0-${buildId}.apk`
+    const android = {
+      ...delivery, platform: 'android', destination: 'github-release', asset, sha256: fingerprint,
+      packageName: PRODUCT_IDENTITY.mobilePackage, versionCode: 17, size: 4096,
+      certificateSha256: 'c'.repeat(64),
+      downloadUrl: `${PRODUCT_IDENTITY.repoUrl}/releases/download/${delivery.tag}/${asset}`,
+    } satisfies Delivery
+    expect(parseDelivery(android)).toEqual(android)
+    for (const change of [
+      { packageName: 'app.cchaha.mobile' }, { versionCode: 0 }, { versionCode: 1.1 },
+      { size: undefined }, { size: -1 }, { certificateSha256: 'unknown' },
+      { downloadUrl: android.downloadUrl.replace(delivery.tag, 'v0.0.1') },
+      { downloadUrl: android.downloadUrl.replace('github.com', 'other.example') },
+      { downloadUrl: android.downloadUrl + '?other=1' },
+    ]) expect(() => parseDelivery({ ...android, ...change })).toThrow('Invalid')
+  })
   test('fingerprint includes mobile production inputs and build context, excludes desktop, tests and credentials', () => {
     const context = { platform: 'ios' as const, projectId: buildId, owner: 'test', packageManager: 'bun@1.4.3' }
     const base = `100644 blob ${commit}\tmobile/app.json\0`
@@ -128,6 +145,23 @@ describe('mobile release planning', () => {
 })
 
 describe('mobile delivery outcomes', () => {
+  test('new builds advance the archive versionCode with the deployed signing identity, carry keeps it', () => {
+    const certificateSha256 = 'd'.repeat(64)
+    const previous: Delivery = { ...delivery, platform: 'android', versionCode: 16, certificateSha256, size: 4096 }
+    const apk = {
+      summary: `${PRODUCT_IDENTITY.mobilePackage} 17 0.1.1`,
+      certificates: `Signer #1 certificate SHA-256 digest: ${certificateSha256.toUpperCase()}`,
+      downloadUrl: 'https://github.com/fixture/repo/releases/download/v1.1.0/test.apk',
+      size: 4096, version: '0.1.1', previous, carry: false,
+    }
+    expect(describeApk(apk)).toMatchObject({ certificateSha256, versionCode: 17 })
+    for (const versionCode of [17, 18]) {
+      expect(() => describeApk({ ...apk, previous: { ...previous, versionCode } })).toThrow('versionCode')
+    }
+    expect(() => describeApk({ ...apk, certificates: apk.certificates.replace('D'.repeat(64), fingerprint) })).toThrow('certificate changed')
+    expect(() => describeApk({ ...apk, carry: true })).toThrow('versionCode')
+    expect(() => describeApk({ ...apk, carry: true, previous: { ...previous, versionCode: 17, size: 4097 } })).toThrow('size')
+  })
   const build = { id: buildId, status: 'FINISHED', platform: 'IOS', gitCommitHash: commit, appVersion: '0.1.0', message: buildMessage('ios', fingerprint), buildProfile: 'production', distribution: 'STORE' }
   test('reuses only exact successful build and refuses duplicates while still running', () => {
     const expected = { ...input, commit }
@@ -238,7 +272,10 @@ afterEach(() => { for (const dir of dirs.splice(0)) rmSync(dir, { recursive: tru
 function fixtureRepo(tag: string, gh: string) {
   const root = mkdtempSync(join(tmpdir(), 'mobile-release-test-'))
   dirs.push(root)
-  for (const dir of ['scripts/pr', 'src/utils', 'mobile', 'bin', 'home', 'runner']) mkdirSync(join(root, dir), { recursive: true })
+  for (const dir of ['scripts/pr', 'src/utils', 'mobile/src/config', 'mobile/src/core', 'bin', 'home', 'runner']) mkdirSync(join(root, dir), { recursive: true })
+  for (const path of ['mobile/src/config/productIdentity.generated.ts', 'mobile/src/core/androidUpdateManifest.ts']) {
+    writeFileSync(join(root, path), readFileSync(path))
+  }
   writeFileSync(join(root, 'src/utils/productIdentity.generated.ts'), readFileSync('src/utils/productIdentity.generated.ts'))
   writeFileSync(join(root, 'scripts/pr/module-graph.ts'), readFileSync('scripts/pr/module-graph.ts'))
   writeFileSync(join(root, 'scripts/mobile-release.ts'), readFileSync('scripts/mobile-release.ts'))
@@ -255,6 +292,66 @@ function fixtureRepo(tag: string, gh: string) {
   }
   return { root, env }
 }
+
+function fixtureApkTools(root: string) {
+  const certificateSha256 = 'd'.repeat(64)
+  for (const [name, output] of Object.entries({
+    unzip: 'AndroidManifest.xml',
+    apkanalyzer: `${PRODUCT_IDENTITY.mobilePackage} 17 0.1.0`,
+    apksigner: `Signer #1 certificate SHA-256 digest: ${certificateSha256}`,
+  })) {
+    writeFileSync(join(root, 'bin', name), `#!/usr/bin/env bun\nconsole.log(process.env.FIXTURE_${name} ?? ${JSON.stringify(output)})\n`, { mode: 0o755 })
+  }
+  return certificateSha256
+}
+
+test('the production Android runner publishes the verified build descriptor last and restores EAS config', () => {
+  const { root, env } = fixtureRepo('v1.1.0', `#!/usr/bin/env bun
+    import { appendFileSync, copyFileSync } from 'node:fs'
+    import { basename, join } from 'node:path'
+    const args = process.argv.slice(2)
+    if (args.includes('--paginate')) console.log('[[]]')
+    else if (args[0] === 'api') console.log(JSON.stringify({ tag_name: 'v1.1.0', draft: false, prerelease: false, assets: [] }))
+    else if (args[1] === 'upload' && !args.includes('--clobber')) {
+      appendFileSync(join(process.env.RUNNER_TEMP, 'uploads'), basename(args[3]) + '\\n')
+      copyFileSync(args[3], join(process.env.RUNNER_TEMP, basename(args[3])))
+    } else throw new Error('unexpected gh call')
+  `)
+  const certificateSha256 = fixtureApkTools(root)
+  const runner = join(root, 'runner')
+  const head = Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: root, env }).stdout.toString().trim()
+  const easConfig = JSON.stringify({ cli: { appVersionSource: 'remote' }, build: { production: { autoIncrement: true } } })
+  writeFileSync(join(root, 'mobile/eas.json'), easConfig)
+  writeFileSync(join(root, 'bin/bunx'), `#!/usr/bin/env bun
+    const args = process.argv.slice(2)
+    if (args[1] === 'build:list') console.log('[]')
+    else if (args[1] === 'build') console.log(JSON.stringify([{
+      id: '${buildId}', status: 'FINISHED', platform: 'ANDROID', gitCommitHash: '${head}',
+      appVersion: '0.1.0', message: args[args.indexOf('--message') + 1],
+      buildProfile: 'production', distribution: 'STORE', artifacts: { buildUrl: 'https://fixture.invalid/release.apk' },
+    }]))
+    else throw new Error('unexpected EAS call')
+  `, { mode: 0o755 })
+  writeFileSync(join(root, 'mock-fetch.ts'), `globalThis.fetch = async url => {
+    if (url !== 'https://fixture.invalid/release.apk') throw new Error('unexpected URL')
+    return new Response('PK fixture build')
+  }`)
+  const result = Bun.spawnSync([process.execPath, '--no-env-file', '--preload', './mock-fetch.ts', 'scripts/mobile-release.ts'], {
+    cwd: root,
+    env: { ...env, MOBILE_RELEASE_PLATFORM: 'android', GITHUB_ACTIONS: 'true', RUNNER_TEMP: runner, EXPO_TOKEN: 'fixture-only' },
+  })
+  expect(result.exitCode, result.stderr.toString()).toBe(0)
+  const asset = `${PRODUCT_IDENTITY.mobileArtifactPrefix}-0.1.0-${buildId}.apk`
+  expect(readFileSync(join(runner, 'uploads'), 'utf8')).toBe(`${asset}\nmobile-release-android.json\n`)
+  const manifest = JSON.parse(readFileSync(join(runner, 'mobile-release-android.json'), 'utf8'))
+  expect(parseDelivery(manifest, 'https://github.com/fixture/repo')).toMatchObject({
+    asset, versionCode: 17, packageName: PRODUCT_IDENTITY.mobilePackage, certificateSha256,
+    size: Buffer.byteLength('PK fixture build'),
+    sha256: new Bun.CryptoHasher('sha256').update('PK fixture build').digest('hex'),
+    downloadUrl: `https://github.com/fixture/repo/releases/download/v1.1.0/${asset}`,
+  })
+  expect(readFileSync(join(root, 'mobile/eas.json'), 'utf8')).toBe(easConfig)
+})
 
 test('real runner dry-run never builds or mutates EAS config; draft releases fail closed', async () => {
   const { root, env } = fixtureRepo('v1.0.0', `#!/usr/bin/env bun\nconst args=process.argv.slice(2);\nif(args.some(a=>a.includes('/releases/tags/'))) console.log(JSON.stringify({id:1,tag_name:'v1.0.0',draft:process.env.FIXTURE_DRAFT==='true',prerelease:false,assets:[]}));\nelse if(args.includes('--paginate')) console.log('[[]]');\nelse throw new Error('unexpected mutation');\n`)
@@ -278,7 +375,10 @@ import { basename, join } from 'node:path'
 const dir = process.env.FIXTURE_DIR
 const args = process.argv.slice(2)
 const release = (id, tag, assets) => ({ id, tag_name: tag, draft: false, prerelease: false, assets })
-if (args[0] === 'api' && args.at(-1).endsWith('/releases/tags/v1.1.0')) console.log(JSON.stringify(release(2, 'v1.1.0', [])))
+if (args[0] === 'api' && args.at(-1).endsWith('/releases/tags/v1.1.0')) {
+  const assets = process.env.FIXTURE_DIGEST ? [{ id: 21, name: '${apkName}', digest: process.env.FIXTURE_DIGEST }] : []
+  console.log(JSON.stringify(release(2, 'v1.1.0', assets)))
+}
 else if (args[0] === 'api' && args.includes('--paginate')) console.log(JSON.stringify([[release(1, 'v1.0.0', [{ id: 11, name: 'mobile-release-android.json' }, { id: 12, name: '${apkName}' }]), release(2, 'v1.1.0', [])]]))
 else if (args[0] === 'api' && args.at(-1).endsWith('/releases/assets/11')) process.stdout.write(readFileSync(join(dir, 'previous.json')))
 else if (args[0] === 'release' && args[1] === 'download' && args[2] === 'v1.0.0') copyFileSync(join(dir, 'previous.apk'), join(args[args.indexOf('--dir') + 1], args[args.indexOf('--pattern') + 1]))
@@ -286,6 +386,7 @@ else if (args[0] === 'release' && args[1] === 'upload') { appendFileSync(join(di
 else throw new Error('unexpected gh ' + args.join(' '))
 `
   const { root, env } = fixtureRepo('v1.1.0', gh)
+  const certificateSha256 = fixtureApkTools(root)
   const fixtureDir = join(root, 'home')
   const head = Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: root, env }).stdout.toString().trim()
   const tree = Bun.spawnSync(['git', 'ls-tree', '-r', '-z', head], { cwd: root, env }).stdout.toString().trim()
@@ -294,9 +395,9 @@ else throw new Error('unexpected gh ' + args.join(' '))
   const sha256 = new Bun.CryptoHasher('sha256').update(apk).digest('hex')
   const previous: Delivery = { schemaVersion: 1, platform: 'android', tag: 'v1.0.0', commit, fingerprint: releaseFingerprint, version: '0.1.0', buildId, deliveredAt: '2026-10-25T12:00:00Z', destination: 'github-release', asset: apkName, sha256 }
   writeFileSync(join(fixtureDir, 'previous.json'), JSON.stringify(previous))
-  const run = () => Bun.spawnSync([process.execPath, '--no-env-file', 'scripts/mobile-release.ts'], {
+  const run = (overrides: Record<string, string> = {}) => Bun.spawnSync([process.execPath, '--no-env-file', 'scripts/mobile-release.ts'], {
     cwd: root,
-    env: { ...env, MOBILE_RELEASE_PLATFORM: 'android', GITHUB_ACTIONS: 'true', RUNNER_TEMP: join(root, 'runner'), FIXTURE_DIR: fixtureDir },
+    env: { ...env, MOBILE_RELEASE_PLATFORM: 'android', GITHUB_ACTIONS: 'true', RUNNER_TEMP: join(root, 'runner'), FIXTURE_DIR: fixtureDir, ...overrides },
   })
 
   writeFileSync(join(fixtureDir, 'previous.apk'), Buffer.from('PK tampered apk bytes'))
@@ -306,11 +407,34 @@ else throw new Error('unexpected gh ' + args.join(' '))
   expect(() => readFileSync(join(fixtureDir, 'uploads.log'))).toThrow()
 
   writeFileSync(join(fixtureDir, 'previous.apk'), apk)
+  const conflict = run({ FIXTURE_DIGEST: 'sha256:' + 'f'.repeat(64) })
+  expect(conflict.exitCode).toBe(1)
+  expect(conflict.stderr.toString()).toContain('existing APK')
+  expect(() => readFileSync(join(fixtureDir, 'uploads.log'))).toThrow()
+  for (const [key, value] of [
+    ['apkanalyzer', 'app.cchaha.mobile 17 0.1.0'],
+    ['apkanalyzer', `${PRODUCT_IDENTITY.mobilePackage} 17 0.1.1`],
+    ['apksigner', 'Signer #1 certificate DN: CN=Android Debug'],
+    ['apksigner', 'Signer #1 certificate SHA-256 digest: bad'],
+    ['apksigner', [1, 2].map(i => `Signer #${i} certificate SHA-256 digest: ${certificateSha256}`).join('\n')],
+  ] as const) {
+    const rejected = run({ [`FIXTURE_${key}`]: value })
+    expect(rejected.exitCode, value).toBe(1)
+    expect(() => readFileSync(join(fixtureDir, 'uploads.log'))).toThrow()
+  }
   const carried = run()
   expect(carried.exitCode, carried.stderr.toString()).toBe(0)
   expect(carried.stdout.toString()).toContain('Unchanged since v1.0.0')
   expect(readFileSync(join(fixtureDir, 'uploads.log'), 'utf8')).toBe(`v1.1.0 ${apkName}\nv1.1.0 mobile-release-android.json\n`)
   expect(readFileSync(join(fixtureDir, `uploaded-${apkName}`))).toEqual(apk)
-  const manifest = parseDelivery(JSON.parse(readFileSync(join(fixtureDir, 'uploaded-mobile-release-android.json'), 'utf8')))
+  const manifest = parseDelivery(JSON.parse(readFileSync(join(fixtureDir, 'uploaded-mobile-release-android.json'), 'utf8')), 'https://github.com/fixture/repo')
   expect(manifest).toMatchObject({ tag: 'v1.1.0', commit: head, fingerprint: releaseFingerprint, version: '0.1.0', buildId, asset: apkName, sha256 })
+  expect(manifest).toMatchObject({
+    packageName: PRODUCT_IDENTITY.mobilePackage, versionCode: 17, size: apk.byteLength,
+    certificateSha256, downloadUrl: `https://github.com/fixture/repo/releases/download/v1.1.0/${apkName}`,
+  })
+  writeFileSync(join(fixtureDir, 'uploads.log'), '')
+  const recovered = run({ FIXTURE_DIGEST: 'sha256:' + sha256 })
+  expect(recovered.exitCode, recovered.stderr.toString()).toBe(0)
+  expect(readFileSync(join(fixtureDir, 'uploads.log'), 'utf8')).toBe('v1.1.0 mobile-release-android.json\n')
 })

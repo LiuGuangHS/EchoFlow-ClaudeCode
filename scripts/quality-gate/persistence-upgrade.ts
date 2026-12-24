@@ -132,11 +132,16 @@ const checks: Check[] = [
     cwd: 'desktop',
   },
   {
-    title: 'Local index schema compatibility after protocol rollback and archive classification',
+    title: 'Local index schema compatibility, archive classification and usage rebuild',
     command: [
-      'bun', 'test', './src/server/services/localIndex/database.test.ts',
-      '--test-name-pattern', 'frozen v[45789]',
+      'bun', '--no-env-file', 'test', '--isolate',
+      './src/server/services/localIndex/database.test.ts', './src/server/services/localIndex/coordinator.test.ts',
+      '--test-name-pattern', 'frozen v[0-9]+|rebuilds v10 family claims',
     ],
+  },
+  {
+    title: 'Historical usage cache rebuild and future version preservation',
+    command: ['bun', '--no-env-file', 'test', './src/utils/__tests__/statsCache.test.ts'],
   },
   {
     title: 'Trace projection resource-window schema migrations',

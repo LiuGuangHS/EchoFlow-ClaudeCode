@@ -478,7 +478,7 @@ jobs:
             label: Windows-x64
             smoke_platform: windows
             arch: x64
-          - platform: windows-latest
+          - platform: windows-11-arm
             target_triple: aarch64-pc-windows-msvc
             builder_args: --win nsis --arm64
             builder_arch_arg: --arm64
@@ -536,7 +536,7 @@ jobs:
 
       - name: Install desktop dependencies
         working-directory: desktop
-        # The x64 Windows runner also packages ARM64; retain both native addons.
+        # Retain both native addons for cross-architecture packaging.
         run: bun install --frozen-lockfile --cpu="*"
 
       - name: Install adapter dependencies
@@ -641,6 +641,15 @@ jobs:
         env:
           ECHOFLOW_COMPILED_SIDECAR_SMOKE_STARTS: '20'
         run: bun run test:compiled-sidecar-smoke
+
+      - name: Rehearse native Windows ARM64 sidecar and recovery startup
+        if: matrix.smoke_platform == 'windows' && matrix.arch == 'arm64'
+        working-directory: desktop
+        env:
+          ECHOFLOW_COMPILED_SIDECAR_SMOKE_STARTS: '20'
+        run: |
+          if ($env:RUNNER_ARCH -ne 'ARM64') { throw 'Windows ARM64 rehearsal requires a native ARM64 runner' }
+          bun run test:compiled-sidecar-smoke
 
       - name: Build renderer and Electron bundles
         working-directory: desktop
@@ -871,6 +880,12 @@ jobs:
             throw "electron-builder did not create the Windows updater config: $updaterConfig"
           }
 
+      - name: Verify Windows application architecture and NSIS recovery input
+        if: matrix.smoke_platform == 'windows'
+        shell: pwsh
+        run: |
+          ./desktop/scripts/windows-installer-artifacts.ps1 -Arch ${{ matrix.arch }} -ApplicationDir "desktop/build-artifacts/electron/${{ matrix.unpacked_dir }}" -BinariesDir desktop/src-tauri/binaries
+
       - name: Stage project-owned Windows application executables
         if: matrix.smoke_platform == 'windows' && needs.signing-preflight.outputs.windows_signed == 'true'
         id: stage-signpath-application
@@ -879,6 +894,8 @@ jobs:
           $unpackedDir = Join-Path $PWD "desktop/build-artifacts/electron/${{ matrix.unpacked_dir }}"
           $stageDir = Join-Path $env:RUNNER_TEMP "signpath-application-${{ matrix.arch }}"
           $sidecarName = "claude-sidecar-${{ matrix.target_triple }}.exe"
+          $recoveryName = "installer-storage-recovery-${{ matrix.target_triple }}.exe"
+          $recoveryExecutable = Join-Path $unpackedDir "resources/installer-recovery/$recoveryName"
           $mainExecutable = Join-Path $unpackedDir "EchoFlow Code.exe"
           $sidecarExecutable = Join-Path $unpackedDir "resources/app.asar.unpacked/src-tauri/binaries/$sidecarName"
           $agentDesktopExecutable = Join-Path $unpackedDir "resources/app.asar.unpacked/src-tauri/binaries/agent-desktop.exe"
@@ -886,9 +903,11 @@ jobs:
           Copy-Item -LiteralPath $mainExecutable -Destination (Join-Path $stageDir "EchoFlow Code.exe")
           Copy-Item -LiteralPath $sidecarExecutable -Destination (Join-Path $stageDir $sidecarName)
           Copy-Item -LiteralPath $agentDesktopExecutable -Destination (Join-Path $stageDir "agent-desktop.exe")
+          Copy-Item -LiteralPath $recoveryExecutable -Destination (Join-Path $stageDir $recoveryName)
           "stage_dir=$stageDir" >> $env:GITHUB_OUTPUT
           "unpacked_dir=$unpackedDir" >> $env:GITHUB_OUTPUT
           "sidecar_name=$sidecarName" >> $env:GITHUB_OUTPUT
+          "recovery_name=$recoveryName" >> $env:GITHUB_OUTPUT
 
       - name: Upload unsigned Windows application executables
         if: matrix.smoke_platform == 'windows' && needs.signing-preflight.outputs.windows_signed == 'true'
@@ -915,6 +934,7 @@ jobs:
 
       - name: Restore and verify signed Windows application executables
         if: matrix.smoke_platform == 'windows' && needs.signing-preflight.outputs.windows_signed == 'true'
+        id: restore-signpath-application
         shell: pwsh
         env:
           REQUIRE_TRUSTED_WINDOWS_SIGNATURE: ${{ github.event_name != 'workflow_dispatch' || inputs.draft == false }}
@@ -922,6 +942,10 @@ jobs:
           $signedDir = Join-Path $env:RUNNER_TEMP "signpath-signed-application-${{ matrix.arch }}"
           $unpackedDir = "${{ steps.stage-signpath-application.outputs.unpacked_dir }}"
           $sidecarName = "${{ steps.stage-signpath-application.outputs.sidecar_name }}"
+          $recoveryName = "${{ steps.stage-signpath-application.outputs.recovery_name }}"
+          $signedRecovery = Join-Path $signedDir $recoveryName
+          $recoverySource = Join-Path $PWD "desktop/src-tauri/binaries/$recoveryName"
+          $recoveryExecutable = Join-Path $unpackedDir "resources/installer-recovery/$recoveryName"
           $mainExecutable = Join-Path $unpackedDir "EchoFlow Code.exe"
           $sidecarExecutable = Join-Path $unpackedDir "resources/app.asar.unpacked/src-tauri/binaries/$sidecarName"
           $agentDesktopExecutable = Join-Path $unpackedDir "resources/app.asar.unpacked/src-tauri/binaries/agent-desktop.exe"
@@ -946,6 +970,17 @@ jobs:
           Assert-SignPathSignature $mainExecutable
           Assert-SignPathSignature $sidecarExecutable
           Assert-SignPathSignature $agentDesktopExecutable
+          Assert-SignPathSignature $signedRecovery
+          $recoveryHash = (Get-FileHash -LiteralPath $signedRecovery -Algorithm SHA256).Hash
+          foreach ($destination in @($recoverySource, $recoveryExecutable)) {
+            Copy-Item -LiteralPath $signedRecovery -Destination $destination -Force
+            if ((Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash -ne $recoveryHash) {
+              throw "Signed recovery SHA-256 mismatch at $destination"
+            }
+            Assert-SignPathSignature $destination
+          }
+          ./desktop/scripts/windows-installer-artifacts.ps1 -Arch ${{ matrix.arch }} -ApplicationDir $unpackedDir -BinariesDir desktop/src-tauri/binaries -ExpectedRecoverySha256 $recoveryHash
+          "recovery_sha256=$recoveryHash" >> $env:GITHUB_OUTPUT
 
       - name: Package NSIS installer from signed Windows application
         if: matrix.smoke_platform == 'windows' && needs.signing-preflight.outputs.windows_signed == 'true'
@@ -1000,7 +1035,11 @@ jobs:
         run: |
           $signedInstaller = Join-Path $env:RUNNER_TEMP "signpath-signed-installer-${{ matrix.arch }}/${{ steps.stage-signpath-installer.outputs.installer_name }}"
           $installerPath = "${{ steps.stage-signpath-installer.outputs.installer_path }}"
+          $installerHash = (Get-FileHash -LiteralPath $signedInstaller -Algorithm SHA256).Hash
           Copy-Item -LiteralPath $signedInstaller -Destination $installerPath -Force
+          if ((Get-FileHash -LiteralPath $installerPath -Algorithm SHA256).Hash -ne $installerHash) {
+            throw "Signed installer SHA-256 mismatch at $installerPath"
+          }
           $signature = Get-AuthenticodeSignature -LiteralPath $installerPath
           if ($null -eq $signature.SignerCertificate) {
             throw "SignPath did not add an Authenticode signature to $installerPath"
@@ -1017,11 +1056,19 @@ jobs:
         if: matrix.smoke_platform == 'windows' && needs.signing-preflight.outputs.windows_signed == 'true'
         run: bun run scripts/refresh-windows-update-metadata.ts --installer "${{ steps.stage-signpath-installer.outputs.installer_path }}" --metadata desktop/build-artifacts/electron/latest.yml
 
+      - name: Verify final Windows update metadata and installer bytes
+        if: matrix.smoke_platform == 'windows'
+        run: bun run scripts/refresh-windows-update-metadata.ts --verify-only --installer "desktop/build-artifacts/electron/EchoFlow-Code-${{ steps.version.outputs.value }}-win-${{ matrix.arch }}.exe" --metadata desktop/build-artifacts/electron/latest.yml --app-update "desktop/build-artifacts/electron/${{ matrix.unpacked_dir }}/resources/app-update.yml"
+
       - name: Verify Windows installer execution
-        if: matrix.smoke_platform == 'windows' && matrix.arch == 'x64'
-        timeout-minutes: 10
+        if: matrix.smoke_platform == 'windows'
+        timeout-minutes: 20
         working-directory: desktop
-        run: powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File ./scripts/windows-installer-smoke.ps1 -ArtifactsDir ./build-artifacts/electron -Arch x64
+        env:
+          ECHOFLOW_SIGNED_RECOVERY_SHA256: ${{ steps.restore-signpath-application.outputs.recovery_sha256 }}
+          ECHOFLOW_WINDOWS_SIGNED: ${{ needs.signing-preflight.outputs.windows_signed }}
+          REQUIRE_TRUSTED_WINDOWS_SIGNATURE: ${{ github.event_name != 'workflow_dispatch' || inputs.draft == false }}
+        run: powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File ./scripts/windows-installer-smoke.ps1 -ArtifactsDir ./build-artifacts/electron -Arch ${{ matrix.arch }}
 
       - name: Upload Windows installer diagnostics
         if: always() && matrix.smoke_platform == 'windows' && matrix.arch == 'x64'
@@ -1031,6 +1078,15 @@ jobs:
           path: desktop/build-artifacts/electron/windows-installer-smoke-x64/
           retention-days: 14
           # Earlier build failures may prevent the smoke from starting.
+          if-no-files-found: ignore
+
+      - name: Upload Windows ARM64 installer diagnostics
+        if: always() && matrix.smoke_platform == 'windows' && matrix.arch == 'arm64'
+        uses: actions/upload-artifact@v6
+        with:
+          name: windows-installer-diagnostics-${{ matrix.arch }}
+          path: desktop/build-artifacts/electron/windows-installer-smoke-arm64/
+          retention-days: 14
           if-no-files-found: ignore
 
       - name: Verify packaged app structure
@@ -1111,7 +1167,7 @@ jobs:
 
           missing=()
           for file in "${expected[@]}"; do
-            [ -f "$file" ] || missing+=("$file")
+            if [ ! -f "$file" ] || [ ! -s "$file" ]; then missing+=("$file"); fi
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             printf '::error::Missing release assets for %s: %s\n' "${{ matrix.label }}" "${missing[*]}"
@@ -1289,12 +1345,21 @@ jobs:
 
           missing=()
           for file in "${expected[@]}"; do
-            [ -f "artifacts/release-assets/$file" ] || missing+=("$file")
+            if [ ! -f "artifacts/release-assets/$file" ] || [ ! -s "artifacts/release-assets/$file" ]; then missing+=("$file"); fi
           done
           if [ "${#missing[@]}" -gt 0 ]; then
             printf '::error::Missing complete release assets: %s\n' "${missing[*]}"
             exit 1
           fi
+          # The upload glob includes every executable. A leaked bootstrap,
+          # helper or stale architecture must never become a release asset.
+          shopt -s nullglob
+          for file in artifacts/release-assets/*.exe artifacts/release-assets/*.exe.blockmap; do
+            if ! printf '%s\n' "${expected[@]}" | grep -Fxq -- "${file##*/}"; then
+              echo "::error::Unexpected Windows release asset: $file"
+              exit 1
+            fi
+          done
 
       - name: Download update metadata artifacts
         uses: actions/download-artifact@v7

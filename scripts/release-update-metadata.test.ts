@@ -70,6 +70,39 @@ describe('release update metadata merge', () => {
     expect(await run()).toMatchObject({ code: 1, error: expect.stringContaining('SHA-512') })
   })
 
+  test('blocks an absent Windows channel and swapped Windows matrix labels before writing', async () => {
+    const metadataDir = tempDir()
+    const assetsDir = tempDir()
+    const outDir = tempDir()
+    const version = '0.9.0'
+    const writeLane = (label: string, suffix: string) => {
+      const url = `EchoFlow-Code-${version}-${suffix}`
+      writeFileSync(join(assetsDir, url), suffix)
+      const file = { url, size: suffix.length, sha512: createHash('sha512').update(suffix).digest('base64') }
+      writeFileSync(join(metadataDir, label), stringify({ version, files: [file], path: url, sha512: file.sha512 }))
+    }
+    const run = async () => {
+      const proc = Bun.spawn([process.execPath, '--no-env-file', 'scripts/release-update-metadata.ts',
+        '--metadata-dir', metadataDir, '--out-dir', outDir, '--assets-dir', assetsDir, '--version', version],
+      { stdout: 'pipe', stderr: 'pipe' })
+      const [code, error] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
+      return { code, error }
+    }
+    writeLane('latest-linux-Linux-x64.yml', 'linux-x86_64.AppImage')
+    writeLane('latest-linux-arm64-Linux-ARM64.yml', 'linux-arm64.AppImage')
+    expect(await run()).toMatchObject({ code: 1, error: expect.stringContaining('latest.yml') })
+    expect(readdirSync(outDir)).toEqual([])
+    writeLane('latest-Windows-x64.yml', 'win-arm64.exe')
+    writeLane('latest-Windows-ARM64.yml', 'win-x64.exe')
+    expect(await run()).toMatchObject({ code: 1, error: expect.stringContaining('Windows') })
+    expect(readdirSync(outDir)).toEqual([])
+    writeLane('latest-Windows-x64.yml', 'win-x64.exe')
+    writeLane('latest-Windows-ARM64.yml', 'win-arm64.exe')
+    expect(await run()).toEqual({ code: 0, error: '' })
+    expect(parse(readFileSync(join(outDir, 'latest.yml'), 'utf8')).files.map((file: { url: string }) => file.url))
+      .toEqual(['EchoFlow-Code-0.9.0-win-x64.exe', 'EchoFlow-Code-0.9.0-win-arm64.exe'])
+  })
+
   test('merges namespaced macOS x64 and arm64 metadata into standard latest-mac.yml', () => {
     const inputDir = tempDir()
     const outputDir = tempDir()

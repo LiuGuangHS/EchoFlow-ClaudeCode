@@ -1,13 +1,14 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { resolveSpecifier } from './pr/module-graph'
 import { PRODUCT_IDENTITY } from '../src/utils/productIdentity.generated'
+import { isAndroidUpdate, isApkAsset, type ApkMetadata } from '../mobile/src/core/androidUpdateManifest'
 
 export const EAS_CLI_VERSION = '25.3.0'
 export type Platform = 'ios' | 'android'
-export type Delivery = {
+export type Delivery = Partial<ApkMetadata> & {
   schemaVersion: 1
   platform: Platform
   tag: string
@@ -20,27 +21,49 @@ export type Delivery = {
   asset?: string
   sha256?: string
 }
-type Release = { id: number, tag_name: string, draft: boolean, prerelease: boolean, assets: { id: number, name: string }[] }
+type Release = { id: number, tag_name: string, draft: boolean, prerelease: boolean, assets: { id: number, name: string, digest?: string | null }[] }
 type Build = { id: string, status: string, platform: string, gitCommitHash: string, message?: string, appVersion: string, buildProfile: string, distribution: string, isForIosSimulator?: boolean, artifacts?: { buildUrl?: string, applicationArchiveUrl?: string } }
 type Submission = { status: string, submittedBuild?: { id: string }, iosConfig?: { ascAppIdentifier: string } }
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const sha = /^[a-f0-9]{40}$/
 const digest = /^[a-f0-9]{64}$/
 
-export function parseDelivery(value: unknown): Delivery {
+export function parseDelivery(value: unknown, repoUrl: string = PRODUCT_IDENTITY.repoUrl): Delivery {
   const item = value as Delivery
-  const asset = item?.asset
   if (!item || item.schemaVersion !== 1) throw new Error('Unsupported mobile delivery manifest schema; refusing to overwrite it')
+  const hasMetadata = ['packageName', 'versionCode', 'certificateSha256', 'size', 'downloadUrl'].some(key => key in item)
   if (!['ios', 'android'].includes(item.platform) || !/^v\d+\.\d+\.\d+$/.test(item.tag)
     || !sha.test(item.commit) || !digest.test(item.fingerprint) || !semver.test(item.version)
     || !/^[a-f0-9-]{36}$/.test(item.buildId) || !Number.isFinite(Date.parse(item.deliveredAt))
     || item.destination !== (item.platform === 'ios' ? 'app-store-connect' : 'github-release')
-    || (item.platform === 'android' && (typeof asset !== 'string'
-      || ![PRODUCT_IDENTITY.mobileArtifactPrefix, PRODUCT_IDENTITY.legacyMobileArtifactPrefix].some(prefix => asset.startsWith(`${prefix}-`) && /^[\w.-]+\.apk$/.test(asset.slice(prefix.length + 1)))
-      || !digest.test(item.sha256 ?? '')))) {
+    || (item.platform === 'android' && (!isApkAsset(item.asset) || !digest.test(item.sha256 ?? '')
+      || (hasMetadata && !isAndroidUpdate(item, repoUrl))))) {
     throw new Error('Invalid mobile delivery manifest')
   }
   return item
+}
+
+/** Read the signed archive, since EAS assigns versionCode remotely at build time. */
+export function describeApk(input: {
+  summary: string, certificates: string, size: number, version: string, downloadUrl: string,
+  previous?: Delivery, carry: boolean,
+}): ApkMetadata {
+  const [packageName, code, versionName, extra] = input.summary.trim().split(/\s+/)
+  if (packageName !== PRODUCT_IDENTITY.mobilePackage || versionName !== input.version || extra !== undefined ||
+      !code || !/^[1-9]\d*$/.test(code)) throw new Error('APK package or version does not match the mobile release')
+  const versionCode = Number(code)
+  if (/CN\s*=\s*Android Debug/i.test(input.certificates)) throw new Error('Refusing to distribute an APK signed with the default debug key')
+  const signers = input.certificates.split(/\r?\n/).filter(line => /^Signer #\d+ certificate SHA-256 digest:/i.test(line))
+  const certificateSha256 = signers[0]?.match(/^Signer #1 certificate SHA-256 digest:\s*([a-f0-9]{64})\s*$/i)?.[1]?.toLowerCase()
+  if (signers.length !== 1 || !certificateSha256) throw new Error('Expected exactly one verified APK signing certificate')
+  const previous = input.previous
+  if (previous?.versionCode !== undefined) {
+    if (previous.certificateSha256 !== certificateSha256) throw new Error('APK signing certificate changed')
+    if (input.carry ? versionCode !== previous.versionCode || input.size !== previous.size : versionCode <= previous.versionCode) {
+      throw new Error('APK versionCode or size conflicts with the previous delivery')
+    }
+  }
+  return { packageName, versionCode, certificateSha256, size: input.size, downloadUrl: input.downloadUrl }
 }
 
 export function isBuildInput(path: string, dependencies: ReadonlySet<string> = new Set()) {
@@ -119,7 +142,14 @@ export function planDelivery(input: { platform: Platform, tag: string, commit: s
   return { build: true, reason: latest ? 'Mobile production inputs changed' : 'First mobile delivery', previous: latest }
 }
 
-export async function deliverBuild(platform: Platform, build: Build, effects: { submit: (id: string) => Promise<void>, uploadApk: (build: Build) => Promise<{ asset: string, sha256: string }>, record: (details: { buildId: string, asset?: string, sha256?: string }) => Promise<void> }) {
+type Artifact = Partial<ApkMetadata> & { asset: string, sha256: string }
+type DeliveryDetails = { buildId: string } & Partial<Artifact>
+
+export async function deliverBuild(platform: Platform, build: Build, effects: {
+  submit: (id: string) => Promise<void>
+  uploadApk: (build: Build) => Promise<Artifact>
+  record: (details: DeliveryDetails) => Promise<void>
+}) {
   if (build.status !== 'FINISHED' || build.platform.toLowerCase() !== platform) throw new Error('Cannot deliver an unfinished or wrong-platform build')
   if (platform === 'ios') {
     await effects.submit(build.id)
@@ -130,12 +160,16 @@ export async function deliverBuild(platform: Platform, build: Build, effects: { 
   }
 }
 
-export async function carryForwardApk(previous: Delivery, effects: { download: (previous: Delivery) => Promise<{ path: string, sha256: string }>, upload: (path: string) => Promise<void>, record: (details: { buildId: string, asset: string, sha256: string }) => Promise<void> }) {
+export async function carryForwardApk(previous: Delivery, effects: {
+  download: (previous: Delivery) => Promise<{ path: string, sha256: string }>
+  upload: (path: string) => Promise<void | ApkMetadata>
+  record: (details: { buildId: string } & Artifact) => Promise<void>
+}) {
   if (previous.platform !== 'android' || !previous.asset || !previous.sha256) throw new Error('Only a recorded Android APK can be attached to a later release')
   const apk = await effects.download(previous)
   if (apk.sha256 !== previous.sha256) throw new Error('Previously delivered APK no longer matches its recorded checksum')
-  await effects.upload(apk.path)
-  await effects.record({ buildId: previous.buildId, asset: previous.asset, sha256: apk.sha256 })
+  const metadata = await effects.upload(apk.path)
+  await effects.record({ buildId: previous.buildId, asset: previous.asset, sha256: apk.sha256, ...metadata })
 }
 
 export function buildMessage(platform: Platform, fingerprint: string) {
@@ -189,6 +223,7 @@ async function main() {
   const tag = process.env.MOBILE_RELEASE_TAG ?? ''
   const platform = process.env.MOBILE_RELEASE_PLATFORM as Platform
   const repo = process.env.GITHUB_REPOSITORY ?? ''
+  const repoUrl = `https://github.com/${repo}`
   const dryRun = process.argv.includes('--dry-run')
   if (!/^v\d+\.\d+\.\d+$/.test(tag) || !['ios', 'android'].includes(platform) || !/^[\w.-]+\/[\w.-]+$/.test(repo)) throw new Error('Expected explicit release tag, platform and GITHUB_REPOSITORY')
   if (!dryRun && process.env.GITHUB_ACTIONS !== 'true') throw new Error('Delivery runs only in GitHub Actions; use --dry-run for read-only planning')
@@ -215,7 +250,7 @@ async function main() {
   for (const release of releases.filter(item => !item.draft && !item.prerelease)) {
     const asset = release.assets.find(item => item.name === manifestName)
     if (!asset) continue
-    const delivery = parseDelivery(JSON.parse(await gh('api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${asset.id}`)))
+    const delivery = parseDelivery(JSON.parse(await gh('api', '-H', 'Accept: application/octet-stream', `repos/${repo}/releases/assets/${asset.id}`)), repoUrl)
     if (delivery.platform !== platform || delivery.tag !== release.tag_name) throw new Error('Mobile delivery manifest does not match its release')
     if (platform === 'android' && !release.assets.some(item => item.name === delivery.asset)) throw new Error('Previously delivered APK is missing; restore it before releasing')
     deliveries.push(delivery)
@@ -226,13 +261,45 @@ async function main() {
   if (dryRun || (!plan.build && !plan.carry)) return
   const outputDir = resolve(process.env.RUNNER_TEMP ?? root, `mobile-release-${platform}`)
   mkdirSync(outputDir, { recursive: true })
-  const record = async (details: { buildId: string, asset?: string, sha256?: string }) => {
+  const record = async (details: DeliveryDetails) => {
     const delivery: Delivery = { schemaVersion: 1, platform, tag, commit, fingerprint, version, ...details, deliveredAt: new Date().toISOString(), destination: platform === 'ios' ? 'app-store-connect' : 'github-release' }
-    parseDelivery(delivery)
+    parseDelivery(delivery, repoUrl)
+    if (platform === 'android' && !isAndroidUpdate(delivery, repoUrl)) throw new Error('Missing Android update metadata')
     const path = resolve(outputDir, manifestName)
     writeFileSync(path, JSON.stringify(delivery, null, 2) + '\n')
-    await gh('release', 'upload', tag, path, '--clobber', '--repo', repo)
+    await gh('release', 'upload', tag, path, ...(platform === 'ios' ? ['--clobber'] : []), '--repo', repo)
     console.log(`${platform}: delivered mobile ${version}, EAS build ${details.buildId}`)
+  }
+  const uploadVerifiedApk = async (path: string, asset: string, sha256: string) => {
+    const entries = (await command(['unzip', '-Z1', path], root)).split('\n')
+    if (!entries.includes('AndroidManifest.xml')) throw new Error('Expected an installable APK, not an Android App Bundle')
+    const certificates = await command(['apksigner', 'verify', '--print-certs', path], root)
+    const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
+    const analyzer = Bun.which('apkanalyzer') ?? (sdk && resolve(sdk, 'cmdline-tools/latest/bin/apkanalyzer'))
+    if (!analyzer) throw new Error('Android SDK command-line tools (apkanalyzer) required for APK metadata')
+    const summary = await command([analyzer, 'apk', 'summary', path], root)
+    const metadata = describeApk({
+      summary, certificates, size: statSync(path).size, version,
+      downloadUrl: `${repoUrl}/releases/download/${tag}/${asset}`,
+      previous: plan.previous, carry: !plan.build,
+    })
+    const candidate = { schemaVersion: 1, platform, destination: 'github-release', tag, version, asset, sha256, ...metadata }
+    if (!isAndroidUpdate(candidate, repoUrl)) throw new Error('Invalid Android update metadata')
+    // A retry can find the APK already public after losing the manifest upload.
+    const existing = target.assets.find(item => item.name === asset)
+    if (existing) {
+      let digest = existing.digest
+      if (!digest) {
+        const dir = resolve(outputDir, 'existing')
+        mkdirSync(dir, { recursive: true })
+        await gh('release', 'download', tag, '--pattern', asset, '--dir', dir, '--clobber', '--repo', repo)
+        digest = 'sha256:' + createHash('sha256').update(readFileSync(resolve(dir, asset))).digest('hex')
+      }
+      if (digest !== 'sha256:' + sha256) throw new Error('Refusing to replace an existing APK with different bytes')
+    } else {
+      await gh('release', 'upload', tag, path, '--repo', repo)
+    }
+    return metadata
   }
   if (!plan.build) {
     await carryForwardApk(plan.previous!, {
@@ -241,7 +308,7 @@ async function main() {
         const path = resolve(outputDir, previous.asset!)
         return { path, sha256: createHash('sha256').update(readFileSync(path)).digest('hex') }
       },
-      upload: async path => { await gh('release', 'upload', tag, path, '--clobber', '--repo', repo) },
+      upload: path => uploadVerifiedApk(path, plan.previous!.asset!, plan.previous!.sha256!),
       record,
     })
     return
@@ -288,13 +355,8 @@ async function main() {
         const asset = `${PRODUCT_IDENTITY.mobileArtifactPrefix}-${version}-${finished.id}.apk`
         const path = resolve(outputDir, asset)
         writeFileSync(path, bytes)
-        const entries = (await command(['unzip', '-Z1', path], root)).split('\n')
-        if (!entries.includes('AndroidManifest.xml')) throw new Error('Expected an installable APK, not an Android App Bundle')
-        const certificate = await command(['apksigner', 'verify', '--print-certs', path], root)
-        if (/CN=Android Debug/i.test(certificate)) throw new Error('Refusing to distribute an APK signed with the default debug key')
-        // Android packaging is fixed to APK by the production profile; never submit to Play.
-        await gh('release', 'upload', tag, path, '--clobber', '--repo', repo)
-        return { asset, sha256: createHash('sha256').update(bytes).digest('hex') }
+        const sha256 = createHash('sha256').update(bytes).digest('hex')
+        return { asset, sha256, ...await uploadVerifiedApk(path, asset, sha256) }
       },
       record,
     })

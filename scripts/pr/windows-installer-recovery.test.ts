@@ -4,12 +4,95 @@ import { execFile, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { parse } from 'yaml'
 import { discoverDesktopStorage, initializeDesktopStorage } from '../../desktop/electron/services/desktopStorageStartup'
 import { assertWindowsMigrationInventory } from '../../src/server/migrationInventoryWindows'
 import { buildEchoFlowOwnershipMarker } from '../../src/utils/echoFlowConfigRoot'
 import { createSandboxedTestEnvironment } from './test-environment'
 
 describe('Windows installer recovery prerequisites', () => {
+  test('staging refuses empty blockmaps and extra Windows executables before upload', () => {
+    const workflow = parse(readFileSync('.github/workflows/release-desktop.yml', 'utf8'))
+    const checks = workflow.jobs['publish-release'].steps.find((step: { name: string }) => step.name === 'Validate complete release asset set')
+    const root = mkdtempSync(path.join(tmpdir(), 'windows-release-assets-'))
+    const assets = path.join(root, 'artifacts', 'release-assets')
+    const version = '0.9.0'
+    const run = () => spawnSync('bash', ['-e', '-c', checks.run], {
+      cwd: root, env: createSandboxedTestEnvironment(path.join(root, 'home'), { APP_VERSION: version }), encoding: 'utf8',
+    })
+    try {
+      mkdirSync(assets, { recursive: true })
+      for (const [, suffix] of checks.run.matchAll(/"EchoFlow-Code-\$\{APP_VERSION\}-([^"]+)"/g)) {
+        writeFileSync(path.join(assets, `EchoFlow-Code-${version}-${suffix}`), 'asset')
+      }
+      expect(run().status).toBe(0)
+      const blockmap = path.join(assets, `EchoFlow-Code-${version}-win-arm64.exe.blockmap`)
+      writeFileSync(blockmap, '')
+      expect(run().status).toBe(1)
+      writeFileSync(blockmap, 'asset')
+      writeFileSync(path.join(assets, 'installer-storage-recovery-aarch64-pc-windows-msvc.exe'), 'stray')
+      expect(run().status).toBe(1)
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test('signs the exact target bridge, restores both inputs and verifies them before repackaging', () => {
+    const workflow = parse(readFileSync('.github/workflows/release-desktop.yml', 'utf8'))
+    const steps = workflow.jobs.build.steps as { name: string; run?: string; if?: string }[]
+    const step = (name: string) => steps.find(entry => entry.name === name)!
+    const config = readFileSync('.github/signpath/windows-application.xml', 'utf8')
+    expect(config).toMatch(/<pe-file path="installer-storage-recovery-\*\.exe">\s*<authenticode-sign\/>\s*<\/pe-file>/)
+    const stage = step('Stage project-owned Windows application executables')
+    const restore = step('Restore and verify signed Windows application executables')
+    expect(stage.run).toContain('installer-storage-recovery-${{ matrix.target_triple }}.exe')
+    expect(stage.run).toContain('Copy-Item -LiteralPath $recoveryExecutable')
+    expect(restore.if).toContain("windows_signed == 'true'")
+    expect(restore.run).toContain('resources/installer-recovery/$recoveryName')
+    expect(restore.run).toContain('desktop/src-tauri/binaries/$recoveryName')
+    expect(restore.run).toMatch(/Get-FileHash -LiteralPath \$signedRecovery -Algorithm SHA256[\s\S]*foreach \(\$destination in @\(\$recoverySource, \$recoveryExecutable\)\)[\s\S]*Copy-Item -LiteralPath \$signedRecovery[\s\S]*Get-FileHash -LiteralPath \$destination -Algorithm SHA256[\s\S]*Assert-SignPathSignature \$destination/)
+    expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(step('Package NSIS installer from signed Windows application')))
+    expect(step('Restore and verify signed Windows installer').run).toContain('Get-FileHash -LiteralPath $signedInstaller -Algorithm SHA256')
+  })
+
+  test('runs the final installer on each native Windows architecture and retains its diagnostics', () => {
+    const build = parse(readFileSync('.github/workflows/release-desktop.yml', 'utf8')).jobs.build
+    const rows = build.strategy.matrix.include.filter((row: { smoke_platform: string }) => row.smoke_platform === 'windows')
+    expect(rows.map((row: { platform: string; arch: string }) => [row.platform, row.arch])).toEqual([
+      ['windows-latest', 'x64'], ['windows-11-arm', 'arm64'],
+    ])
+    const steps = build.steps as { name: string; run?: string; if?: string; with?: { path?: string } }[]
+    const execute = steps.find(step => step.name === 'Verify Windows installer execution')!
+    expect(execute.if).toBe("matrix.smoke_platform == 'windows'")
+    expect(execute.run).toContain('-Arch ${{ matrix.arch }}')
+    expect(steps.some(step => step.if?.includes("matrix.arch == 'arm64'") && step.run?.includes('test:compiled-sidecar-smoke'))).toBe(true)
+    for (const arch of ['x64', 'arm64']) {
+      expect(steps.some(step => step.if?.includes('always()') && step.with?.path?.endsWith(`windows-installer-smoke-${arch}/`))).toBe(true)
+    }
+    const smoke = readFileSync('desktop/scripts/windows-installer-smoke.ps1', 'utf8')
+    expect(smoke).toContain("ValidateSet('x64', 'arm64')")
+    expect(smoke).toContain('installer-storage-recovery-aarch64-pc-windows-msvc.exe')
+    expect(smoke).toContain('Assert-WindowsInstallerBinary')
+    expect(smoke).toContain('PreviousInstallerSha256')
+    expect(smoke).toContain('old-uninstaller.exe')
+    expect(smoke).toContain('app-update.yml')
+    const settle = smoke.match(/function Clear-InstallerFallbackProcesses \{[\s\S]*?^\}/m)?.[0] ?? ''
+    expect(settle).not.toContain('Stop-Process')
+  })
+
+  test('rejects an incompatible embedded bridge and concurrent recovery before any old uninstall', () => {
+    const hook = readFileSync('desktop/build/installer.nsh', 'utf8')
+    const helper = readFileSync('desktop/build/recover-legacy-install-data.ps1', 'utf8')
+    const smoke = readFileSync('desktop/scripts/windows-installer-smoke.ps1', 'utf8')
+    expect(hook).toContain('-RecoveryArchitecture')
+    expect(hook).toMatch(/!macro customInit[\s\S]*IsNativeARM64[\s\S]*SetErrorLevel 20[\s\S]*Quit/)
+    expect(helper).toMatch(/Assert-WindowsInstallerBinary[\s\S]*& \$Bridge @arguments/)
+    expect(helper).toMatch(/\.WaitOne\(0\)[\s\S]*\$result = Invoke-LegacyRecovery[\s\S]*finally[\s\S]*\.ReleaseMutex\(\)[\s\S]*\.Dispose\(\)/)
+    expect(smoke).toContain('Another installer storage recovery is in progress')
+    expect(smoke).toContain('Wrong recovery architecture')
+    expect(smoke).toContain('Install-contained data refusal')
+  })
+
   test('checks both package aliases before taking the branded-profile fast path', () => {
     const hook = readFileSync('desktop/build/installer.nsh', 'utf8').replace(/\r\n/g, '\n')
     const helper = readFileSync('desktop/build/recover-legacy-install-data.ps1', 'utf8')

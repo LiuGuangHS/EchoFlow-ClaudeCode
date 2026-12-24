@@ -247,7 +247,7 @@ function mergeEntries(entries: MetadataEntry[]) {
   return merged
 }
 
-function mergedChannels(options: MergeUpdateMetadataOptions) {
+function mergedChannels(options: MergeUpdateMetadataOptions, releaseVersion?: string) {
   const metadataDir = resolve(options.metadataDir)
   const metadataFiles = walkMetadataFiles(metadataDir)
   if (metadataFiles.length === 0) {
@@ -263,6 +263,14 @@ function mergedChannels(options: MergeUpdateMetadataOptions) {
     if (typeof metadata.version !== 'string' || !metadata.version.trim()) throw new Error(`Missing version in ${sourcePath}`)
     version ??= metadata.version
     if (metadata.version !== version) throw new Error(`Cannot merge update metadata with different versions for ${canonicalName}: ${version} vs ${metadata.version}`)
+    if (releaseVersion && canonicalName === 'latest.yml' && basename(sourcePath) !== 'latest.yml') {
+      const arch = /^latest-Windows-(x64|ARM64)\.ya?ml$/.exec(basename(sourcePath))?.[1]?.toLowerCase()
+      const expected = `EchoFlow-Code-${releaseVersion}-win-${arch}.exe`
+      const files = Array.isArray(metadata.files) ? metadata.files : []
+      if (!arch || files.length !== 1 || files[0]?.url !== expected || metadata.path !== expected || metadata.sha512 !== files[0]?.sha512) {
+        throw new Error(`Windows update metadata does not match its matrix architecture or primary checksum: ${sourcePath}`)
+      }
+    }
 
     const entries = groups.get(canonicalName) ?? []
     entries.push({ sourcePath, canonicalName, metadata })
@@ -286,6 +294,7 @@ const channelAssets: Record<string, { required: string[], optional: string[] }> 
 
 async function verifyAssets(channels: ReturnType<typeof mergedChannels>, assetsDir: string, version: string) {
   if (!/^[0-9]+[.][0-9]+[.][0-9]+$/.test(version)) throw new Error('Invalid release version')
+  if (!channels.some(channel => channel.name === 'latest.yml')) throw new Error('Missing Windows update channel latest.yml')
   const prefix = `EchoFlow-Code-${version}-`
   for (const { name, metadata } of channels) {
     if (metadata.version !== version) throw new Error(`Unexpected release version in ${name}`)
@@ -324,7 +333,7 @@ export function mergeUpdateMetadataArtifacts(options: MergeUpdateMetadataOptions
 if (import.meta.main) {
   try {
     const options = parseArgs(process.argv.slice(2))
-    const channels = mergedChannels(options)
+    const channels = mergedChannels(options, options.version)
     if (options.assetsDir && options.version) await verifyAssets(channels, options.assetsDir, options.version)
     const result = writeChannels(resolve(options.outDir), channels)
     for (const file of result.writtenFiles) {
