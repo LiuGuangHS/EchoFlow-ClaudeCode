@@ -136,7 +136,7 @@ describe('image generation protocol settings', () => {
     render(<ProviderSettings />)
     fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
     const dialog = within(screen.getByRole('dialog'))
-    // A bundled, neutral preset stands in for the removed sponsor preset.
+    // A bundled, neutral preset stands in for a retired third-party preset.
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
     fireEvent.change(dialog.getAllByPlaceholderText('sk-...')[0]!, { target: { value: 'fake-new-key' } })
     fireEvent.click(dialog.getByRole('switch', { name: 'Enable image generation' }))
@@ -158,7 +158,7 @@ describe('image generation protocol settings', () => {
     fireEvent.change(dialog.getByRole('textbox', { name: /Image model/ }), { target: { value: 'grok-image-fixture' } })
     expect(dialog.getByRole('combobox', { name: 'Image API protocol' })).toHaveValue('xai_images')
 
-    // No bundled preset owns a sponsor image protocol. handlePresetChange drops
+    // No bundled preset owns a third-party image protocol. handlePresetChange drops
     // the manual choice and resets image generation to the built-in default.
     fireEvent.click(dialog.getByRole('button', { name: 'Kimi' }))
     expect(dialog.getByRole('switch', { name: 'Enable image generation' })).not.toBeChecked()
@@ -168,7 +168,7 @@ describe('image generation protocol settings', () => {
   })
 })
 
-describe('active sponsor providers', () => {
+describe('retired third-party provider offers', () => {
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
     vi.spyOn(useSettingsStore.getState(), 'fetchAll').mockResolvedValue()
@@ -182,15 +182,14 @@ describe('active sponsor providers', () => {
     vi.restoreAllMocks()
   })
 
-  it('does not offer third-party sponsor presets, badges, defaults or signup offers', async () => {
+  it('does not offer retired third-party presets, badges, defaults or signup offers', async () => {
     const open = vi.spyOn(getDesktopHost().shell, 'open').mockResolvedValue()
     render(<ProviderSettings />)
     fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
     const dialog = within(screen.getByRole('dialog'))
 
-    // Product policy: upstream/third-party sponsorship, rebate and promotion
-    // entries are excluded. Assert their absence explicitly instead of deleting
-    // the old sponsor assertions.
+    // Retired upstream and third-party promotion entries stay excluded. Assert
+    // their absence explicitly so they cannot return to the provider picker.
     for (const preset of useProviderStore.getState().presets) {
       expect(preset.id).not.toMatch(/aruhub|modelflare|atlas|apismart|openrouter/i)
     }
@@ -219,7 +218,7 @@ describe('active sponsor providers', () => {
     render(<ProviderSettings />)
     fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
     const dialog = within(screen.getByRole('dialog'))
-    // A bundled, neutral preset stands in for the removed sponsor preset.
+    // A bundled, neutral preset stands in for a retired third-party preset.
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
     fireEvent.change(dialog.getAllByPlaceholderText('sk-...')[0]!, { target: { value: 'fake-modelflare-key' } })
     fireEvent.click(dialog.getByRole('radio', { name: 'Direct' }))
@@ -229,14 +228,14 @@ describe('active sponsor providers', () => {
     }))
   })
 
-  it('does not offer Modelflare sponsor defaults, badges or signup campaigns', async () => {
+  it('does not offer Modelflare defaults, badges or signup campaigns', async () => {
     const open = vi.spyOn(getDesktopHost().shell, 'open').mockResolvedValue()
     render(<ProviderSettings />)
     fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
     const dialog = within(screen.getByRole('dialog'))
 
-    // Product policy: no third-party sponsor chips, badges, sponsor-owned
-    // defaults or campaign links. Assert the absence explicitly.
+    // Retired third-party presets must not restore badges, defaults or campaign
+    // links. Assert the absence explicitly.
     for (const name of ['Modelflare', 'AruHub', 'Atlas Cloud', 'ApiSmart']) {
       expect(dialog.queryByRole('button', { name })).not.toBeInTheDocument()
     }
@@ -260,7 +259,7 @@ describe('active sponsor providers', () => {
     render(<ProviderSettings />)
     fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
     const dialog = within(screen.getByRole('dialog'))
-    // A bundled, neutral preset stands in for the removed sponsor preset.
+    // A bundled, neutral preset stands in for a retired third-party preset.
     fireEvent.click(dialog.getByRole('button', { name: 'DeepSeek' }))
 
     // DeepSeek is an Anthropic-endpoint preset whose protocol the user may
@@ -290,7 +289,7 @@ describe('active sponsor providers', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Add Model/ }))
     const dialog = within(screen.getByRole('dialog'))
     // OpenCode Go is the only bundled preset that owns its per-model protocol;
-    // the removed sponsor preset used to be the fixture here.
+    // a retired third-party preset used to be the fixture here.
     fireEvent.click(dialog.getByRole('button', { name: 'OpenCode Go' }))
 
     expect(dialog.getByText('OpenAI Chat Completions (proxy)')).toBeInTheDocument()
@@ -320,7 +319,7 @@ describe('active sponsor providers', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /Add Model/ }))
     const dialog = within(screen.getByRole('dialog'))
-    // A retired sponsor-linked preset stays editable but is never re-offered.
+    // A retired third-party preset stays editable but is never re-offered.
     expect(dialog.getByRole('button', { name: 'DeepSeek' })).toBeInTheDocument()
     expect(dialog.queryByRole('button', { name: 'ApiSmart' })).not.toBeInTheDocument()
   })
@@ -381,7 +380,7 @@ describe('built-in DeepSeek Account provider', () => {
   })
 })
 
-describe('retired sponsor providers', () => {
+describe('retired third-party providers', () => {
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
     vi.spyOn(useSettingsStore.getState(), 'fetchAll').mockResolvedValue()
@@ -426,7 +425,7 @@ describe('retired sponsor providers', () => {
     for (const provider of savedProviders) {
       expect(dialog.queryByRole('button', { name: provider.name })).not.toBeInTheDocument()
     }
-    // Retired sponsor-linked presets are not re-offered; bundled ones still are.
+    // Retired third-party presets are not re-offered; bundled ones still are.
     expect(dialog.getByRole('button', { name: 'DeepSeek' })).toBeInTheDocument()
     expect(dialog.getByRole('button', { name: 'Custom API' })).toBeInTheDocument()
   })
@@ -470,8 +469,8 @@ describe('retired sponsor providers', () => {
       apiFormat: provider.apiFormat,
       authStrategy: 'auth_token',
       models: provider.models,
-      // A legacy sponsor-linked preset carries no context-window override; the
-      // current form clears it explicitly instead of inheriting a sponsor value.
+      // A legacy third-party preset carries no context-window override; the
+      // current form clears it explicitly instead of inheriting its old value.
       modelContextWindows: null,
       toolSearchEnabled: false,
       supportsNestedToolResultMedia: true,

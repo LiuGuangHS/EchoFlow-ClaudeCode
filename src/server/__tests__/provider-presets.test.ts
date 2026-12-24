@@ -140,7 +140,7 @@ describe('provider presets API', () => {
     }
   })
 
-  test('does not expose sponsor, relay, or referral metadata', () => {
+  test('does not expose promotional, relay, or referral metadata', () => {
     const serialized = JSON.stringify(PROVIDER_PRESETS)
     expect(serialized).not.toMatch(
       /teamorouter|jiekouai|shengsuanyun|xuanshuapi|fennoai|qiniuai|atlascloud|aruhub|modelflare|apismart|openrouter|magpie|[?&](?:ref|referral|invite|code|aff|source|utm_[^=]+)=/i,

@@ -81,8 +81,7 @@ async function siteSourceFiles() {
 
     const directory = entry.parentPath || entry.path
     // src/generated/ 里有一张「路径 → 图片尺寸」表，覆盖 docs/images 下的每张图。
-    // 那是给渲染器查尺寸用的，不代表页面引用了它们 —— 扫进来会把没人用的图
-    // （赞助、打赏之类）全拷进产物。
+    // 那是给渲染器查尺寸用的，不代表页面引用了它们，不能据此把未使用图片拷进产物。
     if (path.relative(srcDir, directory).split(path.sep)[0] === 'generated') continue
 
     files.push(path.join(directory, entry.name))
