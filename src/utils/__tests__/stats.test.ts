@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
-import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
+import { mkdtemp, mkdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import * as json from '../json.js'
 import { aggregateClaudeCodeStatsForRange } from '../stats.js'
-import { loadStatsCache, STATS_CACHE_VERSION } from '../statsCache.js'
+import { loadStatsCache, saveStatsCache, STATS_CACHE_VERSION } from '../statsCache.js'
 
 let tmpConfigDir: string
 let originalConfigDir: string | undefined
@@ -115,6 +116,40 @@ describe('activity stats token accounting', () => {
     await rm(tmpConfigDir, { recursive: true, force: true })
   })
 
+  it('omits pure native mirrors before activity and merges local session hours across the cache boundary', async () => {
+    const yesterday = at(dateKey(-1), '19:30:00')
+    const today = at(dateKey(0), '04:30:00')
+    const native = { type: 'session-meta', executionBinding: { driverId: 'antigravity-acp' } }
+    await writeJsonl(projectFile('mirror'), [
+      userEntry('mirror-prompt', yesterday),
+      assistantEntry('mirror-reply', yesterday, { input_tokens: 400 }),
+      { type: 'speculation-accept', timeSavedMs: 900 },
+      native,
+    ])
+    await writeJsonl(projectFile('mixed'), [
+      native, userEntry('prompt', yesterday), { type: 'session-meta', runtimeProviderId: null },
+      assistantEntry('reply', yesterday, { input_tokens: 12 }),
+    ])
+    await writeJsonl(projectFile('current'), [userEntry('current-prompt', today)])
+    const first = new Date(yesterday).getHours()
+    const second = new Date(today).getHours()
+    for (const range of ['all', 'all', '7d', '30d'] as const) {
+      const stats = await aggregateClaudeCodeStatsForRange(range)
+      expect(stats.totalSessions).toBe(2)
+      expect(stats.totalMessages).toBe(3)
+      expect(stats.totalSpeculationTimeSavedMs).toBe(0)
+      expect(stats.modelUsage['claude-test']?.inputTokens).toBe(12)
+      expect(stats.hourCounts).toEqual({ [first]: 1, [second]: 1 })
+      expect(stats.peakActivityHour).toBe(Math.min(first, second))
+    }
+  })
+
+  it('returns the complete empty hourly distribution', async () => {
+    const stats = await aggregateClaudeCodeStatsForRange('all')
+    expect(stats.hourCounts).toEqual({})
+    expect(stats.peakActivityHour).toBeNull()
+  })
+
   it('buckets assistant usage by message date and includes cache tokens', async () => {
     const sessionStart = dateKey(-2)
     const nextDay = dateKey(-1)
@@ -187,6 +222,52 @@ describe('activity stats token accounting', () => {
       cacheReadInputTokens: 1000,
     })
     expect(totalForDate(stats.dailyModelTokens, day)).toBe(1350)
+  })
+
+  it('seeds cached and live usage only from the active project and parent', async () => {
+    const old = dateKey(-2)
+    const yesterday = dateKey(-1)
+    const today = dateKey(0)
+    const parent = projectFile('parent')
+    const unrelated = join(tmpConfigDir, 'projects', 'another-project', 'parent.jsonl')
+    const firstAgent = subagentFile('parent', 'a')
+    const lastAgent = subagentFile('parent', 'b')
+    async function writeUsage(path: string, date: string, output: number) {
+      const timestamp = at(date, '10:00:00')
+      const entry = assistantEntry(`block-${output}`, timestamp, { output_tokens: output })
+      await writeJsonl(path, [
+        { ...entry, requestId: 'request', message: { ...entry.message, id: 'reply' } },
+        { type: 'speculation-accept', timeSavedMs: output },
+      ])
+      await utimes(path, new Date(timestamp), new Date(timestamp))
+    }
+    await writeUsage(parent, old, 3)
+    await writeUsage(unrelated, old, 11)
+    await aggregateClaudeCodeStatsForRange('all')
+    const cache = await loadStatsCache()
+    expect(cache.modelUsage['claude-test']?.outputTokens).toBe(14)
+    // Resume a cache through the first day, then append yesterday and today in separate files.
+    await saveStatsCache({ ...cache, lastComputedDate: old })
+    await writeUsage(firstAgent, yesterday, 7)
+    await writeUsage(lastAgent, today, 9)
+    const updated = await aggregateClaudeCodeStatsForRange('all')
+    const historical = await loadStatsCache()
+    expect(historical.lastComputedDate).toBe(yesterday)
+    expect(historical.modelUsage['claude-test']?.outputTokens).toBe(18)
+    expect(totalForDate(historical.dailyModelTokens, today)).toBe(0)
+    expect(totalForDate(updated.dailyModelTokens, yesterday)).toBe(4)
+    expect(totalForDate(updated.dailyModelTokens, today)).toBe(2)
+
+    const read = spyOn(json, 'readJSONLFile')
+    try {
+      const warm = await aggregateClaudeCodeStatsForRange('all')
+      expect(warm.modelUsage['claude-test']?.outputTokens).toBe(20)
+      expect(warm.dailyModelTokens).toEqual(updated.dailyModelTokens)
+      expect(warm.totalSpeculationTimeSavedMs).toBe(historical.totalSpeculationTimeSavedMs + 9)
+      expect(read.mock.calls.map(([path]) => path).sort()).toEqual([parent, firstAgent, lastAgent].sort())
+    } finally {
+      read.mockRestore()
+    }
   })
 
   it('counts subagent tokens without counting subagent transcripts as sessions', async () => {
@@ -491,7 +572,7 @@ describe('activity stats token accounting', () => {
 
     const cache = await loadStatsCache()
 
-    expect(STATS_CACHE_VERSION).toBe(8)
+    expect(STATS_CACHE_VERSION).toBe(9)
     expect(cache.dailyModelTokens).toEqual([])
     expect(cache.toolUsage).toEqual({})
     expect(cache.skillUsage).toEqual({})

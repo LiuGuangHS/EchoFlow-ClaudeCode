@@ -1,10 +1,7 @@
+import type { RuntimeConfig } from './runtimeModes.js'
+
 /** A model is identified by its provider and model together. null is Claude official. */
-export type SessionRuntimeSelection = {
-  providerId: string | null
-  modelId: string
-  effortLevel?: string
-  openAIFastMode?: boolean
-}
+export type SessionRuntimeSelection = RuntimeConfig
 
 export type SessionModelChoice = {
   providerId: string | null

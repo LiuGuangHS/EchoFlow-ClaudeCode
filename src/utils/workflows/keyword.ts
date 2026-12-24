@@ -25,6 +25,10 @@ const SPAN_DELIMITERS: Record<string, string> = {
   '[': ']',
   '(': ')',
   "'": "'",
+  '“': '”',
+  '‘': '’',
+  '「': '」',
+  '『': '』',
 }
 
 function isWordChar(char: string | undefined): boolean {
@@ -60,6 +64,7 @@ function findOpaqueSpans(text: string): Array<{ start: number; end: number }> {
       openIndex = i
     }
   }
+  if (open !== null) spans.push({ start: openIndex, end: text.length })
   return spans
 }
 
@@ -80,11 +85,14 @@ export function findKeywordRanges(
     const start = match.index
     const end = start + match[0].length
     if (opaque.some(span => start >= span.start && start < span.end)) continue
+    const line = text.slice(text.lastIndexOf('\n', start) + 1, start)
+    if (/^(?:\s*>| {4}|\t)/.test(line)) continue
+    if (/^\s*(?:[=({]|=>)/.test(text.slice(end))) continue
     const before = text[start - 1]
     const after = text[end]
     // Path- and flag-like neighbours: `--ultracode`, `foo/ultracode`,
     // `ultracode-runner`, `ultracode?`.
-    if (before === '/' || before === '\\' || before === '-') continue
+    if (before === '/' || before === '\\' || before === '-' || before === '.' || before === '@') continue
     if (after === '/' || after === '\\' || after === '-' || after === '?') continue
     // `ultracode.js` — a filename, not an instruction.
     if (after === '.' && isWordChar(text[end + 1])) continue

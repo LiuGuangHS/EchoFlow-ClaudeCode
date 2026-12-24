@@ -4,6 +4,9 @@ import { getEchoFlowInternalDir } from '../utils/echoFlowConfigRoot.js'
 import path from 'node:path'
 import type { Server, ServerWebSocket, WebSocketHandler } from 'bun'
 import { isLocalAccessAuthorized } from './localAccessAuth.js'
+import { isRemoteHostRoute } from './api/remoteHost.js'
+import { isMobileUpdateRoute } from './api/mobileUpdate.js'
+import { browserWorkspacePath } from './api/sessionWorkspaceBrowser.js'
 import { setResponseHeaders } from './middleware/responseHeaders.js'
 import { projectRemoteAgents, projectRemoteConnectors, projectRemoteSettings, projectRemoteWorkflows, remoteProviderRouteAllowed, remoteSettingsRouteAllowed, type ApiRequestContext } from './remoteBrowserPolicy.js'
 import type { WebSocketData } from './ws/handler.js'
@@ -40,6 +43,12 @@ export function isPublicBusinessPathAllowed(url: URL, method: string): boolean {
   const parts = url.pathname.split('/').filter(Boolean)
   if (parts[0] === 'ws') return parts.length === 2 && /^[\w-]{1,64}$/.test(parts[1]!)
   if (parts[0] !== 'api') return false
+  if (parts[1] === 'remote-host') return isRemoteHostRoute(url, method)
+  if (parts[1] === 'mobile-update') return isMobileUpdateRoute(url, method)
+  if (parts[1] === 'themes') {
+    return !url.search && (method === 'GET' && url.pathname === '/api/themes' ||
+      method === 'POST' && /^\/api\/themes\/(save|apply|delete)$/.test(url.pathname))
+  }
   // Only the profile projection is shared with phones, never the full preferences or mutations.
   if (parts[1] === 'desktop-ui') {
     return method === 'GET' && url.pathname === '/api/desktop-ui/preferences/profile' && !url.search
@@ -134,6 +143,7 @@ type P2PSignaling = {
 type Upgrader = { upgrade(request: Request, options: { data: RemoteData }): boolean }
 
 type Dependencies = {
+  browserSessions?: import('./services/browserSessions.js').BrowserSessions
   handleApiRequest: (request: Request, url: URL, context?: ApiRequestContext) => Promise<Response>
   handleStatic: (request: Request, url: URL) => Promise<Response | null>
   websocket: WebSocketHandler<WebSocketData>
@@ -158,6 +168,7 @@ export class PublicAccessServer {
   private pairing: { hash: string, expiresAt: number } | null = null
   private pending = new Map<string, Pending>()
   private sockets = new Set<ServerWebSocket<RemoteData>>()
+  private deviceRequests = new Map<string, AbortController>()
   private timer: ReturnType<typeof setInterval> | null = null
   private rates = new Map<string, { start: number, count: number }>()
   private readonly now: () => number
@@ -203,7 +214,7 @@ export class PublicAccessServer {
     for (const [id, p] of this.pending) if (p.expiresAt <= this.now()) this.pending.delete(id)
     const before = this.stored.devices
     this.stored.devices = before.filter(d => d.expiresAt > this.now())
-    for (const device of before) if (!this.stored.devices.includes(device)) this.deps.terminateDeviceStreams?.(device.id)
+    for (const device of before) if (!this.stored.devices.includes(device)) this.terminateDevice(device.id)
     for (const ws of this.sockets) if (!this.authorizedDevice(ws.data.remoteDeviceId)) this.closeTerminal(ws, 1008, 'Remote access revoked')
   }
 
@@ -214,7 +225,22 @@ export class PublicAccessServer {
   }
 
   private terminateAllStreams() {
-    for (const device of this.stored.devices) this.deps.terminateDeviceStreams?.(device.id)
+    for (const device of this.stored.devices) this.terminateDevice(device.id)
+  }
+
+  private terminateDevice(id: string) {
+    this.deviceRequests.get(id)?.abort()
+    this.deviceRequests.delete(id)
+    this.deps.terminateDeviceStreams?.(id)
+  }
+
+  private deviceSignal(id: string) {
+    let controller = this.deviceRequests.get(id)
+    if (!controller) {
+      controller = new AbortController()
+      this.deviceRequests.set(id, controller)
+    }
+    return controller.signal
   }
 
   private authorizedDevice(id: string) {
@@ -338,6 +364,8 @@ export class PublicAccessServer {
     this.pairing = null
     this.pending.clear()
     this.rates.clear()
+    for (const request of this.deviceRequests.values()) request.abort()
+    this.deviceRequests.clear()
     if (this.timer) clearInterval(this.timer)
     this.timer = null
     // Disabling/rebuilding the tunnel does not revoke the stored device token.
@@ -408,7 +436,7 @@ export class PublicAccessServer {
       if (route === 'revoke' && request.method === 'POST') {
         this.stored.devices = this.stored.devices.filter(d => d.id !== id)
         this.persist()
-        if (id) this.deps.terminateDeviceStreams?.(id)
+        if (id) this.terminateDevice(id)
         this.prune()
         return json(this.status())
       }
@@ -501,7 +529,27 @@ export class PublicAccessServer {
           const upgraded = server.upgrade(request, { data: { sessionId: url.pathname.split('/').pop()!, connectedAt: this.now(), channel: 'client', clientKind: 'full', sdkToken: null, serverPort: this.deps.serverPort(), serverHost: '127.0.0.1', remoteDeviceId: device.id, mediaRefs: url.searchParams.get('media') === 'ref', resume: parseResumeRequest(url.searchParams) } })
           return upgraded ? undefined : json({ error: 'Upgrade failed' }, 400)
         }
-        const response = await this.deps.handleApiRequest(request, url, { remoteBrowser: true, remoteDeviceId: device.id, remoteDeviceExpiresAt: device.expiresAt })
+        const context: ApiRequestContext = { remoteBrowser: true, remoteDeviceId: device.id, remoteDeviceExpiresAt: device.expiresAt }
+        if (route.endsWith('/optimize-draft') || route === 'api/sessions/prompt-history') {
+          context.deviceSignal = this.deviceSignal(device.id)
+        }
+        if (this.deps.browserSessions && browserWorkspacePath.test(url.pathname)) {
+          context.browserAccess = {
+            sessions: this.deps.browserSessions, local: false, signal: this.deviceSignal(device.id),
+          }
+        }
+        if (isRemoteHostRoute(url, request.method)) {
+          if (!request.headers.has('Authorization')) return json({ error: 'Native pairing required' }, 403)
+          context.remoteHostAccess = { signal: this.deviceSignal(device.id) }
+        }
+        if (isMobileUpdateRoute(url, request.method)) {
+          if (!request.headers.has('Authorization')) return json({ error: 'Native pairing required' }, 403)
+          context.mobileUpdateAccess = {
+            kind: 'native', signal: this.deviceSignal(device.id),
+            isCurrent: () => this.authorizedDevice(device.id),
+          }
+        }
+        const response = await this.deps.handleApiRequest(request, url, context)
         if (route === 'api/providers/auth-status' && response.ok) {
           const status = await response.json() as Record<string, unknown>
           const sources = ['cc-haha-provider', 'claude-oauth', 'openai-oauth', 'grok-oauth', 'deepseek-oauth', 'original-settings', 'env', 'none']

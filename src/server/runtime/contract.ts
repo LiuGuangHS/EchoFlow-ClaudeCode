@@ -133,12 +133,16 @@ export type McpServerSpec =
 export type NewSessionInput = {
   sessionId: string
   cwd: string
+  additionalDirectories?: string[]
+  systemPromptAppend?: string
+  textOnly?: boolean
   mcpServers?: McpServerSpec[]
   model?: SessionModelRef
   reasoningEffort?: string
+  permissionMode?: string
 }
 
-export type ResumeSessionInput = { sessionId: string; nativeSessionId: string; cwd: string }
+export type ResumeSessionInput = NewSessionInput & { nativeSessionId: string }
 
 export type ListSessionsQuery = { cwd?: string }
 
@@ -160,17 +164,41 @@ export type RuntimeReference = {
 
 export type UserTurn = {
   text: string
+  /** Only the active desktop binding can recognize a tool mounted for this turn. */
+  resolveLocalTool?: (name: unknown) => string | undefined
+  /** Capture the pre-edit state before resolving an engine permission. */
+  beforeTool?: (input: unknown) => Promise<void>
   attachments?: RuntimeAttachment[]
   references?: RuntimeReference[]
 }
 
 // --- Approvals (spec §3.7) ---
 
+export type RuntimeAnswer = Record<string, string | number | boolean | string[]>
+export type RuntimeQuestion = {
+  question: string
+  header?: string
+  options: Array<{ label: string; description?: string }>
+  multiSelect: boolean
+}
+
+export type RuntimeToolPreview = {
+  name: 'Edit' | 'Write' | 'Bash' | 'Read' | 'Agent'
+  input: Record<string, unknown>
+}
+
 export type ApprovalRequest = {
+  tool?: RuntimeToolPreview
+  parentToolUseId?: string
   requestId: string
+  toolUseId?: string
   kind: 'tool' | 'command' | 'file-change' | 'user-input' | 'network' | 'permission-profile' | 'mcp-elicitation' | 'other'
   title: string
   details: unknown
+  form?: {
+    questions: RuntimeQuestion[]
+    readAnswers(input: unknown): RuntimeAnswer | undefined
+  }
   options: Array<{
     id: string
     label: string
@@ -201,6 +229,38 @@ export type InterruptResult = {
 
 export type RuntimeEventSource = 'engine' | 'echoflow'
 
+export type RuntimeCommand = { name: string; description: string; argumentHint?: string }
+export type RuntimePlanItem = { content: string; status: 'pending' | 'in_progress' | 'completed' }
+
+/** Session totals and context pressure are independent of the current turn's billable usage. */
+export type RuntimeUsage = {
+  contextUsed?: number
+  contextSize?: number
+  cost?: { amount: number; currency: string }
+  sessionUsage?: { inputTokens: number; outputTokens: number }
+  usageUpdatedAt?: number
+}
+
+export type RuntimePermissionMode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'bypassPermissions'
+export type RuntimeConfigKey = 'model' | 'effort' | 'permissionMode'
+export type RuntimeChoice = { current: string; options: SessionConfigCandidate[] }
+export type RuntimeConfiguration = {
+  revision: string
+  model?: RuntimeChoice
+  effort?: RuntimeChoice
+  permissionMode?: RuntimePermissionMode
+  permissionModes: RuntimePermissionMode[]
+}
+
+export type RuntimeSnapshot = RuntimeUsage & {
+  configuration?: RuntimeConfiguration
+  runId: string
+  seq: number
+  commands?: RuntimeCommand[]
+  plan?: RuntimePlanItem[]
+  planId?: string
+}
+
 export type RuntimeEventEnvelope = {
   eventId: string
   sessionId: string
@@ -223,22 +283,34 @@ export type SessionConfigState = {
   options?: Array<SessionConfigCandidate | SessionConfigGroup>
 }
 
+export type RuntimeRequestFailure = {
+  status: number | null
+  code: 'RUNTIME_QUOTA' | 'RUNTIME_AUTH_REQUIRED' | 'RUNTIME_REQUEST_FAILED' | 'RUNTIME_SESSION_UNAVAILABLE'
+  message: string
+  retryable: boolean
+}
+
 export type RuntimeEventBody =
+  | { kind: 'request.retry'; attempt: number; maxRetries: number; delayMs: number; failure: RuntimeRequestFailure }
+  | { kind: 'request.failed'; failure: RuntimeRequestFailure }
   | { kind: 'session.state'; state: 'idle' | 'running' | 'awaiting_approval' | 'closed' }
   | { kind: 'turn.started'; origin: 'engine'; native: unknown }
-  | { kind: 'config.changed'; options: SessionConfigState[] }
+  | { kind: 'input.steered'; messageUuid: string }
+  | { kind: 'config.changed'; options: SessionConfigState[]; currentModeId?: string }
   | { kind: 'assistant.delta'; text: string }
   | { kind: 'assistant.thinking'; text: string }
   | { kind: 'assistant.message'; text: string; native: unknown }
-  | { kind: 'tool.started'; toolCallId: string; name: string; input: unknown; native: unknown }
+  | { kind: 'tool.started'; toolCallId: string; toolUseId?: string; parentToolUseId?: string; name: string; input: unknown; preview?: RuntimeToolPreview; native: unknown }
   | { kind: 'tool.updated'; toolCallId: string; native: unknown }
-  | { kind: 'tool.completed'; toolCallId: string; output: unknown; isError: boolean; native: unknown }
-  | { kind: 'plan'; entries: unknown[]; native: unknown }
+  | { kind: 'tool.completed'; toolCallId: string; output: unknown; isError: boolean; incomplete?: boolean; resultSummary?: string; native: unknown }
+  | { kind: 'commands.changed'; commands: RuntimeCommand[] }
+  | { kind: 'session.title'; title: string }
+  | { kind: 'plan'; entries: RuntimePlanItem[]; planId?: string; removed?: boolean; native: unknown }
   | { kind: 'approval.requested'; request: ApprovalRequest }
   | { kind: 'approval.resolved'; requestId: string; decision: ApprovalDecision }
   | { kind: 'file.changed'; paths: string[]; patch?: string; native: unknown }
   | { kind: 'usage'; contextUsed?: number; contextSize?: number; cost?: { amount: number; currency: string }; native: unknown }
-  | { kind: 'turn.completed'; reason: 'end_turn' | 'cancelled' | 'error' | 'max_tokens' | 'refusal'; native: unknown }
+  | { kind: 'turn.completed'; reason: 'end_turn' | 'cancelled' | 'error' | 'max_tokens' | 'refusal'; sessionUsage?: { inputTokens: number; outputTokens: number }; native: unknown }
   | { kind: 'engine.exited'; code: number | null; signal: string | null }
   | { kind: 'diagnostic'; level: 'info' | 'warn' | 'error'; code: string; message: string; native?: unknown }
 
@@ -267,10 +339,13 @@ export type RuntimeConnection = {
 
 export type RuntimeSession = {
   readonly nativeSessionId: string
+  readonly snapshot?: RuntimeSnapshot
   readonly modelId?: string
   readonly accountFingerprint?: string
   readonly capabilities: RuntimeCapabilities
 
+  setConfig?(key: RuntimeConfigKey, value: string): Promise<void>
+  steer?(input: UserTurn, messageUuid: string): void
   send(input: UserTurn): AsyncIterable<RuntimeEvent>
   /**
    * Turns the engine starts on its own — schedule firings, background jobs,
@@ -278,13 +353,20 @@ export type RuntimeSession = {
    * started with no listener is dropped.
    */
   onEngineTurn(listener: (events: AsyncIterable<RuntimeEvent>) => void | Promise<void>): () => void
-  respondApproval(requestId: string, optionId: string): Promise<void>
+  respondApproval(requestId: string, optionId: string, answer?: RuntimeAnswer): Promise<void>
   updateQueue(itemId: string, action: unknown): Promise<void>
   interrupt(): Promise<InterruptResult>
   close(): Promise<void>
 }
 
 // --- Errors ---
+
+export class RuntimeConfigurationUnknownError extends Error {
+  constructor() {
+    super('The engine could not confirm the session configuration')
+    this.name = 'RuntimeConfigurationUnknownError'
+  }
+}
 
 export class RuntimeBusyError extends Error {
   constructor(message = 'the session already has an active turn') {

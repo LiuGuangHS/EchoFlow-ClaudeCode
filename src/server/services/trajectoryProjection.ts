@@ -11,7 +11,8 @@ import {
   parseSessionCollaborationEnvelope,
   SESSION_COLLABORATION_PROMPT_PREFIX,
 } from '../../utils/sessionCollaborationEnvelope.js'
-import type { TrajectoryLoc, TrajectoryRow, TrajectoryUsage } from './trajectoryTypes.js'
+import { isForkInheritedUsageRecord, usageRecordKey, usageReports } from '../../utils/usageAccounting.js'
+import type { TrajectoryLoc, TrajectoryPage, TrajectoryRequestMetrics, TrajectoryRow, TrajectoryUsage } from './trajectoryTypes.js'
 
 export type ProjectionEntry = {
   entry: Record<string, unknown>
@@ -167,7 +168,7 @@ function isCollaborationDelivery(entry: Rec): boolean {
  * (`trajectoryService.ts`) uses this exact predicate.
  */
 export function isRealUserPrompt(entry: Rec): boolean {
-  if (entry.type !== 'user' || entry.isCompactSummary === true || entry.isVisibleInTranscriptOnly === true) return false
+  if (entry.type !== 'user' || entry.isSynthetic === true || entry.isCompactSummary === true || entry.isVisibleInTranscriptOnly === true) return false
   if (entry.isMeta === true && !isCollaborationDelivery(entry)) return false
   const message = entry.message
   if (!isRecord(message) || message.role !== 'user') return false
@@ -199,19 +200,20 @@ function resultText(content: unknown): string {
 
 function mapUsage(value: unknown): TrajectoryUsage | undefined {
   if (!isRecord(value)) return undefined
-  const num = (key: string) => typeof value[key] === 'number' && Number.isFinite(value[key]) ? value[key] as number : 0
+  const { tokens } = usageReports('unknown', value)[0]!
   return {
-    input: num('input_tokens'),
-    output: num('output_tokens'),
-    cacheRead: num('cache_read_input_tokens'),
-    cacheWrite: num('cache_creation_input_tokens'),
+    input: tokens.inputTokens,
+    output: tokens.outputTokens,
+    cacheRead: tokens.cacheReadInputTokens,
+    cacheWrite: tokens.cacheCreationInputTokens,
   }
 }
 
-function isForkInherited(entry: Rec): boolean {
-  const forkedFrom = entry.forkedFrom
-  return isRecord(forkedFrom) && typeof forkedFrom.sessionId === 'string' && forkedFrom.sessionId.length > 0 &&
-    typeof forkedFrom.messageUuid === 'string' && forkedFrom.messageUuid.length > 0
+function applyMetrics(target: Pick<TrajectoryRow, 'ttftMs' | 'durationMs' | 'tokensPerSecond'>, entry: Rec): void {
+  const { ttftMs, durationMs, otps } = entry
+  if (typeof ttftMs === 'number' && Number.isFinite(ttftMs) && ttftMs >= 0) target.ttftMs = ttftMs
+  if (typeof durationMs === 'number' && Number.isFinite(durationMs) && durationMs >= 0) target.durationMs = durationMs
+  if (typeof otps === 'number' && Number.isFinite(otps) && otps > 0) target.tokensPerSecond = otps
 }
 
 function list(values: unknown, max = 8): string {
@@ -554,8 +556,14 @@ type Turn = { value: number }
 
 /** Project one page of transcript records into ledger rows in file order. */
 export function projectTrajectoryRows(entries: ProjectionEntry[], options: ProjectionOptions): TrajectoryRow[] {
+  return projectTrajectoryRecords(entries, options).rows
+}
+
+export function projectTrajectoryRecords(entries: ProjectionEntry[], options: ProjectionOptions): Pick<TrajectoryPage, 'rows' | 'requestMetrics'> {
   const rows: TrajectoryRow[] = []
   const assistants = new Map<string, TrajectoryRow>()
+  const messageIds = new Set<string>()
+  const metrics = new Map<string, TrajectoryRequestMetrics>()
   const tools = new Map<string, TrajectoryRow>()
   const turn: Turn = { value: options.turnBase ?? 0 }
   const firstOffset = entries[0]?.byteStart
@@ -584,6 +592,17 @@ export function projectTrajectoryRows(entries: ProjectionEntry[], options: Proje
   for (const item of entries) {
     const { entry } = item
     if (isProjectionSkipped(entry, options.skipSidechain)) continue
+    if (entry.type === 'system' && entry.subtype === 'api_metrics') {
+      const requestId = str(entry.requestId)
+      if (requestId && !isForkInheritedUsageRecord(entry)) {
+        const sample: TrajectoryRequestMetrics = metrics.get(requestId) ?? { requestId }
+        applyMetrics(sample, entry)
+        if (sample.ttftMs !== undefined || sample.durationMs !== undefined || sample.tokensPerSecond !== undefined) {
+          metrics.set(requestId, sample)
+        }
+      }
+      continue
+    }
     const loc: TrajectoryLoc = [item.byteStart, item.byteEnd]
     const ts = str(entry.timestamp) ?? ''
     const uuid = str(entry.uuid) ?? `@${item.byteStart}`
@@ -655,22 +674,27 @@ export function projectTrajectoryRows(entries: ProjectionEntry[], options: Proje
 
     if (entry.type === 'assistant') {
       const message = isRecord(entry.message) ? entry.message : {}
-      const messageId = str(message.id) ?? uuid
+      const messageId = str(message.id) || uuid
+      const requestId = str(entry.requestId) || undefined
+      const key = usageRecordKey({ messageId, requestId })!
       const content = Array.isArray(message.content) ? message.content.filter(isRecord) : []
       const text = content.find(block => block.type === 'text' && typeof block.text === 'string' && block.text.trim())
       const thinking = content.some(block => block.type === 'redacted_thinking'
         || (block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking.trim().length > 0))
       const stopReason = str(message.stop_reason)
       const isError = entry.isApiErrorMessage === true || entry.error !== undefined
-      const usage = isForkInherited(entry) ? undefined : mapUsage(message.usage)
-      let row = assistants.get(messageId)
+      const inherited = isForkInheritedUsageRecord(entry)
+      const usage = inherited ? undefined : mapUsage(message.usage)
+      let row = assistants.get(key)
       if (!row) {
         const startTs = ts ? startTimestamp(recent, ts) : undefined
+        const id = messageIds.has(messageId) ? `r:${JSON.stringify([messageId, requestId])}` : `a:${messageId}`
+        messageIds.add(messageId)
         row = push({
-          id: `a:${messageId}`, kind: 'assistant', turn: turn.value, ts, endTs: ts,
+          id, kind: 'assistant', turn: turn.value, ts, endTs: ts,
           preview: text ? previewText(stripMarkdown(String(text.text))) : '', loc: [loc], messageId, toolOnly: !text, hasThinking: thinking,
           ...(str(message.model) ? { model: str(message.model) } : {}),
-          ...(str(entry.requestId) ? { requestId: str(entry.requestId) } : {}),
+          ...(requestId ? { requestId } : {}),
           ...(usage ? { usage } : {}),
           ...(stopReason ? { stopReason } : {}),
           ...(isError ? { isError: true } : {}),
@@ -679,7 +703,7 @@ export function projectTrajectoryRows(entries: ProjectionEntry[], options: Proje
         // A response that opens the page (below the file head) may have
         // earlier block lines on the previous page; the client merges by id.
         if (!prior && (firstOffset ?? 0) > 0) row.partial = true
-        assistants.set(messageId, row)
+        assistants.set(key, row)
       } else {
         row.loc.push(loc)
         row.endTs = ts
@@ -690,18 +714,18 @@ export function projectTrajectoryRows(entries: ProjectionEntry[], options: Proje
         if (thinking) row.hasThinking = true
         if (stopReason) row.stopReason = stopReason
         if (isError) row.isError = true
-        if (!row.requestId && str(entry.requestId)) row.requestId = str(entry.requestId)
         if (!row.model && str(message.model)) row.model = str(message.model)
         const merged = mergeUsage(row.usage, usage)
         if (merged) row.usage = merged
       }
+      if (!inherited) applyMetrics(row, entry)
       for (const block of content) {
         if (block.type !== 'tool_use' || typeof block.id !== 'string') continue
         const existing = tools.get(block.id)
         const name = str(block.name) ?? ''
         const inputSummary = toolInputSummary(name, block.input)
         const fields: Partial<TrajectoryRow> = {
-          toolName: name, toolUseId: block.id, parentId: `a:${messageId}`,
+          toolName: name, toolUseId: block.id, parentId: row.id,
           inputPreview: compactJson(block.input), preview: name,
           ...(inputSummary ? { inputSummary } : {}),
         }
@@ -763,5 +787,17 @@ export function projectTrajectoryRows(entries: ProjectionEntry[], options: Proje
     if (row.resultTs && row.resultTs !== row.ts) row.endTs = row.resultTs
     else delete row.endTs
   }
-  return rows
+  for (const row of assistants.values()) {
+    if (row.requestId) {
+      const sample = metrics.get(row.requestId)
+      if (sample) Object.assign(row, sample)
+      metrics.delete(row.requestId)
+    }
+    if (row.isError) {
+      delete row.ttftMs
+      delete row.durationMs
+      delete row.tokensPerSecond
+    }
+  }
+  return { rows, ...(metrics.size ? { requestMetrics: [...metrics.values()] } : {}) }
 }

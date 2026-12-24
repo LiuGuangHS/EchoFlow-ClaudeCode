@@ -20,6 +20,41 @@ function fixture() {
 const signal = () => new AbortController().signal
 
 describe('remote connector plugin integration', () => {
+  test('rollback restores the encoded query key once and preserves a later replacement', () => {
+    const r = recipe({ type: 'api-key', in: 'query', name: 'key' })
+    const f = fixture()
+    saveRemoteApiKey(r, 'old&encoded', f.dependencies)
+    const restore = saveRemoteApiKey(r, 'candidate', f.dependencies)
+    if (!restore) throw new Error('Missing rollback')
+    restore()
+    expect(f.options[r.pluginId]?.apiKey).toBe('old%26encoded')
+    saveRemoteApiKey(r, 'later', f.dependencies)
+    restore()
+    expect(f.options[r.pluginId]?.apiKey).toBe('later')
+  })
+  test('probes a replacement key in memory without changing the stored key on denial', async () => {
+    const r = recipe({ type: 'api-key', in: 'query', name: 'key' })
+    const f = fixture()
+    saveRemoteApiKey(r, 'prior', f.dependencies)
+    const probe = f.dependencies.probe
+    f.dependencies.probe = async (...args) => {
+      await probe(...args)
+      return { status: 'needs-auth', toolCount: 0 }
+    }
+    const bridge = createRemoteConnectorBridge(r, f.dependencies)
+    expect((await bridge.check(signal(), 'candidate&more')).authenticated).toBe(false)
+    expect(f.calls.at(-1)?.config).toMatchObject({ url: r.endpoint + '&key=candidate%26more' })
+    expect(f.options[r.pluginId]).toEqual({ apiKey: 'prior' })
+  })
+  test('explicit OAuth removal clears only the owned token and client and leaves plugin options intact', async () => {
+    const r = recipe({ type: 'oauth' })
+    const f = fixture()
+    f.options[r.pluginId] = { apiKey: 'other-mode' }
+    const bridge = createRemoteConnectorBridge(r, f.dependencies)
+    await bridge.deactivate(true)
+    expect(f.calls.map(call => call.kind)).toEqual(['disconnect', 'clearOAuth'])
+    expect(f.options[r.pluginId]).toEqual({ apiKey: 'other-mode' })
+  })
   test('query credentials stay in sensitive storage and existing loader resolves the same encoded endpoint', async () => {
     const r = recipe({ type: 'api-key', in: 'query', name: 'key' })
     const f = fixture()

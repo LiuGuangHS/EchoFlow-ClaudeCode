@@ -3,12 +3,15 @@ import { readFile } from 'fs/promises'
 import type { AppState } from '../../state/AppState.js'
 import type { SetAppState } from '../../Task.js'
 import { cleanupTaskOutput } from '../../utils/task/diskOutput.js'
+import { getCommandQueue, resetCommandQueue } from '../../utils/messageQueueManager.js'
 import { WORKFLOW_MAX_PROGRESS_ROWS } from '../../utils/workflows/constants.js'
 import type { WorkflowProgressEvent } from '../../utils/workflows/types.js'
 import {
   buildResumePrompt,
   buildWorkflowNotification,
   completeWorkflowTask,
+  enqueueWorkflowNotification,
+  killWorkflowTask,
   registerWorkflowTask,
   updateWorkflowProgressBatch,
   type LocalWorkflowTaskState,
@@ -48,6 +51,33 @@ function agent(
 }
 
 describe('updateWorkflowProgressBatch', () => {
+  test('ignores repeated rows and keeps usage for agents outside the visible history window', () => {
+    const task = makeTask()
+    const store = makeStore(task)
+    const count = WORKFLOW_MAX_PROGRESS_ROWS + 5
+    const batch = Array.from({ length: count }, (_, index) => agent(index + 1, 'progress', { tokens: 4, toolCalls: 1 }))
+    updateWorkflowProgressBatch(task.id, batch, store.setAppState)
+    const before = store.get()
+    expect(before.workflowProgress).toHaveLength(WORKFLOW_MAX_PROGRESS_ROWS)
+    updateWorkflowProgressBatch(task.id, [agent(count, 'progress', { tokens: 4, toolCalls: 1 })], store.setAppState)
+    expect(store.get()).toBe(before)
+    updateWorkflowProgressBatch(task.id, [agent(1, 'done', { tokens: 9, toolCalls: 2 })], store.setAppState)
+    expect(store.get()).toMatchObject({ totalTokens: count * 4 + 5, totalToolCalls: count + 1, agentCount: count })
+    expect(store.get().workflowProgress.at(-1)).toMatchObject({ index: 1, state: 'done' })
+    updateWorkflowProgressBatch(task.id, [agent(1, 'progress', { tokens: 1 })], store.setAppState)
+    expect(store.get().totalTokens).toBe(count * 4 + 5)
+    expect(store.get().workflowProgress).toHaveLength(WORKFLOW_MAX_PROGRESS_ROWS)
+  })
+
+  test('a heartbeat leaves the progress version stable', () => {
+    const task = makeTask()
+    const store = makeStore(task)
+    updateWorkflowProgressBatch(task.id, [agent(1, 'progress')], store.setAppState)
+    const before = store.get()
+    updateWorkflowProgressBatch(task.id, [agent(1, 'progress')], store.setAppState)
+    expect(store.get()).toBe(before)
+  })
+
   test('replaces an agent row in place and recomputes the totals', () => {
     const store = makeStore(makeTask())
     updateWorkflowProgressBatch(
@@ -127,6 +157,47 @@ describe('updateWorkflowProgressBatch', () => {
 })
 
 describe('completeWorkflowTask', () => {
+  test('commits the terminal before invoking abort listeners and delivers one notification on reentry', () => {
+    const task = makeTask('wreenter')
+    const store = makeStore(task)
+    const observed: string[] = []
+    task.abortController!.signal.addEventListener('abort', () => {
+      observed.push(store.get().status)
+      killWorkflowTask(task.id, store.setAppState)
+    })
+    resetCommandQueue()
+    try {
+      updateWorkflowProgressBatch(task.id, [agent(1, 'progress'), agent(2, 'done', { cached: true })], store.setAppState)
+      expect(killWorkflowTask(task.id, store.setAppState)).toBe(true)
+      expect(observed).toEqual(['killed'])
+      expect(store.get().workflowProgress).toMatchObject([
+        { state: 'error', skipped: true }, { state: 'done', cached: true },
+      ])
+      expect(getCommandQueue()).toHaveLength(1)
+    } finally {
+      resetCommandQueue()
+    }
+  })
+
+  test('a late receipt cannot mark a running or different workflow as notified', () => {
+    const task = makeTask()
+    resetCommandQueue()
+    try {
+      for (const status of ['running', 'completed', 'failed'] as const) {
+        const store = makeStore({ ...task, status })
+        enqueueWorkflowNotification({
+          taskId: task.id, summary: 'stale', status: 'completed', agentCount: 0,
+          totalTokens: 0, totalToolCalls: 0, durationMs: 1, setAppState: store.setAppState,
+          workflowRunId: status === 'completed' ? 'wf_old' : task.workflowRunId,
+        })
+        expect(store.get().notified).toBe(false)
+      }
+      expect(getCommandQueue()).toEqual([])
+    } finally {
+      resetCommandQueue()
+    }
+  })
+
   test('resolves only after the durable progress snapshot is readable', async () => {
     const task = makeTask('wdurable1')
     try {

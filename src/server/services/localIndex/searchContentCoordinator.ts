@@ -2,6 +2,7 @@ import { lstat, readdir, rm } from 'node:fs/promises'
 import { migrationMaintenance } from '../../migrationMaintenance.js'
 import { basename, join, relative, resolve, sep } from 'node:path'
 import { getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
+import { normalizeTranscriptRole } from '../sessionMetadataReader.js'
 import { isConfirmedLocalIndexCorruption } from './recovery.js'
 import {
   getSearchContentDatabasePath,
@@ -285,7 +286,7 @@ export function createSearchContentCoordinator(
     (database, scope) => createSearchContentIndex(database, { scope })
   )
   const createProjector = dependencies.createProjector ?? (
-    options => createSearchContentProjector(options)
+    options => createSearchContentProjector({ ...options, normalizeTranscriptRole })
   )
   const discoverSources = dependencies.discoverSources ?? discoverSearchContentSources
   const createWatcher = dependencies.createWatcher ?? createReconciliationWatcher
@@ -394,30 +395,36 @@ export function createSearchContentCoordinator(
   const finishProjection = (
     expectedLifecycle: number,
     processedRevision: number,
-    failureCodes: string[],
   ): void => {
     if (!started || expectedLifecycle !== lifecycle || !index) return
     const sources = index.listSources()
     const count = sources.length
-    const pendingSources = sources.filter(source => source.state !== 'ready').length
-    const projectionFailures = pendingSources > 0
-      ? [...failureCodes, 'SEARCH_CONTENT_SOURCE_PENDING']
-      : failureCodes
+    // A retry can refer to the same source as an unfinished persisted tail.
+    // Count paths once, keeping discovery failures separate from source totals.
+    const failures = new Map(failedPaths)
+    let indexed = 0
+    for (const source of sources) {
+      const key = resolve(source.path)
+      if (failures.has(key)) continue
+      if (source.state === 'ready') indexed++
+      else failures.set(key, source.lastErrorCode ?? 'SEARCH_CONTENT_SOURCE_PENDING')
+    }
     status = {
       ...status,
       discovered: count,
-      indexed: Math.max(0, count - projectionFailures.length),
-      degradedSources: projectionFailures.length,
+      indexed,
+      degradedSources: failures.size,
     }
     const storageHealthy = refreshStorage()
     const ready = hasCompleteSweep &&
       watcherHealthy &&
-      projectionFailures.length === 0 &&
+      failures.size === 0 &&
+      !discoveryFailureCode &&
       processedRevision === dirtyRevision &&
       storageHealthy
     const lastErrorCode = !storageHealthy
       ? status.lastErrorCode ?? 'SEARCH_CONTENT_STORAGE_LIMIT'
-      : projectionFailures.at(-1) ?? (!watcherHealthy ? 'SEARCH_CONTENT_WATCH_FAILED' : null)
+      : discoveryFailureCode ?? [...failures.values()].at(-1) ?? (!watcherHealthy ? 'SEARCH_CONTENT_WATCH_FAILED' : null)
     const state = ready ? 'ready' : processedRevision !== dirtyRevision && !lastErrorCode ? 'building' : 'degraded'
     status = { ...status, state, lastErrorCode }
     index.setReadiness({
@@ -483,10 +490,7 @@ export function createSearchContentCoordinator(
       if (signal.aborted || expectedLifecycle !== lifecycle) return
       discoveryFailureCode = errorCode(error, 'SEARCH_CONTENT_DISCOVERY_FAILED')
     }
-    finishProjection(expectedLifecycle, processedRevision, [
-      ...failedPaths.values(),
-      ...(discoveryFailureCode ? [discoveryFailureCode] : []),
-    ])
+    finishProjection(expectedLifecycle, processedRevision)
   }
 
   const runTargeted = async (
@@ -555,10 +559,7 @@ export function createSearchContentCoordinator(
       await runFullSweep(expectedLifecycle, processedRevision)
       return
     }
-    finishProjection(expectedLifecycle, processedRevision, [
-      ...failedPaths.values(),
-      ...(discoveryFailureCode ? [discoveryFailureCode] : []),
-    ])
+    finishProjection(expectedLifecycle, processedRevision)
   }
 
   const enqueue = (

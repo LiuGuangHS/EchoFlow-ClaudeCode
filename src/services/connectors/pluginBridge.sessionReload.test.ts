@@ -6,8 +6,23 @@ const remote = ALL_CONNECTORS.find(def => def.id === 'supabase')!
 const remoteSkill = { pluginId: remote.pluginId, skillName: 'office-supabase:office-supabase' }
 import { conversationService } from '../../server/services/conversationService.js'
 import * as sessionReload from '../../server/services/sessionComponentReloadService.js'
+import { sessionService } from '../../server/services/sessionService.js'
 
 afterEach(() => { mock.restore() })
+
+test('a tool change refreshes an unchanged server configuration and verifies the visible tool set outside lean sessions', async () => {
+  spyOn(conversationService, 'getActiveSessions').mockReturnValue(['chat', 'lean'])
+  spyOn(sessionService, 'getSessionLaunchInfo').mockImplementation(async id => ({ agentProfile: id === 'lean' ? 'lean' : undefined }) as never)
+  spyOn(sessionReload, 'reloadSessionComponents').mockResolvedValue({
+    applied: true, commands: 1, agents: 0, plugins: 1, mcpServers: 1, errors: 0,
+  })
+  const control = spyOn(conversationService, 'requestControl').mockResolvedValue({
+    mcpServers: [{ name: 'plugin:office-supabase:service', status: 'connected', tools: [] }],
+  } as never)
+  await reloadConnectorSessions(undefined, remote, { allDisabled: true, tool: { name: 'inspect', enabled: false } })
+  expect(control.mock.calls.map(([id, request]) => [id, request.subtype])).toEqual([['chat', 'mcp_reconnect'], ['chat', 'mcp_status']])
+  await expect(reloadConnectorSessions(undefined, remote, { tool: { name: 'inspect', enabled: true } })).rejects.toThrow('refresh')
+})
 
 test.each([...ALL_CONNECTORS, { ...remote, pluginId: 'office-supabase@haha-connectors' }])('$id requires its own plugin and skill; only MCP requires remote tools', async definition => {
   spyOn(conversationService, 'getActiveSessions').mockReturnValue(['catalog-chat'])

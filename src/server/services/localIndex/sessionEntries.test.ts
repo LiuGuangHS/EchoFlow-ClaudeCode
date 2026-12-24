@@ -118,6 +118,39 @@ async function createCandidate(options: {
 }
 
 describe('transcript entry locators', () => {
+  it('infers legacy roles only on user and assistant message objects before reducing or locating them', () => {
+    const first = '2026-01-02T03:04:05.000Z'
+    const last = '2026-01-02T03:04:06.000Z'
+    const tool = { type: 'tool_use', id: 'id', name: 'Read', input: { file_path: 'work.ts' } }
+    const records = [
+      { type: 'user', message: { content: '旧会话标题' }, timestamp: first },
+      { type: 'assistant', message: { role: '  ', content: [tool] }, timestamp: first },
+      { type: 'user', message: { role: false, content: 'another' }, timestamp: first },
+      { type: 'assistant', message: { role: null, content: 'done' }, timestamp: last },
+      { type: 'progress', message: { content: 'unsolicited' }, timestamp: '2027-01-01T00:00:00Z' },
+      { message: { content: 'untyped' } },
+      { type: 'user', message: [] },
+      { type: 'assistant', message: null },
+    ]
+    const original = JSON.stringify(records)
+    let offset = 0
+    const chunks = records.map(record => {
+      const item = chunk(line(record), offset)
+      offset += item.byteLength!
+      return Object.freeze(item)
+    })
+    const prefix = reduceTranscriptWithLocators(chunks.slice(0, 2), initialProjection())
+    const tail = reduceTranscriptWithLocators(chunks.slice(2), prefix.projection)
+    const full = reduceTranscriptWithLocators(chunks, initialProjection())
+    expect(tail.projection).toEqual(full.projection)
+    expect(full.projection.summary).toMatchObject({ title: '旧会话标题', messageCount: 4, modifiedAt: last })
+    expect([...prefix.locators, ...tail.locators]).toEqual(full.locators)
+    expect(full.locators.map(locator => locator.role))
+      .toEqual(['user', 'assistant', 'user', 'assistant', null, null, null, null])
+    expect(prefix.projection.activity?.tools).toEqual([{ date: '2026-01-02', name: 'Read', count: 1 }])
+    expect(JSON.stringify(records)).toBe(original)
+  })
+
   it('uses physical byte offsets for UTF-8, CRLF, malformed lines, and chunk boundaries', () => {
     const first = line(user('你好🙂', 'first'), '\r\n')
     const malformed = '{malformed}\n'
@@ -199,6 +232,38 @@ describe('transcript entry locators', () => {
 })
 
 describe('session entry projection', () => {
+  it('round trips inferred roles without rewriting source bytes or trusting a conflicting locator', async () => {
+    const root = await createTempDir('role')
+    const content = [
+      line({ type: 'user', uuid: 'u', message: { content: 'title' } }),
+      line({ type: 'assistant', uuid: 'a', message: { role: 123, content: [{ type: 'tool_use', id: 'r', name: 'Read' }] } }),
+      line({ type: 'assistant', uuid: 'a2', message: { role: 'custom', content: 'legacy' } }),
+      line({ type: 'progress', message: { content: 'step' } }),
+    ].join('')
+    const candidate = await createCandidate({ root, projectPath: '-tmp-project', sessionId: 'legacy', content })
+    const database = openLocalIndexDatabase({ path: join(root, 'index.sqlite') })
+    try {
+      const index = createSessionIndex(database)
+      await createSessionProjector({ database, index, scope: root }).projectSource(candidate)
+      const page = index.getSessionEntryLocators(candidate.path)!
+      const options = { transcriptPath: candidate.path, projectsRoot: join(root, 'projects'), expectedProjectDir: candidate.projectPath, page }
+      const result = await readSessionEntriesByLocator(options)
+      expect(result?.entries).toMatchObject([
+        { message: { role: 'user' } },
+        { message: { role: 'assistant', content: [{ type: 'tool_use', id: 'r', name: 'Read' }] } },
+        { message: { role: 'custom' } },
+        { message: { content: 'step' } },
+      ])
+      expect(result?.entries[3]?.message).not.toHaveProperty('role')
+      expect(await readSessionEntriesByLocator({ ...options, page: {
+        ...page, entries: [{ ...page.entries[1]!, role: 'user' }],
+      } })).toBeNull()
+      expect(await readFile(candidate.path, 'utf8')).toBe(content)
+    } finally {
+      database.close()
+    }
+  })
+
   it('keeps append locators stable and rebuilds only the rewritten source', async () => {
     const root = await createTempDir('append-rewrite')
     const firstLine = line(user('first', 'first'))

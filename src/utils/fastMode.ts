@@ -20,6 +20,7 @@ import { isInBundledMode } from './bundledMode.js'
 import { getGlobalConfig, saveGlobalConfig } from './config.js'
 import { logForDebugging } from './debug.js'
 import { isEnvTruthy } from './envUtils.js'
+import { CLAUDE_OPUS_4_8_CONFIG } from './model/configs.js'
 import {
   getDefaultMainLoopModelSetting,
   isOpus1mMergeEnabled,
@@ -34,6 +35,7 @@ import {
   updateSettingsForSource,
 } from './settings/settings.js'
 import { createSignal } from './signal.js'
+import { supportsClaudeFast } from '../shared/runtimeModes.js'
 
 export function isFastModeEnabled(): boolean {
   return !isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_FAST_MODE)
@@ -143,7 +145,11 @@ export function getFastModeUnavailableReason(): string | null {
 export const FAST_MODE_MODEL_DISPLAY = 'Opus 4.8'
 
 export function getFastModeModel(): string {
-  return 'opus' + (isOpus1mMergeEnabled() ? '[1m]' : '')
+  // The general opus alias can advance independently of Fast support.
+  const model = isFastModeSupportedByModel('opus')
+    ? 'opus'
+    : CLAUDE_OPUS_4_8_CONFIG.firstParty
+  return model + (isOpus1mMergeEnabled() ? '[1m]' : '')
 }
 
 export function getInitialFastModeSetting(model: ModelSetting): boolean {
@@ -172,7 +178,8 @@ export function isFastModeSupportedByModel(
   }
   const model = modelSetting ?? getDefaultMainLoopModelSetting()
   const parsedModel = parseUserSpecifiedModel(model)
-  return parsedModel.toLowerCase().includes('opus-4-6')
+  // Match the version in short, namespaced and snapshot IDs, including [1m].
+  return supportsClaudeFast(parsedModel)
 }
 
 // --- Fast mode runtime state ---

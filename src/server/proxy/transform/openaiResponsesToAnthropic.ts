@@ -12,6 +12,7 @@ import type {
 } from './types.js'
 import { parseResponsesToolArguments, responsesTerminalStop } from './openaiResponsesTerminal.js'
 import { openaiUsageToAnthropic } from './usage.js'
+import { reportedServiceTier } from '../../../shared/runtimeModes.js'
 import { encodeOpenAIReasoningEnvelope } from './openaiReasoning.js'
 
 export type OpenAIResponsesToAnthropicOptions = {
@@ -22,7 +23,7 @@ export type OpenAIResponsesToAnthropicOptions = {
  * Convert OpenAI Responses API response to Anthropic Messages response.
  */
 export function openaiResponsesToAnthropic(
-  response: OpenAIResponsesResponse,
+  response: OpenAIResponsesResponse & { service_tier?: unknown },
   model: string,
   options: OpenAIResponsesToAnthropicOptions = {},
 ): AnthropicResponse {
@@ -42,6 +43,7 @@ export function openaiResponsesToAnthropic(
     content.push({ type: 'text', text: '' })
   }
 
+  const tier = reportedServiceTier(response.service_tier)
   return {
     id: response.id || `msg_${Date.now()}`,
     type: 'message',
@@ -50,7 +52,7 @@ export function openaiResponsesToAnthropic(
     model: response.model || model,
     stop_reason: terminal === 'max_tokens' ? 'max_tokens' : hasToolUse ? 'tool_use' : 'end_turn',
     stop_sequence: null,
-    usage: openaiUsageToAnthropic(response.usage),
+    usage: { ...openaiUsageToAnthropic(response.usage), ...(tier ? { service_tier: tier } : {}) },
   }
 }
 

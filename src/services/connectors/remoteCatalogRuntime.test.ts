@@ -5,6 +5,8 @@ import { join } from 'node:path'
 import type { LoadedPlugin, PluginError } from '../../types/plugin.js'
 import * as optionStorage from '../../utils/plugins/pluginOptionsStorage.js'
 import { extractMcpServersFromPlugins, getPluginMcpServers } from '../../utils/plugins/mcpPluginIntegration.js'
+import { getServerCacheKey } from '../mcp/client.js'
+import type { ScopedMcpServerConfig } from '../mcp/types.js'
 import { REMOTE_RECIPES } from './remoteCatalog.js'
 import { buildRemotePlugin, createRemoteConnectorBridge, saveRemoteApiKey, type RemoteConnectorDependencies, type RemoteConnectorRecipe } from './remoteConnector.js'
 
@@ -57,7 +59,9 @@ function fixture() {
   }
   // Exercise the real file loader and user_config resolution without accessing
   // saved settings, credentials, keychain, or any provider endpoint.
-  spyOn(optionStorage, 'loadPluginOptions').mockImplementation(dependencies.loadOptions)
+  spyOn(optionStorage, 'loadPluginOptions').mockImplementation(
+    Object.assign(dependencies.loadOptions, { cache: new Map() }),
+  )
   return { dependencies, options, calls, otherId }
 }
 
@@ -106,6 +110,8 @@ function runtimeContract(recipe: RemoteConnectorRecipe) {
     for (const call of f.calls) {
       expect(call.name).toBe(bridge.serverName)
       expect(call.config).toEqual(config)
+      expect(getServerCacheKey(call.name, call.config as ScopedMcpServerConfig))
+        .toBe(getServerCacheKey(bridge.serverName, config!))
     }
 
     if (recipe.auth.type === 'api-key') {

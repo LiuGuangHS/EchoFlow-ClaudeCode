@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, test } from 'bun:test'
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { openSearchContentDatabase } from './searchContentDatabase.js'
@@ -77,6 +77,42 @@ describe('extractSearchableSegments', () => {
 })
 
 describe('search content projector', () => {
+  it('drops synthetic notices from live search and rebuilds previously searchable v1 entries', async () => {
+    const { database, index, projector, candidate, sourcePath } = await setup()
+    const notice = { type: 'user', isSynthetic: true, message: { role: 'user', content: '/clear syntheticnotice' } }
+    const human = { type: 'user', message: { role: 'user', content: 'humanquestion' } }
+    try {
+      expect(extractSearchableSegments(notice)).toEqual([])
+      const original = line(notice) + line(human)
+      await writeFile(sourcePath, original)
+      await createSearchContentProjector({ database, index, parserVersion: 1 }).projectSource(candidate)
+      expect(await projector.projectSource(candidate)).toMatchObject({ action: 'rebuild', documentCount: 1 })
+      index.setReadiness({ state: 'ready', discovered: 1, indexed: 1 })
+      expect(index.query('syntheticnotice')?.sessions).toEqual([])
+      expect(index.query('humanquestion')?.sessions).toHaveLength(1)
+      expect(await readFile(sourcePath, 'utf8')).toEqual(original)
+    } finally { database.close() }
+  })
+
+  it('retains roleless visible search text and ignores progress without mutating the caller', async () => {
+    const { database, index, projector, candidate, sourcePath } = await setup()
+    const row = Object.freeze({ type: 'assistant', message: Object.freeze({ content: 'reply needle' }) })
+    try {
+      expect(extractSearchableSegments(row)).toEqual([{ role: 'assistant', text: 'reply needle' }])
+      expect(row.message).not.toHaveProperty('role')
+      await writeFile(sourcePath, line(row) +
+        line({ type: 'user', message: { role: ' ', content: 'question needle' } }) +
+        line({ type: 'progress', message: { content: 'ignored needle' } }))
+      await projector.projectSource(candidate)
+      index.setReadiness({ state: 'ready', discovered: 1, indexed: 1 })
+      expect(index.query('question')?.sessions[0]?.matches[0]?.role).toBe('user')
+      expect(index.query('reply')?.sessions[0]?.matches[0]?.role).toBe('assistant')
+      expect(index.query('ignored')?.sessions).toEqual([])
+    } finally {
+      database.close()
+    }
+  })
+
   it('indexes complete visible segments recursively and leaves an incomplete tail pending', async () => {
     const { database, index, projector, candidate, sourcePath } = await setup()
     try {

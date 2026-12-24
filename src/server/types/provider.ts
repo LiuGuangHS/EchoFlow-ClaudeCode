@@ -35,15 +35,23 @@ export const ApiFormatSchema = z.enum([
   'anthropic',         // Native Anthropic Messages API (passthrough, no proxy)
   'openai_chat',       // OpenAI Chat Completions /v1/chat/completions
   'openai_responses',  // OpenAI Responses API /v1/responses
+  'gemini',
+  'google_vertex',
+  'azure_openai',
+  'bedrock_converse',
 ])
 export type ApiFormat = z.infer<typeof ApiFormatSchema>
 
-/**
- * Protocols a preset can route one model family to. Wider than ApiFormat: a
- * gateway may serve a family only over a protocol no provider record is saved
- * with (OpenCode Go serves Gemini only over Google `generateContent`).
- */
-export const ModelApiFormatSchema = z.enum([...ApiFormatSchema.options, 'gemini'])
+export function supportsEnvironmentAuth(format: ApiFormat | undefined): boolean {
+  return format === 'google_vertex' || format === 'bedrock_converse'
+}
+
+export function hasProbeCredential(input: { apiKey: string; apiFormat?: ApiFormat }): boolean {
+  return Boolean(input.apiKey.trim()) || supportsEnvironmentAuth(input.apiFormat)
+}
+
+// Per-model preset rules use the same protocols as saved providers.
+export const ModelApiFormatSchema = ApiFormatSchema
 export type ModelApiFormat = z.infer<typeof ModelApiFormatSchema>
 
 export const ProviderAuthStrategySchema = z.enum([
@@ -111,6 +119,7 @@ export const RequestCompatibilitySchema = z.object({
   maxOutputTokens: OutputTokenBudgetSchema.optional(),
   outputTokenLimit: OutputTokenBudgetSchema.optional(),
   outputTokenField: z.enum(['auto', 'max_tokens', 'max_completion_tokens', 'omit']).optional(),
+  serviceTier: z.enum(['auto', 'default', 'flex', 'priority']).optional(),
   sampling: RequestCapabilitySchema.optional(),
   reasoning: RequestCapabilitySchema.optional(),
   parallelTools: RequestCapabilitySchema.optional(),
@@ -154,6 +163,8 @@ const EchoFlowTokenSourceSchema = z.object({
   endpoint: z.enum(['main', 'dedicated']),
   tokenId: z.string().min(1),
   tokenName: z.string().min(1),
+  accountId: z.string().min(1).optional(),
+  personal: z.literal(true).optional(),
 })
 export const EchoFlowSiHubModelSchema = z.object({
   id: z.string().trim().min(1),
@@ -250,7 +261,7 @@ export const UpdateProviderSchema = z.object({
 
 export const TestProviderSchema = z.object({
   baseUrl: z.string().url(),
-  apiKey: z.string().min(1),
+  apiKey: z.string(),
   modelId: z.string().min(1),
   authStrategy: ProviderAuthStrategySchema.optional(),
   apiFormat: ApiFormatSchema.default('anthropic'),
@@ -263,7 +274,7 @@ export const TestProviderSchema = z.object({
    */
   presetId: z.string().optional(),
   proxy: ProviderProxyConfigSchema.optional(),
-})
+}).refine(hasProbeCredential, { path: ['apiKey'], message: 'API key is required for this protocol' })
 
 export const ReorderProvidersSchema = z.object({
   // A permutation of the display provider ids, including built-in official providers.
@@ -278,7 +289,8 @@ export type Model1mSupport = z.infer<typeof Model1mSupportSchema>
 export type ImageGenerationConfig = z.infer<typeof ImageGenerationConfigSchema>
 export type SavedProvider = z.infer<typeof SavedProviderSchema>
 export type ProvidersIndex = z.infer<typeof ProvidersIndexSchema>
-export type CreateProviderInput = z.infer<typeof CreateProviderSchema>
+// Internal service callers can omit the runtime kind, as legacy records and the form do.
+export type CreateProviderInput = Omit<z.infer<typeof CreateProviderSchema>, 'runtimeKind'> & { runtimeKind?: ProviderRuntimeKind }
 export type UpdateProviderInput = z.infer<typeof UpdateProviderSchema>
 export type TestProviderInput = z.infer<typeof TestProviderSchema>
 export type ReorderProvidersInput = z.infer<typeof ReorderProvidersSchema>

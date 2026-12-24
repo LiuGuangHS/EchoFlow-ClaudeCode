@@ -1,3 +1,5 @@
+import type { z } from 'zod/v4'
+import type { ModelUsageSchema } from '../entrypoints/sdk/coreSchemas.js'
 import {
   COST_FABLE_51,
   COST_HAIKU_35,
@@ -38,12 +40,76 @@ import {
  * runtime state (settings, bootstrap) that has no business running inside the indexer.
  */
 
+export type ModelUsage = z.infer<ReturnType<typeof ModelUsageSchema>>
+
 export type PricedTokens = {
   inputTokens: number
   outputTokens: number
   cacheReadInputTokens: number
   cacheCreationInputTokens: number
   webSearchRequests?: number
+}
+
+export type TranscriptUsage = {
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_input_tokens?: number
+  cache_creation_input_tokens?: number
+  cache_creation?: {
+    ephemeral_5m_input_tokens?: number
+    ephemeral_1h_input_tokens?: number
+  }
+  server_tool_use?: {
+    web_search_requests?: number
+  }
+  speed?: string
+  iterations?: unknown
+}
+
+export function validUsageCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+function count(value: unknown): number {
+  return validUsageCount(value) ? value : 0
+}
+
+function pricedTokens(usage: TranscriptUsage): PricedTokens {
+  return {
+    inputTokens: count(usage.input_tokens),
+    outputTokens: count(usage.output_tokens),
+    cacheReadInputTokens: count(usage.cache_read_input_tokens),
+    cacheCreationInputTokens: cacheCreationTokens(usage),
+    webSearchRequests: count(usage.server_tool_use?.web_search_requests),
+  }
+}
+
+function cacheCreationTokens(usage: TranscriptUsage): number {
+  const split = usage.cache_creation
+  if (split && (validUsageCount(split.ephemeral_5m_input_tokens) || validUsageCount(split.ephemeral_1h_input_tokens))) {
+    return count(split.ephemeral_5m_input_tokens) + count(split.ephemeral_1h_input_tokens)
+  }
+  return count(usage.cache_creation_input_tokens)
+}
+
+// Advisor messages are separate calls. Other iterations are already included in the parent.
+export function usageReports(model: string, usage: TranscriptUsage) {
+  const reports = [{
+    model: typeof model === 'string' && model ? model : 'unknown',
+    speed: typeof usage.speed === 'string' ? usage.speed : undefined,
+    tokens: pricedTokens(usage), suffix: '',
+  }]
+  if (!Array.isArray(usage.iterations)) return reports
+  for (const iteration of usage.iterations) {
+    if (!iteration || iteration.type !== 'advisor_message' || typeof iteration.model !== 'string' || !iteration.model) continue
+    reports.push({
+      model: iteration.model,
+      speed: typeof iteration.speed === 'string' ? iteration.speed : undefined,
+      tokens: pricedTokens(iteration),
+      suffix: '\0advisor:' + (reports.length - 1),
+    })
+  }
+  return reports
 }
 
 // @[MODEL LAUNCH]: add the new model's canonical prefix here alongside its entry in MODEL_COSTS.
@@ -142,6 +208,76 @@ export type UsageRecordIdentity = {
   forkedFrom?: unknown
 }
 
+export type TranscriptUsageSource = 'unknown' | 'antigravity' | 'transcript'
+
+/** Only a pure ACP mirror can be replaced by Antigravity's native planner usage. */
+export function transcriptUsageSource(previous: TranscriptUsageSource, entry: unknown): TranscriptUsageSource {
+  if (previous === 'transcript' || !entry || typeof entry !== 'object') return previous
+  const record = entry as Record<string, unknown>
+  if (record.type !== 'session-meta') return previous
+  const binding = record.executionBinding as { driverId?: unknown } | undefined
+  if (typeof binding?.driverId === 'string') {
+    return binding.driverId === 'antigravity-acp' ? 'antigravity' : 'transcript'
+  }
+  if (record.runtimeProviderId === 'antigravity-acp') return 'antigravity'
+  if (record.runtimeProviderId === null || typeof record.runtimeProviderId === 'string') return 'transcript'
+  return previous
+}
+
+export function isAntigravityWrapper(entries: readonly unknown[]): boolean {
+  let source: TranscriptUsageSource = 'unknown'
+  for (const entry of entries) {
+    source = transcriptUsageSource(source, entry)
+    if (source === 'transcript') return false
+  }
+  return source === 'antigravity'
+}
+
+/** One accumulator per main transcript. Usage and timing can arrive on different blocks. */
+export function createTranscriptTimingAccumulator() {
+  const totals = {
+    totalAPIDuration: 0,
+    totalDecodeDuration: 0,
+    totalTtftDuration: 0,
+    totalTtftCount: 0,
+    lastTtftDuration: null as number | null,
+  }
+  const measured = new Map<string, { api?: true; decode?: true; ttft?: true }>()
+
+  function add(entry: unknown): void {
+    if (!entry || typeof entry !== 'object') return
+    const record = entry as Record<string, unknown>
+    const requestId = typeof record.requestId === 'string' && record.requestId
+    if (record.type !== 'assistant' &&
+        !(record.type === 'system' && record.subtype === 'api_metrics' && requestId)) return
+    const { durationMs, decodeMs, ttftMs } = record
+    if (durationMs === undefined && decodeMs === undefined && ttftMs === undefined) return
+    if (record.isSidechain || record.isApiErrorMessage || record.error !== undefined) return
+    const messageId = (record.message as { id?: unknown } | undefined)?.id
+    if (!isBillableUsageRecord({ ...record, messageId })) return
+
+    const key = requestId ? 'r:' + requestId : usageRecordKey({ messageId })
+    const seen = (key && measured.get(key)) || {}
+    if (!seen.api && validUsageCount(durationMs)) {
+      totals.totalAPIDuration += durationMs
+      seen.api = true
+    }
+    if (!seen.decode && validUsageCount(decodeMs)) {
+      totals.totalDecodeDuration += decodeMs
+      seen.decode = true
+    }
+    if (!seen.ttft && validUsageCount(ttftMs)) {
+      totals.totalTtftDuration += ttftMs
+      totals.totalTtftCount++
+      totals.lastTtftDuration = ttftMs
+      seen.ttft = true
+    }
+    if (key) measured.set(key, seen)
+  }
+
+  return { add, snapshot: () => ({ ...totals }) }
+}
+
 /** `1.0.24`, `2.3.4-beta` — anything else marks a log written by something that isn't Claude Code. */
 function isSemverPrefix(value: string): boolean {
   return /^\d+\.\d+\.\d/.test(value)
@@ -221,6 +357,20 @@ export type UsageIncrement = {
 }
 
 export type UsageLedger = Map<string, Required<PricedTokens>>
+
+// Missing request ids still deduplicate blocks inside one file, but do not establish
+// that an agent copied the same API request from another transcript.
+export function sharedUsageKey(identity: UsageRecordIdentity, suffix = ''): string | null {
+  if (typeof identity.requestId !== 'string' || !identity.requestId) return null
+  return usageRecordKey(identity, suffix)
+}
+
+export function usageIncrementCost(model: string, increment: UsageIncrement, speed?: string): number {
+  const total = estimateCostUSD(model, increment.total, speed)
+  if (total === null) return 0
+  const previous = increment.previous ? estimateCostUSD(model, increment.previous, speed) : 0
+  return total - (previous ?? 0)
+}
 
 function withWebSearch(tokens: PricedTokens): Required<PricedTokens> {
   return { ...tokens, webSearchRequests: tokens.webSearchRequests ?? 0 }

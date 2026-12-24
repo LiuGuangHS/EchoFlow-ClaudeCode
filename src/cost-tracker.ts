@@ -4,6 +4,7 @@ import {
   addToTotalCostState,
   addToTotalLinesChanged,
   getCostCounter,
+  getLastTtftDuration,
   getModelUsage,
   getSdkBetas,
   getSessionId,
@@ -19,6 +20,7 @@ import {
   getTotalLinesAdded,
   getTotalLinesRemoved,
   getTotalOutputTokens,
+  getTotalTtftCount,
   getTotalTtftDuration,
   getTotalToolDuration,
   getTotalWebSearchRequests,
@@ -79,6 +81,8 @@ export type SessionUsageSnapshot = {
   // no streamed response reported a decode span (non-streaming fallback, aborted turn).
   totalDecodeDuration: number
   totalTtftDuration: number
+  totalTtftCount: number
+  lastTtftDuration: number | null
   totalDuration: number
   totalLinesAdded: number
   totalLinesRemoved: number
@@ -108,6 +112,8 @@ type StoredCostState = {
   totalAPIDurationWithoutRetries: number
   totalDecodeDuration: number
   totalTtftDuration: number
+  totalTtftCount: number
+  lastTtftDuration: number | null
   totalToolDuration: number
   totalLinesAdded: number
   totalLinesRemoved: number
@@ -152,6 +158,8 @@ export function getStoredSessionCosts(
       projectConfig.lastAPIDurationWithoutRetries ?? 0,
     totalDecodeDuration: projectConfig.lastDecodeDuration ?? 0,
     totalTtftDuration: projectConfig.lastTtftDuration ?? 0,
+    totalTtftCount: projectConfig.lastTtftDuration == null ? 0 : projectConfig.lastTtftCount ?? 0,
+    lastTtftDuration: projectConfig.lastRequestTtftDuration ?? null,
     totalToolDuration: projectConfig.lastToolDuration ?? 0,
     totalLinesAdded: projectConfig.lastLinesAdded ?? 0,
     totalLinesRemoved: projectConfig.lastLinesRemoved ?? 0,
@@ -186,6 +194,8 @@ export function saveCurrentSessionCosts(fpsMetrics?: FpsMetrics): void {
     lastAPIDurationWithoutRetries: getTotalAPIDurationWithoutRetries(),
     lastDecodeDuration: getTotalDecodeDuration(),
     lastTtftDuration: getTotalTtftDuration(),
+    lastTtftCount: getTotalTtftCount(),
+    lastRequestTtftDuration: getLastTtftDuration(),
     lastToolDuration: getTotalToolDuration(),
     lastDuration: getTotalDuration(),
     lastLinesAdded: getTotalLinesAdded(),
@@ -291,6 +301,8 @@ export function getSessionUsageSnapshot(): SessionUsageSnapshot {
     totalAPIDuration: getTotalAPIDuration(),
     totalDecodeDuration: getTotalDecodeDuration(),
     totalTtftDuration: getTotalTtftDuration(),
+    totalTtftCount: getTotalTtftCount(),
+    lastTtftDuration: getLastTtftDuration(),
     totalDuration: getTotalDuration(),
     totalLinesAdded: getTotalLinesAdded(),
     totalLinesRemoved: getTotalLinesRemoved(),

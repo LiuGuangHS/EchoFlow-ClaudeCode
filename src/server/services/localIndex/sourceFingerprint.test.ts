@@ -279,6 +279,7 @@ describe('source fingerprint transitions', () => {
             return {
               size: statCalls > 1 ? payload.length + 1 : payload.length,
               mtimeMs: statCalls > 1 ? 2 : 1,
+              ctimeMs: 1,
               dev: 2,
               ino: 3,
             }
@@ -294,7 +295,7 @@ describe('source fingerprint transitions', () => {
         }
       },
       async statPath() {
-        return { size: payload.length, mtimeMs: 1, dev: 2, ino: 3 }
+        return { size: payload.length, mtimeMs: 1, ctimeMs: 1, dev: 2, ino: 3 }
       },
     }
 
@@ -325,6 +326,7 @@ describe('source fingerprint transitions', () => {
             return {
               size: payload.length,
               mtimeMs: previous.mtimeMs,
+              ctimeMs: previous.ctimeMs,
               dev: 0,
               ino: 0,
             }

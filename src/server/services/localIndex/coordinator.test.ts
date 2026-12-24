@@ -1,10 +1,13 @@
-import { afterEach, describe, expect, it, spyOn } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { getEventListeners } from 'node:events'
 import { appendFile, chmod, mkdir, mkdtemp, open, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { getFsImplementation } from '../../../utils/fsOperations.js'
 import { openLocalIndexDatabase, type LocalIndexDatabase } from './database.js'
+import { getLocalIndexDatabasePath } from './config.js'
+import type { ActivityIndex } from './activityIndex.js'
 import {
   createLocalIndexCoordinator,
   discoverActivityTranscriptSources,
@@ -61,11 +64,11 @@ afterEach(async () => {
   ))
 })
 
-function rememberEnvironment(): void {
+beforeEach(() => {
   for (const name of ['HOME', 'CLAUDE_CONFIG_DIR', 'CC_HAHA_LOCAL_INDEX'] as const) {
     originalEnvironment[name] = process.env[name]
   }
-}
+})
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -145,12 +148,18 @@ function rowFromCandidate(item: SessionSourceCandidate): IndexedSessionRow {
   }
 }
 
+const unexpectedActivityProjection = {
+  async projectActivitySource() { throw new Error('Unexpected activity projection') },
+  async deleteActivitySource() { throw new Error('Unexpected activity deletion') },
+} satisfies Pick<SessionProjector, 'projectActivitySource' | 'deleteActivitySource'>
+
 function createFakeIndex(seed: SessionSourceCandidate[] = []): SessionIndex {
   const sources = new Map(seed.map(item => [item.path, sourceFromCandidate(item)]))
   const rows = new Map(seed.map(item => [item.path, rowFromCandidate(item)]))
   const backfill = new Map<string, PersistedBackfillState>()
 
-  return {
+  // Model a session-only index for the coordinator's optional activity discovery path.
+  const reader: Omit<SessionIndex, keyof ActivityIndex> = {
     listSessions(options) {
       const all = [...rows.values()]
         .filter(row => options?.project === undefined || row.projectPath === options.project)
@@ -176,13 +185,19 @@ function createFakeIndex(seed: SessionSourceCandidate[] = []): SessionIndex {
     countSources() {
       return sources.size
     },
+    getSessionEntryLocators() {
+      return null
+    },
     getProjectionSeed() {
       return null
     },
     getBackfillState(scope) {
       return backfill.get(scope) ?? null
     },
-    // Test-only mutable seams used by the fake projector.
+  }
+
+  // Test-only mutable seams used by the fake projector.
+  return Object.assign(reader as SessionIndex, {
     _upsert(item: SessionSourceCandidate, progress: ProjectionProgress) {
       sources.set(item.path, sourceFromCandidate(item))
       rows.set(item.path, rowFromCandidate(item))
@@ -201,7 +216,7 @@ function createFakeIndex(seed: SessionSourceCandidate[] = []): SessionIndex {
       sources.delete(path)
       rows.delete(path)
     },
-  } as SessionIndex
+  })
 }
 
 async function pathExists(path: string): Promise<boolean> {
@@ -536,6 +551,7 @@ describe('local index coordinator', () => {
     const index = createFakeIndex()
     let watcherOptions!: ReconciliationWatcherOptions
     const projector: SessionProjector = {
+      ...unexpectedActivityProjection,
       async projectSource(item, progress = { discovered: 0, indexed: 0 }) {
         if (item.sessionId === 'bad') {
           throw Object.assign(new Error('/private/index-v1.sqlite'), {
@@ -617,7 +633,6 @@ describe('local index coordinator', () => {
       lastErrorCode: 'DISK_WRITE_FAILED',
     })
     expect(coordinator.listSessions({ limit: 10 }).total).toBe(2)
-    rememberEnvironment()
     process.env.CLAUDE_CONFIG_DIR = configDir
     const { SessionService } = await import('../sessionService.js')
     expect((await new SessionService(coordinator).listSessions({ limit: 10 })).total).toBe(3)
@@ -647,7 +662,6 @@ describe('local index coordinator', () => {
       message: { role: 'user', content: 'Initial' },
       timestamp: '2026-07-15T00:00:00.000Z',
     })}\n`)
-    rememberEnvironment()
     process.env.CLAUDE_CONFIG_DIR = configDir
 
     let watcherOptions!: ReconciliationWatcherOptions
@@ -692,7 +706,7 @@ describe('local index coordinator', () => {
     try {
       await coordinator.start()
       await waitFor(() => coordinator.isActivityScopeReady())
-      expect(coordinator.getActivityStats('7d', now)?.totalMessages).toBe(1)
+      expect((await coordinator.getActivityStats('7d', now))?.totalMessages).toBe(1)
 
       await appendFile(source.path, `${JSON.stringify({
         type: 'assistant',
@@ -714,7 +728,7 @@ describe('local index coordinator', () => {
       failProjection = false
       await watcherOptions.onBatch({ paths: [source.path], fullSweep: false })
       expect(coordinator.isActivityScopeReady()).toBe(true)
-      expect(coordinator.getActivityStats('7d', now)?.totalMessages).toBe(2)
+      expect((await coordinator.getActivityStats('7d', now))?.totalMessages).toBe(2)
 
       failDiscovery = true
       await watcherOptions.onBatch({ paths: [], fullSweep: true })
@@ -727,6 +741,207 @@ describe('local index coordinator', () => {
       failDiscovery = false
       await watcherOptions.onBatch({ paths: [], fullSweep: true })
       expect(coordinator.isActivityScopeReady()).toBe(true)
+    } finally {
+      await coordinator.stop()
+    }
+  })
+
+  it('rebuilds v10 family claims before serving usage and repairs only the damaged source', async () => {
+    const configDir = await createTempDir('v10-usage')
+    process.env.CLAUDE_CONFIG_DIR = configDir
+    const databasePath = getLocalIndexDatabasePath()
+    const parent = await createRealTranscript(configDir, '-repo', 'parent', 'Parent')
+    const child = join(dirname(parent.path), 'parent', 'subagents', 'agent-one.jsonl')
+    const unrelated = await createRealTranscript(configDir, '-repo', 'other', 'Other')
+    await mkdir(dirname(child), { recursive: true })
+    const now = new Date()
+    const line = JSON.stringify({
+      type: 'assistant', timestamp: now.toISOString(), requestId: 'req', uuid: 'block',
+      message: { role: 'assistant', id: 'msg', model: 'test', content: [], usage: { output_tokens: 7 } },
+    }) + '\n'
+    for (const path of [parent.path, child, unrelated.path]) await writeFile(path, line)
+    const options = {
+      resolveMode: () => ({ mode: 'on' as const, warningCode: null }),
+      resolveScope: () => configDir,
+      resolveDatabasePath: () => databasePath,
+      createWatcher: idleWatcher,
+    }
+    const old = createLocalIndexCoordinator({
+      ...options,
+      createProjector: options => createSessionProjector({ ...options, parserVersion: 14 }),
+    })
+    try {
+      await old.start()
+      await waitFor(() => old.isActivityScopeReady())
+    } finally {
+      await old.stop()
+    }
+    const legacy = new Database(databasePath)
+    try {
+      legacy.exec(`
+        ALTER TABLE sessions DROP COLUMN claude_fast_mode;
+        ALTER TABLE sessions DROP COLUMN ultracode;
+        ALTER TABLE activity_sessions DROP COLUMN usage_claims;
+        PRAGMA user_version = 10;
+      `)
+    } finally {
+      legacy.close()
+    }
+    let discover!: () => void
+    const reads: string[] = []
+    const current = createLocalIndexCoordinator({
+      ...options,
+      schedule: operation => { discover = operation },
+      createProjector: options => createSessionProjector({
+        ...options,
+        sourceMetadataStat: async path => {
+          reads.push(path)
+          return stat(path)
+        },
+      }),
+    })
+    try {
+      await current.start()
+      expect(current.getActivityStats('7d', now)).toBeNull()
+      discover()
+      await waitFor(() => current.isActivityScopeReady())
+      expect((await current.getActivityStats('7d', now))?.modelUsage.test?.outputTokens).toBe(14)
+      const db = new Database(databasePath)
+      const discovery = spyOn(getFsImplementation(), 'readdir')
+      try {
+        expect(db.query('PRAGMA user_version').get()).toEqual({ user_version: LOCAL_INDEX_SCHEMA_VERSION })
+        expect(reads.sort()).toEqual([child, parent.path, unrelated.path].sort())
+        expect(db.query('SELECT COUNT(*) AS n FROM activity_sessions WHERE json_array_length(usage_claims) > 0').get()).toEqual({ n: 3 })
+        for (const [damaged, invalid] of [
+          [child, '{'],
+          [parent.path, '{'],
+          [child, '[{"key":"broken","total":{}}]'],
+          [parent.path, 'null'],
+          [child, null],
+          [parent.path, null],
+        ] as const) {
+          reads.length = 0
+          db.run('UPDATE activity_sessions SET usage_claims = ? WHERE transcript_path = ?', [invalid, damaged])
+          const [stats, concurrent] = await Promise.all([
+            aggregateActivityStatsForMode('7d', now, current),
+            aggregateActivityStatsForMode('30d', now, current),
+          ])
+          expect(stats.modelUsage.test?.outputTokens).toBe(14)
+          expect(concurrent.modelUsage.test?.outputTokens).toBe(14)
+          expect(reads).toEqual([damaged])
+          expect(current.getActivityStats('7d', now)).toMatchObject({
+            totalSessions: 2,
+            modelUsage: { test: { outputTokens: 14 } },
+          })
+          expect(discovery).not.toHaveBeenCalled()
+        }
+
+        for (const damaged of [parent.path, child]) {
+          reads.length = 0
+          db.run('DELETE FROM activity_sessions WHERE transcript_path = ?', [damaged])
+          const stats = await current.getActivityStats('7d', now)
+          expect(stats?.modelUsage.test?.outputTokens).toBe(14)
+          expect(stats?.totalSessions).toBe(2)
+          expect(reads).toEqual([damaged])
+          expect(discovery).not.toHaveBeenCalled()
+        }
+
+        // A stale last worker cannot supply a baseline for an earlier source.
+        reads.length = 0
+        db.run('UPDATE activity_sources SET mtime_ms = ? WHERE path = ?', [now.getTime() - 7 * 86_400_000, child])
+        db.run('UPDATE activity_sessions SET usage_claims = NULL WHERE transcript_path = ?', [child])
+        expect((await current.getActivityStats('7d', now))?.modelUsage.test?.outputTokens).toBe(14)
+        expect(reads).toEqual([])
+        expect((await current.getActivityStats('30d', now))?.modelUsage.test?.outputTokens).toBe(14)
+        expect(reads).toEqual([child])
+
+        reads.length = 0
+        db.run("UPDATE activity_sessions SET usage_claims = '{' WHERE transcript_path = ?", [child])
+        const pending = current.getActivityStats('7d', now)
+        const stopping = current.stop()
+        await expect(Promise.resolve(pending)).rejects.toThrow('Activity index changed during repair')
+        await stopping
+        expect(reads).toEqual([])
+      } finally {
+        discovery.mockRestore()
+        db.close()
+      }
+    } finally {
+      await current.stop()
+    }
+  })
+
+  it('rechecks a changing workflow transcript during repair and clears stale usage after truncation or deletion', async () => {
+    const configDir = await createTempDir('activity-repair')
+    process.env.CLAUDE_CONFIG_DIR = configDir
+    const databasePath = getLocalIndexDatabasePath()
+    const parent = await createRealTranscript(configDir, '-repo', 'owner', 'Parent')
+    const child = join(dirname(parent.path), 'owner', 'subagents', 'workflows', 'job', 'agent-one.jsonl')
+    const now = new Date()
+    const reply = (output: number, isSidechain = true) => JSON.stringify({
+      type: 'assistant',
+      timestamp: now.toISOString(),
+      isSidechain,
+      requestId: 'req',
+      message: { role: 'assistant', id: 'msg', model: 'test', content: [], usage: { output_tokens: output } },
+    }) + '\n'
+    await mkdir(dirname(child), { recursive: true })
+    await writeFile(parent.path, reply(3, false))
+    await writeFile(child, reply(3))
+    const reads: string[] = []
+    let appendDuringRead = false
+    const coordinator = createLocalIndexCoordinator({
+      resolveMode: () => ({ mode: 'on', warningCode: null }),
+      resolveScope: () => configDir,
+      resolveDatabasePath: () => databasePath,
+      createWatcher: idleWatcher,
+      createProjector: options => createSessionProjector({
+        ...options,
+        sourceMetadataStat: async path => {
+          reads.push(path)
+          if (appendDuringRead && path === child) {
+            appendDuringRead = false
+            await appendFile(child, '{bad json}\n' + reply(7))
+          }
+          return stat(path)
+        },
+      }),
+    })
+    try {
+      await coordinator.start()
+      await waitFor(() => coordinator.isActivityScopeReady())
+      const db = new Database(databasePath)
+      const discovery = spyOn(getFsImplementation(), 'readdir')
+      async function repair() {
+        reads.length = 0
+        db.run("UPDATE activity_sessions SET usage_claims = '{' WHERE transcript_path = ?", [child])
+        const stats = await aggregateActivityStatsForMode('7d', now, coordinator)
+        expect(discovery).not.toHaveBeenCalled()
+        expect(coordinator.getActivityStats('7d', now)).toEqual(stats)
+        return stats.modelUsage.test?.outputTokens
+      }
+      try {
+        appendDuringRead = true
+        expect(await repair()).toBe(7)
+        expect(reads).toEqual([child, child])
+        await writeFile(child, '')
+        expect(await repair()).toBe(3)
+        expect(reads).toEqual([child])
+        await appendFile(child, reply(5))
+        expect(await repair()).toBe(5)
+        // A legacy reply still contributes tokens but has no cross-file request identity.
+        const legacy = JSON.parse(reply(5))
+        delete legacy.requestId
+        await writeFile(child, JSON.stringify(legacy) + '\n')
+        expect(await repair()).toBe(8)
+        expect(reads).toEqual([child])
+        await rm(child)
+        expect(await repair()).toBe(3)
+        expect(reads).toEqual([])
+      } finally {
+        discovery.mockRestore()
+        db.close()
+      }
     } finally {
       await coordinator.stop()
     }
@@ -790,7 +1005,7 @@ describe('local index coordinator', () => {
 
       runScheduledDiscovery?.()
       await waitFor(() => upgradedCoordinator.isActivityScopeReady())
-      expect(upgradedCoordinator.getActivityStats('all')?.totalMessages).toBe(1)
+      expect((await upgradedCoordinator.getActivityStats('all'))?.totalMessages).toBe(1)
       expect(upgradedCoordinator.getSessionEntryLocators?.(source.path)?.source.parserVersion)
         .toBe(SESSION_SUMMARY_PARSER_VERSION)
     } finally {
@@ -885,7 +1100,7 @@ describe('local index coordinator', () => {
       runScheduledDiscovery?.()
       await waitFor(() => upgradedCoordinator.isActivityScopeReady())
       // 1M input at $2 + 1M output at $10.
-      expect(upgradedCoordinator.getActivityStats('all')?.modelUsage['claude-sonnet-5']?.costUSD)
+      expect((await upgradedCoordinator.getActivityStats('all'))?.modelUsage['claude-sonnet-5']?.costUSD)
         .toBeCloseTo(12, 6)
     } finally {
       await upgradedCoordinator.stop()
@@ -916,6 +1131,7 @@ describe('local index coordinator', () => {
       openDatabase: () => fakeDatabase(() => {}),
       createIndex: () => index,
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           projectCalls += 1
           return { kind: 'retry', reason: 'transient-io' }
@@ -952,6 +1168,7 @@ describe('local index coordinator', () => {
       openDatabase: () => fakeDatabase(() => {}),
       createIndex: () => createFakeIndex(),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw Object.assign(new Error('/private/write.sql'), { code: 'SQLITE_FULL' })
         },
@@ -1009,6 +1226,7 @@ describe('local index coordinator', () => {
         },
         createIndex: () => createFakeIndex(),
         createProjector: () => ({
+          ...unexpectedActivityProjection,
           async projectSource() {
             throw new Error('not reached')
           },
@@ -1065,6 +1283,7 @@ describe('local index coordinator', () => {
       openDatabase: () => database,
       createIndex: () => createFakeIndex(),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -1165,6 +1384,7 @@ describe('local index coordinator', () => {
     let foregroundReads = 0
     let coordinator!: LocalIndexCoordinator
     const projector: SessionProjector = {
+      ...unexpectedActivityProjection,
       async projectSource(item, progress = { discovered: 0, indexed: 0 }) {
         activeWriters += 1
         maxActiveWriters = Math.max(maxActiveWriters, activeWriters)
@@ -1255,6 +1475,7 @@ describe('local index coordinator', () => {
       createProjector: ({ signal }) => {
         coordinatorSignal = signal
         return {
+          ...unexpectedActivityProjection,
           async projectSource(item, progress = { discovered: 0, indexed: 0 }) {
             ;(index as unknown as {
               _upsert(item: SessionSourceCandidate, progress: ProjectionProgress): void
@@ -1298,6 +1519,7 @@ describe('local index coordinator', () => {
     const discoveryGate = deferred<void>()
     const processed: string[] = []
     const projector: SessionProjector = {
+      ...unexpectedActivityProjection,
       async projectSource(item, progress = { discovered: 0, indexed: 0 }) {
         processed.push(item.sessionId)
         ;(index as unknown as {
@@ -1383,6 +1605,9 @@ describe('local index coordinator', () => {
         DROP TRIGGER sessions_revision_delete;
         DELETE FROM schema_meta WHERE key = 'session-read-revision';
         ALTER TABLE sessions DROP COLUMN legacy_archived;
+        ALTER TABLE sessions DROP COLUMN claude_fast_mode;
+        ALTER TABLE sessions DROP COLUMN ultracode;
+        ALTER TABLE activity_sessions DROP COLUMN usage_claims;
         PRAGMA user_version = 8;
       `)
     } finally {
@@ -1416,7 +1641,6 @@ describe('local index coordinator', () => {
   })
 
   it('retains committed rows across restart and resolves a changed config scope at start time', async () => {
-    rememberEnvironment()
     const firstRoot = await createTempDir('coordinator-scope-a')
     const secondRoot = await createTempDir('coordinator-scope-b')
     process.env.HOME = join(firstRoot, 'home')
@@ -1539,6 +1763,7 @@ describe('local index coordinator', () => {
       createIndex: () => index,
       now: () => clock,
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource(item) {
           clock += msPerProjection
           return {
@@ -1623,7 +1848,6 @@ describe('local index coordinator', () => {
       message: { role: 'user', content: 'Subagent activity' },
       timestamp: '2026-01-01T00:00:01.000Z',
     })}\n`)
-    rememberEnvironment()
     process.env.CLAUDE_CONFIG_DIR = configDir
     const lines: string[] = []
     let revisionBeforeBackfill: string | null | undefined
@@ -1672,6 +1896,7 @@ describe('local index coordinator', () => {
       openDatabase: () => fakeDatabase(() => {}),
       createIndex: () => index,
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -1711,6 +1936,7 @@ describe('local index coordinator', () => {
       openDatabase: () => fakeDatabase(() => {}),
       createIndex: () => index,
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           return {
             kind: 'indexed',
@@ -1762,6 +1988,7 @@ describe('local index coordinator', () => {
       openDatabase: () => fakeDatabase(() => {}),
       createIndex: () => index,
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource(item, progress = { discovered: 0, indexed: 0 }) {
           if (item.sessionId === 'session-3') {
             return { kind: 'retry', reason: 'transient-io' }
@@ -1856,6 +2083,7 @@ describe('local index coordinator', () => {
       }),
       createIndex: () => createFakeIndex(),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -1906,6 +2134,7 @@ describe('local index coordinator', () => {
       },
       createIndex: () => createFakeIndex(),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -1970,6 +2199,7 @@ describe('local index coordinator', () => {
       },
       createIndex: () => createFakeIndex(),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -2032,6 +2262,7 @@ describe('local index coordinator', () => {
       },
       createIndex: () => createFakeIndex(),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -2081,6 +2312,7 @@ describe('local index coordinator', () => {
       }),
       createIndex: () => index,
       createProjector: ({ canCommit, signal }) => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -2131,6 +2363,7 @@ describe('local index coordinator', () => {
       }),
       createIndex: () => createFakeIndex(),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -2180,6 +2413,7 @@ describe('local index coordinator', () => {
       openDatabase: () => fakeDatabase(() => {}),
       createIndex: () => createFakeIndex(),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -2305,6 +2539,7 @@ describe('local index coordinator', () => {
       },
       createIndex: () => createFakeIndex([existing]),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           return {
             kind: 'indexed',
@@ -2367,6 +2602,7 @@ describe('local index coordinator', () => {
         },
       }),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -2408,6 +2644,7 @@ describe('local index coordinator', () => {
       }),
       createIndex: () => createFakeIndex(),
       createProjector: ({ signal }) => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           entered.resolve()
           await new Promise<void>(resolve => {
@@ -2449,6 +2686,7 @@ describe('local index coordinator', () => {
       },
       createIndex: () => createFakeIndex(),
       createProjector: ({ signal }) => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           entered.resolve()
           signal.addEventListener('abort', () => {
@@ -2494,6 +2732,7 @@ describe('local index coordinator', () => {
       }),
       createIndex: () => createFakeIndex(),
       createProjector: () => ({
+        ...unexpectedActivityProjection,
         async projectSource() {
           throw new Error('not reached')
         },
@@ -2723,7 +2962,6 @@ describe('source-scoped index failures', () => {
       uuid: 'image-record',
       timestamp: '2026-01-01T00:00:05.000Z',
     })}\n`)
-    rememberEnvironment()
     process.env.CLAUDE_CONFIG_DIR = configDir
 
     let runDiscovery: (() => void) | undefined
@@ -2907,7 +3145,6 @@ describe('source-scoped index failures', () => {
     await mkdir(dirname(longPath), { recursive: true })
     await writeFile(longPath, `${JSON.stringify({ type: 'user', message: { role: 'user', content: 'Long session' }, timestamp: '2026-01-01T00:00:00.000Z' })}\n${record.repeat(MAX_PROJECTION_RECORDS - 1)}`)
     await createRealTranscript(configDir, '-repo', HEALTHY, 'Healthy session')
-    rememberEnvironment()
     process.env.CLAUDE_CONFIG_DIR = configDir
 
     const opened = new Map<string, number>()
@@ -2992,7 +3229,6 @@ describe('source-scoped index failures', () => {
     const configDir = join(root, 'config')
     const databasePath = join(configDir, 'echoflow-code', 'db', 'index-v1.sqlite')
     await createRealTranscript(configDir, '-repo', HEALTHY, 'Healthy session')
-    rememberEnvironment()
     process.env.CLAUDE_CONFIG_DIR = configDir
     const first = createLocalIndexCoordinator({
       resolveMode: () => ({ mode: 'on', warningCode: null }),

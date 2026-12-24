@@ -387,6 +387,19 @@ test('with the non-streaming fallback available, a proxy truncation still goes t
   expect(contentOf(replies)).toBe(JSON.stringify([[{ type: 'text', text: 'fallback' }]]))
 }, 15_000)
 
+test('restores an omitted assistant role when the non-streaming fallback succeeds', async () => {
+  const { replies } = await run([
+    proxiedChatStream([chatText('partial-attempt')]),
+    () => Response.json({
+      id: 'msg_fallback', type: 'message', model: 'fixture-model', stop_reason: 'end_turn',
+      content: [{ type: 'text', text: 'fallback' }], usage: { input_tokens: 7, output_tokens: 1 },
+    }),
+  ], { CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: '0' })
+  expect(requests.map(request => request.stream === true)).toEqual([true, false])
+  expect(replies[0]?.message.role).toBe('assistant')
+  expect(contentOf(replies)).toBe(JSON.stringify([[{ type: 'text', text: 'fallback' }]]))
+}, 15_000)
+
 test('with the non-streaming fallback available, a response cut off mid-way is re-streamed', async () => {
   const { out, replies, errors } = await run([
     anthropicStream([messageStart, ...textBlock('partial-attempt')]),

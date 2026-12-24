@@ -1,5 +1,5 @@
 import { feature } from 'bun:bundle'
-import type { ModelUsage } from '../../../entrypoints/agentSdkTypes.js'
+import { claimUsageIncrement, usageIncrementCost, validUsageCount, type ModelUsage, type UsageLedger } from '../../../utils/usageAccounting.js'
 import {
   countUtcCalendarDaysInclusive,
   processedStatsToClaudeCodeStats,
@@ -13,10 +13,13 @@ import {
 } from '../../../utils/stats.js'
 import type {
   LocalIndexDatabase,
+  LocalIndexReadOperation,
   LocalIndexWriteOperation,
 } from './database.js'
 import type { SourceFingerprint } from './sourceFingerprint.js'
-import type { TranscriptActivityProjection } from './types.js'
+import type { ActivityUsageClaim, TranscriptActivityProjection } from './types.js'
+
+export const ACTIVITY_CLAIMS_PARSER_VERSION = 15
 
 export type ActivitySourceRecord = {
   path: string
@@ -233,8 +236,8 @@ export function writeActivityProjection(
     INSERT INTO activity_sessions (
       transcript_path, session_id, first_timestamp, last_timestamp,
       duration_ms, active_duration_ms, message_count, start_hour,
-      speculation_time_saved_ms, shot_count
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      speculation_time_saved_ms, shot_count, usage_claims
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `,
   source.path,
   source.parentSessionId,
@@ -245,7 +248,8 @@ export function writeActivityProjection(
   activity.messageCount,
   activity.startHour,
   activity.speculationTimeSavedMs,
-  activity.shotCount)
+  activity.shotCount,
+  JSON.stringify(activity.claims ?? []))
 
   for (const day of activity.daily) {
     operation.run(`
@@ -328,6 +332,133 @@ export function markActivityBackfillBuilding(
     SET state = 'building', updated_at_ms = ?
     WHERE scope = ?
   `, updatedAtMs, scope)
+}
+
+type ModelRow = {
+  date: string
+  model: string
+  input_tokens: number
+  output_tokens: number
+  cache_read_input_tokens: number
+  cache_creation_input_tokens: number
+  web_search_requests: number
+  cost_usd: number
+  context_window: number
+  max_output_tokens: number
+}
+
+export class InvalidActivityClaimsError extends Error {
+  constructor(readonly paths: string[]) {
+    super('Invalid local activity usage claims')
+  }
+}
+
+type UsageClaimsRow = { parser_version: number; usage_claims: string | null }
+
+function parseUsageClaims(row: UsageClaimsRow): ActivityUsageClaim[] | null {
+  // The schema upgrade leaves older rows NULL until parser backfill. Current
+  // projections explicitly store [] when there are no shared requests.
+  if (row.usage_claims === null) return row.parser_version < ACTIVITY_CLAIMS_PARSER_VERSION ? [] : null
+  let claims: unknown
+  try {
+    claims = JSON.parse(row.usage_claims)
+  } catch {
+    return null
+  }
+  if (!Array.isArray(claims)) return null
+  for (const claim of claims) {
+    if (
+      typeof claim?.key !== 'string' || !claim.key.includes('\0') ||
+      typeof claim.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(claim.date) ||
+      typeof claim.model !== 'string' || !claim.model ||
+      (claim.speed !== undefined && typeof claim.speed !== 'string') ||
+      !validUsageCount(claim.total?.inputTokens) ||
+      !validUsageCount(claim.total.outputTokens) ||
+      !validUsageCount(claim.total.cacheReadInputTokens) ||
+      !validUsageCount(claim.total.cacheCreationInputTokens) ||
+      !validUsageCount(claim.total.webSearchRequests)
+    ) return null
+  }
+  return claims
+}
+
+export function needsActivityClaimsRepair(operation: LocalIndexReadOperation, path: string): boolean {
+  const row = operation.get<UsageClaimsRow>(`
+    SELECT parser_version, usage_claims FROM activity_sources
+    LEFT JOIN activity_sessions ON transcript_path = path
+    WHERE path = ?
+  `, path)
+  return row !== null && parseUsageClaims(row) === null
+}
+
+// Ordinary sessions keep the daily aggregate fast path. Reconcile related files
+// in parent-first order, replacing their standalone increments with shared ones.
+function reconcileCopiedUsage(
+  operation: LocalIndexReadOperation,
+  rows: ModelRow[],
+  range: StatsDateRange,
+  now: Date,
+): void {
+  if (!rows.length) return
+  const { fromDate } = resolveStatsDateRange(range, now)
+  const minimumMtime = fromDate ? Date.parse(fromDate) : null
+  const sources = operation.all<UsageClaimsRow & {
+    path: string
+    project_path: string
+    parent_session_id: string
+    mtime_ms: number
+  }>(`
+    SELECT source.path, project_path, parent_session_id, mtime_ms, parser_version, usage_claims
+    FROM activity_sources AS source
+    LEFT JOIN activity_sessions ON transcript_path = source.path
+    WHERE EXISTS (
+      SELECT 1 FROM activity_sources AS sibling
+      WHERE sibling.parent_session_id = source.parent_session_id
+        AND sibling.project_path = source.project_path AND sibling.path <> source.path
+        AND (source.is_subagent = 1 OR sibling.is_subagent = 1)
+        AND (?1 IS NULL OR source.mtime_ms >= ?1 OR (
+          sibling.mtime_ms >= ?1
+          AND (sibling.is_subagent, sibling.path) > (source.is_subagent, source.path)
+        ))
+    )
+    ORDER BY project_path, parent_session_id, is_subagent, source.path
+  `, minimumMtime)
+  const { today, todayStartMs } = freshAllTimeBounds(now)
+  const byDate = new Map(rows.map(row => [row.date + ':' + row.model, row]))
+  const family: UsageLedger = new Map()
+  const damaged: string[] = []
+  let previous: typeof sources[number] | undefined
+  for (const source of sources) {
+    const claims = parseUsageClaims(source)
+    if (!claims) {
+      damaged.push(source.path)
+      continue
+    }
+    if (!claims.length) continue
+    if (previous?.project_path !== source.project_path || previous.parent_session_id !== source.parent_session_id) {
+      family.clear()
+    }
+    previous = source
+    // Older siblings establish pre-range usage. Their later timestamps were
+    // excluded by rangePredicate and must not offset another source's totals.
+    const stale = source.mtime_ms < (minimumMtime ?? todayStartMs)
+    const local: UsageLedger = new Map()
+    for (const claim of claims) {
+      if (stale && claim.date >= (fromDate ?? today)) continue
+      const original = claimUsageIncrement(local, claim.key, claim.total)
+      const shared = claimUsageIncrement(family, claim.key, claim.total)
+      if (!shared.previous) continue
+      const row = byDate.get(claim.date + ':' + claim.model)
+      if (!row) continue
+      row.input_tokens += shared.delta.inputTokens - original.delta.inputTokens
+      row.output_tokens += shared.delta.outputTokens - original.delta.outputTokens
+      row.cache_read_input_tokens += shared.delta.cacheReadInputTokens - original.delta.cacheReadInputTokens
+      row.cache_creation_input_tokens += shared.delta.cacheCreationInputTokens - original.delta.cacheCreationInputTokens
+      row.web_search_requests += shared.delta.webSearchRequests - original.delta.webSearchRequests
+      row.cost_usd += usageIncrementCost(claim.model, shared, claim.speed) - usageIncrementCost(claim.model, original, claim.speed)
+    }
+  }
+  if (damaged.length) throw new InvalidActivityClaimsError(damaged)
 }
 
 export function createActivityIndex(
@@ -446,18 +577,7 @@ export function createActivityIndex(
           toolCallCount: row.tool_call_count,
         }))
 
-        const modelRows = operation.all<{
-          date: string
-          model: string
-          input_tokens: number
-          output_tokens: number
-          cache_read_input_tokens: number
-          cache_creation_input_tokens: number
-          web_search_requests: number
-          cost_usd: number
-          context_window: number
-          max_output_tokens: number
-        }>(`
+        const modelRows = operation.all<ModelRow>(`
           SELECT activity_daily_models.date AS date,
             activity_daily_models.model AS model,
             SUM(input_tokens) AS input_tokens,
@@ -475,6 +595,7 @@ export function createActivityIndex(
           GROUP BY activity_daily_models.date, activity_daily_models.model
           ORDER BY activity_daily_models.date ASC, activity_daily_models.model ASC
         `, ...modelRange.bindings)
+        reconcileCopiedUsage(operation, modelRows, range, now)
         const dailyTokensMap = new Map<string, Record<string, number>>()
         const modelUsage: Record<string, ModelUsage> = {}
         for (const row of modelRows) {

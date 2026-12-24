@@ -106,6 +106,7 @@ function writeSource(
     fingerprint: {
       size: projection.indexedBytes,
       mtimeMs,
+      ctimeMs: mtimeMs,
       fileIdentity: `fixture:${path}`,
       firstWindowHash: 'first',
       lastWindowHash: 'last',
@@ -150,6 +151,144 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 }
 
 describe('local index activity parity', () => {
+  for (const range of ['all', '7d'] as const) {
+    it(`keeps the parent usage baseline across the ${range} boundary regardless of parent mtime`, async () => {
+      const root = await mkdtemp(join(tmpdir(), 'activity-usage-boundary-'))
+      tempDirs.push(root)
+      const previousConfig = process.env.CLAUDE_CONFIG_DIR
+      const { database, index } = await withIndex()
+      process.env.CLAUDE_CONFIG_DIR = root
+      try {
+        const now = new Date()
+        const earlier = new Date(now)
+        earlier.setUTCDate(now.getUTCDate() - (range === 'all' ? 1 : 7))
+        const projectDir = join(root, 'projects', 'test-project')
+        const parent = join(projectDir, 'parent.jsonl')
+        const agents = join(projectDir, 'parent', 'subagents')
+        const child = join(agents, 'agent-child.jsonl')
+        const model = 'claude-sonnet-4'
+        function reply(date: Date, output: number) {
+          const entry = assistant(`block-${output}`, date.toISOString(), { output_tokens: output })
+          return { ...entry, requestId: 'request', message: { ...entry.message, model, id: 'reply' } }
+        }
+        const first = reply(earlier, 3)
+        const last = reply(now, 7)
+        await mkdir(agents, { recursive: true })
+        await writeFile(parent, JSON.stringify(first) + '\n')
+        await writeFile(child, JSON.stringify(last) + '\n')
+        await utimes(child, now, now)
+        writeSource(database, child, 'parent', project([last], true), true, now.getTime())
+
+        const expectedDays = [
+          ...(range === 'all' ? [{ date: earlier.toISOString().slice(0, 10), tokensByModel: { [model]: 3 } }] : []),
+          { date: now.toISOString().slice(0, 10), tokensByModel: { [model]: 4 } },
+        ]
+        const expectedTotal = range === 'all' ? 7 : 4
+        for (const mtime of [earlier, now]) {
+          await utimes(parent, mtime, mtime)
+          writeSource(database, parent, 'parent', project([first]), false, mtime.getTime())
+          const fallback = await aggregateClaudeCodeStatsForRange(range, { now })
+          const indexed = index.aggregateActivity(range, now)
+          expect([fallback, indexed].map(stats => stats.modelUsage[model]?.outputTokens))
+            .toEqual([expectedTotal, expectedTotal])
+          for (const stats of [fallback, indexed]) {
+            expect(stats.dailyModelTokens).toEqual(expectedDays)
+            expect(stats.modelUsage[model]?.costUSD).toBeCloseTo(expectedTotal * 15 / 1_000_000, 10)
+          }
+        }
+
+        // A stale file may also contain a clock-skewed in-window block. Only
+        // the earlier 3 can offset the worker, since the 6 was never counted.
+        const skewed = [first, reply(now, 6)]
+        await writeFile(parent, chunks(skewed).map(chunk => chunk.text).join(''))
+        await utimes(parent, earlier, earlier)
+        writeSource(database, parent, 'parent', project(skewed), false, earlier.getTime())
+        const fallback = await aggregateClaudeCodeStatsForRange(range, { now })
+        expect(fallback.dailyModelTokens).toEqual(expectedDays)
+        expect(index.aggregateActivity(range, now).dailyModelTokens).toEqual(expectedDays)
+      } finally {
+        database.close()
+        if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
+        else process.env.CLAUDE_CONFIG_DIR = previousConfig
+      }
+    })
+  }
+
+  it('counts copied replies once per project and parent across workflow agents, late updates and rebuilds', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'activity-family-'))
+    tempDirs.push(root)
+    const previousConfig = process.env.CLAUDE_CONFIG_DIR
+    process.env.CLAUDE_CONFIG_DIR = root
+    const projectDir = join(root, 'projects', 'test-project')
+    const agents = join(projectDir, 'parent', 'subagents')
+    const workflow = join(agents, 'workflows', 'job')
+    const parent = join(projectDir, 'parent.jsonl')
+    const child = join(agents, 'agent-child.jsonl')
+    const nested = join(workflow, 'agent-nested.jsonl')
+    const unrelated = join(projectDir, 'other.jsonl')
+    const fork = join(projectDir, 'fork.jsonl')
+    const timestamp = '2026-07-15T10:00:00.000Z'
+    const reply = (uuid: string, output: number, requestId = 'r1') => {
+      const entry = assistant(uuid, timestamp, { output_tokens: output })
+      return { ...entry, requestId, message: { ...entry.message, id: 'shared', model: 'claude-sonnet-4' } }
+    }
+    const records = new Map<string, unknown[]>([
+      [parent, [reply('start', 3)]],
+      [child, [reply('copy', 3), reply('final', 7), reply('repeat', 7), reply('independent', 2, 'r2')]],
+      [nested, [reply('workflow-copy', 7)]],
+      [unrelated, [reply('different-session', 11)]],
+      [fork, [{ ...reply('inherited', 7), forkedFrom: { sessionId: 'parent', messageUuid: 'final' } }]],
+    ])
+    const legacy = assistant('legacy', timestamp, { output_tokens: 5 })
+    records.get(parent)!.push(legacy)
+    records.get(child)!.push({ ...legacy, isSidechain: true })
+    const withoutRequest = { ...reply('old', 4), requestId: undefined }
+    records.get(parent)!.push(withoutRequest)
+    records.get(child)!.push(withoutRequest)
+    const partial = { ...reply('partial', 3, 'cross-date'), timestamp: '2026-07-01T10:00:00.000Z' }
+    records.get(parent)!.unshift(partial)
+    records.get(child)!.unshift(partial)
+    records.get(child)!.push(reply('complete', 7, 'cross-date'))
+    const { database, index } = await withIndex()
+    function writeProjection(path: string) {
+      const agent = path === child || path === nested
+      const id = path === unrelated ? 'other' : path === fork ? 'fork' : 'parent'
+      writeSource(database, path, id, project(records.get(path)!, agent), agent)
+    }
+    async function check() {
+      const raw = await aggregateClaudeCodeStatsForRange('7d', { now: FIXED_NOW })
+      const indexed = index.aggregateActivity('7d', FIXED_NOW)
+      const model = 'claude-sonnet-4'
+      // Family 7 + independent 2 + unrelated 11 + legacy 4 twice + late increase (7 - 3).
+      expect([raw, indexed].map(stats => stats.modelUsage[model]?.outputTokens)).toEqual([32, 32])
+      expect(raw.modelUsage[model]?.costUSD).toBeCloseTo(32 * 15 / 1_000_000, 10)
+      expect(raw.modelUsage['claude-test']?.outputTokens).toBe(10)
+      expect(indexed.dailyModelTokens).toEqual(raw.dailyModelTokens)
+      expect(indexed.modelUsage[model]?.costUSD).toBeCloseTo(raw.modelUsage[model]!.costUSD, 10)
+    }
+    try {
+      await mkdir(workflow, { recursive: true })
+      for (const [path, entries] of records) {
+        await writeFile(path, chunks(entries).map(chunk => chunk.text).join(''))
+        await utimes(path, FIXED_NOW, FIXED_NOW)
+        writeProjection(path)
+      }
+      await check()
+      const late = reply('late-parent', 7)
+      records.get(parent)!.push(late)
+      await appendFile(parent, JSON.stringify(late) + '\n')
+      writeProjection(parent)
+      await check()
+      database.transaction(operation => operation.run('DELETE FROM activity_sources'))
+      for (const path of [...records.keys()].reverse()) writeProjection(path)
+      await check()
+    } finally {
+      database.close()
+      if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
+      else process.env.CLAUDE_CONFIG_DIR = previousConfig
+    }
+  })
+
   it('routes off, shadow, and on without reading an unready index', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cc-haha-activity-modes-'))
     tempDirs.push(root)
@@ -158,14 +297,15 @@ describe('local index activity parity', () => {
     let indexedReads = 0
     const indexedStats = (await withIndex())
     const indexed = indexedStats.index.aggregateActivity('all', FIXED_NOW)
-    const gateway = (mode: 'off' | 'shadow' | 'on', ready: boolean) => ({
+    const gateway = (mode: 'off' | 'shadow' | 'on', ready: boolean): LocalIndexGateway => ({
+      ...createLocalIndexCoordinator(),
       getMode: () => mode,
       isActivityScopeReady: () => ready,
       getActivityStats: () => {
         indexedReads += 1
         return { ...indexed, totalSessions: 99 }
       },
-    }) as LocalIndexGateway
+    })
     try {
       expect((await aggregateActivityStatsForMode(
         '7d',
@@ -210,6 +350,14 @@ describe('local index activity parity', () => {
         async () => false,
       )).totalSessions).toBe(99)
       expect(indexedReads).toBe(3)
+
+      const failedRepair = gateway('on', true)
+      failedRepair.getActivityStats = () => {
+        indexedReads += 1
+        return Promise.reject(new Error('repair failed'))
+      }
+      expect((await aggregateActivityStatsForMode('7d', FIXED_NOW, failedRepair)).totalSessions).toBe(0)
+      expect(indexedReads).toBe(4)
     } finally {
       indexedStats.database.close()
       if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
@@ -355,7 +503,7 @@ describe('local index activity parity', () => {
       await utimes(subagentPath, FIXED_NOW, FIXED_NOW)
       expect((await stat(subagentPath)).size).toBe(sizeBeforeRewrite)
       await watcherOptions.onBatch({ paths: [], fullSweep: true })
-      expect(coordinator.getActivityStats('all', FIXED_NOW)?.dailyModelTokens).toEqual([{
+      expect((await coordinator.getActivityStats('all', FIXED_NOW))?.dailyModelTokens).toEqual([{
         date: '2026-07-15',
         tokensByModel: { 'claude-test': 15 },
       }])
@@ -369,7 +517,7 @@ describe('local index activity parity', () => {
       ]).map(chunk => chunk.text).join(''))
       await utimes(subagentPath, FIXED_NOW, FIXED_NOW)
       await watcherOptions.onBatch({ paths: [], fullSweep: true })
-      expect(coordinator.getActivityStats('all', FIXED_NOW)?.dailyModelTokens).toEqual([{
+      expect((await coordinator.getActivityStats('all', FIXED_NOW))?.dailyModelTokens).toEqual([{
         date: '2026-07-15',
         tokensByModel: { 'claude-test': 17 },
       }])
@@ -379,7 +527,7 @@ describe('local index activity parity', () => {
       ]).map(chunk => chunk.text).join(''))
       await utimes(subagentPath, FIXED_NOW, FIXED_NOW)
       await watcherOptions.onBatch({ paths: [], fullSweep: true })
-      expect(coordinator.getActivityStats('all', FIXED_NOW)?.dailyModelTokens).toEqual([{
+      expect((await coordinator.getActivityStats('all', FIXED_NOW))?.dailyModelTokens).toEqual([{
         date: '2026-07-15',
         tokensByModel: { 'claude-test': 3 },
       }])
@@ -387,7 +535,7 @@ describe('local index activity parity', () => {
       await rm(subagentPath)
       await watcherOptions.onBatch({ paths: [], fullSweep: true })
       expect(coordinator.isActivityScopeReady()).toBe(true)
-      expect(coordinator.getActivityStats('all', FIXED_NOW)?.dailyModelTokens).toEqual([{
+      expect((await coordinator.getActivityStats('all', FIXED_NOW))?.dailyModelTokens).toEqual([{
         date: '2026-07-15',
         tokensByModel: { 'claude-test': 3 },
       }])
@@ -968,6 +1116,9 @@ describe('local index activity parity', () => {
   it('answers a warm 10k-session query from aggregate rows with a bounded plan', async () => {
     const { database, index } = await withIndex()
     try {
+      const reply = assistant('block', '2026-07-15T00:00:00.000Z', { output_tokens: 7 })
+      const entry = { ...reply, requestId: 'req', message: { ...reply.message, id: 'msg' } }
+      const claims = JSON.stringify(project([entry]).activity!.claims)
       database.transaction(operation => {
         for (let value = 0; value < 10_000; value += 1) {
           const path = `/missing/transcript-${value}.jsonl`
@@ -977,27 +1128,34 @@ describe('local index activity parity', () => {
               path, parent_session_id, project_path, is_subagent, size_bytes,
               mtime_ms, file_identity, prefix_hash, indexed_bytes,
               parser_version, state, last_error_code, updated_at_ms
-            ) VALUES (?, ?, 'project', 0, 1, ?, NULL, '{}', 1, 2, 'ready', NULL, 1)
+            ) VALUES (?, ?, 'test-project', 0, 1, ?, NULL, '{}', 1, 2, 'ready', NULL, 1)
           `, path, sessionId, FIXED_NOW.getTime())
           operation.run(`
             INSERT INTO activity_sessions (
               transcript_path, session_id, first_timestamp, last_timestamp,
               duration_ms, message_count, start_hour,
-              speculation_time_saved_ms, shot_count
+              speculation_time_saved_ms, shot_count, usage_claims
             ) VALUES (?, ?, '2026-07-15T00:00:00.000Z',
-              '2026-07-15T00:00:01.000Z', 1000, 1, 0, 0, NULL)
-          `, path, sessionId)
+              '2026-07-15T00:00:01.000Z', 1000, 1, 0, 0, NULL, ?)
+          `, path, sessionId, claims)
           operation.run(`
             INSERT INTO activity_daily (
               transcript_path, date, message_count, tool_call_count
             ) VALUES (?, '2026-07-15', 1, 0)
           `, path)
         }
+        operation.run(`
+          INSERT INTO activity_daily_models (transcript_path, date, model, output_tokens)
+          SELECT path, '2026-07-15', 'claude-test', 7 FROM activity_sources
+        `)
       })
+      // The other 9,999 sessions reuse both IDs. Only this worker copied its parent's reply.
+      writeSource(database, '/missing/session-0/subagents/agent-copy.jsonl', 'session-0', project([entry], true), true)
 
       const stats = index.aggregateActivity('all', FIXED_NOW)
       expect(stats.totalSessions).toBe(10_000)
       expect(stats.totalMessages).toBe(10_000)
+      expect(stats.modelUsage['claude-test']?.outputTokens).toBe(70_000)
       expect(stats.dailyActivity).toEqual([{
         date: '2026-07-15',
         messageCount: 10_000,

@@ -63,6 +63,7 @@ export function anthropicToOpenaiResponses(
     result.prompt_cache_key = options.cacheKey
   }
 
+  if (compatibility.serviceTier) result.service_tier = compatibility.serviceTier
   if (compatibility.outputBudget.field === 'max_output_tokens') {
     result.max_output_tokens = compatibility.outputBudget.effective
   }
@@ -80,7 +81,7 @@ export function anthropicToOpenaiResponses(
     const tools = body.tools
       .filter((t) => t.name !== 'BatchTool')
       .map((t) => ({
-        type: 'function',
+        type: 'function' as const,
         name: t.name,
         description: t.description,
         parameters: t.input_schema,

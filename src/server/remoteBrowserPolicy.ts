@@ -1,7 +1,19 @@
 import type { RequestCompatibility, SavedProvider } from './types/provider.js'
 import { AUTO_QUESTION_TIMEOUT_OPTIONS, normalizeAutoQuestionSettings } from '../shared/autoQuestionSettings.js'
 
-export type ApiRequestContext = { remoteBrowser?: boolean; remoteDeviceId?: string; remoteDeviceExpiresAt?: number }
+export type ApiRequestContext = {
+  promptAssist?: { host: import('./runtime/controlPlane.js').RuntimeHost; signal: AbortSignal }
+  deviceSignal?: AbortSignal
+  localRuntime?: import('./services/sessionExecutionBinding.js').LocalRuntime
+  retireSession?: (sessionId: string) => Promise<void>
+  remoteBrowser?: boolean
+  remoteDeviceId?: string
+  remoteDeviceExpiresAt?: number
+  remoteHostAccess?: import('./api/remoteHost.js').RemoteHostAccess
+  remoteHostApi?: (request: Request, url: URL, context: ApiRequestContext) => Promise<Response>
+  mobileUpdateAccess?: import('./api/mobileUpdate.js').MobileUpdateAccess
+  browserAccess?: import('./api/sessionWorkspaceBrowser.js').BrowserAccess
+}
 // `nextPromptSuggestionsEnabled` is readable so a remote desktop-class browser,
 // which asks for suggestions on its session socket, also renders them; turning
 // on the extra per-turn request stays a desktop-only decision.
@@ -121,6 +133,19 @@ export function projectRemoteWorkflows(body: Record<string, unknown>) {
   return {
     workflows: asRecords(body.workflows).map(workflow => pickScalars(workflow, ['name', 'description', 'whenToUse', 'source'])),
   }
+}
+
+/** A paired viewer needs task state, never script bodies, paths or worker prompt previews. */
+export function projectSessionWorkflowRuns(runs: unknown[]) {
+  const agentFields = ['label', 'state', 'phaseIndex', 'phaseTitle', 'skipped', 'error']
+  const progressFields = ['type', 'index', 'title', ...agentFields]
+  const sidecarFields = ['agentId', 'agentIndex', ...agentFields]
+  const fields = ['runId', 'taskId', 'ownerAgentId', 'workflowName', 'status', 'startedAt', 'result', 'error']
+  return asRecords(runs).slice(0, 50).map(run => ({
+    ...pickScalars(run, fields),
+    progress: asRecords(run.progress).slice(-500).map(event => pickScalars(event, progressFields)),
+    agents: asRecords(run.agents).slice(-500).map(agent => pickScalars(agent, sidecarFields)),
+  }))
 }
 
 const AGENT_PUBLIC_KEYS = ['agentType', 'description', 'modelDisplay', 'color', 'source', 'isActive'] as const

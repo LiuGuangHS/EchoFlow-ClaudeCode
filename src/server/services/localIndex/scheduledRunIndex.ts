@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
+import { closeIndexConnection } from './database.js'
 import { getCcHahaDir, getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
 import {
   LOCAL_INDEX_BUSY_TIMEOUT_MS,
@@ -468,8 +469,7 @@ export function openScheduledRunIndex(options?: {
     },
     close() {
       if (closed) return
-      database.clearQueryCache()
-      database.close(true)
+      closeIndexConnection(database)
       closed = true
     },
   }

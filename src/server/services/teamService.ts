@@ -1,4 +1,9 @@
-import { readLegacyTranscriptFiles } from './legacyTranscriptBudget.js'
+import { LEGACY_TRANSCRIPT_BYTES, readLegacyTranscriptFiles } from './legacyTranscriptBudget.js'
+import { readBoundedHistoryPage, type HistoryPageInfo } from './boundedSessionHistory.js'
+import { isNativeSwarmName, nativeTranscriptEntry, newSwarmRuntime, observeSwarmTurn, readNativeSwarm, type NativeSwarmRuntime } from './teamNativeSwarm.js'
+import { heldState, memberControl } from './teamRuntimeControl.js'
+import type { SessionTurnEvent } from './sessionTurnEvents.js'
+import type { RuntimeTurnMessage } from '../ws/events.js'
 /**
  * TeamService — 读取 CLI 生成的 Agent Teams 配置
  *
@@ -13,6 +18,7 @@ import * as fs from 'fs/promises'
 import * as path from 'path'
 import { getEchoFlowConfigDir, getEchoFlowInternalDir } from '../../utils/echoFlowConfigRoot.js'
 import * as crypto from 'node:crypto'
+import { assertHeld } from '../../utils/lockfile.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import { readTeamTranscriptProjection } from './teamTranscriptProjection.js'
 import { readMemberFailure } from '../../utils/swarm/turnFailure.js'
@@ -106,6 +112,7 @@ export type TeamWorkbenchMessage = {
   recipients: string[]
   kind: 'direct' | 'broadcast' | 'system'
   text: string
+  bodyTruncated?: boolean
   summary?: string
   timestamp: string
   color?: string
@@ -114,6 +121,9 @@ export type TeamWorkbenchMessage = {
 }
 
 export type TeamWorkbenchSnapshot = {
+  native?: { state: NativeSwarmRuntime['state']; pendingApprovalIds: string[] }
+  contentTruncated?: boolean
+  omittedMessageCount?: number
   version: string
   generatedAt: string
   taskListRevision?: number
@@ -154,6 +164,7 @@ export type TranscriptMessage = {
 }
 
 export type TeamTranscriptPage = {
+  page?: HistoryPageInfo
   messages: TranscriptMessage[]
   /**
    * Physical `agent-<id>.jsonl` fragments that contributed to this member.
@@ -188,6 +199,9 @@ export type TeamTaskAnchor = {
 }
 
 export type TeamTranscriptPageOptions = {
+  incremental?: boolean
+  olderCursor?: string
+  signal?: AbortSignal
   signature?: string
   cursor?: string
   afterOrdinal?: number
@@ -206,6 +220,7 @@ type TranscriptCursor = {
 }
 
 type TranscriptFragmentProjection = {
+  native?: boolean
   /** One owner for a single physical fragment. */
   ownerAgentId?: string
   /** Per-entry owners for a buffer assembled from several fragments. */
@@ -230,6 +245,50 @@ const TASK_NOTIFICATION_BLOCK_RE = /<task-notification>\s*[\s\S]*?<\/task-notifi
 
 const TEAM_WORKBENCH_ARCHIVE_SCHEMA_VERSION = 1
 const TEAM_WORKBENCH_ARCHIVE_HISTORY_LIMIT = 200
+const TEAM_WORKBENCH_ARCHIVE_BYTES = 8 * 1024 * 1024
+
+/** Only the derived view is compacted. The source mailbox, task graph and receipt IDs stay authoritative. */
+function snapshotPreview(frame: TeamWorkbenchSnapshot): TeamWorkbenchSnapshot {
+  const shorten = (text: string) => text.length > 16_384 ? text.slice(0, 16_384).replace(/[\uD800-\uDBFF]$/, '') + '…' : text
+  const preview: TeamWorkbenchSnapshot = {
+    ...frame, contentTruncated: true, messages: [],
+    tasks: frame.tasks.map(task => ({
+      ...task, subject: shorten(task.subject), description: shorten(task.description ?? ''),
+    })),
+  }
+  // Leave room for the omission counter and the enclosing array.
+  let remaining = TEAM_WORKBENCH_ARCHIVE_BYTES - Buffer.byteLength(JSON.stringify(preview)) - 64
+  if (remaining < 0) throw new ApiError(413, 'Team roster or task graph exceeds the archive budget', 'TEAM_SNAPSHOT_TOO_LARGE')
+  for (let index = frame.messages.length - 1; index >= 0; index--) {
+    const original = frame.messages[index]!
+    const text = shorten(original.text)
+    const summary = original.summary && shorten(original.summary)
+    const message = text === original.text && summary === original.summary
+      ? original : { ...original, text, summary, bodyTruncated: true }
+    remaining -= Buffer.byteLength(JSON.stringify(message)) + 1
+    if (remaining < 0) {
+      preview.omittedMessageCount = (frame.omittedMessageCount ?? 0) + index + 1
+      break
+    }
+    preview.messages.push(message)
+  }
+  preview.messages.reverse()
+  return preview
+}
+
+/** Evict whole old frames, and keep a labelled preview if the current frame alone exceeds the budget. */
+function boundedSnapshots(frames: TeamWorkbenchSnapshot[]) {
+  let bytes = 2
+  let index = frames.length
+  while (index > 0 && frames.length - index < TEAM_WORKBENCH_ARCHIVE_HISTORY_LIMIT) {
+    const size = Buffer.byteLength(JSON.stringify(frames[index - 1])) + 1
+    if (bytes + size > TEAM_WORKBENCH_ARCHIVE_BYTES) break
+    bytes += size
+    index--
+  }
+  if (index === frames.length && frames.length) return [snapshotPreview(frames.at(-1)!)]
+  return frames.slice(index)
+}
 
 /**
  * How recently a teammate must have written to its transcript to still count as
@@ -271,6 +330,13 @@ type ProjectedTeamState = {
 
 function memberArchiveIdentity(member: TeamMember): string {
   return member.agentId || member.name
+}
+
+function durableRoster(team: TeamDetail) {
+  // A transcript mtime crossing the idle threshold changes the live view only.
+  const members = team.members.map(({ activity, ...member }) =>
+    activity === 'active' || activity === 'idle' || activity === 'unknown' ? member : { ...member, activity })
+  return { ...team, members }
 }
 
 /**
@@ -324,7 +390,8 @@ function carryForwardArchivedMembers(
   return {
     ...snapshot,
     version: hash(JSON.stringify({
-      team,
+      team: snapshot.native ? team : durableRoster(team),
+      native: snapshot.native,
       tasks: snapshot.tasks,
       messages: snapshot.messages,
       deletedAt: snapshot.deletedAt,
@@ -436,7 +503,9 @@ function transcriptEntryIdentities(bytes: Buffer): string[] {
     try {
       const entry = JSON.parse(line) as Record<string, unknown>
       for (const field of REWRITTEN_ENTRY_ENVELOPE_FIELDS) delete entry[field]
-      identities.push(hash(JSON.stringify(entry, Object.keys(entry).sort())))
+      // A JSON replacer array would also filter nested message and tool-result fields.
+      const ordered = Object.fromEntries(Object.keys(entry).sort().map(key => [key, entry[key]]))
+      identities.push(hash(JSON.stringify(ordered)))
     } catch {
       // Keep this aligned with parseTranscriptBufferPage's ordinal rules.
     }
@@ -1242,6 +1311,8 @@ export function projectTeamWorkbenchesFromTranscript(
       }
 
       if (name === 'Agent') {
+        if (result.status === 'teammate_staged' || (!explicitTeamName && result.team_name !== teamName &&
+          result.status !== 'teammate_spawned' && !stringValue(result.agent_id)?.endsWith(`@${teamName}`))) continue
         const memberName = stringValue(input.name)
         if (!memberName) continue
         const agentId = stringValue(result.agent_id) ??
@@ -1419,6 +1490,7 @@ function sameTranscriptFileSnapshot(
 
 /** Raw config.json structure written by CLI */
 type TeamFileRaw = {
+  reviewRequired?: boolean
   name: string
   description?: string
   createdAt: number
@@ -1450,7 +1522,14 @@ type TeamFileRaw = {
 
 // ─── Service ───────────────────────────────────────────────────────────────
 
+type NativeSession = {
+  runtime: NativeSwarmRuntime
+  bindingKey?: string
+  summary?: TeamSummary
+}
+
 export class TeamService {
+  private readonly nativeSessions = new Map<string, NativeSession>()
   private readonly sessionLocator: Pick<typeof sessionService, 'findSessionFile'>
   private readonly sessionReader: Pick<typeof sessionService, 'getSessionMessages'> | undefined
   private readonly localIndexGateway: LocalIndexGateway
@@ -1468,6 +1547,99 @@ export class TeamService {
     this.sessionReader = options.sessionReader
     this.localIndexGateway = options.localIndexGateway ?? localIndexCoordinator
     this.targetedEntryReader = options.targetedEntryReader ?? readSessionEntriesByLocator
+  }
+
+  observeNativeTurn(event: SessionTurnEvent) {
+    const { sessionId } = event
+    if (event.type === 'deleted') {
+      this.nativeSessions.delete(sessionId)
+      return
+    }
+    if (event.type !== 'output' || event.message.type !== 'runtime_turn' || !/^[a-f0-9-]{36}$/i.test(sessionId)) return
+    const frame = (event.message as RuntimeTurnMessage).runtime
+    if (frame.sessionId !== sessionId || !['turn.started', 'session.state', 'tool.started', 'approval.requested',
+      'approval.resolved', 'turn.completed', 'engine.exited'].includes(frame.kind)) return
+    const owner = this.nativeSession(sessionId)
+    observeSwarmTurn(owner.runtime, frame)
+  }
+
+  private nativeSession(sessionId: string): NativeSession {
+    const current = this.nativeSessions.get(sessionId)
+    if (current) return current
+    if (this.nativeSessions.size >= 128) {
+      const inactive = [...this.nativeSessions].find(([, entry]) => !entry.runtime.activeTurns.size)
+      this.nativeSessions.delete(inactive?.[0] ?? this.nativeSessions.keys().next().value!)
+    }
+    const owner = { runtime: newSwarmRuntime() }
+    this.nativeSessions.set(sessionId, owner)
+    return owner
+  }
+
+  private async nativeSwarm(sessionId: string) {
+    if (!/^[a-f0-9-]{36}$/i.test(sessionId)) return null
+    const previousOwner = this.nativeSessions.get(sessionId)
+    const info = await sessionService.getSessionLaunchInfo(sessionId)
+    if (this.nativeSessions.get(sessionId) !== previousOwner && previousOwner) return null
+    const binding = info?.executionBinding
+    if (binding?.driverId !== 'antigravity-acp' || !binding.nativeSessionId) {
+      if (binding?.driverId !== 'antigravity-acp' || previousOwner?.summary) this.nativeSessions.delete(sessionId)
+      return null
+    }
+    const owner = this.nativeSession(sessionId)
+    const key = JSON.stringify([binding.installationId, binding.nativeSessionId, binding.cwd])
+    if (owner.bindingKey && owner.bindingKey !== key) {
+      owner.runtime = newSwarmRuntime()
+      owner.summary = undefined
+    }
+    owner.bindingKey = key
+    let swarm = await readNativeSwarm(sessionId, binding, owner.runtime)
+    if (this.nativeSessions.get(sessionId) !== owner || owner.bindingKey !== key) return null
+    if (!swarm) {
+      if (!owner.runtime.activeTurns.size) this.nativeSessions.delete(sessionId)
+      return null
+    }
+    if (!owner.summary && !owner.runtime.runId) {
+      const archive = await this.readArchiveDocument(sessionId)
+      const team = swarm.snapshot.team
+      const previous = this.archiveEntryForTeam(archive, team.name, team.incarnationId)?.snapshots.at(-1)
+      if (!owner.runtime.runId && previous?.native && previous.native.state !== 'observed') {
+        owner.runtime.state = previous.native.state === 'stopped' ? 'stopped' : 'unknown'
+        for (const id of previous.native.pendingApprovalIds) owner.runtime.approvals.set(id, '')
+        swarm = await readNativeSwarm(sessionId, binding, owner.runtime)
+        if (!swarm) return null
+      }
+    }
+    if (this.nativeSessions.get(sessionId) !== owner || owner.bindingKey !== key) return null
+    const { name, description, createdAt, incarnationId, memberCount, activeMemberCount } = swarm.snapshot.team
+    owner.summary = { name, description, createdAt, incarnationId, memberCount, activeMemberCount }
+    return swarm
+  }
+
+  private async requireNativeSwarm(name: string, leadSessionId?: string) {
+    const sessionId = leadSessionId ?? [...this.nativeSessions].find(([, owner]) => owner.summary?.name === name)?.[0]
+    const swarm = sessionId && await this.nativeSwarm(sessionId)
+    if (!swarm || swarm.snapshot.team.name !== name) throw ApiError.notFound('Native Swarm is unavailable')
+    return swarm
+  }
+
+  async nativeWorkbenchUpdates() {
+    const snapshots = new Map<string, TeamWorkbenchSnapshot | null>()
+    for (const [id, owner] of [...this.nativeSessions]) {
+      if (this.nativeSessions.get(id) !== owner) continue
+      try {
+        const swarm = await this.nativeSwarm(id)
+        if (swarm) {
+          await this.archiveWorkbenchSnapshot(swarm.snapshot, { liveRead: true })
+          snapshots.set(id, swarm.snapshot)
+        } else if (this.nativeSessions.has(id) && owner.summary) {
+          snapshots.set(id, null)
+        } else if (owner.runtime.closedTurns.size) this.nativeSessions.delete(id)
+      } catch {
+        // A partially replaced file is not evidence of exit.
+        snapshots.set(id, null)
+      }
+    }
+    return snapshots
   }
 
   private async readTeamHistory(sessionId: string): Promise<SessionMessageEntry[]> {
@@ -1520,6 +1692,14 @@ export class TeamService {
   // ── List all teams ──────────────────────────────────────────────────────
 
   async listTeams(): Promise<TeamSummary[]> {
+    const teams = await this.listLocalTeams()
+    for (const { summary } of this.nativeSessions.values()) {
+      if (summary) teams.push({ ...summary })
+    }
+    return teams
+  }
+
+  private async listLocalTeams(): Promise<TeamSummary[]> {
     const teamsDir = this.getTeamsDir()
 
     try {
@@ -1555,10 +1735,11 @@ export class TeamService {
   // ── Get team detail ─────────────────────────────────────────────────────
 
   async getTeam(name: string): Promise<TeamDetail> {
+    if (isNativeSwarmName(name)) return (await this.requireNativeSwarm(name)).snapshot.team
     const config = await this.loadTeamConfig(name)
     const now = Date.now()
     const lastWrites = config.leadSessionId
-      ? await this.discoverSubagentLastWrites(config.leadSessionId)
+      ? await this.discoverSubagentLastWrites(config.leadSessionId, config.reviewRequired ? config.name : undefined)
       : new Map<string, number>()
 
     const members: TeamMember[] = config.members.map((m) => {
@@ -1601,7 +1782,7 @@ export class TeamService {
       }
     }
 
-    for (const subagentName of lastWrites.keys()) {
+    for (const subagentName of config.reviewRequired ? [] : lastWrites.keys()) {
       if (
         !configNames.has(subagentName) &&
         !members.some((member) => member.name === subagentName)
@@ -1643,6 +1824,15 @@ export class TeamService {
     agentId: string,
     options: TeamTranscriptPageOptions = {},
   ): Promise<TeamTranscriptPage> {
+    if (isNativeSwarmName(teamName)) {
+      const swarm = await this.requireNativeSwarm(teamName, options.leadSessionId)
+      if (options.incarnationId && options.incarnationId !== swarm.snapshot.team.incarnationId) {
+        throw ApiError.notFound('Native Swarm generation changed')
+      }
+      const file = await swarm.transcript(agentId)
+      if (!file) return { messages: [], taskAnchors: [], taskNotifications: [], ownerAgentIds: [], signature: 'missing', cursor: '', afterOrdinal: -1 }
+      return this.readPagedTranscript(file, options, { native: true })
+    }
     let config: TeamFileRaw | null = null
     let configError: unknown
     let memberName: string | null = null
@@ -1654,16 +1844,14 @@ export class TeamService {
     try {
       config = await this.loadTeamConfig(teamName)
       const configIncarnationId = teamIncarnationId(config)
-      if (
-        options.incarnationId &&
-        options.incarnationId !== configIncarnationId
-      ) {
+      if ((options.incarnationId && options.incarnationId !== configIncarnationId) ||
+          (leadSessionId && config.leadSessionId && leadSessionId !== config.leadSessionId)) {
         throw ApiError.notFound(
           `Team incarnation not found: ${options.incarnationId}`,
         )
       }
       memberName = await this.resolveMemberName(config, teamName, agentId)
-      const configMember = config.members.find((candidate) => candidate.agentId === agentId)
+      const configMember = config.members.find((candidate) => candidate.agentId === agentId || candidate.name === agentId)
       memberSessionId = configMember?.sessionId
       leadSessionId = config.leadSessionId ?? leadSessionId
       transcriptStartedAt = config.createdAt
@@ -1747,6 +1935,7 @@ export class TeamService {
         memberName,
         transcriptStartedAt,
         transcriptEndedAt,
+        config?.reviewRequired ? teamName : undefined,
       )
       if (subagentPaths.length === 1) {
         transcriptPath = subagentPaths[0] ?? null
@@ -1802,6 +1991,14 @@ export class TeamService {
           ownerAgentIds: [transcriptOwnerAgentId],
         }
       : { ownerAgentIds: [] }
+    if (options.incremental && (options.olderCursor?.startsWith('fragments:') || options.signature?.startsWith('fragments:'))) {
+      const latest = await this.readPagedTranscript(transcriptPath, { signal: options.signal }, projection)
+      return { ...latest, reset: true }
+    }
+    if (options.olderCursor || options.signature?.startsWith('paged:') ||
+        (await fs.stat(transcriptPath)).size > LEGACY_TRANSCRIPT_BYTES) {
+      return this.readPagedTranscript(transcriptPath, options, projection)
+    }
     const indexed = await this.readIndexedTranscriptPage(
       transcriptPath,
       options,
@@ -1819,7 +2016,9 @@ export class TeamService {
     teamName: string,
     agentId: string,
     content: string,
+    identity: { sessionId?: string; incarnationId?: string } = {},
   ): Promise<void> {
+    if (isNativeSwarmName(teamName)) throw ApiError.conflict('Native Swarm member steering requires an active runtime capability')
     const text = content.trim()
     if (!text) {
       throw ApiError.badRequest('content (string) is required in request body')
@@ -1835,15 +2034,25 @@ export class TeamService {
     this.pendingMemberMessages += 1
     powerActivityClock.changed()
     try {
-      await this.writeMemberMessage(teamName, agentId, text)
+      await withTaskListLifecycleLock(getCanonicalTeamTaskListId(teamName), () =>
+        this.writeMemberMessage(teamName, agentId, text, identity))
     } finally {
       this.pendingMemberMessages -= 1
       powerActivityClock.changed()
     }
   }
 
-  private async writeMemberMessage(teamName: string, agentId: string, text: string): Promise<void> {
+  private async writeMemberMessage(teamName: string, agentId: string, text: string,
+    identity: { sessionId?: string; incarnationId?: string }): Promise<void> {
     const config = await this.loadTeamConfig(teamName)
+    const member = config.members.find(candidate => candidate.agentId === agentId || candidate.name === agentId)
+    if ((identity.incarnationId !== undefined && identity.incarnationId !== teamIncarnationId(config)) ||
+        (identity.sessionId !== undefined && identity.sessionId !== member?.sessionId)) {
+      throw ApiError.conflict('Team member identity changed')
+    }
+    if (config.reviewRequired && (!member || heldState(memberControl(member)))) {
+      throw ApiError.conflict('Member is frozen. Review the team before sending new work.')
+    }
     const recipientName = await this.resolveMemberName(
       config,
       teamName,
@@ -1884,6 +2093,12 @@ export class TeamService {
    * inbox entry as read or otherwise mutates CLI state.
    */
   async getWorkbench(name: string): Promise<TeamWorkbenchSnapshot> {
+    if (isNativeSwarmName(name)) {
+      const { snapshot } = await this.requireNativeSwarm(name)
+      const view = boundedSnapshots([snapshot])[0]!
+      await this.archiveWorkbenchSnapshot(view, { liveRead: true })
+      return view
+    }
     return withTaskListLifecycleLock(getCanonicalTeamTaskListId(name), async () => {
       const config = await this.loadTeamConfig(name)
       const taskListId = getCanonicalTeamTaskListId(config.name)
@@ -1909,7 +2124,7 @@ export class TeamService {
           return left.id.localeCompare(right.id)
         })
       const messages = await this.readWorkbenchMessages(name)
-      const canonical = JSON.stringify({ team, tasks, messages })
+      const canonical = JSON.stringify({ team: durableRoster(team), tasks, messages })
 
       const snapshot: TeamWorkbenchSnapshot = {
         version: hash(canonical),
@@ -1922,8 +2137,9 @@ export class TeamService {
         tasks,
         messages,
       }
-      await this.archiveWorkbenchSnapshot(snapshot)
-      return snapshot
+      const view = boundedSnapshots([snapshot])[0]!
+      await this.archiveWorkbenchSnapshot(view, { liveRead: true })
+      return view
     })
   }
 
@@ -1936,14 +2152,22 @@ export class TeamService {
     sessionId: string,
     lookup: TeamWorkbenchSessionLookup = {},
   ): Promise<TeamWorkbenchSessionTimeline | null> {
-    const liveTeams = await this.listTeams()
-    const liveIncarnations = new Set<string>()
+    const liveTeams = await this.listLocalTeams()
+    const liveIncarnations = new Map<string, TeamWorkbenchSnapshot>()
+    const native = await this.nativeSwarm(sessionId).catch(error => {
+      if (error instanceof ApiError) throw error
+      return null
+    })
+    if (native) {
+      await this.archiveWorkbenchSnapshot(native.snapshot, { liveRead: true })
+      liveIncarnations.set(native.snapshot.team.incarnationId, native.snapshot)
+    }
     for (const summary of liveTeams) {
       try {
         const team = await this.getTeam(summary.name)
         if (team.leadSessionId !== sessionId) continue
         const snapshot = await this.getWorkbench(team.name)
-        liveIncarnations.add(snapshot.team.incarnationId)
+        liveIncarnations.set(snapshot.team.incarnationId, snapshot)
       } catch {
         // Another CLI process can remove a team between list and detail reads.
       }
@@ -1953,7 +2177,7 @@ export class TeamService {
     let archived = this.archiveEntryForLookup(archive, lookup)
     const archivedLatest = archived?.snapshots.at(-1)
     let shouldRefreshArchive = Boolean(
-      archivedLatest?.deletedAt && !archivedLatest.terminalTaskFrameId,
+      archivedLatest?.deletedAt && !archivedLatest.native && !archivedLatest.terminalTaskFrameId,
     )
     if (
       archivedLatest &&
@@ -1982,11 +2206,16 @@ export class TeamService {
       archived = this.archiveEntryForLookup(archive, lookup)
     }
     if (archived) {
+      const latest = archived.snapshots.at(-1)!
+      const live = liveIncarnations.get(archived.incarnationId)
+      const snapshots = live && !latest.deletedAt && latest.version === live.version
+        ? [...archived.snapshots.slice(0, -1), { ...latest, team: live.team }]
+        : archived.snapshots
       return {
         sessionId,
         teamName: archived.teamName,
         incarnationId: archived.incarnationId,
-        snapshots: archived.snapshots,
+        snapshots,
         source: liveIncarnations.has(archived.incarnationId) ? 'live' : 'archive',
       }
     }
@@ -2014,7 +2243,7 @@ export class TeamService {
     }
   }
 
-  async archiveWorkbenchSnapshot(snapshot: TeamWorkbenchSnapshot): Promise<void> {
+  async archiveWorkbenchSnapshot(snapshot: TeamWorkbenchSnapshot, options: { liveRead?: boolean } = {}): Promise<void> {
     const normalizedSnapshot: TeamWorkbenchSnapshot = {
       ...snapshot,
       team: {
@@ -2047,6 +2276,10 @@ export class TeamService {
       const latestRevision = latest?.taskListRevision
       const comparableRevisions = Number.isSafeInteger(incomingRevision) &&
         Number.isSafeInteger(latestRevision)
+      // Legacy, unversioned tasks rely on the timestamp of the last locked
+      // observation for replay. Explicit archive writes also refresh that boundary.
+      if (options.liveRead && latest?.version === snapshotWithRoster.version && latestRevision === incomingRevision &&
+          (latest.native || !latest.tasks.length || (latestRevision ?? 0) > 0) && latest.deletedAt === snapshotWithRoster.deletedAt) return
       // Archive entries are a monotonic state machine. A delayed watcher read
       // must never move the replay boundary backward, and no live snapshot may
       // resurrect an incarnation after its deletion tombstone was committed.
@@ -2069,10 +2302,9 @@ export class TeamService {
           )
         )
       ) return
-      const snapshots = latest?.version === snapshotWithRoster.version
+      const snapshots = boundedSnapshots(latest?.version === snapshotWithRoster.version
         ? [...existing.snapshots.slice(0, -1), snapshotWithRoster]
-        : [...(existing?.snapshots ?? []), snapshotWithRoster]
-            .slice(-TEAM_WORKBENCH_ARCHIVE_HISTORY_LIMIT)
+        : [...(existing?.snapshots ?? []), snapshotWithRoster])
       const nextEntry: TeamWorkbenchArchiveEntry = {
         ...(existing ?? {}),
         teamName: snapshotWithRoster.team.name,
@@ -2201,8 +2433,7 @@ export class TeamService {
       teams[index] = {
         ...entry,
         updatedAt: deletedAt,
-        snapshots: [...entry.snapshots, tombstone]
-          .slice(-TEAM_WORKBENCH_ARCHIVE_HISTORY_LIMIT),
+        snapshots: boundedSnapshots([...entry.snapshots, tombstone]),
       }
       await this.writeArchiveDocument(filePath, {
         ...current,
@@ -2356,7 +2587,7 @@ export class TeamService {
           })
         }
       }
-      const teams = [...groupedTeams.values()]
+      const teams = [...groupedTeams.values()].map(entry => ({ ...entry, snapshots: boundedSnapshots(entry.snapshots) }))
       return {
         ...raw,
         schemaVersion: TEAM_WORKBENCH_ARCHIVE_SCHEMA_VERSION,
@@ -2374,16 +2605,21 @@ export class TeamService {
     filePath: string,
     document: TeamWorkbenchArchiveDocument,
   ): Promise<void> {
-    filePath = (await this.resolveWorkbenchArchivePath(document.sessionId)).path
+    assertHeld()
     await fs.mkdir(path.dirname(filePath), { recursive: true })
     const temporaryPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${crypto.randomBytes(6).toString('hex')}`
+    let staged = false
     try {
-      await fs.writeFile(temporaryPath, `${JSON.stringify(document, null, 2)}\n`, 'utf8')
+      assertHeld()
+      await fs.writeFile(temporaryPath, `${JSON.stringify(document, null, 2)}\n`, { flag: 'wx', mode: 0o600 })
+      staged = true
+      assertHeld()
       await fs.rename(temporaryPath, filePath)
     } catch (error) {
-      await fs.unlink(temporaryPath).catch(() => {})
+      if (staged || (error as NodeJS.ErrnoException).code !== 'EEXIST') await fs.unlink(temporaryPath).catch(() => {})
       throw error
     }
+    assertHeld()
   }
 
   private async withArchiveWriteLock<T>(
@@ -2652,7 +2888,7 @@ export class TeamService {
     teamName: string,
     agentId: string,
   ): Promise<string | null> {
-    const configMember = config.members.find((m) => m.agentId === agentId)
+    const configMember = config.members.find((m) => m.agentId === agentId || m.name === agentId)
     if (configMember?.name) {
       return configMember.name
     }
@@ -2663,7 +2899,7 @@ export class TeamService {
       return parsedName
     }
 
-    if (config.leadSessionId) {
+    if (config.leadSessionId && !config.reviewRequired) {
       const subagentNames = await this.discoverSubagentMembers(
         config.leadSessionId,
       )
@@ -2688,6 +2924,7 @@ export class TeamService {
    */
   private async discoverSubagentLastWrites(
     leadSessionId: string,
+    requiredTeam?: string,
   ): Promise<Map<string, number>> {
     const projectsDir = this.getProjectsDir()
     const lastWrites = new Map<string, number>()
@@ -2722,8 +2959,9 @@ export class TeamService {
       for (const file of files) {
         if (!file.endsWith('.jsonl')) continue
         const filePath = path.join(subagentsDir, file)
-        const discoveredName = await this.extractSubagentMetadataName(filePath) ??
-          await this.extractSubagentName(filePath)
+        const discoveredName = requiredTeam
+          ? await this.extractSubagentName(filePath, requiredTeam)
+          : await this.extractSubagentMetadataName(filePath) ?? await this.extractSubagentName(filePath)
         if (!discoveredName || discoveredName === 'team-lead') continue
         let mtimeMs = 0
         try {
@@ -2784,6 +3022,7 @@ export class TeamService {
     memberName: string,
     startedAt?: number,
     endedAt?: number,
+    requiredTeam?: string,
   ): Promise<string[]> {
     const projectsDir = this.getProjectsDir()
 
@@ -2822,8 +3061,8 @@ export class TeamService {
         const filePath = path.join(subagentsDir, file)
 
         try {
-          const metadataName = await this.extractSubagentMetadataName(filePath)
-          const structuredName = await this.extractSubagentName(filePath)
+          const metadataName = requiredTeam ? null : await this.extractSubagentMetadataName(filePath)
+          const structuredName = await this.extractSubagentName(filePath, requiredTeam)
           if (
             metadataName === memberName ||
             structuredName === memberName
@@ -2980,7 +3219,7 @@ export class TeamService {
     }
   }
 
-  private async extractSubagentName(filePath: string): Promise<string | null> {
+  private async extractSubagentName(filePath: string, requiredTeam?: string): Promise<string | null> {
     try {
       const head = await this.readTranscriptHead(filePath)
       const lines = head.split('\n').filter((line) => line.trim().length > 0)
@@ -2988,6 +3227,13 @@ export class TeamService {
       for (const line of lines) {
         try {
           const entry = JSON.parse(line) as Record<string, unknown>
+          if (requiredTeam) {
+            const qualified = typeof entry.agentId === 'string' && entry.agentId.includes('@') ? entry.agentId : undefined
+            if (entry.teamName && entry.teamName !== requiredTeam) return null
+            if (qualified && !qualified.endsWith(`@${requiredTeam}`)) return null
+            if (entry.teamName !== requiredTeam && !qualified) continue
+            if (qualified && entry.agentName && qualified !== `${entry.agentName}@${requiredTeam}`) return null
+          }
           if (typeof entry.agentName === 'string' && entry.agentName.trim()) {
             return entry.agentName
           }
@@ -3091,6 +3337,38 @@ export class TeamService {
       return false
     } finally {
       await handle?.close().catch(() => {})
+    }
+  }
+
+  private async readPagedTranscript(
+    filePath: string,
+    options: TeamTranscriptPageOptions,
+    projection: TranscriptFragmentProjection,
+  ): Promise<TeamTranscriptPage> {
+    const follow = options.signature?.startsWith('paged:') ? options.cursor : undefined
+    const cursor = options.olderCursor ?? follow
+    let reset = Boolean(options.cursor && !cursor)
+    const result = await readBoundedHistoryPage(filePath, { cursor, signal: options.signal }).catch(error => {
+      if (!(error instanceof ApiError) || error.code !== 'HISTORY_CHANGED' || !cursor) throw error
+      reset = true
+      return readBoundedHistoryPage(filePath, { signal: options.signal })
+    })
+    const messages: TranscriptMessage[] = []
+    const notifications = new Map<string, SessionTaskNotification>()
+    for (const { entry, byteStart } of result.entries) {
+      const source = projection.native ? nativeTranscriptEntry(entry, byteStart) : { ...entry, uuid: entry.uuid || `byte-${byteStart}` }
+      if (!source) continue
+      const message = this.transcriptMessageFromEntry(source, projection.ownerAgentId)
+      if (message) messages.push(message)
+      const notification = taskNotificationFromEntry(entry, projection.ownerAgentId)
+      if (notification) notifications.set(notification.toolUseId, notification)
+    }
+    return {
+      messages, taskAnchors: messages.flatMap(taskAnchorsFromMessage), taskNotifications: [...notifications.values()],
+      ownerAgentIds: projection.ownerAgentIds ?? [], page: result.page,
+      signature: `paged:${hash(result.page.sourceVersion)}`,
+      cursor: result.page.tailCursor ?? '', afterOrdinal: -1,
+      ...(reset ? { reset: true } : {}),
     }
   }
 
@@ -3201,6 +3479,7 @@ export class TeamService {
       return {
         messages,
         ownerAgentIds: projection.ownerAgentIds ?? [],
+        taskAnchors: messages.flatMap(taskAnchorsFromMessage),
         taskNotifications: [...taskNotifications.values()],
         signature,
         cursor,
@@ -3233,7 +3512,14 @@ export class TeamService {
     sources: Array<{ filePath: string; ownerAgentId?: string }>,
     options: TeamTranscriptPageOptions,
   ): Promise<TeamTranscriptPage> {
-    const boundedFiles = await readLegacyTranscriptFiles(sources.map(source => source.filePath))
+    if (options.incremental && (options.signature?.startsWith('fragments:') || options.olderCursor)) {
+      return this.readPagedFragments(sources, options)
+    }
+    const boundedFiles = await readLegacyTranscriptFiles(sources.map(source => source.filePath)).catch(error => {
+      if (error instanceof ApiError && error.code === 'TEAM_TRANSCRIPT_TOO_LARGE') return null
+      throw error
+    })
+    if (!boundedFiles) return this.readPagedFragments(sources, options)
     const allFragments = sources.map((source, index) => ({
       ...source,
       bytes: boundedFiles[index]!.bytes,
@@ -3269,6 +3555,44 @@ export class TeamService {
           .filter((ownerAgentId): ownerAgentId is string => Boolean(ownerAgentId)))],
       },
     )
+  }
+
+  /** Page one physical fragment at a time. The follow cursor always belongs to the newest file. */
+  private async readPagedFragments(
+    sources: Array<{ filePath: string; ownerAgentId?: string }>,
+    options: TeamTranscriptPageOptions,
+  ): Promise<TeamTranscriptPage> {
+    const newest = sources.length - 1
+    const ownerAgentIds = [...new Set(sources.flatMap(source => source.ownerAgentId ? [source.ownerAgentId] : []))]
+    const manifest = hash(JSON.stringify(sources.map(source => source.filePath)))
+    const signature = `fragments:${manifest}`
+    const boundary = (index: number, cursor = '') => `${signature}:${index}:${cursor}`
+    const requested = options.olderCursor ?? options.cursor
+    const token = requested?.match(/^fragments:([a-f0-9]{64}):(\d+):([a-zA-Z0-9_-]*)$/)
+    const valid = token && token[1] === manifest && Number(token[2]) <= newest &&
+      (options.olderCursor || (Number(token[2]) === newest && options.signature === signature))
+    const index = valid ? Number(token[2]) : newest
+    const cursor = valid ? token[3] || undefined : undefined
+    const source = sources[index]!
+    const result = await this.readPagedTranscript(source.filePath, {
+      signal: options.signal, signature: 'paged:', cursor,
+      ...(options.olderCursor && cursor ? { olderCursor: cursor } : {}),
+    }, { ownerAgentId: source.ownerAgentId, ownerAgentIds })
+    if (result.reset && index !== newest) {
+      const fresh = await this.readPagedFragments(sources, { signal: options.signal })
+      return { ...fresh, reset: true }
+    }
+    const page = result.page!
+    const nextCursor = page.nextCursor ? boundary(index, page.nextCursor) : index > 0 ? boundary(index - 1) : null
+    const tailCursor = index === newest && result.cursor ? boundary(index, result.cursor) : undefined
+    return {
+      ...result, signature, cursor: tailCursor ?? '',
+      ...(requested && !valid ? { reset: true } : {}),
+      page: {
+        ...page, tailCursor, nextCursor, hasMore: !!nextCursor,
+        historyComplete: !nextCursor && page.historyComplete,
+      },
+    }
   }
 
   private parseTranscriptBufferPage(

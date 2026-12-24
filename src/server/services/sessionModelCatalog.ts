@@ -6,10 +6,11 @@ import { hahaOpenAIOAuthService } from './hahaOpenAIOAuthService.js'
 import { hahaGrokOAuthService } from './hahaGrokOAuthService.js'
 import { hahaDeepSeekOAuthService } from './hahaDeepSeekOAuthService.js'
 import { CLAUDE_OFFICIAL_DEFAULT_MODELS, normalizeExplicitClaudeOfficialModelId } from './claudeOfficialRuntime.js'
+import { CLAUDE_MODEL_CATALOG } from './claudeModelCatalog.js'
 import { OPENAI_CODEX_MODEL_CATALOG, OPENAI_DEFAULT_MAIN_MODEL } from '../../services/openaiAuth/models.js'
 import { GROK_MODEL_CATALOG, GROK_DEFAULT_MAIN_MODEL } from '../../services/grokAuth/models.js'
 import { DEEPSEEK_ACCOUNT_MODEL_CATALOG } from '../../services/deepseekAuth/modelCatalog.js'
-import { getPresetDefaultEnv, getPresetReasoningProviderKind } from './providerRuntimeEnv.js'
+import { getPresetDefaultEnv, getPresetReasoningProviderKind, resolveProviderApiFormat } from './providerRuntimeEnv.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import type { SavedProvider } from '../types/provider.js'
 import { getCachedMagpieModels, isMagpieProvider, type MagpieModel } from './magpieGateway.js'
@@ -24,7 +25,7 @@ export async function listSessionModels(): Promise<SessionModelOption[]> {
     hahaGrokOAuthService.loadTokens(), hahaDeepSeekOAuthService.loadTokens(),
   ])
   // Magpie's catalog as last fetched (settings, model picker or a session start), never refetched here.
-  const catalog = buildSessionModelCatalog(index.providers, { claude: !!claude, openai: !!openai, grok: !!grok, deepseek: !!deepseek }, index.activeId, getCachedMagpieModels())
+  const catalog = buildSessionModelCatalog(index.providers, { claude: !!claude, openai: !!openai, grok: !!grok, deepseek: !!deepseek }, index.activeId)
   // Official accounts also have user-configured slot mappings. Keep those
   // concrete choices and defaults without consulting a remote model catalog.
   for (const providerId of [null, 'openai-official', 'grok-official', 'deepseek-account']) {
@@ -46,7 +47,7 @@ export async function listSessionModels(): Promise<SessionModelOption[]> {
   return catalog
 }
 
-export function buildSessionModelCatalog(saved: SavedProvider[], accounts: { claude: boolean; openai: boolean; grok: boolean; deepseek: boolean }, activeProviderId?: string | null, magpieModels: readonly MagpieModel[] = []): SessionModelOption[] {
+export function buildSessionModelCatalog(saved: SavedProvider[], accounts: { claude: boolean; openai: boolean; grok: boolean; deepseek: boolean }, activeProviderId?: string | null, magpieModels?: readonly MagpieModel[]): SessionModelOption[] {
   const result: SessionModelOption[] = []
   const add = (providerId: string | null, providerName: string, modelId: string, modelName: string, isDefault: boolean, supportedEfforts?: readonly string[], defaultEffort?: string) => {
     if (!modelId || result.some(item => item.providerId === providerId && item.modelId === modelId)) return
@@ -56,25 +57,33 @@ export function buildSessionModelCatalog(saved: SavedProvider[], accounts: { cla
       ...(defaultEffort ?? profile?.defaultReasoningEffort ? { defaultEffort: defaultEffort ?? profile?.defaultReasoningEffort } : {}),
     })
   }
-  if (accounts.claude) for (const model of [...Object.values(CLAUDE_OFFICIAL_DEFAULT_MODELS), 'claude-fable-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-sonnet-5', 'claude-haiku-4-5']) add(null, 'Claude Official', model, model, model === CLAUDE_OFFICIAL_DEFAULT_MODELS.main)
+  if (accounts.claude) {
+    const ids = new Set([...Object.values(CLAUDE_OFFICIAL_DEFAULT_MODELS), ...CLAUDE_MODEL_CATALOG.map(model => model.id)])
+    for (const id of ids) {
+      const model = CLAUDE_MODEL_CATALOG.find(entry => entry.id === id)
+      add(null, 'Claude Official', id, id, id === CLAUDE_OFFICIAL_DEFAULT_MODELS.main,
+        model?.supportedReasoningEfforts, model?.defaultReasoningEffort)
+    }
+  }
   if (accounts.openai) for (const model of OPENAI_CODEX_MODEL_CATALOG) add('openai-official', 'ChatGPT Official', model.value, model.label, model.value === OPENAI_DEFAULT_MAIN_MODEL, model.supportedReasoningEfforts, model.defaultReasoningEffort)
   if (accounts.grok) for (const model of GROK_MODEL_CATALOG) add('grok-official', 'Grok Official', model.value, model.label, model.value === GROK_DEFAULT_MAIN_MODEL, model.reasoningEfforts ?? [], model.reasoningEffort)
   if (accounts.deepseek) for (const [i, model] of DEEPSEEK_ACCOUNT_MODEL_CATALOG.entries()) add('deepseek-account', 'DeepSeek Account', model.id, model.name, i === 0)
   for (const provider of saved) {
+    const format = resolveProviderApiFormat(provider)
     for (const slot of slots) {
       let modelId = provider.models[slot]?.trim()
       if (!modelId) continue
       const support = provider.model1mSupport?.[slot]
       if (support !== undefined) modelId = modelId.replace(/(?:\[1m\]|:1m)$/i, '') + (support ? '[1m]' : '')
-      const profile = resolveModelReasoningProfile(modelId, provider.apiFormat,
+      const profile = resolveModelReasoningProfile(modelId, format,
         getModelReasoningCapabilityOverride(modelId, provider.models, getPresetDefaultEnv(provider.presetId)), getPresetReasoningProviderKind(provider.presetId))
       add(provider.id, provider.name, modelId, modelId, slot === 'main', profile?.supportedReasoningEfforts ?? [], profile?.defaultReasoningEffort)
       const candidate = result.find(item => item.providerId === provider.id && item.modelId === modelId)!
       candidate.aliases = [...(candidate.aliases ?? []), slot, ...(slot === 'main' ? ['default'] : [])]
     }
     // Every model Magpie serves can run a session, not only the mapped slots.
-    if (isMagpieProvider(provider)) for (const model of magpieModels) {
-      const profile = resolveModelReasoningProfile(model.runtimeId, provider.apiFormat,
+    if (isMagpieProvider(provider)) for (const model of magpieModels ?? getCachedMagpieModels(provider)) {
+      const profile = resolveModelReasoningProfile(model.runtimeId, format,
         getModelReasoningCapabilityOverride(model.runtimeId, provider.models, getPresetDefaultEnv(provider.presetId)), getPresetReasoningProviderKind(provider.presetId))
       add(provider.id, provider.name, model.runtimeId, model.displayName, false, profile?.supportedReasoningEfforts ?? [], profile?.defaultReasoningEffort)
     }
@@ -106,7 +115,8 @@ export function resolveSessionRuntimeFromCatalog(input: SessionRuntimeInput, par
   else if (input.providerId === undefined && input.model === undefined) selection = { ...parent, providerId: providerIdentity(parent.providerId) }
   else {
     const providerId = input.providerId === undefined ? undefined : providerIdentity(input.providerId)
-    const model = input.model?.trim()
+    const requested = input.model?.trim()
+    const model = providerId === null && requested ? normalizeExplicitClaudeOfficialModelId(requested) ?? requested : requested
     const candidates = catalog.filter(item => (providerId === undefined || item.providerId === providerId) && (model !== undefined ? item.modelId === model || item.aliases?.includes(model) : item.isProviderDefault ?? item.isDefault))
     if (candidates.length !== 1) throw new ApiError(400, candidates.length ? 'Model is ambiguous; choose a provider and model from ListSessionModels' : 'Requested provider/model is unavailable; choose from ListSessionModels', candidates.length ? 'SESSION_MODEL_AMBIGUOUS' : 'SESSION_MODEL_UNAVAILABLE')
     const candidate = candidates[0]!

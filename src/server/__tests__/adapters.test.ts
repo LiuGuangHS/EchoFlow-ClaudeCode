@@ -5,6 +5,7 @@ import * as path from 'node:path'
 import { handleAdaptersApi, cleanupStaleWhatsAppLoginDirectories } from '../api/adapters.js'
 import { diagnosticsService } from '../services/diagnosticsService.js'
 import * as whatsappProtocol from '../../../adapters/whatsapp/protocol.js'
+import { adapterService } from '../services/adapterService.js'
 
 let tmpDir: string
 let originalConfigDir: string | undefined
@@ -64,6 +65,22 @@ async function writeRelocation(retiredRoot: string) {
 describe('Adapters API', () => {
   beforeEach(setup)
   afterEach(teardown)
+
+  it('rejects incomplete credential changes and preserves the previous complete identity', async () => {
+    const before = { feishu: { appId: 'old', appSecret: 'fixture-secret' }, other: { keep: true } }
+    await writeRawConfig(before)
+    for (const patch of [
+      { feishu: { appId: 'new', appSecret: '****cret' } },
+      { dingtalk: { clientId: 'id' } },
+      { slack: { botToken: 'token', appToken: '  ' } },
+      { wecom: { botId: 'id', secret: '****' } },
+      { qq: { appSecret: 'fixture' } },
+    ]) {
+      const { req, url, segments } = makeRequest('PUT', '/api/adapters', patch)
+      expect((await handleAdaptersApi(req, url, segments)).status).toBe(400)
+      expect(JSON.parse(await fs.readFile(path.join(tmpDir, 'adapters.json'), 'utf8'))).toEqual(before)
+    }
+  })
 
   it('masks WeChat bot tokens in GET responses', async () => {
     await writeRawConfig({
@@ -293,6 +310,43 @@ describe('Adapters API', () => {
       const response = await handleAdaptersApi(request.req, request.url, request.segments)
       expect(response.status).toBe(400)
     }
+  })
+
+  it('never substitutes the default WhatsApp account for an unsupported explicit directory', async () => {
+    await writeRawConfig({ whatsapp: { authDir: path.join(tmpDir, 'custom') } })
+    const start = spyOn(whatsappProtocol, 'startWhatsAppLoginWithQr').mockRejectedValue(new Error('Unexpected login'))
+    try {
+      const { req, url, segments } = makeRequest('POST', '/api/adapters/whatsapp/login/start')
+      expect((await handleAdaptersApi(req, url, segments)).status).toBe(400)
+      expect(start).not.toHaveBeenCalled()
+    } finally { start.mockRestore() }
+  })
+
+  it('rolls back activation at the explicit WhatsApp target if config persistence fails', async () => {
+    const target = path.join(tmpDir, 'whatsapp-auth', 'fixture')
+    await fs.mkdir(target, { recursive: true })
+    await fs.writeFile(path.join(target, 'creds.json'), 'original')
+    await writeRawConfig({ whatsapp: { authDir: target, accountJid: 'original' } })
+    let stage = ''
+    const start = spyOn(whatsappProtocol, 'startWhatsAppLoginWithQr').mockImplementation(async ({ authDir }) => {
+      stage = authDir
+      await fs.mkdir(stage)
+      await fs.writeFile(path.join(stage, 'creds.json'), '{"me":{"id":"new"}}')
+      return { sessionKey: 'fixture-rollback', message: 'waiting' }
+    })
+    const poll = spyOn(whatsappProtocol, 'pollWhatsAppLoginWithQr').mockImplementation(async () => ({
+      connected: true, accountJid: 'new', authDir: stage, message: 'ok',
+    }))
+    const save = spyOn(adapterService, 'updateConfig').mockRejectedValue(Error('disk full'))
+    try {
+      const login = makeRequest('POST', '/api/adapters/whatsapp/login/start')
+      expect((await handleAdaptersApi(login.req, login.url, login.segments)).status).toBe(200)
+      const request = makeRequest('POST', '/api/adapters/whatsapp/login/poll', { sessionKey: 'fixture-rollback' })
+      expect((await handleAdaptersApi(request.req, request.url, request.segments)).status).toBe(500)
+      expect(save).toHaveBeenCalledTimes(1)
+      expect(await fs.readFile(path.join(target, 'creds.json'), 'utf8')).toBe('original')
+      expect(await fs.readdir(path.dirname(target))).toEqual(['fixture'])
+    } finally { start.mockRestore(); poll.mockRestore(); save.mockRestore() }
   })
 
   it('rejects login before starting the protocol for an external WhatsApp override', async () => {

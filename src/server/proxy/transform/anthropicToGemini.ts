@@ -12,7 +12,8 @@ import type { AnthropicContentBlock, AnthropicImageSource, AnthropicRequest } fr
 import { stripLeadingBillingHeader } from './billingHeader.js'
 import { documentProvenanceText, searchResultToText } from './anthropicToOpenaiChat.js'
 import { normalizeOpenAIReasoningEffort } from './effort.js'
-import { toGeminiParametersSchema } from './geminiJsonSchema.js'
+import { toGeminiParametersSchema, toGeminiResponseSchema } from './geminiJsonSchema.js'
+import { parseReplayedToolInput } from './toolArguments.js'
 import { resolveRequestCompatibility, type RequestCompatibilityOptions } from './requestCompatibility.js'
 
 /**
@@ -46,8 +47,13 @@ export type GeminiContent = { role: 'user' | 'model'; parts: GeminiPart[] }
 
 export type GeminiThinkingLevel = 'low' | 'medium' | 'high'
 
+type GeminiOptions = RequestCompatibilityOptions & { isVertex?: boolean; supportsNestedToolResultMedia?: boolean }
+
+const usesThinkingBudget = (model: string) => /(?:^|\/)gemini-2(?:[.-]|$)/i.test(model)
+
 export type GeminiRequest = {
   contents: GeminiContent[]
+  serviceTier?: 'standard' | 'flex' | 'priority'
   systemInstruction?: { parts: Array<{ text: string }> }
   tools?: Array<{
     functionDeclarations: Array<{
@@ -66,7 +72,7 @@ export type GeminiRequest = {
     stopSequences?: string[]
     responseMimeType?: string
     responseJsonSchema?: Record<string, unknown>
-    thinkingConfig?: { includeThoughts?: boolean; thinkingLevel?: GeminiThinkingLevel }
+    thinkingConfig?: { includeThoughts?: boolean; thinkingLevel?: GeminiThinkingLevel; thinkingBudget?: number }
   }
   /** Resumes a response Gemini split across requests (`finishReason: CONTINUATION`). */
   continuationToken?: string
@@ -83,12 +89,10 @@ export function decodeGeminiThoughtSignature(value: unknown): string | undefined
 
 export function anthropicToGemini(
   body: AnthropicRequest,
-  options: RequestCompatibilityOptions = {},
+  options: GeminiOptions = {},
 ): GeminiRequest {
-  // Gemini has a single output budget field, so only the resolved number is
-  // used; the default-budget omission policy is the same as OpenAI Chat's.
-  const compatibility = resolveRequestCompatibility(body, { ...options, protocol: 'openai_chat' })
-  const result: GeminiRequest = { contents: convertMessages(body) }
+  const compatibility = resolveRequestCompatibility(body, { ...options, protocol: options.isVertex ? 'google_vertex' : 'gemini' })
+  const result: GeminiRequest = { contents: convertMessages(body, options) }
 
   // The leading billing attribution is dropped: its rotating cch= signature
   // would change the prefix every turn and defeat upstream prompt caching.
@@ -123,11 +127,14 @@ export function anthropicToGemini(
   if (body.stop_sequences?.length) generationConfig.stopSequences = body.stop_sequences
   if (compatibility.structuredOutput) {
     generationConfig.responseMimeType = 'application/json'
-    generationConfig.responseJsonSchema = compatibility.structuredOutput.schema
+    generationConfig.responseJsonSchema = toGeminiResponseSchema(compatibility.structuredOutput.schema)
   }
   const thinkingConfig = compatibility.passReasoning ? convertThinking(body) : undefined
   if (thinkingConfig) generationConfig.thinkingConfig = thinkingConfig
   if (Object.keys(generationConfig).length > 0) result.generationConfig = generationConfig
+  if (!options.isVertex && compatibility.serviceTier) {
+    result.serviceTier = compatibility.serviceTier === 'default' ? 'standard' : compatibility.serviceTier
+  }
 
   return result
 }
@@ -142,12 +149,17 @@ function convertThinking(body: AnthropicRequest): NonNullable<GeminiRequest['gen
   const budget = body.thinking?.budget_tokens
   const effort = normalizeOpenAIReasoningEffort(body.output_config?.effort)
     ?? (budget === undefined ? undefined : budget <= 1024 ? 'low' : budget <= 8192 ? 'medium' : 'high')
+  if (effort === 'none') return undefined
   const thinkingLevel: GeminiThinkingLevel | undefined = effort === undefined
     ? undefined
     : effort === 'medium' ? 'medium'
       : effort === 'high' || effort === 'xhigh' || effort === 'max' ? 'high'
         : 'low'
   if (!includeThoughts && !thinkingLevel) return undefined
+  if (usesThinkingBudget(body.model)) {
+    const thinkingBudget = budget ?? (thinkingLevel === 'high' ? 24576 : thinkingLevel === 'medium' ? 8192 : 1024)
+    return { ...(includeThoughts && { includeThoughts: true }), thinkingBudget }
+  }
   return {
     ...(includeThoughts ? { includeThoughts: true } : {}),
     ...(thinkingLevel ? { thinkingLevel } : {}),
@@ -167,26 +179,41 @@ function convertToolChoice(choice: unknown, toolNames: string[]): GeminiRequest[
   return undefined
 }
 
-function convertMessages(body: AnthropicRequest): GeminiContent[] {
+function convertMessages(body: AnthropicRequest, options: GeminiOptions): GeminiContent[] {
   const contents: GeminiContent[] = []
-  // Gemini answers a call by function name; Anthropic results only carry the id.
-  const toolNames = new Map<string, string>()
-
+  const calls = new Map<string, { name: string; index: number }>()
+  const nestMedia = options.supportsNestedToolResultMedia !== false && !usesThinkingBudget(body.model)
+  const turns: Array<{ role: 'user' | 'assistant'; blocks: AnthropicContentBlock[] }> = []
   for (const message of body.messages) {
     const blocks: AnthropicContentBlock[] = typeof message.content === 'string'
       ? [{ type: 'text', text: message.content }]
       : message.content
-    if (message.role === 'assistant') {
-      const parts = convertAssistantBlocks(blocks, toolNames)
+    const last = turns.at(-1)
+    if (last?.role === message.role) last.blocks.push(...blocks)
+    else turns.push({ role: message.role, blocks: [...blocks] })
+  }
+  for (const { role, blocks } of turns) {
+    if (role === 'assistant') {
+      const parts = convertAssistantBlocks(blocks)
+      for (const [index, part] of parts.entries()) {
+        const call = part.functionCall
+        if (!call?.id) continue
+        calls.set(call.id, { name: call.name, index })
+        if (options.isVertex) delete call.id
+      }
       if (parts.length > 0) contents.push({ role: 'model', parts })
       continue
     }
 
-    const responses: GeminiPart[] = []
+    // Vertex matches parallel results by position, including calls to the same function.
+    const results = blocks.filter(block => block.type === 'tool_result')
+    results.sort((a, b) => (calls.get(a.tool_use_id)?.index ?? Infinity) - (calls.get(b.tool_use_id)?.index ?? Infinity))
     const others: GeminiPart[] = []
+    const responses = results.map(block => convertToolResult(
+      block, calls.get(block.tool_use_id)?.name ?? block.tool_use_id, nestMedia, others, options.isVertex,
+    ))
     for (const block of blocks) {
-      if (block.type === 'tool_result') responses.push(convertToolResult(block, toolNames))
-      else others.push(...convertUserBlock(block))
+      if (block.type !== 'tool_result') others.push(...convertUserBlock(block))
     }
     // The function-response turn must answer the call turn alone: Gemini rejects
     // one that carries extra parts, so anything else becomes its own user turn.
@@ -196,7 +223,7 @@ function convertMessages(body: AnthropicRequest): GeminiContent[] {
   return contents
 }
 
-function convertAssistantBlocks(blocks: AnthropicContentBlock[], toolNames: Map<string, string>): GeminiPart[] {
+function convertAssistantBlocks(blocks: AnthropicContentBlock[]): GeminiPart[] {
   const parts: GeminiPart[] = []
   let pendingSignature: string | undefined
   // Gemini signs only the first of parallel calls; unsigned siblings are valid.
@@ -204,20 +231,25 @@ function convertAssistantBlocks(blocks: AnthropicContentBlock[], toolNames: Map<
 
   for (const block of blocks) {
     if (block.type === 'text') {
-      if (block.text) parts.push({ text: block.text })
+      if (block.text) {
+        parts.push({ text: block.text, ...(pendingSignature && { thoughtSignature: pendingSignature }) })
+        pendingSignature = undefined
+      }
     } else if (block.type === 'thinking') {
-      if (!block.thinking) continue
       const signature = decodeGeminiThoughtSignature(block.signature)
+      if (!block.thinking) {
+        pendingSignature = signature ?? pendingSignature
+        continue
+      }
       parts.push({ text: block.thinking, thought: true, ...(signature ? { thoughtSignature: signature } : {}) })
     } else if (block.type === 'redacted_thinking') {
       pendingSignature = decodeGeminiThoughtSignature(block.data) ?? pendingSignature
     } else if (block.type === 'tool_use') {
-      toolNames.set(block.id, block.name)
       const signature = pendingSignature ?? (signedCall ? undefined : SKIP_THOUGHT_SIGNATURE_VALIDATOR)
       if (pendingSignature) signedCall = true
       pendingSignature = undefined
       parts.push({
-        functionCall: { id: block.id, name: block.name, args: toolInput(block.input) },
+        functionCall: { id: block.id, name: block.name, args: parseReplayedToolInput(block.input) },
         ...(signature ? { thoughtSignature: signature } : {}),
       })
     }
@@ -225,33 +257,26 @@ function convertAssistantBlocks(blocks: AnthropicContentBlock[], toolNames: Map<
   return parts
 }
 
-function toolInput(input: unknown): Record<string, unknown> {
-  if (input !== null && typeof input === 'object' && !Array.isArray(input)) return input as Record<string, unknown>
-  if (typeof input === 'string') {
-    try {
-      const parsed = JSON.parse(input) as unknown
-      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>
-    } catch {
-      // A malformed replayed argument string is still a call the model made.
-    }
-  }
-  return {}
-}
-
 function convertToolResult(
   block: Extract<AnthropicContentBlock, { type: 'tool_result' }>,
-  toolNames: Map<string, string>,
+  name: string,
+  nestMedia: boolean,
+  others: GeminiPart[],
+  isVertex?: boolean,
 ): GeminiPart {
   const content: AnthropicContentBlock[] = typeof block.content === 'string'
     ? [{ type: 'text', text: block.content }]
     : block.content ?? []
   let text = ''
   const media: GeminiInlineData[] = []
+  const hoisted: GeminiPart[] = []
   for (const item of content) {
     for (const part of convertUserBlock(item)) {
       // Gemini 3+ accepts images and PDFs nested in the function response itself.
       if (part.inlineData) {
-        media.push({ inlineData: part.inlineData })
+        if (nestMedia && /^(?:image\/|application\/pdf$)/i.test(part.inlineData.mimeType)) {
+          media.push({ inlineData: part.inlineData })
+        } else hoisted.push(part)
         continue
       }
       if (!part.text) continue
@@ -261,10 +286,15 @@ function convertToolResult(
       text += ownLine ? `\n${part.text}` : part.text
     }
   }
+  if (hoisted.length) {
+    others.push({ text: '[Media content for tool call ' + block.tool_use_id + ']' }, ...hoisted)
+    if (!text) text = 'Media result attached after this tool result.'
+  }
+  if (!text && media.length) text = 'Binary content provided.'
   return {
     functionResponse: {
-      id: block.tool_use_id,
-      name: toolNames.get(block.tool_use_id) ?? block.tool_use_id,
+      ...(!isVertex && { id: block.tool_use_id }),
+      name,
       // Google's documented keys: `output` for a result, `error` for a failure.
       response: block.is_error ? { error: text } : { output: text },
       ...(media.length > 0 ? { parts: media } : {}),
@@ -291,6 +321,7 @@ function convertUserBlock(block: AnthropicContentBlock): GeminiPart[] {
 
 // Gemini fetches no public URLs: inline data is the only media it accepts here.
 function imagePart(source: AnthropicImageSource): GeminiPart {
+  if (source.type === 'base64' && !source.data) return { text: '[Image omitted: empty base64 image payload.]' }
   if (source.type === 'base64') return { inlineData: { mimeType: source.media_type, data: source.data } }
   if (source.type === 'url') return { text: `[Image: ${source.url}]` }
   return { text: '[Image omitted: file-based image source is not supported by this endpoint.]' }
@@ -301,6 +332,7 @@ function documentParts(block: Extract<AnthropicContentBlock, { type: 'document' 
   const source = block.source
   if (source.type === 'text') return [{ text: `${provenance}${source.data}` }]
   if (source.type === 'base64') {
+    if (!source.data) return [{ text: provenance + '[Document omitted: empty base64 document payload.]' }]
     return [
       ...(provenance ? [{ text: provenance }] : []),
       { inlineData: { mimeType: source.media_type, data: source.data } },

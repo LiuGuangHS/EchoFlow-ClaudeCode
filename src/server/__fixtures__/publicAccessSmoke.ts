@@ -1,6 +1,9 @@
 // Executed only by publicAccess.integration.test.ts in an isolated subprocess.
 import { mkdir, writeFile, readFile, appendFile } from 'node:fs/promises'
 import path from 'node:path'
+import { createHash } from 'node:crypto'
+import { PRODUCT_IDENTITY } from '../../utils/productIdentity.generated.js'
+import { H5AccessService } from '../services/h5AccessService.js'
 import { startServer, stopServerRuntimeForShutdown } from '../index.js'
 import { conversationService } from '../services/conversationService.js'
 import { ProviderService } from '../services/providerService.js'
@@ -8,9 +11,37 @@ import { sessionService } from '../services/sessionService.js'
 
 const origin = 'https://fixture.trycloudflare.com'
 const requestFetch = globalThis.fetch
+const apk = Buffer.from('PK fixture')
+const tag = 'v0.9.0'
+const apkName = PRODUCT_IDENTITY.mobileArtifactPrefix + '-fixture.apk'
+const apkHash = createHash('sha256').update(apk).digest('hex')
+const repo = PRODUCT_IDENTITY.repoUrl
+const download = repo + '/releases/download/' + tag + '/'
+const metadata = JSON.stringify({
+  schemaVersion: 1, platform: 'android', destination: 'github-release', tag, asset: apkName,
+  size: apk.length, version: '0.1.5', versionCode: 15, sha256: apkHash, packageName: PRODUCT_IDENTITY.mobilePackage,
+  certificateSha256: 'a'.repeat(64), downloadUrl: download + apkName,
+})
+const manifestName = 'mobile-release-android.json'
+let releaseRequests = 0
 // A real route must not silently contact a model/provider during this smoke.
 globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input))
+  if (url.hostname !== '127.0.0.1') {
+    const headers = new Headers(init?.headers)
+    if (headers.has('Authorization') || headers.has('Cookie')) throw new Error('Unexpected credentials at release source')
+    if (url.href === 'https://api.github.com/repos' + new URL(repo).pathname + '/releases/latest') {
+      releaseRequests++
+      return Promise.resolve(Response.json({ draft: false, prerelease: false, tag_name: tag, assets: [
+        { name: apkName, size: apk.length, digest: 'sha256:' + apkHash, browser_download_url: download + apkName, state: 'uploaded' },
+        { name: manifestName, size: Buffer.byteLength(metadata), browser_download_url: download + manifestName, state: 'uploaded' },
+      ] }))
+    }
+    if (url.href === download + manifestName) return Promise.resolve(new Response(metadata))
+    if (url.href === download + apkName && headers.get('Range') === 'bytes=3-9') {
+      return Promise.resolve(new Response(apk.subarray(3), { status: 206, headers: { 'Content-Range': 'bytes 3-9/10' } }))
+    }
+  }
   if (url.hostname !== '127.0.0.1') throw new Error('Public network disabled in remote smoke')
   return requestFetch(input, init)
 }) as typeof fetch
@@ -54,6 +85,15 @@ try {
   } else {
     authHeaders = { Cookie: claim.headers.get('set-cookie')!.split(';')[0]! }
   }
+  const relay = '/api/mobile-update/android'
+  const relayResponse = await fetch(remote + relay, { headers: { Origin: origin, ...authHeaders } })
+  if (nativeClient) {
+    if (!relayResponse.ok || (await relayResponse.json()).sha256 !== apkHash) throw new Error('Native update manifest missing')
+    const partial = await fetch(remote + relay + '/apk?tag=' + tag + '&sha256=' + apkHash, {
+      headers: { Origin: origin, ...authHeaders, Range: 'bytes=3-' },
+    })
+    if (partial.status !== 206 || await partial.text() !== 'fixture') throw new Error('Native APK range failed')
+  } else if (relayResponse.status !== 403 || releaseRequests !== 0) throw new Error('Browser cookie started a native download')
   for (const route of ['/health', '/api/models', '/api/models/current', '/api/effort', '/api/permissions/mode', '/api/settings/user', '/api/providers/auth-status', '/api/sessions']) {
     const response = await fetch(`${remote}${route}`, { headers: { Origin: origin, ...authHeaders } })
     const body = await response.text()
@@ -142,6 +182,17 @@ try {
   await control('/revoke', { id: pending.id })
   if (await revoked !== 1008) throw new Error('Revocation did not reject the paired device')
   if ((await fetch(`${remote}/api/sessions`, { headers: { Origin: origin, ...authHeaders } })).status !== 401) throw new Error('Revoked device retained API access')
+  if ((await fetch(remote + relay, { headers: { Origin: origin, ...authHeaders } })).status !== 401) throw new Error('Revoked device retained relay access')
+  if (nativeClient) {
+    const h5 = new H5AccessService()
+    const { token } = await h5.enable()
+    const lan = () => fetch(base + relay, { headers: { Authorization: 'Bearer ' + token } })
+    const response = await lan()
+    if (!response.ok || (await response.json()).sha256 !== apkHash) throw new Error('LAN update manifest missing')
+    await h5.regenerateToken()
+    if ((await lan()).status !== 401 || releaseRequests !== 3) throw new Error('Replaced LAN grant retained relay access')
+    await h5.disable()
+  }
   await control('/disable', {})
   if ((await (await control('')).json()).enabled !== false) throw new Error('Disable did not clear status')
   // Persist the success marker before explicit exit: Bun can lose captured stdout.

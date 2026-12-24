@@ -25,6 +25,11 @@ export const UPSTREAM_VERSION_PLACEHOLDER = '$VERSION'
 const BLOCKED_UPSTREAM_HEADERS = new Set([
   'authorization',
   'x-api-key',
+  'api-key',
+  'x-goog-api-key',
+  'x-amz-security-token',
+  'x-amz-content-sha256',
+  'x-amz-date',
   'host',
   'content-type',
   'content-length',
@@ -49,12 +54,13 @@ export function applyUpstreamHeaders<T extends Record<string, string>>(
   headers: T,
   upstreamHeaders: Record<string, string>,
 ): T {
+  const output: Record<string, string> = headers
   for (const [name, value] of Object.entries(upstreamHeaders)) {
     const lower = name.toLowerCase()
     for (const existing of Object.keys(headers)) {
       if (existing.toLowerCase() === lower) delete headers[existing]
     }
-    headers[name] = value
+    output[name] = value
   }
   return headers
 }

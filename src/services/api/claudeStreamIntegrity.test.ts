@@ -176,6 +176,19 @@ test('message_stop without a reason is incomplete', async () => {
   const messages = await receiveResponse([...fixtureEvents(), { type: 'message_stop' }], true)
   expect(messages.some(message => message.isApiErrorMessage)).toBe(true)
 })
+test('normalizes absent and malformed gateway roles for complete and interrupted assistant blocks', async () => {
+  for (const role of [undefined, ' ', ' assistant ', 8]) {
+    const events = fixtureEvents()
+    const start = { ...events[0], message: { ...events[0]!.message, role } }
+    const complete = await receiveResponse([start, ...events.slice(1), terminal(), { type: 'message_stop' }])
+    expect(complete[0]?.message.role).toBe('assistant')
+    expect(complete[0]?.message.content[0]?.text).toBe('partial fixture')
+    const interrupted = await receiveResponse([start, ...events.slice(1, 3)], true)
+    expect(interrupted[0]?.message.role).toBe('assistant')
+    expect(interrupted[0]?.message.content[0]?.text).toBe('partial fixture')
+  }
+})
+
 test('normal complete response is unchanged', async () => {
   const messages = await receiveResponse([...fixtureEvents(), terminal(), { type: 'message_stop' }])
   expect(messages).toHaveLength(1)

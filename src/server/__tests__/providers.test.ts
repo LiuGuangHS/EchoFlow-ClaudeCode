@@ -3388,6 +3388,199 @@ describe('ProviderService', () => {
   })
 
   describe('testProviderConfig', () => {
+    for (const model of ['glm-5.3', 'glm-5.3-flash', 'zai/GLM-5.3-Flash']) {
+      test(`draft Anthropic probe satisfies required thinking for ${model}`, async () => {
+        const originalFetch = globalThis.fetch
+        const calls: Array<Record<string, unknown>> = []
+        globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+          const body = JSON.parse(String(init?.body))
+          calls.push(body)
+          if (
+            body.thinking?.type !== 'enabled' ||
+            !(body.thinking.budget_tokens >= 1024 && body.max_tokens > body.thinking.budget_tokens) ||
+            !['low', 'high', 'max'].includes(body.output_config?.effort)
+          ) {
+            return Response.json({
+              error: { message: `[1210] Invalid thinking parameters for max_tokens=${body.max_tokens}` },
+            }, { status: 400 })
+          }
+          return Response.json({ type: 'message', model: body.model, content: [{ type: 'text', text: 'ok' }] })
+        }) as typeof fetch
+        try {
+          const { req, url, segments } = makeRequest('POST', '/api/providers/test', {
+            presetId: 'zhipuglm',
+            baseUrl: 'https://draft.example.test/anthropic',
+            apiKey: 'draft-test-key',
+            authStrategy: 'auth_token',
+            apiFormat: 'anthropic',
+            modelId: `${model}[1m]`,
+            supportsNestedToolResultMedia: false,
+          })
+          const response = await handleProvidersApi(req, url, segments)
+          const { result } = await response.json()
+          expect(result.connectivity).toMatchObject({ success: true, modelUsed: model, httpStatus: 200 })
+          expect(result.proxy).toMatchObject({ success: true, modelUsed: model, httpStatus: 200 })
+          expect(calls.map(body => body.max_tokens)).toEqual([1040, 1088])
+          for (const body of calls) {
+            expect(body).toMatchObject({
+              model,
+              thinking: { type: 'enabled', budget_tokens: 1024 },
+              output_config: { effort: 'max' },
+            })
+          }
+        } finally {
+          globalThis.fetch = originalFetch
+        }
+      })
+    }
+
+    test('saved Anthropic probe uses the requested Kimi model and leaves optional thinking unset', async () => {
+      const originalFetch = globalThis.fetch
+      const calls: Array<Record<string, unknown>> = []
+      globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body))
+        calls.push(body)
+        return Response.json({ type: 'message', model: body.model, content: [{ type: 'text', text: 'ok' }] })
+      }) as typeof fetch
+      try {
+        const provider = await new ProviderService().addProvider(sampleInput({
+          presetId: 'kimi',
+          supportsNestedToolResultMedia: false,
+        }))
+        for (const [modelId, required] of [
+          ['glm-5.2', false],
+          ['glm-5.30', false],
+          ['k3', true],
+          ['kimi-k3', true],
+          ['kimi-for-coding', true],
+          ['kimi-for-coding-highspeed', true],
+          ['kimi-for-codingX', false],
+        ] as const) {
+          calls.length = 0
+          const { req, url, segments } = makeRequest('POST', `/api/providers/${provider.id}/test`, { modelId })
+          const response = await handleProvidersApi(req, url, segments)
+          const { result } = await response.json()
+          expect(result.connectivity.success).toBe(true)
+          expect(result.proxy.success).toBe(true)
+          expect(calls.map(body => body.max_tokens), modelId).toEqual(required ? [1040, 1088] : [16, 64])
+          for (const body of calls) {
+            expect(body.model).toBe(modelId)
+            expect(body.output_config).toBeUndefined()
+            expect(body.thinking).toEqual(required ? { type: 'enabled', budget_tokens: 1024 } : undefined)
+          }
+        }
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
+    test('legacy draft probe inherits the saved preset auth while explicit and unscoped calls keep their headers', async () => {
+      const originalFetch = globalThis.fetch
+      const headers: Headers[] = []
+      globalThis.fetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+        headers.push(new Headers(init?.headers))
+        return Response.json({ type: 'message', content: [] })
+      }) as typeof fetch
+      try {
+        const svc = new ProviderService()
+        const { baseUrl, apiKey } = sampleInput()
+        const input = { baseUrl, apiKey, modelId: 'glm-5.3', apiFormat: 'anthropic' as const }
+        const draft = { ...input, presetId: 'zhipuglm' }
+        const { req, url, segments } = makeRequest('POST', '/api/providers/test', draft)
+        expect((await handleProvidersApi(req, url, segments)).status).toBe(200)
+        const saved = await svc.addProvider(sampleInput({ presetId: draft.presetId }))
+        await svc.testProvider(saved.id, { modelId: draft.modelId })
+        await svc.testProviderConfig({ ...draft, authStrategy: 'api_key' })
+        await svc.testProviderConfig(input)
+        const bearer = [`Bearer ${apiKey}`, null]
+        const key = [null, apiKey]
+        expect(headers.map(h => [h.get('authorization'), h.get('x-api-key')])).toEqual([bearer, bearer, key, key])
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
+    for (const scenario of ['HTTP error', '200 error envelope', 'proxy rejection', 'transport error', 'proxy transport error']) {
+      test(`saved probe redacts echoed credentials in results and diagnostics for ${scenario}`, async () => {
+        const originalFetch = globalThis.fetch
+        const apiKey = 'fixture+opaque.credential-for-probe'
+        const proxy = scenario.startsWith('proxy')
+        let calls = 0
+        globalThis.fetch = (async (_url: string | URL | Request) => {
+          calls += 1
+          if (proxy && calls === 1) return Response.json({ type: 'message', content: [] })
+          const message = `denied ${apiKey}`
+          if (scenario.endsWith('transport error')) throw new Error(message)
+          if (scenario === 'proxy rejection') {
+            // The second occurrence crosses the proxy's 200-character cut.
+            return new Response(message.padEnd(180, '.') + apiKey, { status: 429 })
+          }
+          return Response.json({ error: { message } }, { status: scenario === 'HTTP error' ? 401 : 200 })
+        }) as typeof fetch
+        try {
+          const provider = await new ProviderService().addProvider(sampleInput({ apiKey, supportsNestedToolResultMedia: false }))
+          const { req, url, segments } = makeRequest('POST', `/api/providers/${provider.id}/test`)
+          const { result } = await (await handleProvidersApi(req, url, segments)).json()
+          const step = proxy ? result.proxy : result.connectivity
+          expect(step.success).toBe(false)
+          expect(step.error).toContain('denied')
+          expect(calls).toBe(proxy ? 2 : 1)
+          await diagnosticsService.drainForMigration()
+          const event = (await diagnosticsService.readRecentEvents(10)).find(item => item.type === 'provider_test_failed')
+          expect(event?.summary).toContain('denied')
+          expect(JSON.stringify({ result, event })).not.toContain('fixture+opaque')
+        } finally {
+          globalThis.fetch = originalFetch
+        }
+      })
+    }
+
+    test('connectivity probe reports a timeout while reading a 200 body and skips the proxy', async () => {
+      const originalFetch = globalThis.fetch
+      let calls = 0
+      globalThis.fetch = (async (_url: string | URL | Request) => {
+        calls += 1
+        return new Response(new ReadableStream({
+          start(controller) { controller.error(new DOMException('body stalled', 'TimeoutError')) },
+        }), { status: 200 })
+      }) as typeof fetch
+      try {
+        const result = await new ProviderService().testProviderConfig({
+          baseUrl: 'https://probe.example.test', apiKey: 'probe-test-key', apiFormat: 'anthropic',
+          modelId: 'glm-5.3', supportsNestedToolResultMedia: false,
+        })
+        expect(result.connectivity).toMatchObject({ success: false, httpStatus: 200 })
+        expect(result.connectivity.error).toContain('Request timed out')
+        expect(result.proxy).toBeUndefined()
+        expect(calls).toBe(1)
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
+    test.each([401, 429])('Anthropic probe stops after an upstream HTTP %i', async status => {
+      const originalFetch = globalThis.fetch
+      let calls = 0
+      globalThis.fetch = (async (_url: string | URL | Request) => {
+        calls += 1
+        return Response.json({ error: { message: 'probe rejected' } }, { status })
+      }) as typeof fetch
+      try {
+        const result = await new ProviderService().testProviderConfig({
+          baseUrl: 'https://probe.example.test',
+          apiKey: 'probe-test-key',
+          apiFormat: 'anthropic',
+          modelId: 'glm-5.3',
+          supportsNestedToolResultMedia: false,
+        })
+        expect(result.connectivity).toMatchObject({ success: false, httpStatus: status, error: 'probe rejected' })
+        expect(result.proxy).toBeUndefined()
+        expect(calls).toBe(1)
+      } finally {
+        globalThis.fetch = originalFetch
+      }
+    })
+
     for (const [basePath, messagePath] of [
       ['', '/v1/messages'],
       ['/', '/v1/messages'],
@@ -5054,11 +5247,12 @@ describe('OpenCode Go preset request contract', () => {
     const restore = stubUpstream(calls)
     try {
       const service = new ProviderService()
-      for (const [model, endpoint] of [
-        ['glm-5.3', '/chat/completions'],
-        ['minimax-m3', '/messages'],
-        ['grok-4.6', '/responses'],
-        ['gemini-4-argon-contributor', '/inference/go/google/v1beta/models/gemini-4-argon-contributor:generateContent'],
+      for (const [model, endpoint, authHeader] of [
+        ['glm-5.3', '/chat/completions', 'authorization'],
+        ['kimi-k3', '/chat/completions', 'authorization'],
+        ['minimax-m3', '/messages', 'x-api-key'],
+        ['grok-4.6', '/responses', 'authorization'],
+        ['gemini-4-argon-contributor', '/inference/go/google/v1beta/models/gemini-4-argon-contributor:generateContent', 'x-goog-api-key'],
       ] as const) {
         calls.length = 0
         const result = await service.testProviderConfig({
@@ -5070,8 +5264,21 @@ describe('OpenCode Go preset request contract', () => {
         })
         expect(result.connectivity.success, `${model} connectivity`).toBe(true)
         expect(result.proxy?.success, `${model} pipeline`).toBe(true)
+        expect(calls).toHaveLength(2)
         expect(calls.every(call => call.url.endsWith(endpoint)), `${model} endpoints`).toBe(true)
         expect(calls.every(call => call.headers.get('x-opencode-session')), `${model} session`).toBe(true)
+        expect(calls[0].headers.get('x-opencode-session')).toBe(calls[1].headers.get('x-opencode-session'))
+        for (const { headers, body } of calls) {
+          expect(headers.get(authHeader)).toBe(authHeader === 'authorization' ? `Bearer ${apiKey}` : apiKey)
+          expect(body.thinking).toBeUndefined()
+          expect(body.output_config).toBeUndefined()
+          expect(body.reasoning_effort).toBeUndefined()
+        }
+        const budgets = calls.map(({ body }) => {
+          if (endpoint.endsWith(':generateContent')) return body.generationConfig.maxOutputTokens
+          return endpoint === '/responses' ? body.max_output_tokens : body.max_tokens
+        })
+        expect(budgets, `${model} budgets`).toEqual([16, 64])
       }
     } finally {
       restore()

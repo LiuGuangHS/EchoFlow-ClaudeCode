@@ -16,20 +16,20 @@ export async function handlePluginsApi(
     const method = req.method
     const sub = segments[2]
     const nestedSub = segments[3]
-    const cwd = url.searchParams.get('cwd') || undefined
+    const cwd = coerceProjectRoot(url.searchParams.get('cwd') || undefined)
 
     if (method === 'GET' && sub === 'marketplace' && nestedSub === 'presets') {
       return Response.json({ presets: pluginService.listMarketplacePresets() })
     }
 
     if (method === 'GET' && sub === 'marketplace' && nestedSub === 'registered') {
-      return Response.json({ marketplaces: await pluginService.listRegisteredMarketplaces() })
+      return Response.json({ marketplaces: await pluginService.listRegisteredMarketplaces(cwd) })
     }
 
     if (method === 'GET' && sub === 'marketplace' && nestedSub === 'discover') {
       const marketplace = url.searchParams.get('marketplace')
       if (!marketplace) throw ApiError.badRequest('Missing required "marketplace" query parameter')
-      return Response.json(await pluginService.discoverMarketplacePlugins(marketplace))
+      return Response.json(await pluginService.discoverMarketplacePlugins(marketplace, cwd))
     }
 
     if (method === 'GET' && sub === 'marketplace' && nestedSub === 'detail') {
@@ -38,7 +38,7 @@ export async function handlePluginsApi(
       if (!marketplace || !plugin) {
         throw ApiError.badRequest('Missing required "marketplace" or "plugin" query parameter')
       }
-      return Response.json({ detail: await pluginService.getMarketplacePluginDetail(marketplace, plugin) })
+      return Response.json({ detail: await pluginService.getMarketplacePluginDetail(marketplace, plugin, cwd) })
     }
 
     if (method === 'GET' && !sub) {
@@ -95,7 +95,7 @@ export async function handlePluginsApi(
         case 'update': {
           const scope = coerceScope(body.scope, true)
           return Response.json(
-            await pluginService.updatePlugin(pluginId, scope as PluginScope | undefined, cwd),
+            await pluginService.updatePlugin(pluginId, scope, cwd),
           )
         }
         case 'uninstall': {
@@ -148,6 +148,8 @@ function asString(value: unknown): string | undefined {
     : undefined
 }
 
+function coerceScope(value: unknown, allowManaged: false): Exclude<PluginScope, 'managed'> | undefined
+function coerceScope(value: unknown, allowManaged: true): PluginScope | undefined
 function coerceScope(value: unknown, allowManaged: boolean):
   | 'user'
   | 'project'

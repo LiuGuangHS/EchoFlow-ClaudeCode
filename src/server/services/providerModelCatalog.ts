@@ -13,11 +13,16 @@ import {
   loadNetworkSettings,
   resolveProviderNetworkSettings,
 } from './networkSettings.js'
-import type { ProviderProxyConfig } from '../types/provider.js'
+import { supportsEnvironmentAuth, type ApiFormat, type ProviderAuthStrategy, type ProviderProxyConfig } from '../types/provider.js'
+import { catalogHeaders, catalogProtocol, cloudCatalogEndpoints, cloudCatalogRows } from '../proxy/cloudCatalog.js'
+import { CloudAuthError } from '../proxy/cloudAuth.js'
+import { cloudErrorRedactor } from '../proxy/cloudErrors.js'
+import { getPresetAuthStrategy, resolveProviderApiFormat } from './providerRuntimeEnv.js'
 
 export type FetchedModel = {
   id: string
   ownedBy?: string
+  protocol?: string
 }
 
 export type FetchProviderModelsErrorCode =
@@ -30,7 +35,7 @@ export type FetchProviderModelsErrorCode =
   | 'unknown'
 
 export type FetchProviderModelsResult =
-  | { ok: true; models: FetchedModel[]; endpoint: string }
+  | { ok: true; models: FetchedModel[]; endpoint: string; group?: string }
   | {
       ok: false
       errorCode: FetchProviderModelsErrorCode
@@ -42,6 +47,11 @@ export type FetchProviderModelsResult =
 export type FetchProviderModelsInput = {
   baseUrl: string
   apiKey: string
+  apiFormat?: ApiFormat
+  authStrategy?: ProviderAuthStrategy
+  presetId?: string
+  echoFlowCatalog?: boolean
+  signal?: AbortSignal
   isFullUrl?: boolean
   modelsUrl?: string
   /** The provider's own proxy override, so the probe reaches it the way chat will. */
@@ -118,7 +128,7 @@ function assertHttpUrl(candidate: string): string {
 
 export function buildModelsUrlCandidates(
   baseUrl: string,
-  options?: { isFullUrl?: boolean; modelsUrl?: string },
+  options?: { isFullUrl?: boolean; modelsUrl?: string; apiFormat?: ApiFormat },
 ): string[] {
   // An explicit override wins outright — no guessing on top of it.
   const override = options?.modelsUrl?.trim()
@@ -128,6 +138,12 @@ export function buildModelsUrlCandidates(
   if (!trimmed) {
     throw new Error('Base URL is required to derive the models endpoint')
   }
+
+  if (options?.isFullUrl && !URL.canParse(trimmed)) {
+    throw new Error(`Cannot derive models endpoint from full URL: ${trimmed}`)
+  }
+  const protocol = catalogProtocol(assertHttpUrl(trimmed), options?.apiFormat)
+  if (protocol) return cloudCatalogEndpoints(trimmed, protocol, options?.isFullUrl)
 
   // A full URL already points at a concrete endpoint (…/v1/chat/completions),
   // so the catalog is derived from its root and there is nothing to fall back
@@ -177,7 +193,8 @@ export async function fetchProviderModels(
   const baseUrl = input.baseUrl?.trim() ?? ''
   const apiKey = input.apiKey?.trim() ?? ''
 
-  if (!baseUrl || !apiKey) {
+  const apiFormat = resolveProviderApiFormat({ presetId: input.presetId ?? '', apiFormat: input.apiFormat ?? 'anthropic' })
+  if (!baseUrl || (!apiKey && !supportsEnvironmentAuth(apiFormat))) {
     return {
       ok: false,
       errorCode: 'missing-config',
@@ -189,6 +206,7 @@ export async function fetchProviderModels(
   let candidates: string[]
   try {
     candidates = buildModelsUrlCandidates(baseUrl, {
+      apiFormat,
       isFullUrl: input.isFullUrl,
       modelsUrl: input.modelsUrl,
     })
@@ -202,6 +220,8 @@ export async function fetchProviderModels(
     }
   }
 
+  const protocol = catalogProtocol(baseUrl, apiFormat)
+  const strategy = input.authStrategy ?? getPresetAuthStrategy(input.presetId ?? '')
   const networkSettings = resolveProviderNetworkSettings(await loadNetworkSettings(), input.proxy)
   const endpointsTried: string[] = []
   let lastStatus: number | undefined
@@ -211,38 +231,42 @@ export async function fetchProviderModels(
     endpointsTried.push(endpoint)
 
     let response: Response
+    let redact = cloudErrorRedactor(apiKey, {})
     try {
       const proxyOptions = getNetworkProxyFetchOptions(networkSettings, endpoint)
+      const headers = await catalogHeaders(protocol, baseUrl, endpoint, apiKey, strategy)
+      redact = cloudErrorRedactor(apiKey, headers)
       response = await fetch(endpoint, {
         method: 'GET',
-        // cc-switch sends a bearer token to every provider, including the
-        // Anthropic- and Gemini-compatible ones. There is deliberately no
-        // x-api-key / anthropic-version branch here.
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          Accept: 'application/json',
-        },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+        ...((input.echoFlowCatalog || protocol) && { redirect: 'error' as const }),
+        headers,
+        signal: input.signal
+          ? AbortSignal.any([input.signal, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
+          : AbortSignal.timeout(FETCH_TIMEOUT_MS),
         ...proxyOptions,
       })
     } catch (err) {
+      if (err instanceof CloudAuthError) {
+        return { ok: false, errorCode: 'auth-failed', message: redact(err.message), endpointsTried }
+      }
       // Transport failures abort the whole probe: DNS/TLS/proxy problems hit
       // every candidate on the same host, so retrying siblings only stalls.
-      return transportFailure(err, apiKey, endpointsTried)
+      return transportFailure(err, apiKey, endpointsTried, protocol ? redact : undefined)
     }
 
+    const errorBody = (body: string) => formatErrorBody(protocol ? redact(body) : body, apiKey)
     // The candidate simply does not host a catalog — try the next shape.
     if (response.status === 404 || response.status === 405) {
       lastStatus = response.status
       lastFailure = describeHttpFailure(
         response.status,
-        formatErrorBody(await readBodyTextSafe(response), apiKey),
+        errorBody(await readBodyTextSafe(response)),
       )
       continue
     }
 
     if (!response.ok) {
-      const body = formatErrorBody(await readBodyTextSafe(response), apiKey)
+      const body = errorBody(await readBodyTextSafe(response))
       const isAuthFailure = response.status === 401 || response.status === 403
       return {
         ok: false,
@@ -257,7 +281,7 @@ export async function fetchProviderModels(
     try {
       bodyText = await response.text()
     } catch (err) {
-      return transportFailure(err, apiKey, endpointsTried)
+      return transportFailure(err, apiKey, endpointsTried, protocol ? redact : undefined)
     }
 
     let payload: unknown
@@ -267,13 +291,18 @@ export async function fetchProviderModels(
       return {
         ok: false,
         errorCode: 'not-supported',
-        message: `Endpoint did not return JSON: ${formatErrorBody(bodyText, apiKey)}`,
+        message: `Endpoint did not return JSON: ${errorBody(bodyText)}`,
         httpStatus: response.status,
         endpointsTried,
       }
     }
 
-    const rawList = findModelArray(payload)
+    const envelope = toRecord(payload)
+    const refused = input.echoFlowCatalog && (envelope.success === false || isHttpAuthStatus(envelope.code) ||
+      isHttpAuthStatus(envelope.status) || !!envelope.error)
+    const nativeList = protocol === 'google_vertex' ? envelope.publisherModels
+      : protocol === 'bedrock_converse' ? envelope.modelSummaries : undefined
+    const rawList = refused ? null : Array.isArray(nativeList) ? nativeList : findModelArray(payload)
     if (!rawList) {
       // A 2xx carrying no model array at all is an error envelope, not an empty
       // catalog: open.bigmodel.cn answers 200 + {"code":1000,"msg":"…","success":false}
@@ -283,14 +312,37 @@ export async function fetchProviderModels(
         ok: false,
         errorCode,
         message: upstreamMessage
-          ? formatErrorBody(upstreamMessage, apiKey)
-          : `Endpoint returned an unrecognized model list: ${formatErrorBody(bodyText, apiKey)}`,
+          ? errorBody(upstreamMessage)
+          : `Endpoint returned an unrecognized model list: ${errorBody(bodyText)}`,
         httpStatus: response.status,
         endpointsTried,
       }
     }
 
-    return { ok: true, models: toFetchedModels(rawList), endpoint }
+    const models = toFetchedModels(cloudCatalogRows(rawList, protocol))
+    if (protocol && models.some(({ id, ownedBy }) => redact(id) !== id || (ownedBy && redact(ownedBy) !== ownedBy))) {
+      return { ok: false, errorCode: 'not-supported', message: 'Invalid model metadata', endpointsTried }
+    }
+    if (input.echoFlowCatalog) {
+      const protocols = new Map<string, string>()
+      for (const entry of rawList) {
+        const id = readModelId(entry)
+        const protocol = toRecord(entry)?.protocol
+        if (!id || protocol === undefined) continue
+        if (typeof protocol !== 'string' || !protocol || (protocols.has(id) && protocols.get(id) !== protocol)) {
+          return { ok: false, errorCode: 'not-supported', message: 'Invalid model protocol', endpointsTried }
+        }
+        protocols.set(id, protocol)
+      }
+      for (const model of models) model.protocol = protocols.get(model.id)
+      const group = firstNonEmptyString([envelope.group_name])
+      if (group?.includes(apiKey) || models.some(model =>
+        model.id.includes(apiKey) || model.ownedBy?.includes(apiKey) || model.protocol?.includes(apiKey))) {
+        return { ok: false, errorCode: 'not-supported', message: 'Invalid model metadata', endpointsTried }
+      }
+      return { ok: true, models, endpoint, ...(group && { group }) }
+    }
+    return { ok: true, models, endpoint }
   }
 
   return {
@@ -482,6 +534,7 @@ function transportFailure(
   err: unknown,
   apiKey: string,
   endpointsTried: string[],
+  redact?: (message: string) => string,
 ): FetchProviderModelsResult {
   if (isTimeoutError(err)) {
     return {
@@ -494,7 +547,7 @@ function transportFailure(
   return {
     ok: false,
     errorCode: 'network',
-    message: redactApiKey(errorMessage(err), apiKey),
+    message: redact ? redact(errorMessage(err)) : redactApiKey(errorMessage(err), apiKey),
     endpointsTried,
   }
 }

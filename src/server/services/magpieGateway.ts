@@ -12,6 +12,7 @@
  * - `GET /v1/models` lists the models with their windows and reply limits.
  */
 
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -55,7 +56,7 @@ export type MagpieModel = {
   images?: boolean
 }
 
-type MagpieEnv = Pick<NodeJS.ProcessEnv, 'HOME' | 'USERPROFILE' | 'XDG_CONFIG_HOME'>
+type MagpieEnv = Readonly<Record<string, string | undefined>>
 
 export function resolveMagpieConfigDir(env: MagpieEnv = process.env): string {
   const xdg = env.XDG_CONFIG_HOME?.trim()
@@ -80,26 +81,41 @@ export function magpieBaseUrl(port: number): string {
   return `http://127.0.0.1:${port}`
 }
 
+export function normalizeMagpieBaseUrl(address: string): string | undefined {
+  const raw = address.trim()
+  if (!raw) return
+  try {
+    const url = new URL(raw.includes('://') ? raw : 'http://' + raw)
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return
+    return url.toString().replace(/\/+$/, '')
+  } catch {
+    return undefined
+  }
+}
+
+export function resolveMagpieBaseUrl(env: MagpieEnv = process.env): string {
+  return normalizeMagpieBaseUrl(env.MAGPIE_ADDR ?? '') ?? magpieBaseUrl(readMagpiePort(env))
+}
+
 export function isMagpieProvider(provider: { presetId?: string } | null | undefined): boolean {
   return provider?.presetId === MAGPIE_PRESET_ID
 }
 
 type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
-async function loopbackFetch(url: string, init: RequestInit): Promise<Response> {
-  // Loopback is never proxied; the options say so explicitly for runtimes
-  // that would otherwise pick a proxy up from the environment.
+async function gatewayFetch(url: string, init: RequestInit): Promise<Response> {
   const proxyOptions = getNetworkProxyFetchOptions(await loadNetworkSettings(), url)
   return fetch(url, { ...init, ...proxyOptions })
 }
 
-export async function probeMagpie(options: { env?: MagpieEnv; fetchImpl?: FetchLike } = {}): Promise<MagpieStatus> {
+export async function probeMagpie(options: { env?: MagpieEnv; fetchImpl?: FetchLike; baseUrl?: string; apiKey?: string } = {}): Promise<MagpieStatus> {
   const env = options.env ?? process.env
-  const baseUrl = magpieBaseUrl(readMagpiePort(env))
+  const baseUrl = options.baseUrl ?? resolveMagpieBaseUrl(env)
   const installed = existsSync(resolveMagpieConfigDir(env))
   try {
-    const response = await (options.fetchImpl ?? loopbackFetch)(`${baseUrl}/api/hello`, {
-      headers: { Accept: 'application/json' },
+    const response = await (options.fetchImpl ?? gatewayFetch)(`${baseUrl}/api/hello`, {
+      redirect: 'error',
+      headers: { Accept: 'application/json', ...(options.apiKey && { Authorization: 'Bearer ' + options.apiKey }) },
       signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
     })
     if (!response.ok) return { installed, running: false, baseUrl }
@@ -211,38 +227,49 @@ export function magpieModelLimits(models: readonly MagpieModel[]): {
   return { modelContextWindows, modelMaxOutputTokens }
 }
 
-let cachedCatalog: { baseUrl: string; at: number; models: MagpieModel[] } | null = null
+const catalogs = new Map<string, { at: number; models: MagpieModel[] }>()
 
-export function clearMagpieCatalogCache(): void {
-  cachedCatalog = null
+function catalogKey(baseUrl: string, apiKey?: string) {
+  return createHash('sha256').update(JSON.stringify([baseUrl, apiKey || MAGPIE_CLIENT_KEY])).digest('hex')
 }
 
-/** The last catalog fetched, without asking the gateway (empty before the first fetch). */
-export function getCachedMagpieModels(): readonly MagpieModel[] {
-  return cachedCatalog?.models ?? []
+export function clearMagpieCatalogCache(): void {
+  catalogs.clear()
+}
+
+/** A saved gateway can only use the listing obtained with its own credentials. */
+export function getCachedMagpieModels(provider: { baseUrl: string; apiKey: string }): readonly MagpieModel[] {
+  const base = normalizeMagpieBaseUrl(provider.baseUrl)
+  return base ? catalogs.get(catalogKey(base, provider.apiKey))?.models ?? [] : []
 }
 
 /** The catalog, refetched at most every 30s; null when the gateway did not answer. */
 export async function fetchMagpieModels(
   baseUrl: string,
-  options: { fetchImpl?: FetchLike; force?: boolean; now?: number } = {},
+  options: { fetchImpl?: FetchLike; force?: boolean; now?: number; apiKey?: string } = {},
 ): Promise<MagpieModel[] | null> {
   const now = options.now ?? Date.now()
-  if (!options.force && cachedCatalog?.baseUrl === baseUrl && now - cachedCatalog.at < CATALOG_TTL_MS) {
+  const key = catalogKey(baseUrl, options.apiKey)
+  const cachedCatalog = catalogs.get(key)
+  if (!options.force && cachedCatalog && now - cachedCatalog.at < CATALOG_TTL_MS) {
     return cachedCatalog.models
   }
   try {
-    const response = await (options.fetchImpl ?? loopbackFetch)(`${baseUrl}/v1/models`, {
+    const response = await (options.fetchImpl ?? gatewayFetch)(`${baseUrl}/v1/models`, {
+      redirect: 'error',
       headers: {
         Accept: 'application/json',
-        Authorization: `Bearer ${MAGPIE_CLIENT_KEY}`,
+        Authorization: 'Bearer ' + (options.apiKey || MAGPIE_CLIENT_KEY),
         'User-Agent': 'cc-haha',
       },
       signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
     })
     if (!response.ok) return null
     const models = parseMagpieModels(await response.json())
-    cachedCatalog = { baseUrl, at: now, models }
+    if (!models.length) return null
+    catalogs.delete(key)
+    if (catalogs.size >= 32) catalogs.delete(catalogs.keys().next().value!)
+    catalogs.set(key, { at: now, models })
     return models
   } catch {
     return null

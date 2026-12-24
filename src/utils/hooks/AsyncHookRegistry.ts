@@ -6,7 +6,7 @@ import type {
 import { logForDebugging } from '../debug.js'
 import type { ShellCommand } from '../ShellCommand.js'
 import { invalidateSessionEnvCache } from '../sessionEnvironment.js'
-import { jsonParse, jsonStringify } from '../slowOperations.js'
+import { jsonParse } from '../slowOperations.js'
 import { emitHookResponse, startHookProgressInterval } from './hookEvents.js'
 
 export type PendingAsyncHook = {
@@ -24,8 +24,20 @@ export type PendingAsyncHook = {
   stopProgressInterval: () => void
 }
 
-// Global registry state
-const pendingHooks = new Map<string, PendingAsyncHook>()
+type HookResponse = Pick<PendingAsyncHook, 'processId' | 'hookName' | 'hookEvent' | 'toolName' | 'pluginId'> & {
+  response: SyncHookJSONOutput
+  stdout: string
+  stderr: string
+  exitCode: number
+}
+
+type RegisteredHook = PendingAsyncHook & {
+  shellCommand: ShellCommand
+  timer: ReturnType<typeof setTimeout>
+  completion?: Promise<HookResponse | undefined>
+}
+
+const pendingHooks = new Map<string, RegisteredHook>()
 
 export function registerPendingAsyncHook({
   processId,
@@ -48,6 +60,8 @@ export function registerPendingAsyncHook({
   toolName?: string
   pluginId?: string
 }): void {
+  const previous = pendingHooks.get(processId)
+  if (previous) void finalizeHook(previous)
   const timeout = asyncResponse.asyncTimeout || 15000 // Default 15s
   logForDebugging(
     `Hooks: Registering async hook ${processId} (${hookName}) with timeout ${timeout}ms`,
@@ -57,7 +71,7 @@ export function registerPendingAsyncHook({
     hookName,
     hookEvent,
     getOutput: async () => {
-      const taskOutput = pendingHooks.get(processId)?.shellCommand?.taskOutput
+      const taskOutput = shellCommand.taskOutput
       if (!taskOutput) {
         return { stdout: '', stderr: '', output: '' }
       }
@@ -66,7 +80,8 @@ export function registerPendingAsyncHook({
       return { stdout, stderr, output: stdout + stderr }
     },
   })
-  pendingHooks.set(processId, {
+  const hook: RegisteredHook = {
+    timer: setTimeout(() => { void finalizeHook(hook) }, timeout),
     processId,
     hookId,
     hookName,
@@ -79,7 +94,15 @@ export function registerPendingAsyncHook({
     responseAttachmentSent: false,
     shellCommand,
     stopProgressInterval,
-  })
+  }
+  hook.timer.unref?.()
+  pendingHooks.set(processId, hook)
+  // Reap the child immediately, including when there is no next user turn.
+  // Only its response remains available to the attachment consumer.
+  void shellCommand.result.then(
+    () => finalizeHook(hook),
+    () => finalizeHook(hook),
+  )
 }
 
 export function getPendingAsyncHooks(): PendingAsyncHook[] {
@@ -88,182 +111,80 @@ export function getPendingAsyncHooks(): PendingAsyncHook[] {
   )
 }
 
-async function finalizeHook(
-  hook: PendingAsyncHook,
-  exitCode: number,
-  outcome: 'success' | 'error' | 'cancelled',
-): Promise<void> {
-  hook.stopProgressInterval()
-  const taskOutput = hook.shellCommand?.taskOutput
-  const stdout = taskOutput ? await taskOutput.getStdout() : ''
-  const stderr = taskOutput?.getStderr() ?? ''
-  hook.shellCommand?.cleanup()
-  emitHookResponse({
-    hookId: hook.hookId,
-    hookName: hook.hookName,
-    hookEvent: hook.hookEvent,
-    output: stdout + stderr,
-    stdout,
-    stderr,
-    exitCode,
-    outcome,
-  })
+function finalizeHook(hook: RegisteredHook): Promise<HookResponse | undefined> {
+  // The timer, process exit, polling and session shutdown can all race. Claim
+  // ownership synchronously before reading output or calling kill().
+  if (!hook.completion) {
+    clearTimeout(hook.timer)
+    hook.stopProgressInterval()
+    hook.completion = Promise.resolve().then(() => collectOutput(hook)).catch(error => {
+      logForDebugging(`Hooks: failed to finalize ${hook.hookName}: ${error}`, { level: 'error' })
+      return undefined
+    }).then(response => {
+      if (!response && pendingHooks.get(hook.processId) === hook) pendingHooks.delete(hook.processId)
+      return response
+    })
+  }
+  return hook.completion
 }
 
-export async function checkForAsyncHookResponses(): Promise<
-  Array<{
-    processId: string
-    response: SyncHookJSONOutput
-    hookName: string
-    hookEvent: HookEvent | 'StatusLine' | 'FileSuggestion'
-    toolName?: string
-    pluginId?: string
-    stdout: string
-    stderr: string
-    exitCode?: number
-  }>
-> {
-  const responses: {
-    processId: string
-    response: SyncHookJSONOutput
-    hookName: string
-    hookEvent: HookEvent | 'StatusLine' | 'FileSuggestion'
-    toolName?: string
-    pluginId?: string
-    stdout: string
-    stderr: string
-    exitCode?: number
-  }[] = []
-
-  const pendingCount = pendingHooks.size
-  logForDebugging(`Hooks: Found ${pendingCount} total hooks in registry`)
-
-  // Snapshot hooks before processing — we'll mutate the map after.
-  const hooks = Array.from(pendingHooks.values())
-
-  const settled = await Promise.allSettled(
-    hooks.map(async hook => {
-      const stdout = (await hook.shellCommand?.taskOutput.getStdout()) ?? ''
-      const stderr = hook.shellCommand?.taskOutput.getStderr() ?? ''
-      logForDebugging(
-        `Hooks: Checking hook ${hook.processId} (${hook.hookName}) - attachmentSent: ${hook.responseAttachmentSent}, stdout length: ${stdout.length}`,
-      )
-
-      if (!hook.shellCommand) {
-        logForDebugging(
-          `Hooks: Hook ${hook.processId} has no shell command, removing from registry`,
-        )
-        hook.stopProgressInterval()
-        return { type: 'remove' as const, processId: hook.processId }
-      }
-
-      logForDebugging(`Hooks: Hook shell status ${hook.shellCommand.status}`)
-
-      if (hook.shellCommand.status === 'killed') {
-        logForDebugging(
-          `Hooks: Hook ${hook.processId} is ${hook.shellCommand.status}, removing from registry`,
-        )
-        hook.stopProgressInterval()
-        hook.shellCommand.cleanup()
-        return { type: 'remove' as const, processId: hook.processId }
-      }
-
-      if (hook.shellCommand.status !== 'completed') {
-        return { type: 'skip' as const }
-      }
-
-      if (hook.responseAttachmentSent || !stdout.trim()) {
-        logForDebugging(
-          `Hooks: Skipping hook ${hook.processId} - already delivered/sent or no stdout`,
-        )
-        hook.stopProgressInterval()
-        return { type: 'remove' as const, processId: hook.processId }
-      }
-
-      const lines = stdout.split('\n')
-      logForDebugging(
-        `Hooks: Processing ${lines.length} lines of stdout for ${hook.processId}`,
-      )
-
-      const execResult = await hook.shellCommand.result
-      const exitCode = execResult.code
-
-      let response: SyncHookJSONOutput = {}
-      for (const line of lines) {
-        if (line.trim().startsWith('{')) {
-          logForDebugging(
-            `Hooks: Found JSON line: ${line.trim().substring(0, 100)}...`,
-          )
-          try {
-            const parsed = jsonParse(line.trim())
-            if (!('async' in parsed)) {
-              logForDebugging(
-                `Hooks: Found sync response from ${hook.processId}: ${jsonStringify(parsed)}`,
-              )
-              response = parsed
-              break
-            }
-          } catch {
-            logForDebugging(
-              `Hooks: Failed to parse JSON from ${hook.processId}: ${line.trim()}`,
-            )
-          }
-        }
-      }
-
-      hook.responseAttachmentSent = true
-      await finalizeHook(hook, exitCode, exitCode === 0 ? 'success' : 'error')
-
-      return {
-        type: 'response' as const,
-        processId: hook.processId,
-        isSessionStart: hook.hookEvent === 'SessionStart',
-        payload: {
-          processId: hook.processId,
-          response,
-          hookName: hook.hookName,
-          hookEvent: hook.hookEvent,
-          toolName: hook.toolName,
-          pluginId: hook.pluginId,
-          stdout,
-          stderr,
-          exitCode,
-        },
-      }
-    }),
-  )
-
-  // allSettled — isolate failures so one throwing callback doesn't orphan
-  // already-applied side effects (responseAttachmentSent, finalizeHook) from others.
-  let sessionStartCompleted = false
-  for (const s of settled) {
-    if (s.status !== 'fulfilled') {
-      logForDebugging(
-        `Hooks: checkForAsyncHookResponses callback rejected: ${s.reason}`,
-        { level: 'error' },
-      )
-      continue
+async function collectOutput(hook: RegisteredHook): Promise<HookResponse | undefined> {
+  const { shellCommand, hookId, hookName, hookEvent, processId, toolName, pluginId } = hook
+  const cancelled = shellCommand.status !== 'completed'
+  let stdout = ''
+  let stderr = ''
+  let exitCode = 1
+  try {
+    if (cancelled) {
+      if (shellCommand.status !== 'killed') shellCommand.kill()
+    } else {
+      const result = await shellCommand.result
+      exitCode = result.code
+      stdout = await shellCommand.taskOutput.getStdout()
+      stderr = shellCommand.taskOutput.getStderr()
     }
-    const r = s.value
-    if (r.type === 'remove') {
-      pendingHooks.delete(r.processId)
-    } else if (r.type === 'response') {
-      responses.push(r.payload)
-      pendingHooks.delete(r.processId)
-      if (r.isSessionStart) sessionStartCompleted = true
+  } catch (error) {
+    exitCode = 1
+    stderr = String(error)
+    return undefined
+  } finally {
+    shellCommand.cleanup()
+    emitHookResponse({
+      hookId, hookName, hookEvent, stdout, stderr, output: stdout + stderr, exitCode,
+      outcome: cancelled ? 'cancelled' : exitCode === 0 ? 'success' : 'error',
+    })
+  }
+  if (cancelled || !stdout.trim()) return undefined
+
+  let response: SyncHookJSONOutput = {}
+  for (const line of stdout.split('\n')) {
+    if (!line.trim().startsWith('{')) continue
+    try {
+      const parsed = jsonParse(line.trim())
+      if (!('async' in parsed)) {
+        response = parsed
+        break
+      }
+    } catch {
+      // Mixed text and JSON output is supported.
     }
   }
+  return { processId, response, hookName, hookEvent, toolName, pluginId, stdout, stderr, exitCode }
+}
 
-  if (sessionStartCompleted) {
-    logForDebugging(
-      `Invalidating session env cache after SessionStart hook completed`,
-    )
-    invalidateSessionEnvCache()
+export async function checkForAsyncHookResponses(): Promise<HookResponse[]> {
+  const hooks = [...pendingHooks.values()].filter(hook =>
+    hook.completion || hook.shellCommand.status === 'completed' || hook.shellCommand.status === 'killed')
+  const results = await Promise.all(hooks.map(finalizeHook))
+  const responses: HookResponse[] = []
+  for (const [index, hook] of hooks.entries()) {
+    const response = results[index]
+    if (!response || pendingHooks.get(hook.processId) !== hook) continue
+    hook.responseAttachmentSent = true
+    pendingHooks.delete(hook.processId)
+    responses.push(response)
   }
-
-  logForDebugging(
-    `Hooks: checkForNewResponses returning ${responses.length} responses`,
-  )
+  if (responses.some(response => response.hookEvent === 'SessionStart')) invalidateSessionEnvCache()
   return responses
 }
 
@@ -279,31 +200,12 @@ export function removeDeliveredAsyncHooks(processIds: string[]): void {
 }
 
 export async function finalizePendingAsyncHooks(): Promise<void> {
-  const hooks = Array.from(pendingHooks.values())
-  await Promise.all(
-    hooks.map(async hook => {
-      if (hook.shellCommand?.status === 'completed') {
-        const result = await hook.shellCommand.result
-        await finalizeHook(
-          hook,
-          result.code,
-          result.code === 0 ? 'success' : 'error',
-        )
-      } else {
-        if (hook.shellCommand && hook.shellCommand.status !== 'killed') {
-          hook.shellCommand.kill()
-        }
-        await finalizeHook(hook, 1, 'cancelled')
-      }
-    }),
-  )
+  const hooks = [...pendingHooks.values()]
   pendingHooks.clear()
+  await Promise.all(hooks.map(finalizeHook))
 }
 
 // Test utility function to clear all hooks
 export function clearAllAsyncHooks(): void {
-  for (const hook of pendingHooks.values()) {
-    hook.stopProgressInterval()
-  }
-  pendingHooks.clear()
+  void finalizePendingAsyncHooks()
 }

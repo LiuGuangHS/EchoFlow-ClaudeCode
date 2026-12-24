@@ -45,7 +45,7 @@ import {
   symlink,
 } from 'fs/promises'
 import memoize from 'lodash-es/memoize.js'
-import { basename, dirname, join, relative, resolve, sep } from 'path'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'path'
 import { getInlinePlugins } from '../../bootstrap/state.js'
 import {
   BUILTIN_MARKETPLACE_NAME,
@@ -80,7 +80,7 @@ import {
   resetSettingsCache,
   setPluginSettingsBase,
 } from '../settings/settingsCache.js'
-import type { HooksSettings } from '../settings/types.js'
+import type { HooksSettings, SettingsJson } from '../settings/types.js'
 import { SettingsSchema } from '../settings/types.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
 import { getAddDirEnabledPlugins } from './addDirPluginSettings.js'
@@ -90,7 +90,7 @@ import {
 } from './dependencyResolver.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'
 import { checkGitAvailable } from './gitAvailability.js'
-import { getInMemoryInstalledPlugins } from './installedPluginsManager.js'
+import { getInMemoryInstalledPlugins, loadInstalledPluginsFromDisk } from './installedPluginsManager.js'
 import { getManagedPluginNames } from './managedPlugins.js'
 import {
   formatSourceForDisplay,
@@ -112,6 +112,7 @@ import {
   type CommandMetadata,
   PluginHooksSchema,
   PluginIdSchema,
+  type PluginInstallationEntry,
   PluginManifestSchema,
   type PluginMarketplaceEntry,
   type PluginSource,
@@ -1915,25 +1916,21 @@ function mergeHooksSettings(
  */
 async function loadPluginsFromMarketplaces({
   cacheOnly,
-  projectRoot,
+  project,
 }: {
   cacheOnly: boolean
-  projectRoot?: string
+  project?: {
+    installations: Map<string, PluginInstallationEntry>
+    enabledPlugins: NonNullable<SettingsJson['enabledPlugins']>
+  }
 }): Promise<{
   plugins: LoadedPlugin[]
   errors: PluginError[]
 }> {
-  const settings = projectRoot ? {
-    enabledPlugins: {
-      ...getSettingsForSource('userSettings', projectRoot)?.enabledPlugins,
-      ...getSettingsForSource('projectSettings', projectRoot)?.enabledPlugins,
-      ...getSettingsForSource('localSettings', projectRoot)?.enabledPlugins,
-      ...getSettingsForSource('policySettings', projectRoot)?.enabledPlugins,
-    },
-  } : getSettings_DEPRECATED()
+  const settings = project ?? getSettings_DEPRECATED()
   // Merge --add-dir plugins at lowest priority; standard settings win on conflict
   const enabledPlugins = {
-    ...(projectRoot ? {} : getAddDirEnabledPlugins()),
+    ...(project ? {} : getAddDirEnabledPlugins()),
     ...(settings.enabledPlugins || {}),
   }
   const plugins: LoadedPlugin[] = []
@@ -1993,7 +1990,7 @@ async function loadPluginsFromMarketplaces({
 
   // Look up installed versions once so the first-pass ZIP cache check
   // can hit even when the marketplace entry omits `version`.
-  const installedPluginsData = getInMemoryInstalledPlugins()
+  const installedPluginsData = project ? undefined : getInMemoryInstalledPlugins()
 
   // Load all marketplace plugins in parallel for faster startup
   const results = await Promise.allSettled(
@@ -2091,14 +2088,11 @@ async function loadPluginsFromMarketplaces({
       // installed_plugins.json records what's actually cached on disk
       // (version for the full loader's first-pass probe, installPath for
       // the cache-only loader's direct read).
-      const installations = installedPluginsData.plugins[pluginId] ?? []
-      const installEntry = projectRoot
-        ? installations.find(entry => entry.scope === 'local' && entry.projectPath && resolve(entry.projectPath) === resolve(projectRoot))
-          ?? installations.find(entry => entry.scope === 'project' && entry.projectPath && resolve(entry.projectPath) === resolve(projectRoot))
-          ?? installations.find(entry => entry.scope === 'user')
-        : installations[0]
+      const installEntry = project
+        ? project.installations.get(pluginId)
+        : installedPluginsData?.plugins[pluginId]?.[0]
       // A different project's cached installation is not an installed capability here.
-      if (projectRoot && !installEntry) return null
+      if (project && !installEntry) return null
       const enabled = isEnabledPluginSettingValue(enabledValue)
       return cacheOnly
         ? loadPluginFromMarketplaceEntryCacheOnly(
@@ -3196,9 +3190,56 @@ export const loadAllPluginsCacheOnly = memoize(
   },
 )
 
+/** Select the same installation for market details, project tools and skills. */
+export function pickProjectInstallation(entries: PluginInstallationEntry[], cwd?: string): PluginInstallationEntry | null {
+  let closest: PluginInstallationEntry | undefined
+  let length = -1
+  if (cwd) {
+    for (const entry of entries) {
+      if (entry.scope !== 'project' && entry.scope !== 'local') continue
+      if (!entry.projectPath || !isAbsolute(entry.projectPath)) continue
+      const root = resolve(entry.projectPath)
+      const child = relative(root, cwd)
+      if (child === '..' || child.startsWith('..' + sep) || isAbsolute(child)) continue
+      if (root.length > length || (root.length === length && entry.scope === 'local')) {
+        closest = entry
+        length = root.length
+      }
+    }
+  }
+  return closest ?? entries.find(entry => entry.scope === 'user')
+    ?? entries.find(entry => entry.scope === 'managed') ?? null
+}
+
 /** Read installed project capabilities without changing process/session settings. */
-export async function loadInstalledPluginsForProject(projectRoot: string): Promise<PluginLoadResult> {
-  const result = await loadPluginsFromMarketplaces({ cacheOnly: true, projectRoot: resolve(projectRoot) })
+export async function loadInstalledPluginsForProject(
+  projectRoot: string,
+  installed = loadInstalledPluginsFromDisk(),
+): Promise<PluginLoadResult> {
+  const cwd = resolve(projectRoot)
+  const installations = new Map<string, PluginInstallationEntry>()
+  const inherited: NonNullable<SettingsJson['enabledPlugins']> = {}
+  for (const [id, entries] of Object.entries(installed.plugins)) {
+    const entry = pickProjectInstallation(entries, cwd)
+    if (!entry) continue
+    installations.set(id, entry)
+    // Only inherit the selected plugin's own setting from its installation
+    // root. An explicit override in the active directory still takes priority.
+    if (entry.scope !== 'project' && entry.scope !== 'local') continue
+    const root = entry.projectPath
+    if (!root || resolve(root) === cwd) continue
+    const setting = getSettingsForSource('localSettings', root)?.enabledPlugins?.[id]
+      ?? getSettingsForSource('projectSettings', root)?.enabledPlugins?.[id]
+    if (setting !== undefined) inherited[id] = setting
+  }
+  const enabledPlugins = {
+    ...getSettingsForSource('userSettings', cwd)?.enabledPlugins,
+    ...inherited,
+    ...getSettingsForSource('projectSettings', cwd)?.enabledPlugins,
+    ...getSettingsForSource('localSettings', cwd)?.enabledPlugins,
+    ...getSettingsForSource('policySettings', cwd)?.enabledPlugins,
+  }
+  const result = await loadPluginsFromMarketplaces({ cacheOnly: true, project: { installations, enabledPlugins } })
   const { demoted, errors } = verifyAndDemote(result.plugins)
   const enabled = result.plugins.filter(plugin => plugin.enabled && !demoted.has(plugin.source))
   return { enabled, disabled: result.plugins.filter(plugin => !enabled.includes(plugin)), errors: [...result.errors, ...errors] }

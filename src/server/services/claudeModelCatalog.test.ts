@@ -20,6 +20,14 @@ const ENV_KEYS = [
 type FetchCall = { url: URL; init: RequestInit | undefined }
 
 describe('desktop Claude model catalog', () => {
+  test('keeps all three Fable versions while exposing the 5.2 context and output limit', () => {
+    expect(CLAUDE_MODEL_CATALOG.find(model => model.id === 'claude-fable-5-2')).toMatchObject({
+      context: '1m', maxOutputTokens: 128000, name: 'Fable 5.2',
+    })
+    expect(CLAUDE_MODEL_CATALOG.map(model => model.id)).toContain('claude-fable-5-1')
+    expect(CLAUDE_MODEL_CATALOG.map(model => model.id)).toContain('claude-fable-5')
+  })
+
   let directory: string
   let originalEnv: Record<string, string | undefined>
   let originalFetch: typeof fetch
@@ -42,7 +50,7 @@ describe('desktop Claude model catalog', () => {
       network: { proxy: { mode: 'direct', url: '' } },
     }))
     originalFetch = globalThis.fetch
-    globalThis.fetch = (async () => { throw new Error('Unexpected non-mock fetch') }) as typeof fetch
+    globalThis.fetch = mockFetch(() => { throw new Error('Unexpected non-mock fetch') })
     calls = []
     clearDesktopClaudeModelCatalogCache()
   })

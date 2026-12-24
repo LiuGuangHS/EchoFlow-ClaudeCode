@@ -81,6 +81,34 @@ test('keeps authentication, task/session ownership, path-free query and method b
   expect(JSON.stringify(await response.json())).not.toContain(outputPath)
 })
 
+test('uses server-issued byte boundaries to page a running task without exposing other paths', async () => {
+  const content = '字🌍'.repeat(12000) + '\n'
+  await fs.writeFile(outputPath, content)
+  const latest = await (await request()).json() as { text: string; startOffset: number }
+  expect(latest.startOffset).toBeGreaterThan(0)
+  const query = '?before=' + latest.startOffset
+  const response = await request('shell-task', { query })
+  expect(response.status).toBe(200)
+  expect(response.headers.get('cache-control')).toBe('no-store')
+  const earlier = await response.json() as { text: string; truncated: boolean }
+  expect(earlier.truncated).toBe(false)
+  expect(earlier.text + latest.text).toBe(content)
+  expect((await request('shell-task', { query, auth: false })).status).toBe(401)
+  expect((await request('another-task', { query })).status).toBe(404)
+  for (const invalid of [query + '&path=other', query + '&before=2', '?before=-1', '?before=2.5', '?before=9007199254740992']) {
+    expect((await request('shell-task', { query: invalid })).status).toBe(400)
+  }
+})
+
+test('denies a result copied from a different session even with matching task, tool and file names', async () => {
+  const rows = (await fs.readFile(transcriptPath, 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+  rows[1].sessionId = crypto.randomUUID()
+  await fs.writeFile(transcriptPath, rows.map(row => JSON.stringify(row)).join('\n') + '\n')
+  const response = await request('shell-task', { query: '?before=10' })
+  expect(response.status).toBe(404)
+  expect(await response.text()).not.toContain('listening')
+})
+
 test('reports a missing or empty output file without inventing success or stdout', async () => {
   await fs.writeFile(outputPath, '')
   expect(await (await request()).json()).toMatchObject({ state: 'empty', text: '', totalBytes: 0 })

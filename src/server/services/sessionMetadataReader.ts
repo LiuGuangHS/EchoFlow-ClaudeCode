@@ -2,8 +2,10 @@ import { open } from 'node:fs/promises'
 import { StringDecoder } from 'node:string_decoder'
 import parser, { type Token } from 'stream-json/parser.js'
 import { ApiError } from '../middleware/errorHandler.js'
-import { HISTORY_SEMANTIC_RECORD_BYTES } from './boundedSessionHistory.js'
+import { HISTORY_SEMANTIC_RECORD_BYTES, normalizeTranscriptRole } from './boundedSessionHistory.js'
 import { createBoundedJsonProjection } from './boundedJsonProjection.js'
+
+export { normalizeTranscriptRole }
 
 const METADATA_BYTES = 128 * 1024
 const TEXT_PREVIEW_CHARS = 4096
@@ -15,7 +17,8 @@ export function isSessionMetadataTextTruncated(entry: object): boolean {
 }
 
 const rootFields = new Set([
-  'type', 'subtype', 'uuid', 'parentUuid', 'parent_tool_use_id', 'isSidechain', 'isMeta',
+  'type', 'subtype', 'uuid', 'parentUuid', 'parent_tool_use_id', 'isSidechain', 'isMeta', 'isSynthetic', 'forkedFrom',
+  'openAIFastMode', 'claudeFastMode', 'ultracode',
   'additionalDirectories', 'cwd', 'timestamp', 'workDir', 'repository', 'worktreeSession', 'permissionMode', 'agentProfile',
   'cliRuntimeId', 'executionBinding', 'runtimeProviderId', 'runtimeModelId', 'effortLevel', 'customTitle', 'aiTitle',
   'entrypoint', 'message', 'content', 'version', 'archived',
@@ -135,7 +138,10 @@ export async function streamSessionMetadata(
         omittedRecords++
         options.onSkipped?.()
       }
-      else if (entry && typeof entry === 'object' && !Array.isArray(entry)) onEntry(entry as Record<string, unknown>, completeLine, lineStart)
+      else if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        normalizeTranscriptRole(entry as Record<string, unknown>)
+        onEntry(entry as Record<string, unknown>, completeLine, lineStart)
+      }
       parts = []
       length = 0
       hasContent = false

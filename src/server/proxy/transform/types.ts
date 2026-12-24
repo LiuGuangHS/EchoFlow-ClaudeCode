@@ -48,6 +48,7 @@ export type OpenAITool = {
 
 export type OpenAIChatRequest = {
   model: string
+  service_tier?: 'default' | 'flex' | 'priority'
   messages: OpenAIChatMessage[]
   max_tokens?: number
   max_completion_tokens?: number
@@ -139,6 +140,7 @@ export type OpenAIResponsesInputItem =
 
 export type OpenAIResponsesRequest = {
   model: string
+  service_tier?: 'default' | 'flex' | 'priority'
   input: OpenAIResponsesInputItem[]
   instructions?: string
   store?: boolean

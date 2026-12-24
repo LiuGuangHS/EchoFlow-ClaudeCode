@@ -64,6 +64,66 @@ describe('Plugins API', () => {
     await fs.rm(tmpDir, { recursive: true, force: true })
   })
 
+  it('keeps registered source IDs and installations isolated by project, including when names overlap', async () => {
+    const root = path.join(tmpDir, 'project')
+    const other = path.join(tmpDir, 'project-other')
+    const child = path.join(root, 'src')
+    const plugins = path.join(tmpDir, 'plugins')
+    await fs.mkdir(plugins)
+    await fs.mkdir(child, { recursive: true })
+    await fs.mkdir(other)
+    const registered = {}
+    for (const name of ['first', 'second']) {
+      const source = path.join(tmpDir, name)
+      await fs.mkdir(path.join(source, '.claude-plugin'), { recursive: true })
+      await fs.writeFile(path.join(source, '.claude-plugin', 'marketplace.json'), JSON.stringify({
+        name: 'legacy', owner: { name: 'Fixture' },
+        plugins: [{ name: 'demo', source: './plugins/demo', description: name }],
+      }))
+      Object.assign(registered, { [name]: {
+        source: { source: 'directory', path: source }, installLocation: source, lastUpdated: new Date(0).toISOString(),
+      } })
+    }
+    await fs.writeFile(path.join(plugins, 'known_marketplaces.json'), JSON.stringify(registered))
+    const installation = (scope: string, projectPath?: string) => ({
+      scope, projectPath, installPath: path.join(projectPath ?? tmpDir, 'plugin'),
+    })
+    await fs.writeFile(path.join(plugins, 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {
+      'demo@first': [installation('project', root), installation('local', child)],
+      'demo@second': [installation('local', other)],
+      'shared@first': [installation('user')],
+    } }))
+    const get = async (endpoint: string, cwd: string) => {
+      const { req, url, segments } = makeRequest('GET', '/api/plugins' + endpoint)
+      url.searchParams.set('cwd', cwd)
+      return handlePluginsApi(req, url, segments)
+    }
+    const list = await (await get('', child)).json()
+    expect(list.plugins.map((item: { id: string }) => item.id)).toEqual(['demo@first', 'shared@first'])
+    expect(list.plugins[0]).toMatchObject({ scope: 'local', projectPath: child })
+    expect((await get('/detail?id=demo@first', other)).status).toBe(404)
+    expect(await (await get('/detail?id=demo', child)).json()).toMatchObject({ detail: { id: 'demo@first' } })
+    expect(await (await get('/marketplace/registered', other)).json()).toMatchObject({
+      marketplaces: [{ name: 'first', installedCount: 1 }, { name: 'second', installedCount: 1 }],
+    })
+    expect(await (await get('/marketplace/discover?marketplace=first', child)).json()).toMatchObject({
+      name: 'first', plugins: [{ id: 'demo@first', installed: true, scope: 'local' }],
+    })
+    expect(await (await get('/marketplace/detail?marketplace=second&plugin=demo@legacy', child)).json())
+      .toMatchObject({ detail: { id: 'demo@second', description: 'second', installed: false } })
+    expect((await get('/marketplace/detail?marketplace=first&plugin=demo@second', child)).status).toBe(404)
+    expect((await get('/marketplace/registered', 'relative')).status).toBe(400)
+    // Another window or CLI can remove an installation while the market is open.
+    await fs.writeFile(path.join(plugins, 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {} }))
+    expect(await (await get('/marketplace/discover?marketplace=first', child)).json()).toMatchObject({
+      plugins: [{ id: 'demo@first', installed: false }],
+    })
+    expect(await (await get('/marketplace/registered', child)).json()).toMatchObject({
+      marketplaces: [{ name: 'first', installedCount: 0 }, { name: 'second', installedCount: 0 }],
+    })
+    expect((await (await get('', child)).json()).plugins).toEqual([])
+  })
+
   it('恢复市场预设、注册源、缓存浏览和详情四个只读接口', async () => {
     const marketplaceRoot = path.join(tmpDir, 'registered-market')
     await fs.mkdir(path.join(marketplaceRoot, '.claude-plugin'), { recursive: true })
@@ -445,6 +505,26 @@ describe('Plugins API', () => {
     expect(
       (await handlePluginsApi(unknown.req, unknown.url, unknown.segments)).status,
     ).toBe(400)
+  })
+
+  it('uses the closest installed scope for changes from a nested directory', async () => {
+    const root = path.join(tmpDir, 'project')
+    const nested = path.join(root, 'worktree')
+    const active = path.join(nested, 'src')
+    const data = path.join(tmpDir, 'plugins')
+    await fs.mkdir(active, { recursive: true })
+    await fs.mkdir(data)
+    const id = 'demo@test'
+    const entry = (projectPath: string) => ({ scope: 'project', projectPath, installPath: path.join(projectPath, 'demo') })
+    await fs.writeFile(path.join(data, 'installed_plugins.json'), JSON.stringify({
+      version: 2, plugins: { [id]: [entry(root), entry(nested)] },
+    }))
+    const enable = makeRequest('POST', '/api/plugins/enable', { id, scope: 'project', cwd: active })
+    expect((await handlePluginsApi(enable.req, enable.url, enable.segments)).status).toBe(200)
+    const settings = (dir: string) => fs.readFile(path.join(dir, '.claude', 'settings.json'), 'utf8')
+    expect(JSON.parse(await settings(nested)).enabledPlugins[id]).toBe(true)
+    await expect(settings(root)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(settings(active)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('writes project-scoped plugin state to the explicit desktop project root', async () => {

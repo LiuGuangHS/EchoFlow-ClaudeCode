@@ -6,6 +6,9 @@ import { getSessionCollaborationService } from './services/sessionCollaborationH
 
 import { handleSessionsApi } from './api/sessions.js'
 import { handleMobilePushApi } from './api/mobilePush.js'
+import { handleMobileUpdateApi } from './api/mobileUpdate.js'
+import { handleThemesApi } from './api/themes.js'
+import { browserWorkspacePath, handleBrowserAccess } from './api/sessionWorkspaceBrowser.js'
 import { handleSettingsApi } from './api/settings.js'
 import { handleModelsApi } from './api/models.js'
 import { handleScheduledTasksApi } from './api/scheduled-tasks.js'
@@ -59,6 +62,14 @@ export async function handleApiRequest(req: Request, url: URL, context: ApiReque
 
 async function handleApiRequestWithoutPerformance(req: Request, url: URL, context: ApiRequestContext = {}): Promise<Response> {
   const mobileParts = url.pathname.split('/').filter(Boolean)
+  if (url.pathname === '/api/browser-use' || browserWorkspacePath.test(url.pathname)) {
+    return handleBrowserAccess(req, url, context.browserAccess)
+  }
+  if (mobileParts[1] === 'remote-host') {
+    if (!context.remoteHostApi) return Response.json({ error: 'Host unavailable' }, { status: 403 })
+    return context.remoteHostApi(req, url, context)
+  }
+  if (mobileParts[1] === 'mobile-update') return handleMobileUpdateApi(req, url, context)
   if (mobileParts[1] === 'sessions' && mobileParts[2] === 'mobile-push') return handleMobilePushApi(req, mobileParts, context)
   if (!context.remoteBrowser) return routeApiRequest(req, url, context)
   const parts = url.pathname.split('/').filter(Boolean)
@@ -133,7 +144,7 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
       if (subResource === 'chat') {
         return handleConversationsApi(req, url, segments)
       }
-      return handleSessionsApi(req, url, segments)
+      return handleSessionsApi(req, url, segments, context)
     }
 
     case 'conversations':
@@ -241,6 +252,9 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
 
     case 'desktop-ui':
       return handleDesktopUiApi(req, url, segments)
+
+    case 'themes':
+      return handleThemesApi(req, url, segments)
 
     case 'voice':
       return handleVoiceApi(req, url, segments)

@@ -83,7 +83,7 @@ describe('readCompleteJsonlRange', () => {
     let closeCalls = 0
     const handle: ReadonlyFileHandle = {
       async stat() {
-        return { size: payload.length, mtimeMs: 1, dev: 2, ino: 3 }
+        return { size: payload.length, mtimeMs: 1, ctimeMs: 1, dev: 2, ino: 3 }
       },
       async read(buffer, bufferOffset, length, position) {
         expect(position).toBe(offset)
@@ -102,7 +102,7 @@ describe('readCompleteJsonlRange', () => {
         return handle
       },
       async statPath() {
-        return { size: payload.length, mtimeMs: 1, dev: 2, ino: 3 }
+        return { size: payload.length, mtimeMs: 1, ctimeMs: 1, dev: 2, ino: 3 }
       },
     }
     const metrics = { filesOpened: 0, bytesRead: 0, statCalls: 0 }
@@ -123,6 +123,7 @@ describe('readCompleteJsonlRange', () => {
 
   it.each([
     ['is appended during the read', 'append'],
+    ['is rewritten with the original mtime and length', 'rewrite'],
     ['is replaced after the read', 'replace'],
     ['is deleted after the read', 'delete'],
   ] as const)('requests a retry when the source %s', async (_label, race) => {
@@ -135,6 +136,7 @@ describe('readCompleteJsonlRange', () => {
         return {
           size: race === 'append' && handleStatCalls > 1 ? payload.length + 1 : payload.length,
           mtimeMs: race === 'append' && handleStatCalls > 1 ? 2 : 1,
+          ctimeMs: race === 'rewrite' && handleStatCalls > 1 ? 2 : 1,
           dev: 2,
           ino: 3,
         }
@@ -161,6 +163,7 @@ describe('readCompleteJsonlRange', () => {
         return {
           size: payload.length,
           mtimeMs: race === 'replace' ? 2 : 1,
+          ctimeMs: race === 'rewrite' ? 2 : 1,
           dev: 2,
           ino: race === 'replace' ? 4 : 3,
         }
@@ -199,7 +202,7 @@ describe('readCompleteJsonlRange', () => {
       async openReadonly() {
         return {
           async stat() {
-            return { size: payload.length, mtimeMs: 1, dev: 2, ino: 3 }
+            return { size: payload.length, mtimeMs: 1, ctimeMs: 1, dev: 2, ino: 3 }
           },
           async read(buffer, offset, length, position) {
             const bytesRead = Math.min(length, payload.length - position)

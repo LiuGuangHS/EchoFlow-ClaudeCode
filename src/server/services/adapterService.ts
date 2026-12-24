@@ -10,6 +10,7 @@ import * as path from 'path'
 import { getEchoFlowConfigDir } from '../../utils/echoFlowConfigRoot.js'
 import * as crypto from 'crypto'
 import { ApiError } from '../middleware/errorHandler.js'
+import { adapterCredentialFields } from '../../../adapters/common/config.js'
 
 export type PairedUser = {
   userId: string | number
@@ -116,6 +117,35 @@ function isMasked(value: string | undefined): boolean {
   return !!value && value.startsWith('****')
 }
 
+function validateCredentialPatch(current: AdapterFileConfig, patch: Partial<AdapterFileConfig>): void {
+  for (const platform of Object.keys(adapterCredentialFields) as Array<keyof typeof adapterCredentialFields>) {
+    const settings = patch[platform] as Record<string, unknown> | undefined
+    const fields = adapterCredentialFields[platform]
+    if (!settings || !fields.some(key => key in settings)) continue
+    const previous = current[platform] as Record<string, unknown> | undefined
+    const values = fields.map(key => {
+      const incoming = settings[key]
+      const saved = previous?.[key]
+      if (!(key in settings)) return typeof saved === 'string' ? saved.trim() : ''
+      if (typeof incoming !== 'string') return ''
+      const value = incoming.trim()
+      settings[key] = value
+      if (!isMasked(value)) return value
+      if (typeof saved !== 'string' || maskSecret(saved) !== value) {
+        throw ApiError.badRequest(`Invalid masked credential for ${platform}`)
+      }
+      return saved
+    })
+    if (values.every(value => !value)) continue
+    const [identity, secret] = fields
+    const changedAccount = secret && platform !== 'slack' && previous?.[identity] &&
+      previous[identity] !== values[0] && (!(secret in settings) || isMasked(settings[secret] as string))
+    if (changedAccount || values.some(value => !value || isMasked(value))) {
+      throw ApiError.badRequest(`Incomplete credentials for ${platform}`)
+    }
+  }
+}
+
 class AdapterService {
   private updateQueue: Promise<void> = Promise.resolve()
 
@@ -175,6 +205,7 @@ class AdapterService {
 
   private async applyConfigPatch(patch: Partial<AdapterFileConfig>): Promise<void> {
     const current = await this.getRawConfig()
+    validateCredentialPatch(current, patch)
 
     // 保留已存储的密钥（如果前端传回的是脱敏值）
     if (patch.telegram && isMasked(patch.telegram.botToken)) {

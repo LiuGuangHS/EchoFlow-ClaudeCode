@@ -253,6 +253,20 @@ test('a thrown onStarted rolls back without replacing the worker', async () => {
   } finally { database.close() }
 })
 
+async function waitForCommits(commits: Promise<unknown>[], timeoutMs: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      Promise.all(commits),
+      new Promise<'timeout'>(resolve => {
+        timer = setTimeout(() => resolve('timeout'), timeoutMs)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 test('cancelling a commit after the worker already claimed the next one settles both', async () => {
   // terminate() cannot interrupt Atomics.wait: a claimed job left waiting on
   // its gate kept the worker alive and the index write-locked forever.
@@ -272,10 +286,7 @@ test('cancelling a commit after the worker already claimed the next one settles 
       },
     }).then(() => 'committed', error => error)
     const second = commit('second').then(() => 'committed', error => error)
-    const settled = await Promise.race([
-      Promise.all([first, second]),
-      new Promise(resolve => setTimeout(() => resolve('timeout'), 10_000)),
-    ])
+    const settled = await waitForCommits([first, second], 10_000)
     expect(settled).not.toBe('timeout')
     expect(writeLockFree()).toBe(true)
     await commit('after')
@@ -292,10 +303,7 @@ test('cancelling a running commit also settles the commits queued behind it', as
       onStarted: () => { setTimeout(() => controller.abort(), 20) },
     }).catch(error => error)
     const queued = commit('queued').then(() => 'committed', error => error)
-    const settled = await Promise.race([
-      Promise.all([running, queued]),
-      new Promise(resolve => setTimeout(() => resolve('timeout'), 20_000)),
-    ])
+    const settled = await waitForCommits([running, queued], 20_000)
     expect(settled).not.toBe('timeout')
     expect(writeLockFree()).toBe(true)
     await commit('after')

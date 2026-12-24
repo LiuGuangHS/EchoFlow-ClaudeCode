@@ -125,7 +125,7 @@ export async function cleanupStaleWhatsAppLoginDirectories(): Promise<void> {
 
 cleanupStaleWhatsAppLoginDirectories().catch(() => {})
 
-async function promoteWhatsAppAuth(stagingDir: string, targetDir: string): Promise<void> {
+async function promoteWhatsAppAuth(stagingDir: string, targetDir: string, accountJid: string): Promise<void> {
   assertSafeManagedWhatsAppAuthDirs(stagingDir, targetDir)
   const root = getManagedWhatsAppRoot()
   await fs.mkdir(root, { recursive: true, mode: 0o700 })
@@ -135,15 +135,23 @@ async function promoteWhatsAppAuth(stagingDir: string, targetDir: string): Promi
     throw error
   })
   assertSafeManagedWhatsAppAuthDirs(stagingDir, targetDir)
+  if (!accountJid?.trim() || !lstatSync(path.join(stagingDir, 'creds.json')).isFile()) {
+    throw ApiError.internal('Incomplete WhatsApp credentials')
+  }
   if (targetExists) await fs.rename(targetDir, backupDir)
+  let activated = false
   try {
     await fs.rename(stagingDir, targetDir)
-    await fs.rm(backupDir, { recursive: true, force: true })
+    activated = true
+    await adapterService.updateConfig({ whatsapp: { accountJid, authDir: targetDir, pairedUsers: [] } })
   } catch {
-    await fs.rm(targetDir, { recursive: true, force: true }).catch(() => {})
-    if (targetExists) await fs.rename(backupDir, targetDir).catch(() => {})
+    if (activated) await fs.rename(targetDir, stagingDir)
+    if (targetExists) await fs.rename(backupDir, targetDir)
     throw ApiError.internal('Failed to activate WhatsApp authentication')
   }
+  if (targetExists) await removeManagedWhatsAppDir(backupDir).catch(() => {
+    console.warn('[WhatsApp] Previous account backup cleanup failed')
+  })
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -865,9 +873,10 @@ async function handleWhatsAppAdaptersApi(req: Request, tail: string[]): Promise<
     await cleanupExpiredWhatsAppStaging()
     const config = loadConfig()
     const configuredTarget = path.resolve(config.whatsapp.authDir)
-    const targetDir = isManagedWhatsAppAuthDir(configuredTarget)
-      ? configuredTarget
-      : getDefaultManagedWhatsAppAuthDir()
+    if (!isManagedWhatsAppAuthDir(configuredTarget) || path.basename(configuredTarget).startsWith('.')) {
+      throw ApiError.badRequest('WhatsApp QR login requires a managed account directory')
+    }
+    const targetDir = configuredTarget
     const stagingDir = path.join(getManagedWhatsAppRoot(), `.login-${crypto.randomUUID()}`)
     assertSafeManagedWhatsAppAuthDirs(stagingDir, targetDir)
     try {
@@ -908,15 +917,16 @@ async function handleWhatsAppAdaptersApi(req: Request, tail: string[]): Promise<
     }
     const result = await pollWhatsAppLoginWithQr({ sessionKey })
     if (result.connected) {
+      if (whatsappLoginDirs.get(sessionKey) !== loginDirs) throw ApiError.badRequest('WhatsApp login expired')
       whatsappLoginDirs.delete(sessionKey)
-      await promoteWhatsAppAuth(loginDirs.stagingDir, loginDirs.targetDir)
-      await adapterService.updateConfig({
-        whatsapp: {
-          accountJid: result.accountJid,
-          authDir: loginDirs.targetDir,
-          pairedUsers: [],
-        },
-      })
+      try {
+        if (path.resolve(result.authDir) !== loginDirs.stagingDir || loadConfig().whatsapp.authDir !== loginDirs.targetDir) {
+          throw ApiError.badRequest('WhatsApp login directory changed')
+        }
+        await promoteWhatsAppAuth(loginDirs.stagingDir, loginDirs.targetDir, result.accountJid)
+      } finally {
+        await removeManagedWhatsAppDir(loginDirs.stagingDir)
+      }
       return Response.json(await adapterService.getConfig())
     }
     if (result.status === 'expired' || result.status === 'error') {

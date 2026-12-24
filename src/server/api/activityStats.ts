@@ -9,6 +9,9 @@ import { loadStatsCache } from '../../utils/statsCache.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { localIndexCoordinator } from '../services/localIndex/coordinator.js'
+import { isLocalAccessAuthorized } from '../localAccessAuth.js'
+import { getRollingStats } from '../services/rollingStats.js'
+import { aggregateAntigravityStats, mergeActivityStats, nativeStatsRoot } from '../services/antigravityStats.js'
 import type { LocalIndexGateway } from '../services/localIndex/sessionIndex.js'
 
 const VALID_RANGES = new Set<StatsDateRange>(['7d', '30d', 'all'])
@@ -52,6 +55,7 @@ export async function aggregateActivityStatsForMode(
   cacheProbe: () => Promise<boolean> = hasComputedStatsCache,
 ): Promise<ClaudeCodeStats> {
   const mode = gateway.getMode()
+  const scope = resolve(getClaudeConfigHomeDir())
   const ready = gateway.isActivityScopeReady?.() === true
   let indexedCompatible = true
   if (range === 'all' && ready && (mode === 'on' || mode === 'shadow')) {
@@ -65,14 +69,25 @@ export async function aggregateActivityStatsForMode(
     }
   }
 
+  async function readIndexed() {
+    try {
+      return await gateway.getActivityStats?.(range, now)
+    } catch (error) {
+      // A failed repair may fall back to files only in the original profile.
+      if (scope !== resolve(getClaudeConfigHomeDir())) throw error
+      logForDebugging('Local activity index read failed, using file statistics')
+      return null
+    }
+  }
+
   if (mode === 'on' && ready && indexedCompatible) {
-    const indexed = gateway.getActivityStats?.(range, now)
+    const indexed = await readIndexed()
     if (indexed) return indexed
   }
 
   const fileStats = await aggregateFileStats(range, now)
   if (mode === 'shadow' && ready && indexedCompatible) {
-    const indexed = gateway.getActivityStats?.(range, now)
+    const indexed = await readIndexed()
     if (
       indexed &&
       JSON.stringify(normalizeForComparison(indexed)) !==
@@ -86,7 +101,7 @@ export async function aggregateActivityStatsForMode(
 
 export async function handleActivityStatsApi(
   req: Request,
-  _url: URL,
+  url: URL,
   segments: string[],
 ): Promise<Response> {
   try {
@@ -95,12 +110,35 @@ export async function handleActivityStatsApi(
     }
 
     const requestedRange = segments[2]
+    const source = url.searchParams.get('source') ?? 'all'
+    if (source !== 'all' && source !== 'claude' && source !== 'antigravity') {
+      throw ApiError.badRequest('Unknown activity stats source')
+    }
+    if (requestedRange === 'rolling') {
+      if (!isLocalAccessAuthorized(req)) return Response.json({ error: 'Local access required' }, { status: 403 })
+      return Response.json(await getRollingStats(source, req.signal), { headers: { 'Cache-Control': 'no-store' } })
+    }
     const range: StatsDateRange = requestedRange === undefined ? 'all' : parseRange(requestedRange)
     const now = new Date()
-    const stats = await aggregateActivityStatsForMode(range, now)
+    const nativeRoot = nativeStatsRoot()
+    const scope = resolve(getClaudeConfigHomeDir())
+    let stats: ClaudeCodeStats
+    if (source === 'claude') stats = await aggregateActivityStatsForMode(range, now)
+    else if (source === 'antigravity') stats = await aggregateAntigravityStats(range, now)
+    else {
+      const [transcripts, native] = await Promise.all([
+        aggregateActivityStatsForMode(range, now),
+        aggregateAntigravityStats(range, now),
+      ])
+      stats = mergeActivityStats(transcripts, native, now)
+    }
+    if (scope !== resolve(getClaudeConfigHomeDir()) || nativeRoot !== nativeStatsRoot()) {
+      throw ApiError.conflict('Activity profile changed during read')
+    }
 
     return Response.json({
       stats,
+      source,
       range,
       generatedAt: now.toISOString(),
     })

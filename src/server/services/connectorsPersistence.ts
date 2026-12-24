@@ -35,11 +35,21 @@ export class ConnectorsPersistence {
 
   get(id: string): ConnectorRecord { return this.store.connectors[id] ?? {} }
 
+  customIds(): string[] {
+    return Object.keys(this.store.connectors).filter(id => /^custom-[a-f0-9]{24}$/.test(id) && this.get(id).custom)
+  }
+
   set(id: string, record: ConnectorRecord): void {
     const next = { ...this.store, connectors: { ...this.store.connectors, [id]: { ...this.get(id), ...record } } }
     mkdirSync(this.root, { recursive: true, mode: 0o700 })
     const temporary = `${this.path}.tmp`
-    writeFileSync(temporary, JSON.stringify(next, null, 2), { mode: 0o600 })
+    const connectors = { ...next.connectors }
+    for (const [key, entry] of Object.entries(connectors)) {
+      if (entry.operation?.authUrl) {
+        connectors[key] = { ...entry, operation: { ...entry.operation, authUrl: undefined } }
+      }
+    }
+    writeFileSync(temporary, JSON.stringify({ ...next, connectors }, null, 2), { mode: 0o600 })
     renameSync(temporary, this.path)
     this.store = next
   }

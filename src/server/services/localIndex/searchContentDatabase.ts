@@ -1,6 +1,7 @@
 import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
+import { closeIndexConnection } from './database.js'
 import { getCcHahaDir, getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
 import {
   LOCAL_INDEX_BUSY_TIMEOUT_MS,
@@ -122,8 +123,7 @@ export function openSearchContentDatabase(options?: {
     migrateSearchContentDatabase(database)
     assertSearchContentSchemaHealthy(database)
   } catch (error) {
-    database.clearQueryCache()
-    database.close(true)
+    closeIndexConnection(database)
     throw error
   }
 
@@ -223,8 +223,7 @@ export function openSearchContentDatabase(options?: {
       if (closed) return
       for (const owned of statements.values()) owned.finalize?.()
       statements.clear()
-      database.clearQueryCache()
-      database.close(true)
+      closeIndexConnection(database)
       closed = true
     },
   }

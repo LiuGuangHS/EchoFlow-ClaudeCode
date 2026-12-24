@@ -46,6 +46,8 @@ test('migration refuses to finish when a CLI graceful-control request fails', as
 
 test('migration rejects new sends and revokes a send already waiting for attachment preparation', async () => {
   const service = new ConversationService() as any
+  // Keep the fixture registered so the first send reaches attachment preparation.
+  service.sessions.set('fixture', { outputCallbacks: [] })
   let release!: () => void
   const prepared = new Promise<void>(resolve => { release = resolve })
   const content = spyOn(service, 'buildUserContent').mockImplementation(async () => {
@@ -53,6 +55,7 @@ test('migration rejects new sends and revokes a send already waiting for attachm
     return [{ type: 'text', text: 'Fixture prompt' }]
   })
   const send = spyOn(service, 'sendSdkMessage').mockReturnValue(true)
+  const refresh = spyOn(service, 'refreshNetworkEnvironmentBeforeTurn').mockResolvedValue(true)
   try {
     const pending = service.sendMessage('fixture', 'Fixture prompt')
     migrationMaintenance.begin()
@@ -60,11 +63,13 @@ test('migration rejects new sends and revokes a send already waiting for attachm
     expect(content).toHaveBeenCalledTimes(1)
     release()
     expect(await pending).toBe(false)
+    expect(refresh).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
   } finally {
     release()
     migrationMaintenance.resetForTests()
     content.mockRestore()
+    refresh.mockRestore()
     send.mockRestore()
   }
 })

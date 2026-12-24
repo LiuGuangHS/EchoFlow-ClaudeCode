@@ -249,6 +249,26 @@ describe('reduceTranscript', () => {
     expect(result.summary.title).toBe(expectedTitle)
   })
 
+  it('excludes pure native ACP wrappers from activity while retaining launch metadata and mixed sessions', () => {
+    const prompt = user('Native task', '2026-01-01T00:00:00Z')
+    const response = assistant('2026-01-01T00:00:02Z', {
+      message: { role: 'assistant', content: [{ type: 'tool_use', name: 'Read' }], usage: { output_tokens: 7 } },
+    })
+    for (const metadata of [
+      { runtimeProviderId: 'antigravity-acp' },
+      { executionBinding: { schemaVersion: 1, driverId: 'antigravity-acp', engineId: 'antigravity' } },
+    ]) {
+      const seed = reduceTranscript(completeChunks([{ type: 'session-meta', ...metadata }, prompt]), initialProjection())
+      const native = reduceTranscript(completeChunks([response], seed.indexedBytes), seed)
+      expect(native.summary).toMatchObject({ messageCount: 2, title: 'Native task' })
+      expect(native.activity).toMatchObject({ firstTimestamp: null, daily: [], tools: [], models: [], messageCount: 0 })
+      const mixed = reduceTranscript(completeChunks([
+        { type: 'session-meta', runtimeProviderId: 'other' },
+      ], native.indexedBytes), native)
+      expect(mixed.activity?.models[0]?.outputTokens).toBe(7)
+    }
+  })
+
   it('counts malformed complete lines but leaves an incomplete tail pending', () => {
     const complete = completeChunks([
       user('你好', '2026-01-01T00:01:00.000Z'),

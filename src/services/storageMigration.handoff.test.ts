@@ -1,8 +1,9 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { createSandboxedTestEnvironment } from '../../scripts/pr/test-environment'
 import { buildEchoFlowOwnershipMarker, resolveStorageBinding } from '../utils/echoFlowConfigRoot'
 import { acquireStorageWriter, armStorageHandoff, cancelStorageHandoff, completeStorageMigration, executeStorageMigration, migrationDirectoryIdentity, prepareStorageHandoff, prepareStorageMigration, readStorageHandoff, recoverStorageMigration } from './storageMigration'
 
@@ -126,6 +127,56 @@ test('a transaction-owned shared request cannot be cancelled and accepted recove
   expect((await recoverStorageMigration(f.target, f.hooks)).state).toBe('ready')
   expect(await readStorageHandoff(f.source.root, f.target.root)).toBeUndefined()
   expect(await fs.readFile(path.join(f.target.root, 'session.jsonl'), 'utf8')).toBe('new accepted data')
+})
+
+test('a failed handoff drains sibling copies before retrying the same transaction', async () => {
+  const f = await producerFixture()
+  await armStorageHandoff(f.preview, randomUUID())
+  const copy = fs.copyFile
+  const fault = spyOn(fs, 'copyFile').mockImplementation(async (source, target, mode) => {
+    if (source === path.join(f.source.root, 'app.json')) throw new Error('interrupted marker copy')
+    await copy(source, target, mode)
+  })
+  const blocked = await executeStorageMigration({ binding: f.target, sources: f.sources, hooks: f.hooks })
+    .finally(() => fault.mockRestore())
+  expect(blocked.state).toBe('blocked')
+  expect(blocked.issues.join('; ')).toContain('interrupted marker copy')
+  const backup = path.join(f.target.internalDir, 'migrations', blocked.id!, 'sources', '0', 'session.jsonl')
+  expect(await fs.readFile(backup, 'utf8')).toBe('original')
+  expect(await fs.readFile(path.join(f.source.root, 'session.jsonl'), 'utf8')).toBe('original')
+  await expect(fs.lstat(path.join(f.target.root, 'session.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' })
+  await expect(acquireStorageWriter(f.source)).rejects.toThrow('handoff')
+  const resumed = await recoverStorageMigration(f.target, f.hooks)
+  expect(resumed).toMatchObject({ id: blocked.id, state: 'validation-required' })
+  expect((await completeStorageMigration(f.target, resumed.id!, f.hooks)).state).toBe('ready')
+  expect(await fs.readFile(path.join(f.target.root, 'session.jsonl'), 'utf8')).toBe('original')
+})
+
+test('a crash after linking a staged copy leaves the recovered profile movable again', async () => {
+  const f = await producerFixture()
+  await armStorageHandoff(f.preview, randomUUID())
+  const child = Bun.spawn([process.execPath, '--no-env-file', '--eval', `
+    import fs from 'node:fs/promises'
+    import path from 'node:path'
+    import { spyOn } from 'bun:test'
+    import { executeStorageMigration } from ${JSON.stringify(path.join(import.meta.dir, 'storageMigration.ts'))}
+    const { link } = fs
+    spyOn(fs, 'link').mockImplementation(async (from, to) => {
+      await link(from, to)
+      if (to.split(path.sep).includes('staged') && path.basename(to) === 'session.jsonl') process.exit(45)
+    })
+    await executeStorageMigration({ binding: ${JSON.stringify(f.target)}, sources: ${JSON.stringify(f.sources)},
+      hooks: { assertQuiescent: async () => {}, platform: 'linux' } })
+  `], { env: createSandboxedTestEnvironment(f.root), stdout: 'ignore', stderr: 'pipe' })
+  const errors = await new Response(child.stderr).text()
+  expect(await child.exited, errors).toBe(45)
+  const resumed = await recoverStorageMigration(f.target, f.hooks)
+  expect(resumed.state).toBe('validation-required')
+  expect((await completeStorageMigration(f.target, resumed.id!, f.hooks)).state).toBe('ready')
+  expect(await fs.readFile(path.join(f.target.root, 'session.jsonl'), 'utf8')).toBe('original')
+  const sources = [{ directory: f.target.root, markerRoot: f.target.root }]
+  const next = await prepareStorageMigration({ binding: f.source, sources })
+  expect(next.files).toBeGreaterThan(0)
 })
 
 test('a projection-first shared plan freezes all source identities and consumes only its selected controls', async () => {

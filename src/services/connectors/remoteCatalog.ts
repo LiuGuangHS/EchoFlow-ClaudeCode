@@ -44,6 +44,7 @@ const domesticIds = new Set(['tencent-docs', 'jinshuju', 'pkulaw', 'datayes', 't
 
 export const REMOTE_RECIPES: RemoteConnectorRecipe[] = allEntries.map(entry => ({ id: entry.id, pluginId: `office-${entry.id}@echoflow-connectors`, version: '1.0.0', endpoint: entry.endpoint, transport: 'http', auth: entry.auth }))
 export const REMOTE_CONNECTORS: ConnectorDefinition[] = allEntries.map(entry => ({
+  authMode: entry.auth.type,
   id: entry.id, pluginId: `office-${entry.id}@echoflow-connectors`, version: '1.0.0', packageName: entry.name,
   collection: 'services', region: entry.region ?? (domesticIds.has(entry.id) ? 'china' : 'global'),
   homepage: entry.source, credentialMode: 'isolated', transport: 'mcp',
@@ -53,3 +54,11 @@ export const REMOTE_CONNECTORS: ConnectorDefinition[] = allEntries.map(entry => 
   ...(entry.auth.type === 'api-key' ? { setupFields: [{ key: 'apiKey', label: 'API Key / Token', secret: true }] } : {}),
 }))
 export function getRemoteRecipe(id: string): RemoteConnectorRecipe | undefined { return REMOTE_RECIPES.find(recipe => recipe.id === id) }
+
+export function remoteRecipeFor(definition: ConnectorDefinition): RemoteConnectorRecipe | undefined {
+  const { id, pluginId, version, custom, authMode } = definition
+  if (!custom) return getRemoteRecipe(id)
+  if (!/^custom-[a-f0-9]{24}$/.test(id) || !authMode) throw new Error('Invalid custom connector')
+  const auth = authMode === 'api-key' ? bearer : authMode === 'oauth' ? oauth : anonymous
+  return { id, pluginId, version, endpoint: custom.endpoint, transport: custom.transport, auth }
+}

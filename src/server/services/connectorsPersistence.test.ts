@@ -5,6 +5,18 @@ import { join } from 'node:path'
 import { ConnectorsPersistence } from './connectorsPersistence.js'
 
 describe('connector persistence upgrades', () => {
+  test('authorization URLs live only for the in-memory operation, including during another connector write', () => {
+    const root = mkdtempSync(join(tmpdir(), 'connectors-'))
+    try {
+      const store = new ConnectorsPersistence(root)
+      const authUrl = 'https://fixture.invalid/authorize?state=temporary'
+      store.set('first', { operation: { id: 'first-op', kind: 'authenticate', startedAt: '', phase: 'awaiting-authorization', authUrl } })
+      store.set('second', { enabled: false })
+      expect(store.get('first').operation?.authUrl).toBe(authUrl)
+      expect(readFileSync(store.path, 'utf8')).not.toContain('temporary')
+      expect(new ConnectorsPersistence(root).get('first').operation).toBeUndefined()
+    } finally { rmSync(root, { recursive: true, force: true }) }
+  })
   test('migrates an old fixture, preserves unknown fields and invalidates interrupted readiness', () => {
     const root = mkdtempSync(join(tmpdir(), 'connectors-'))
     try {

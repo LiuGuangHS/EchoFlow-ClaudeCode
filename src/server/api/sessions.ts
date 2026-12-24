@@ -1,4 +1,8 @@
 import { handleSideChatsRoute } from './sideChats.js'
+import { inheritAntigravityBinding } from '../services/sessionExecutionBinding.js'
+import { isSideChatId } from '../services/sideChatRegistry.js'
+import { projectSessionWorkflowRuns, type ApiRequestContext } from '../remoteBrowserPolicy.js'
+import { workflowService } from '../services/workflowService.js'
 import { emitSessionTurnEvent } from '../services/sessionTurnEvents.js'
 /**
  * Session REST API Routes
@@ -33,6 +37,8 @@ import { emitSessionTurnEvent } from '../services/sessionTurnEvents.js'
 
 import * as path from 'node:path'
 import { handleSideQuestionRoute } from './sideQuestions.js'
+import { handlePromptHistory } from './promptHistory.js'
+import { handleOptimizeDraft } from './sessionPrompts.js'
 import { sessionService } from '../services/sessionService.js'
 import { loadRenderedToolImage } from '../services/toolImageMedia.js'
 import { projectSessionBackgroundActivity, readSessionBackgroundTaskOutputFromTranscript } from '../services/sessionBackgroundActivity.js'
@@ -46,12 +52,15 @@ import {
   closeSessionConnection,
   ensureCliSessionStartedForControl,
   getSlashCommands,
+  getRuntimeSnapshot,
   listLiveSessionActivity,
   assertSessionCanArchive,
 } from '../ws/handler.js'
 import { listSkillSlashCommands, type SkillSlashCommand } from './skills.js'
 import { WorkspaceService, type WorkspaceRawFile } from '../services/workspaceService.js'
-import { ReviewService, type ReviewSource } from '../services/reviewService.js'
+import type { ReviewSource } from '../services/reviewService.js'
+import { WorkspaceGitReviewService } from '../services/workspaceGitReviewService.js'
+import { handleSessionWorkspaceGitRoute } from './sessionWorkspaceGit.js'
 import {
   createRepositoryBranch,
   getRepositoryContext,
@@ -97,23 +106,23 @@ const DEFAULT_GIT_INFO_COMMAND_TIMEOUT_MS = 3_000
  */
 const USAGE_ONLY_CONTROL_TIMEOUT_MS = 2_500
 
+async function sessionWorkDir(sessionId: string) {
+  return conversationService.getSessionWorkDir(sessionId) || await sessionService.getSessionWorkDir(sessionId)
+}
+
+const workspaceHistory = (id: string) => sessionService.getSessionFileHistorySnapshots(id, { bounded: true })
+
 const workspaceService = new WorkspaceService(
-  async (sessionId) => (
-    conversationService.getSessionWorkDir(sessionId) ||
-    await sessionService.getSessionWorkDir(sessionId)
-  ),
+  sessionWorkDir,
   async (sessionId) => {
     const recovery = await sessionService.getSessionHistoryRecovery(sessionId)
     if (!(recovery.completeness?.workspace ?? recovery.status === 'ready')) throw new ApiError(413, 'Workspace transcript exceeds the viewing budget', 'HISTORY_WORKSPACE_LIMIT')
     return recovery.messages
   },
-  async (sessionId) => sessionService.getSessionFileHistorySnapshots(sessionId, { bounded: true }),
+  workspaceHistory,
 )
 
-const reviewService = new ReviewService(async (sessionId) => (
-  conversationService.getSessionWorkDir(sessionId) ||
-  await sessionService.getSessionWorkDir(sessionId)
-))
+const reviewService = new WorkspaceGitReviewService(sessionWorkDir, { history: workspaceHistory })
 
 const REVIEW_WRITE_RESOURCES = new Set([
   'stage',
@@ -126,7 +135,8 @@ const REVIEW_WRITE_RESOURCES = new Set([
 export async function handleSessionsApi(
   req: Request,
   url: URL,
-  segments: string[]
+  segments: string[],
+  context: ApiRequestContext = {},
 ): Promise<Response> {
   try {
     // segments: ['api', 'sessions', ...rest]
@@ -150,6 +160,14 @@ export async function handleSessionsApi(
       }
     }
 
+    if (sessionId === 'prompt-history') return handlePromptHistory(req, url, context)
+
+    if (sessionId === 'optimize-draft' || subResource === 'optimize-draft') {
+      const creating = sessionId === 'optimize-draft'
+      if (segments.length !== (creating ? 3 : 4)) throw ApiError.notFound('Prompt route not found')
+      return await handleOptimizeDraft(req, creating ? undefined : sessionId, context)
+    }
+
     // Special collection route: /api/sessions/batch-delete
     if (sessionId === 'batch-delete') {
       if (req.method !== 'POST') {
@@ -158,7 +176,7 @@ export async function handleSessionsApi(
           { status: 405 }
         )
       }
-      return await batchDeleteSessions(req)
+      return await batchDeleteSessions(req, context)
     }
 
     if (sessionId === 'power-activity-lease') return handlePowerActivityLease(req)
@@ -334,7 +352,7 @@ export async function handleSessionsApi(
 
     if (subResource === 'side-chats') {
       if (segments.length > 5) throw ApiError.notFound('Side chat route not found')
-      return await handleSideChatsRoute(req, sessionId, segments[4])
+      return await handleSideChatsRoute(req, sessionId, segments[4], context.localRuntime)
     }
 
     if (subResource === 'side-question') {
@@ -374,7 +392,18 @@ export async function handleSessionsApi(
       return await getSessionInspection(req, sessionId, url)
     }
 
+    if (subResource === 'workflows') {
+      if (segments.length !== 4) throw ApiError.notFound('Workflow history route not found')
+      if (req.method !== 'GET') return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405, headers: { Allow: 'GET' } })
+      if (url.search) throw ApiError.badRequest('Workflow history accepts only a session ID')
+      if (!await sessionService.getSessionSummary(sessionId)) throw ApiError.notFound('Session not found')
+      throwIfRequestAborted(req)
+      const runs = await workflowService.reconstructSessionRuns(sessionId)
+      return Response.json({ runs: projectSessionWorkflowRuns(runs) }, { headers: { 'Cache-Control': 'no-store' } })
+    }
+
     if (subResource === 'workspace') {
+      if (segments[4] === 'git' && segments.length !== 5) throw ApiError.notFound('Workspace Git route not found')
       if (req.method !== 'GET') {
         return Response.json(
           { error: 'METHOD_NOT_ALLOWED', message: `Method ${req.method} not allowed` },
@@ -391,13 +420,20 @@ export async function handleSessionsApi(
     if (subResource === 'background-tasks') {
       if (req.method !== 'GET') return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
       if (segments.length === 6 && segments[5] === 'output') {
-        if (url.search) throw ApiError.badRequest('Task output accepts only a session and task ID')
+        const offset = url.searchParams.get('before')
+        if (url.searchParams.size > (offset === null ? 0 : 1) ||
+            (offset !== null && (!/^\d+$/.test(offset) || !Number.isSafeInteger(Number(offset))))) {
+          throw ApiError.badRequest('Invalid task output offset')
+        }
         let taskId: string
         try { taskId = decodeURIComponent(segments[4]!) } catch { throw ApiError.badRequest('Invalid task ID') }
         const history = await sessionService.getSessionHistoryRecovery(sessionId, { signal: req.signal })
         const found = await sessionService.findSessionFile(sessionId)
         if (!found) throw ApiError.notFound('Session transcript is unavailable')
-        return Response.json(await readSessionBackgroundTaskOutputFromTranscript(sessionId, taskId, history.messages, found.filePath, req.signal), { headers: { 'Cache-Control': 'no-store' } })
+        const output = await readSessionBackgroundTaskOutputFromTranscript(
+          sessionId, taskId, history.messages, found.filePath, req.signal, offset === null ? undefined : Number(offset),
+        )
+        return Response.json(output, { headers: { 'Cache-Control': 'no-store' } })
       }
       if (segments.length !== 4) throw ApiError.notFound('Background task route not found')
       const [history, recovery] = await Promise.all([
@@ -512,7 +548,7 @@ export async function handleSessionsApi(
       case 'GET':
         return await getSession(sessionId)
       case 'DELETE':
-        return await deleteSession(sessionId)
+        return await deleteSession(sessionId, context)
       case 'PATCH':
         return await patchSession(req, sessionId)
       default:
@@ -778,6 +814,8 @@ async function handleSessionWorkspaceRoute(
   const workDir = await requireSessionWorkspace(sessionId)
 
   switch (workspaceResource) {
+    case 'git':
+      return handleSessionWorkspaceGitRoute(req, workDir)
     case 'watch':
       return handleWorkspaceWatchRoute(req, sessionId, url, workspaceService)
     case 'status':
@@ -1075,7 +1113,7 @@ async function createSessionRepositoryBranch(req: Request): Promise<Response> {
   // them here would imply a guarantee this handler does not add.
   const result = await createRepositoryBranch(body.workDir, {
     name: body.name,
-    from: body.from ?? null,
+    from: typeof body.from === 'string' ? body.from : null,
   })
   return Response.json(result, { status: 201 })
 }
@@ -1209,7 +1247,7 @@ function isSessionNotFoundError(error: unknown): error is Error {
   return error instanceof Error && error.message.startsWith('Session not found:')
 }
 
-async function deleteSession(sessionId: string): Promise<Response> {
+async function deleteSession(sessionId: string, context: ApiRequestContext): Promise<Response> {
   conversationService.markSessionDeleted(sessionId)
   try {
     await sessionService.deleteSession(sessionId)
@@ -1218,6 +1256,7 @@ async function deleteSession(sessionId: string): Promise<Response> {
     throw error
   }
   closeSessionConnection(sessionId, 'session deleted')
+  await context.retireSession?.(sessionId)
   emitSessionTurnEvent({ type: 'deleted', sessionId })
   cleanupAdapterSessionMappings(sessionId)
   recentProjectsCache = null
@@ -1226,7 +1265,7 @@ async function deleteSession(sessionId: string): Promise<Response> {
   return Response.json({ ok: true })
 }
 
-async function batchDeleteSessions(req: Request): Promise<Response> {
+async function batchDeleteSessions(req: Request, context: ApiRequestContext): Promise<Response> {
   let body: { sessionIds?: unknown }
   try {
     body = (await req.json()) as { sessionIds?: unknown }
@@ -1244,6 +1283,7 @@ async function batchDeleteSessions(req: Request): Promise<Response> {
 
   for (const sessionId of result.successes) {
     closeSessionConnection(sessionId, 'session deleted')
+    await context.retireSession?.(sessionId)
     emitSessionTurnEvent({ type: 'deleted', sessionId })
     cleanupAdapterSessionMappings(sessionId)
     void endTeamsForParent(sessionId).catch(error => console.error(`[Sessions] Failed to end the deleted session's team: ${error}`))
@@ -1325,7 +1365,11 @@ async function getSessionSlashCommands(sessionId: string): Promise<Response> {
     throw ApiError.notFound(`Session not found: ${sessionId}`)
   }
 
-  const lean = (await sessionService.getSessionLaunchInfo(sessionId))?.agentProfile === 'lean'
+  const launch = await sessionService.getSessionLaunchInfo(sessionId)
+  if (launch?.executionBinding?.driverId === 'antigravity-acp') {
+    return Response.json({ commands: getRuntimeSnapshot(sessionId)?.commands ?? [] })
+  }
+  const lean = launch?.agentProfile === 'lean'
   const hasCliList = !lean && cachedCommands.length > 0
   const skillCommands = await listSkillSlashCommands(workDir, {
     includeCompiledIn: !lean && !hasCliList,
@@ -1380,6 +1424,29 @@ async function getSessionInspection(req: Request, sessionId: string, url: URL): 
   const permissionMode = active
     ? conversationService.getSessionPermissionMode(sessionId)
     : launchInfo?.permissionMode ?? 'default'
+  const binding = launchInfo?.executionBinding
+  if (binding?.driverId === 'antigravity-acp') {
+    const live = getRuntimeSnapshot(sessionId)
+    const saved = statusOnly ? undefined : (await getTranscriptSnapshot())?.runtimeUsage
+    const contextUsed = live?.contextUsed ?? saved?.contextUsed
+    const contextSize = live?.contextSize ?? saved?.contextSize
+    const runtimeUsage = {
+      contextUsed, contextSize,
+      cost: live?.cost ?? saved?.cost,
+      sessionUsage: live?.sessionUsage ?? saved?.sessionUsage,
+      usageUpdatedAt: live?.usageUpdatedAt ?? saved?.usageUpdatedAt,
+    }
+    const status = {
+      sessionId, workDir, permissionMode, model: binding.modelId, contextWindow: contextSize,
+      slashCommandCount: live?.commands?.length ?? 0,
+    }
+    const context = includeContext && contextUsed !== undefined && contextSize ? {
+      totalTokens: contextUsed, maxTokens: contextSize, rawMaxTokens: contextSize,
+      percentage: contextUsed / contextSize * 100, model: binding.modelId ?? '',
+      categories: [], gridRows: [], memoryFiles: [], mcpTools: [], agents: [],
+    } : undefined
+    return Response.json({ active: Boolean(live), status, context, runtimeUsage: statusOnly ? undefined : runtimeUsage, errors: {} })
+  }
   const initMessage = conversationService.getSessionInitMessage(sessionId) ??
     [...conversationService.getRecentSdkMessages(sessionId)]
     .reverse()
@@ -1554,7 +1621,7 @@ function usageTokenTotal(usage: unknown): number {
     record.totalOutputTokens,
     record.totalCacheReadInputTokens,
     record.totalCacheCreationInputTokens,
-  ].reduce((sum, value) => sum + (typeof value === 'number' ? value : 0), 0)
+  ].reduce<number>((sum, value) => sum + (typeof value === 'number' ? value : 0), 0)
 }
 
 function chooseRicherUsage(
@@ -1740,7 +1807,7 @@ async function rewindSession(req: Request, sessionId: string): Promise<Response>
 }
 
 async function branchSession(req: Request, sessionId: string): Promise<Response> {
-  if ((await sessionService.getSessionLaunchInfo(sessionId))?.agentProfile === 'lean') throw ApiError.conflict('Forking is unavailable in lean sessions')
+  if (isSideChatId(sessionId)) throw ApiError.conflict('Temporary side chats cannot be branched')
   let body: { targetMessageId?: unknown; title?: unknown }
   try {
     body = (await req.json()) as { targetMessageId?: unknown; title?: unknown }
@@ -1761,12 +1828,18 @@ async function branchSession(req: Request, sessionId: string): Promise<Response>
     throw ApiError.notFound(`Session not found: ${sessionId}`)
   }
 
+  if (launchInfo.agentProfile === 'lean') throw ApiError.conflict('Forking is unavailable in lean sessions')
+  const original = launchInfo.executionBinding
+  const antigravity = original?.driverId === 'antigravity-acp'
+    ? { original, child: inheritAntigravityBinding(sessionId, launchInfo) }
+    : undefined
   try {
     const result = await createSessionBranch({
+      antigravity,
       sourceSessionId: sessionId,
       sourceTranscriptPath: launchInfo.filePath,
       targetMessageId: body.targetMessageId.trim(),
-      title: body.title?.trim() || undefined,
+      title: typeof body.title === 'string' ? body.title.trim() || undefined : undefined,
       sourceWorkDir: launchInfo.workDir,
       sourceRepository: launchInfo.repository,
       sourceWorktreeSession: launchInfo.worktreeSession,

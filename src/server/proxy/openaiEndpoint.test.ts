@@ -2,6 +2,27 @@ import { describe, expect, test } from 'bun:test'
 import { buildOpenaiEndpoint } from './openaiEndpoint.js'
 
 describe('buildOpenaiEndpoint', () => {
+  test('preserves query parameters after a versioned gateway path', () => {
+    expect(buildOpenaiEndpoint('https://gw.example/api/v4/?route=west#ignored', 'responses'))
+      .toBe('https://gw.example/api/v4/responses?route=west')
+  })
+  test('keeps the Azure deployment for Chat and targets resource-level Responses', () => {
+    const deployment = 'https://east.openai.azure.com/openai/deployments/blue'
+    expect(buildOpenaiEndpoint(deployment, 'chat/completions'))
+      .toBe(deployment + '/chat/completions?api-version=2024-10-21')
+    expect(buildOpenaiEndpoint(deployment + '?api-version=2025-04-01-preview', 'responses'))
+      .toBe('https://east.openai.azure.com/openai/responses?api-version=2025-04-01-preview')
+  })
+  test('distinguishes versioned Azure deployments, Foundry v1 and gateway aliases', () => {
+    expect(buildOpenaiEndpoint('https://east.openai.azure.com/?api-version=2024-10-21', 'chat/completions', { modelId: 'team/one' }))
+      .toBe('https://east.openai.azure.com/openai/deployments/team%2Fone/chat/completions?api-version=2024-10-21')
+    expect(buildOpenaiEndpoint('https://east.services.ai.azure.com', 'responses'))
+      .toBe('https://east.services.ai.azure.com/openai/v1/responses')
+    expect(buildOpenaiEndpoint('https://gw.example/prefix/openai/v1/chat/completions', 'responses', { forceAzure: true }))
+      .toBe('https://gw.example/prefix/openai/v1/responses')
+    expect(buildOpenaiEndpoint('https://east.openai.azure.com.other.example', 'responses'))
+      .toBe('https://east.openai.azure.com.other.example/v1/responses')
+  })
   for (const endpoint of ['chat/completions', 'responses'] as const) {
     for (const suffix of ['', '/', '/v1', '/v1/']) {
       test(`${endpoint} accepts a gateway base ending in ${suffix || '(host)'}`, () => {

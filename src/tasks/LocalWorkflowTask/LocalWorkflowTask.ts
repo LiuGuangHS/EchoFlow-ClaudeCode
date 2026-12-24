@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import {
   OUTPUT_FILE_TAG,
   STATUS_TAG,
@@ -25,6 +26,7 @@ import { getWorkflowTranscriptDir } from '../../utils/workflows/paths.js'
 import { asAgentId } from '../../types/ids.js'
 import {
   isDurableWorkflowEvent,
+  settleWorkflowProgress,
   type WorkflowPhaseMeta,
   type WorkflowProgressEvent,
 } from '../../utils/workflows/types.js'
@@ -56,6 +58,8 @@ export type LocalWorkflowTaskState = TaskStateBase & {
   abortController?: AbortController
   /** Per-agent controllers, so a single agent can be skipped or restarted. */
   agentControllers?: Map<string, AbortController>
+  /** Compact counters survive eviction of visible rows, only during execution. */
+  agentUsage?: Map<number, { tokens: number; toolCalls: number; settled: boolean }>
   evictAfter?: number
 }
 
@@ -132,7 +136,7 @@ export function updateWorkflowProgressBatch(
 ): void {
   if (events.length === 0) return
   updateTaskState<LocalWorkflowTaskState>(taskId, setAppState, task => {
-    if (task.status !== 'running') return task
+    if (task.type !== 'local_workflow' || task.status !== 'running') return task
 
     const rows = [...task.workflowProgress]
     const rowIndexByKey = new Map<string, number>()
@@ -144,42 +148,54 @@ export function updateWorkflowProgressBatch(
     }
 
     let agentCount = task.agentCount
-    let appendedLogs = false
+    let totalTokens = task.totalTokens
+    let totalToolCalls = task.totalToolCalls
+    let progressVersion = task.progressVersion
+    const agentUsage = new Map(task.agentUsage)
     for (const event of events) {
       if (event.type === 'workflow_log') {
         rows.push(event)
-        appendedLogs = true
+        progressVersion++
         continue
       }
       const key = `${event.type}:${event.index}`
       const existing = rowIndexByKey.get(key)
+      const previous = existing === undefined ? undefined : rows[existing]
+      if (previous && isDeepStrictEqual(previous, event)) continue
+      if (event.type === 'workflow_agent') {
+        const prior = agentUsage.get(event.index) ?? (previous?.type === 'workflow_agent' ? {
+          tokens: previous.tokens ?? 0,
+          toolCalls: previous.toolCalls ?? 0,
+          settled: previous.state === 'done' || previous.state === 'error',
+        } : undefined)
+        if (prior?.settled) continue
+        const tokens = event.tokens ?? prior?.tokens ?? 0
+        const toolCalls = event.toolCalls ?? prior?.toolCalls ?? 0
+        totalTokens += tokens - (prior?.tokens ?? 0)
+        totalToolCalls += toolCalls - (prior?.toolCalls ?? 0)
+        agentUsage.set(event.index, {
+          tokens, toolCalls, settled: event.state === 'done' || event.state === 'error',
+        })
+        agentCount = Math.max(agentCount, event.index)
+      }
+      progressVersion++
       if (existing !== undefined) rows[existing] = event
       else {
         rowIndexByKey.set(key, rows.length)
         rows.push(event)
       }
-      if (event.type === 'workflow_agent') {
-        agentCount = Math.max(agentCount, event.index)
-      }
     }
-
-    const trimmed =
-      appendedLogs && rows.length > WORKFLOW_MAX_PROGRESS_ROWS * 2
-        ? dropOldestLogs(rows, rows.length - WORKFLOW_MAX_PROGRESS_ROWS)
-        : rows
-
-    let totalTokens = 0
-    let totalToolCalls = 0
-    for (const row of trimmed) {
-      if (row.type !== 'workflow_agent') continue
-      totalTokens += row.tokens ?? 0
-      totalToolCalls += row.toolCalls ?? 0
-    }
+    if (progressVersion === task.progressVersion) return task
+    const overflow = rows.length - WORKFLOW_MAX_PROGRESS_ROWS
+    const trimmed = overflow > 0
+      ? dropOldestLogs(rows, overflow).slice(-WORKFLOW_MAX_PROGRESS_ROWS)
+      : rows
 
     return {
       ...task,
       workflowProgress: trimmed,
-      progressVersion: task.progressVersion + events.length,
+      progressVersion,
+      agentUsage,
       agentCount,
       totalTokens,
       totalToolCalls,
@@ -210,12 +226,12 @@ function settleWorkflowTask(
   patch: Partial<LocalWorkflowTaskState>,
 ): LocalWorkflowTaskState | null {
   let settled: LocalWorkflowTaskState | null = null
+  let controller: AbortController | undefined
   updateTaskState<LocalWorkflowTaskState>(taskId, setAppState, task => {
-    if (task.status !== 'running') return task
-    settled = task
-    task.abortController?.abort()
+    if (task.type !== 'local_workflow' || task.status !== 'running') return task
+    controller = task.abortController
     const endTime = Date.now()
-    return {
+    settled = {
       ...task,
       ...patch,
       status,
@@ -223,8 +239,15 @@ function settleWorkflowTask(
       ...(status !== 'paused' ? { evictAfter: endTime + PANEL_GRACE_MS } : {}),
       abortController: undefined,
       agentControllers: undefined,
+      agentUsage: undefined,
+      workflowProgress: settleWorkflowProgress(task.workflowProgress,
+        status === 'killed' || status === 'paused' ? 'stopped' : status),
     }
+    return settled
   })
+  // Abort listeners can synchronously re-enter stop, progress and notification.
+  // Publish the winning terminal state before any listener can observe it.
+  controller?.abort()
   return settled
 }
 
@@ -367,7 +390,9 @@ export function enqueueWorkflowNotification(params: {
     params.taskId,
     params.setAppState,
     task => {
-      if (task.notified) return task
+      if (task.type !== 'local_workflow' || task.notified || task.status !== params.status) return task
+      if (params.workflowRunId && task.workflowRunId !== params.workflowRunId) return task
+      if (params.toolUseId && task.toolUseId && params.toolUseId !== task.toolUseId) return task
       shouldEnqueue = true
       ownerAgentId = task.ownerAgentId
       return { ...task, notified: true }
@@ -390,6 +415,7 @@ export function enqueueWorkflowNotification(params: {
       params.status === 'killed' ? 'stopped' : params.status,
       {
         toolUseId: params.toolUseId,
+        workflowRunId: params.workflowRunId,
         summary: params.summary,
         outputFile: getTaskOutputPath(params.taskId),
         usage: {

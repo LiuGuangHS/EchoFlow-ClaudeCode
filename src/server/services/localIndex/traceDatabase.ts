@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
+import { closeIndexConnection } from './database.js'
 import { getCcHahaDir, getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
 import {
   LOCAL_INDEX_BUSY_TIMEOUT_MS,
@@ -73,8 +74,7 @@ export function openTraceIndexDatabase(options?: {
     configureConnection(database)
     migrateTraceIndexDatabase(database)
   } catch (error) {
-    database.clearQueryCache()
-    database.close(true)
+    closeIndexConnection(database)
     throw error
   }
 
@@ -156,8 +156,7 @@ export function openTraceIndexDatabase(options?: {
       // it. Finalize every owned statement before the strict SQLite close.
       for (const statement of statements.values()) statement.finalize()
       statements.clear()
-      database.clearQueryCache()
-      database.close(true)
+      closeIndexConnection(database)
       closed = true
     },
   }

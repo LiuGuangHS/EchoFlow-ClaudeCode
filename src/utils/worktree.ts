@@ -232,7 +232,7 @@ function isPathContainedBy(parentPath: string, candidatePath: string): boolean {
  * stat/realpath alone would silently follow a committed symlink or Windows
  * junction at .claude or .claude/worktrees.
  */
-async function assertSafeWorktreeLocation(
+export async function assertSafeWorktreeLocation(
   repoRoot: string,
   worktreePath?: string,
 ): Promise<void> {

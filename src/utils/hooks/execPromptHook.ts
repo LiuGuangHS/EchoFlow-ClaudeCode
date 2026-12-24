@@ -3,7 +3,7 @@ import type { HookEvent } from 'src/entrypoints/agentSdkTypes.js'
 import { queryModelWithoutStreaming } from '../../services/api/claude.js'
 import type { ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
-import { isGoalPromptHookCommand } from '../../goals/goalState.js'
+import { getGoalHookSignal, isGoalPromptHookCommand } from '../../goals/goalState.js'
 import { createAttachmentMessage } from '../attachments.js'
 import { createCombinedAbortSignal } from '../combinedAbortSignal.js'
 import { logForDebugging } from '../debug.js'
@@ -15,6 +15,7 @@ import { getSmallFastModel } from '../model/model.js'
 import type { PromptHook } from '../settings/types.js'
 import { asSystemPrompt } from '../systemPromptType.js'
 import { addArgumentsToPrompt, hookResponseSchema } from './hookHelpers.js'
+import { awaitHookResult } from './hookCancellation.js'
 
 function goalHookFailureResult(
   hook: PromptHook,
@@ -47,7 +48,10 @@ export async function execPromptHook(
   toolUseContext: ToolUseContext,
   messages?: Message[],
   toolUseID?: string,
+  budgetMs = Infinity,
 ): Promise<HookResult> {
+  const lifetime = getGoalHookSignal(hook)
+  if (signal.aborted || lifetime?.aborted) return { hook, outcome: 'cancelled' }
   // Use provided toolUseID or generate a new one
   const effectiveToolUseID = toolUseID || `hook-${randomUUID()}`
   try {
@@ -72,14 +76,14 @@ export async function execPromptHook(
     )
 
     // Query the model with Haiku
-    const hookTimeoutMs = hook.timeout ? hook.timeout * 1000 : 30000
+    const hookTimeoutMs = Math.min(budgetMs, hook.timeout ? hook.timeout * 1000 : 30000)
 
     // Combined signal: aborts if either the hook signal or timeout triggers
     const { signal: combinedSignal, cleanup: cleanupSignal } =
-      createCombinedAbortSignal(signal, { timeoutMs: hookTimeoutMs })
+      createCombinedAbortSignal(signal, { signalB: lifetime, timeoutMs: hookTimeoutMs })
 
     try {
-      const response = await queryModelWithoutStreaming({
+      const response = await awaitHookResult(combinedSignal, () => queryModelWithoutStreaming({
         messages: messagesToQuery,
         systemPrompt: asSystemPrompt([
           `You are evaluating a hook in Claude Code.
@@ -117,9 +121,8 @@ Your response must be a JSON object matching one of the following schemas:
             },
           },
         },
-      })
-
-      cleanupSignal()
+      }))
+      combinedSignal.throwIfAborted()
 
       // Extract text content from response
       const content = extractTextContent(response.message.content)
@@ -213,10 +216,8 @@ Your response must be a JSON object matching one of the following schemas:
         }),
       }
     } catch (error) {
-      cleanupSignal()
-
       if (combinedSignal.aborted) {
-        const goalFailure = signal.aborted
+        const goalFailure = signal.aborted || lifetime?.aborted
           ? null
           : goalHookFailureResult(hook, 'evaluation timed out')
         if (goalFailure) return goalFailure
@@ -227,6 +228,8 @@ Your response must be a JSON object matching one of the following schemas:
         }
       }
       throw error
+    } finally {
+      cleanupSignal()
     }
   } catch (error) {
     const errorMsg = errorMessage(error)

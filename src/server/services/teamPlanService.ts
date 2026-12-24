@@ -8,6 +8,16 @@ const identitySchema = z.object({
   sessionId: z.string().min(1), planId: z.string().min(1), incarnationId: z.string().min(1), expectedRevision: z.number().int().positive(),
 })
 export const teamPlanActionSchema = identitySchema.extend({ requestId: z.string().min(1), feedback: z.string().optional() })
+export const teamRuntimeActionSchema = identitySchema.extend({
+  requestId: z.string().trim().min(1).max(256),
+  controlRevision: z.number().int().nonnegative(),
+  members: z.array(z.object({
+    id: z.string().min(1),
+    sessionId: z.string().min(1),
+    runtime: teamPlanRuntimeSchema.strict().optional(),
+  }).strict()).min(1).optional(),
+}).strict()
+export type TeamRuntimeAction = z.infer<typeof teamRuntimeActionSchema>
 export const teamPlanPatchRequestSchema = identitySchema.extend({
   members: z.array(z.object({ id: z.string().min(1), agentType: z.string().min(1).optional(), runtime: teamPlanRuntimeSchema.optional() }).strict()).optional(),
   tasks: z.array(z.object({ id: z.string().min(1), ownerId: z.string().min(1) }).strict()).optional(),
@@ -52,7 +62,7 @@ export class TeamPlanService {
     if (plan?.state === 'launching' && !this.launches.has(plan.planId) && !this.approving.has(plan.planId)) {
       // One that had started no member failed like any launch: the user can
       // approve it again. Otherwise work may have started.
-      if (await this.runtime.reclaimUnstarted?.(plan).catch(() => false)) {
+      if (await this.runtime.reclaimUnstarted?.(plan)) {
         return mutateTeamPlan(plan.teamName, { ...plan, expectedRevision: plan.revision }, current => ({ ...current, state: 'launch_failed', launch: { ...current.launch, status: 'failed', error: 'Team startup stopped before any member started, because the app or its server stopped. Review the plan to start it again.' } }))
       }
       return mutateTeamPlan(plan.teamName, { ...plan, expectedRevision: plan.revision }, current => ({ ...current, state: 'interrupted', launch: { ...current.launch, status: 'failed', error: 'Launch ownership was lost. Work may have started and will not be replayed.' } }))
@@ -60,7 +70,7 @@ export class TeamPlanService {
     if (plan?.state === 'running' && this.runtime.isRunning && !await this.runtime.isRunning(plan.planId)) {
       // A server or app restart lost the in-memory owner, not the team: members
       // keep their transcripts and resume when messaged.
-      if (this.runtime.rehydrate && await this.runtime.rehydrate(plan).catch(() => false) && await this.runtime.isRunning(plan.planId)) return plan
+      if (this.runtime.rehydrate && await this.runtime.rehydrate(plan) && await this.runtime.isRunning(plan.planId)) return plan
       return mutateTeamPlan(plan.teamName, { ...plan, expectedRevision: plan.revision }, current => ({ ...current, state: 'interrupted', launch: { ...current.launch, status: 'failed', error: 'The worker runtime was interrupted. Started work will not be replayed.' } }))
     }
     return plan
@@ -93,7 +103,9 @@ export class TeamPlanService {
     return replaceTeamPlan(teamName, identity, { members, tasks }, { preserveReview: true })
   }
   private start(plan: TeamPlanRecord): void {
+    let launched = false
     const operation = this.runtime.launch(plan).then(async result => {
+      launched = true
       const current = await readTeamPlan(plan.teamName)
       if (!current || current.planId !== plan.planId || current.state !== 'launching') return
       await mutateTeamPlan(plan.teamName, { ...current, expectedRevision: current.revision }, item => ({ ...item, state: 'running', launch: { ...item.launch, status: 'running', memberIds: result.memberIds } }))
@@ -101,10 +113,19 @@ export class TeamPlanService {
       await this.runtime.stop(plan.planId).catch(() => {})
       const current = await readTeamPlan(plan.teamName)
       if (!current || current.planId !== plan.planId || current.state !== 'launching') return
-      await mutateTeamPlan(plan.teamName, { ...current, expectedRevision: current.revision }, item => ({ ...item, state: error && typeof error === 'object' && 'executionStarted' in error && error.executionStarted === true ? 'interrupted' : 'launch_failed', launch: { ...item.launch, status: 'failed', error: error instanceof Error ? error.message : String(error) } }))
+      const started = launched || (error && typeof error === 'object' && error.executionStarted === true)
+      await mutateTeamPlan(plan.teamName, { ...current, expectedRevision: current.revision }, item => ({
+        ...item, state: started ? 'interrupted' : 'launch_failed',
+        launch: { ...item.launch, status: 'failed', error: error instanceof Error ? error.message : String(error) },
+      }))
     }).finally(() => { this.launches.delete(plan.planId) })
     this.launches.set(plan.planId, operation)
     void operation.catch(() => {})
+  }
+  async control(teamName: string, kind: 'pause' | 'resume', action: TeamRuntimeAction) {
+    if ((kind === 'resume') !== !!action.members) throw new TeamPlanError('Select members only when continuing a team', 400)
+    const runtime = await import('./teamPlanRuntime.js')
+    return runtime.controlTeamRuntime(teamName, kind, action)
   }
   async approve(teamName: string, action: TeamPlanAction, options: { startLeader?: (sessionId: string) => Promise<void> } = {}): Promise<TeamPlanRecord> {
     const current = await readTeamPlan(teamName)

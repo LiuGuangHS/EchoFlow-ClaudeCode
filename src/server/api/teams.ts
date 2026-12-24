@@ -11,10 +11,10 @@
  * DELETE /api/teams/:name                          — 删除团队
  */
 
-import { teamPlanActionSchema, teamPlanPatchRequestSchema, teamPlanService } from '../services/teamPlanService.js'
+import { teamPlanActionSchema, teamPlanPatchRequestSchema, teamPlanService, teamRuntimeActionSchema } from '../services/teamPlanService.js'
 import { TeamPlanError } from '../../utils/swarm/teamPlanStore.js'
 import { teamService } from '../services/teamService.js'
-import { changeTeamMemberRuntime } from '../services/teamPlanRuntime.js'
+import { changeTeamMemberRuntime, teamRuntimeView } from '../services/teamPlanRuntime.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { ensureCliSessionStartedForControl } from '../ws/handler.js'
 
@@ -28,7 +28,8 @@ export async function handleTeamsApi(
     const teamName = segments[2] ? decodeURIComponent(segments[2]) : undefined
 
     if (method === 'GET' && teamName === 'session' && segments[3] && segments[4] === 'plan') {
-      return Response.json({ plan: await teamPlanService.getForSession(decodeURIComponent(segments[3])) })
+      const plan = await teamPlanService.getForSession(decodeURIComponent(segments[3]))
+      return Response.json({ plan, ...(plan?.state === 'running' ? { control: teamRuntimeView(plan) } : {}) })
     }
     if (teamName && segments[3] === 'plan' && (method === 'PATCH' || method === 'POST')) {
       let raw: unknown
@@ -41,6 +42,11 @@ export async function handleTeamsApi(
           ...(members ? { members } : {}), ...(tasks ? { tasks } : {}),
         })
         return Response.json({ plan })
+      }
+      if (segments[4] === 'pause' || segments[4] === 'resume') {
+        const action = teamRuntimeActionSchema.safeParse(raw)
+        if (!action.success) throw ApiError.badRequest('Invalid team control request')
+        return Response.json(await teamPlanService.control(teamName, segments[4], action.data))
       }
       const parsed = teamPlanActionSchema.safeParse(raw)
       if (!parsed.success) throw ApiError.badRequest('Invalid team plan action')
@@ -98,6 +104,9 @@ export async function handleTeamsApi(
           ? undefined
           : Number.parseInt(rawAfterOrdinal, 10)
         const page = await teamService.getMemberTranscriptPage(teamName, agentId, {
+          incremental: true,
+          olderCursor: url.searchParams.get('olderCursor') || undefined,
+          signal: req.signal,
           leadSessionId: url.searchParams.get('leadSessionId') || undefined,
           incarnationId: url.searchParams.get('incarnationId') || undefined,
           signature: url.searchParams.get('signature') || undefined,
@@ -109,9 +118,11 @@ export async function handleTeamsApi(
         return Response.json(page)
       }
       const page = await teamService.getMemberTranscriptPage(teamName, agentId, {
+        signal: req.signal,
         leadSessionId: url.searchParams.get('leadSessionId') || undefined,
         incarnationId: url.searchParams.get('incarnationId') || undefined,
       })
+      if (page.page) return Response.json(page)
       return Response.json({
         messages: page.messages,
         ownerAgentIds: page.ownerAgentIds,
@@ -135,14 +146,19 @@ export async function handleTeamsApi(
       segments[5] === 'messages'
     ) {
       const agentId = decodeURIComponent(segments[4])
-      let body: { content?: string }
+      let body: { content?: string; sessionId?: string; incarnationId?: string }
       try {
-        body = (await req.json()) as { content?: string }
+        body = (await req.json()) as typeof body
       } catch {
         throw ApiError.badRequest('Invalid JSON body')
       }
 
-      await teamService.sendMemberMessage(teamName, agentId, body.content ?? '')
+      if (!body || typeof body.content !== 'string') throw ApiError.badRequest('content (string) is required in request body')
+      if (body.sessionId !== undefined && typeof body.sessionId !== 'string') throw ApiError.badRequest('Invalid member session')
+      if (body.incarnationId !== undefined && typeof body.incarnationId !== 'string') throw ApiError.badRequest('Invalid team incarnation')
+      await teamService.sendMemberMessage(teamName, agentId, body.content, {
+        sessionId: body.sessionId, incarnationId: body.incarnationId,
+      })
       return Response.json({ ok: true })
     }
 
@@ -155,19 +171,23 @@ export async function handleTeamsApi(
       segments[5] === 'runtime'
     ) {
       const agentId = decodeURIComponent(segments[4])
-      let body: { providerId?: unknown; modelId?: unknown; effortLevel?: unknown }
+      let body: { providerId?: unknown; modelId?: unknown; effortLevel?: unknown; sessionId?: unknown; incarnationId?: unknown }
       try {
         body = (await req.json()) as typeof body
       } catch {
         throw ApiError.badRequest('Invalid JSON body')
       }
-      if (typeof body.modelId !== 'string' || !body.modelId.trim()) throw ApiError.badRequest('modelId (string) is required')
+      if (!body || typeof body.modelId !== 'string' || !body.modelId.trim()) throw ApiError.badRequest('modelId (string) is required')
       if (body.providerId !== null && typeof body.providerId !== 'string') throw ApiError.badRequest('providerId must be a string or null')
       if (body.effortLevel !== undefined && typeof body.effortLevel !== 'string') throw ApiError.badRequest('effortLevel must be a string')
+      if (body.sessionId !== undefined && typeof body.sessionId !== 'string') throw ApiError.badRequest('Invalid member session')
+      if (body.incarnationId !== undefined && typeof body.incarnationId !== 'string') throw ApiError.badRequest('Invalid team incarnation')
       const member = await changeTeamMemberRuntime(teamName, agentId, {
-        providerId: body.providerId,
+        providerId: typeof body.providerId === 'string' ? body.providerId : null,
         modelId: body.modelId,
-        ...(body.effortLevel !== undefined ? { effortLevel: body.effortLevel } : {}),
+        ...(typeof body.incarnationId === 'string' ? { incarnationId: body.incarnationId } : {}),
+        ...(typeof body.sessionId === 'string' ? { sessionId: body.sessionId } : {}),
+        ...(typeof body.effortLevel === 'string' ? { effortLevel: body.effortLevel } : {}),
       })
       return Response.json({ ok: true, member })
     }

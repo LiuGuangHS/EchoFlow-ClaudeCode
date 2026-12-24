@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { resetTerminalShellEnvironmentCacheForTests } from '../../utils/terminalShellEnvironment.js'
 
 type CliRuntime = 'bundled' | 'installed' | 'legacy'
+const fixtureProvider = { presetId: 'custom', apiFormat: 'anthropic', runtimeKind: 'anthropic_compatible' } as const
 
 let home: string
 let originalEnv: NodeJS.ProcessEnv
@@ -103,7 +104,7 @@ async function startHarness(memberNames: string[], options: {
   })
   const oldPort = ProviderService.getServerPort()
   ProviderService.setServerPort(bridge.port!)
-  const provider = await new ProviderService().addProvider({ presetId: 'custom', name: 'local', baseUrl: upstream.url.toString(), apiKey: 'fake', models: { main: 'cheap', sonnet: 'cheap', opus: 'capable', haiku: 'cheap' } })
+  const provider = await new ProviderService().addProvider({ ...fixtureProvider, name: 'local', baseUrl: upstream.url.toString(), apiKey: 'fake', models: { main: 'cheap', sonnet: 'cheap', opus: 'capable', haiku: 'cheap' } })
   const parentId = `parent-${crypto.randomUUID()}`
   const teamName = `team-${crypto.randomUUID().slice(0, 8)}`
   const createdAt = Date.now()
@@ -124,7 +125,7 @@ async function startHarness(memberNames: string[], options: {
   const memberRuntime = options.cliRuntime
     ? {
         providerId: (await new ProviderService().addProvider({
-          presetId: 'custom', name: 'member', baseUrl: new URL('/member', upstream.url).href, apiKey: 'fake-member',
+          ...fixtureProvider, name: 'member', baseUrl: new URL('/member', upstream.url).href, apiKey: 'fake-member',
           models: { main: 'member-model', sonnet: 'member-model', opus: 'member-model', haiku: 'member-model' },
         })).id,
         modelId: 'member-model', effortLevel: 'high',
@@ -202,6 +203,463 @@ async function messageMember(h: Harness, to: string, from: string, text: string)
   const { writeToMailbox } = await import('../../utils/teammateMailbox.js')
   await writeToMailbox(to, { from, text, timestamp: new Date().toISOString() }, h.teamName)
 }
+
+async function planRequest(h: Harness, action?: 'pause' | 'resume', body?: object) {
+  const { handleTeamsApi } = await import('../api/teams.js')
+  const url = new URL(action
+    ? `http://127.0.0.1/api/teams/${h.teamName}/plan/${action}`
+    : `http://127.0.0.1/api/teams/session/${h.parentId}/plan`)
+  const response = await handleTeamsApi(new Request(url, action
+    ? { method: 'POST', body: JSON.stringify(body) } : {}), url, url.pathname.slice(1).split('/'))
+  return { status: response.status, ...await response.json() as {
+    plan: import('../../shared/teamPlan.js').TeamPlanRecord
+    control: ReturnType<typeof import('./teamPlanRuntime.js').teamRuntimeView>
+  } }
+}
+
+test('pause and cold recovery only restart a selected pre-delivery failure, keeping approvals and completed tasks frozen', async () => {
+  const runtime = await import('./teamPlanRuntime.js')
+  const { readUnreadMessages, readMailboxHistory } = await import('../../utils/teammateMailbox.js')
+  const { listTasks, updateTask, getCanonicalTeamTaskListId } = await import('../../utils/tasks.js')
+  const h = await startHarness(['done', 'review', 'reader'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 3, 'initial turns')
+    const list = getCanonicalTeamTaskListId(h.teamName)
+    const done = (await listTasks(list)).find(task => task.owner === 'done')!
+    await updateTask(list, done.id, { status: 'completed' })
+    h.service.handleSdkPayload(h.memberIds.review!, JSON.stringify({
+      type: 'control_request', request_id: 'approval-1',
+      request: { subtype: 'can_use_tool', tool_name: 'Read', tool_use_id: 'tool-1', input: { path: 'fixture' } },
+    }))
+    expect(h.service.getPendingPermissionRequests(h.parentId)).toMatchObject([{ requestId: 'approval-1' }])
+    await h.service.stopSessionAndWait(h.memberIds.reader!)
+    process.env.FIXTURE_EXIT_ON_SET_MODEL = 'reader'
+    await messageMember(h, 'reader', 'user', 'Unsent instruction')
+    await h.waitFor(async () => !!(await h.teamMember('reader'))?.lastError?.includes('Restart failed'), 'failed startup')
+    const [unsent] = await readUnreadMessages('reader', h.teamName)
+    const { plan } = await planRequest(h)
+    const identity = { sessionId: h.parentId, planId: h.planId, incarnationId: plan.incarnationId, expectedRevision: plan.revision }
+    const pause = await planRequest(h, 'pause', { ...identity, requestId: 'freeze-1', controlRevision: 0 })
+    expect(pause.status).toBe(200)
+    expect(pause.control).toMatchObject({ state: 'paused', members: [
+      { id: 'done', state: 'completed', selectable: false },
+      { id: 'review', state: 'waiting_approval', requestIds: ['approval-1'], selectable: false },
+      { id: 'reader', state: 'start_failed', selectable: true },
+    ] })
+    runtime.forgetTeamPlanRuntimesForTests()
+    delete process.env.FIXTURE_EXIT_ON_SET_MODEL
+    await messageMember(h, 'done', 'user', 'Do not run this')
+    await messageMember(h, 'review', 'team-lead', 'Do not bypass approval')
+    const starts = spyOn(h.service, 'startSession')
+    try {
+      const restored = await planRequest(h)
+      expect(restored.control).toEqual(pause.control)
+      await Bun.sleep(600)
+      expect(starts).not.toHaveBeenCalled()
+      const resume = { ...identity, controlRevision: restored.control.revision, requestId: 'continue-1',
+        members: [{ id: 'reader', sessionId: h.memberIds.reader, runtime: { providerId: h.providerId, modelId: 'opus' } }] }
+      const wrong = await planRequest(h, 'resume', { ...resume, members: [{ id: 'review', sessionId: h.memberIds.review }] })
+      expect(wrong.status).toBe(409)
+      const rejected = await planRequest(h, 'resume', { ...resume, requestId: 'bad-model', members: [
+        { ...resume.members[0], runtime: { providerId: h.providerId, modelId: 'inherit' } },
+      ] })
+      expect(rejected.status).toBe(400)
+      expect((await planRequest(h)).plan).toEqual(plan)
+      const result = await planRequest(h, 'resume', resume)
+      expect(result.status).toBe(200)
+      expect(result.control.state).toBe('partial')
+      expect(result.plan.approvedSnapshot.requestId).toBe('approve')
+      expect(result.plan.approvedSnapshot.members.map(member => member.runtime.modelId)).toEqual(['cheap', 'cheap', 'capable'])
+      expect((await planRequest(h, 'resume', resume)).status).toBe(200)
+      expect((await planRequest(h, 'resume', { ...resume, members: [{ id: 'review', sessionId: h.memberIds.review }] })).status).toBe(409)
+      await h.waitFor(async () => h.requests.length > 3 && !(await readUnreadMessages('reader', h.teamName)).length, 'one accepted instruction')
+      expect(starts.mock.calls.map(([id]) => id)).toEqual([h.memberIds.reader])
+      expect(h.requests.slice(3)).toMatchObject([{ agent: 'reader', model: 'capable', resumed: h.memberIds.reader, prompt: expect.stringContaining('Unsent instruction') }])
+      expect((await readMailboxHistory('reader', h.teamName)).filter(message => message.id === unsent!.id)).toMatchObject([{ read: true }])
+      expect((await listTasks(list)).find(task => task.id === done.id)?.status).toBe('completed')
+      expect((await planRequest(h)).control.members[1]).toMatchObject({ state: 'waiting_approval', requestIds: ['approval-1'] })
+    } finally { starts.mockRestore() }
+  } finally { await h.cleanup() }
+}, 30_000)
+
+test('cold recovery without a pause freezes finished work and unresolved approvals, including direct model edits', async () => {
+  const runtime = await import('./teamPlanRuntime.js')
+  const { listTasks, updateTask, getCanonicalTeamTaskListId } = await import('../../utils/tasks.js')
+  const { handleTeamsApi } = await import('../api/teams.js')
+  const h = await startHarness(['done', 'review', 'reader'])
+  const updateModel = async (agent: string, fields: object = {}) => {
+    const url = new URL(`http://127.0.0.1/api/teams/${h.teamName}/members/${agent}/runtime`)
+    return handleTeamsApi(new Request(url, { method: 'PATCH', body: JSON.stringify({
+      providerId: h.providerId, modelId: 'opus', ...fields,
+    }) }), url, url.pathname.slice(1).split('/'))
+  }
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 3, 'initial turns')
+    const list = getCanonicalTeamTaskListId(h.teamName)
+    const done = (await listTasks(list)).find(task => task.owner === 'done')!
+    await updateTask(list, done.id, { status: 'completed' })
+    h.service.handleSdkPayload(h.memberIds.review!, JSON.stringify({
+      type: 'control_request', request_id: 'pending-tool',
+      request: { subtype: 'can_use_tool', tool_name: 'Read', tool_use_id: 'tool', input: {} },
+    }))
+    await h.waitFor(async () => JSON.stringify(await h.teamMember('review')).includes('pending-tool'), 'approval persisted')
+    expect((await updateModel('review')).status).toBe(409)
+    expect((await updateModel('reader@another-team')).status).toBe(409)
+    expect((await updateModel('reader', { sessionId: 'retired' })).status).toBe(409)
+    expect((await updateModel('reader', { incarnationId: 'retired' })).status).toBe(409)
+    runtime.forgetTeamPlanRuntimesForTests()
+    await Promise.all(Object.values(h.memberIds).map(id => h.service.stopSessionAndWait(id)))
+    await messageMember(h, 'done', 'user', '/compact')
+    await messageMember(h, 'review', 'user', 'unresolved request')
+    const starts = spyOn(h.service, 'startSession')
+    try {
+      const restored = await planRequest(h)
+      expect(restored.control.members).toMatchObject([
+        { state: 'completed', selectable: false },
+        { state: 'waiting_approval', requestIds: ['pending-tool'], selectable: false },
+        { state: 'stopped', selectable: false },
+      ])
+      expect((await updateModel('done')).status).toBe(409)
+      expect((await updateModel('review')).status).toBe(409)
+      await Bun.sleep(650)
+      expect(starts).not.toHaveBeenCalled()
+      expect((await planRequest(h)).plan.approvedSnapshot?.members.map(member => member.runtime.modelId)).toEqual(['cheap', 'cheap', 'cheap'])
+    } finally { starts.mockRestore() }
+  } finally { await h.cleanup() }
+}, 30_000)
+
+test('each selected restart settles independently and a rejected model keeps its original review', async () => {
+  const runtime = await import('./teamPlanRuntime.js')
+  const { mutateTeamFileAsync } = await import('../../utils/swarm/teamHelpers.js')
+  const h = await startHarness(['reader', 'writer', 'later'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 3, 'initial turns')
+    runtime.forgetTeamPlanRuntimesForTests()
+    await Promise.all(Object.values(h.memberIds).map(id => h.service.stopSessionAndWait(id)))
+    await mutateTeamFileAsync(h.teamName, team => ({
+      ...team, members: team.members.map(entry => ({ ...entry, hold: 'start_failed', terminated: true })),
+    }))
+    const { plan, control } = await planRequest(h)
+    const identity = { sessionId: h.parentId, planId: h.planId, incarnationId: plan.incarnationId,
+      expectedRevision: plan.revision, controlRevision: control.revision, requestId: 'two-at-once' }
+    const request = { ...identity, members: ['reader', 'writer'].map(id => ({
+      id, sessionId: h.memberIds[id], runtime: { providerId: h.providerId, modelId: 'opus' },
+    })) }
+    process.env.FIXTURE_EXIT_ON_SET_MODEL = 'writer'
+    let release!: () => void
+    const wait = new Promise<void>(resolve => { release = resolve })
+    const start = h.service.startSession.bind(h.service)
+    const starts = spyOn(h.service, 'startSession').mockImplementation(async (...args: Parameters<typeof start>) => {
+      if (args[0] === h.memberIds.writer) await wait
+      return start(...args)
+    })
+    const applying = planRequest(h, 'resume', request)
+    try {
+      await h.waitFor(async () => (await h.teamMember('reader'))?.model === 'capable', 'independent successful restart')
+      const during = (await planRequest(h)).control
+      expect(during.state).toBe('resuming')
+      expect(during.members[0]?.finishedAt).toBeNumber()
+      expect(during.members[1]?.finishedAt).toBeUndefined()
+      expect(during.members[1]?.runtime.modelId).toBe('cheap')
+      expect((await planRequest(h, 'resume', request)).status).toBe(409)
+      release()
+      const result = await applying
+      expect(result.control).toMatchObject({ state: 'partial', members: [
+        { id: 'reader', state: 'idle', runtime: { modelId: 'capable' } },
+        { id: 'writer', state: 'start_failed', selectable: true, runtime: { modelId: 'cheap' } },
+        { id: 'later', state: 'start_failed', selectable: true, runtime: { modelId: 'cheap' } },
+      ] })
+      expect(result.control.members[1]!.finishedAt!).toBeGreaterThanOrEqual(result.control.members[0]!.finishedAt!)
+      expect(result.control.members[2]!.startedAt).toBeUndefined()
+      expect(result.plan.approvedSnapshot?.members[1]).toEqual(plan.approvedSnapshot?.members[1])
+      expect(result.plan.approvedSnapshot?.tasks).toEqual(plan.approvedSnapshot?.tasks)
+      expect((await planRequest(h, 'resume', request)).status).toBe(200)
+      expect(starts.mock.calls.map(([id]) => id).sort()).toEqual([h.memberIds.reader, h.memberIds.writer].sort())
+      expect(h.requests).toHaveLength(3)
+    } finally {
+      release()
+      await applying
+      starts.mockRestore()
+    }
+  } finally { await h.cleanup() }
+}, 30_000)
+
+test('a frozen team refuses direct commands and model changes until the chosen member is released', async () => {
+  const h = await startHarness(['reader', 'writer'])
+  const runtime = await import('./teamPlanRuntime.js')
+  const { handleTeamsApi } = await import('../api/teams.js')
+  const { readUnreadMessages } = await import('../../utils/teammateMailbox.js')
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 2, 'initial reports')
+    const { plan } = await planRequest(h)
+    const identity = { sessionId: h.parentId, planId: h.planId, incarnationId: plan.incarnationId, expectedRevision: plan.revision }
+    expect((await planRequest(h, 'pause', { ...identity, requestId: 'pause', controlRevision: 0 })).status).toBe(200)
+    const send = async (member: string, sessionId: string) => {
+      const url = new URL(`http://127.0.0.1/api/teams/${h.teamName}/members/${member}@${h.teamName}/messages`)
+      return (await handleTeamsApi(new Request(url, { method: 'POST', body: JSON.stringify({
+        content: '/compact', sessionId, incarnationId: plan.incarnationId,
+      }) }), url, url.pathname.slice(1).split('/'))).status
+    }
+    expect(await send('reader', h.memberIds.reader!)).toBe(409)
+    expect(await readUnreadMessages('reader', h.teamName)).toHaveLength(0)
+    await expect(runtime.changeTeamMemberRuntime(h.teamName, 'writer', { modelId: 'opus', providerId: h.providerId })).rejects.toThrow()
+    const resumed = await planRequest(h, 'resume', { ...identity, requestId: 'one', controlRevision: 1,
+      members: [{ id: 'reader', sessionId: h.memberIds.reader, runtime: { providerId: h.providerId, modelId: 'opus' } }],
+    })
+    expect(resumed.control).toMatchObject({ state: 'partial', members: [
+      { id: 'reader', state: 'stopped', runtime: { modelId: 'capable' } },
+      { id: 'writer', state: 'paused', runtime: { modelId: 'cheap' } },
+    ] })
+    expect(await send('writer', h.memberIds.writer!)).toBe(409)
+    expect(await send('reader', h.memberIds.writer!)).toBe(409)
+    await Bun.sleep(550)
+    expect(h.service.hasSession(h.memberIds.reader!)).toBe(false)
+    expect(h.service.hasSession(h.memberIds.writer!)).toBe(false)
+    expect(await send('reader', h.memberIds.reader!)).toBe(200)
+    await h.waitFor(() => h.memberRequests('reader').length > 1, 'explicit command')
+    expect(h.requests.slice(2)).toMatchObject([{ agent: 'reader', resumed: h.memberIds.reader, model: 'capable' }])
+  } finally { await h.cleanup() }
+}, 30_000)
+
+test('an in-flight direct model change excludes another edit and pause and clears answered permission identities', async () => {
+  const h = await startHarness(['reader'])
+  const { changeTeamMemberRuntime } = await import('./teamPlanRuntime.js')
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial report')
+    h.service.handleSdkPayload(h.memberIds.reader!, JSON.stringify({
+      type: 'control_request', request_id: 'answer-once',
+      request: { subtype: 'can_use_tool', tool_name: 'Read', tool_use_id: 'read', input: {} },
+    }))
+    await h.waitFor(async () => JSON.stringify(await h.teamMember('reader')).includes('answer-once'), 'request identity')
+    expect(h.service.respondToPermission(h.parentId, 'answer-once', false)).toBe(true)
+    await h.waitFor(async () => !JSON.stringify(await h.teamMember('reader')).includes('answer-once'), 'permission settlement')
+    const { plan } = await planRequest(h)
+    let release!: () => void
+    const pending = new Promise<void>(resolve => { release = resolve })
+    const control = h.service.requestControl.bind(h.service)
+    const request = spyOn(h.service, 'requestControl').mockImplementation(async (...args: Parameters<typeof control>) => {
+      if (args[0] === h.memberIds.reader) await pending
+      return control(...args)
+    })
+    const change = (modelId: string) => changeTeamMemberRuntime(h.teamName, 'reader', { providerId: h.providerId, modelId })
+    const applying = change('opus')
+    try {
+      await h.waitFor(() => request.mock.calls.length > 0, 'model confirmation')
+      await expect(change('sonnet')).rejects.toThrow('already in progress')
+      expect((await planRequest(h, 'pause', {
+        sessionId: h.parentId, planId: h.planId, incarnationId: plan.incarnationId,
+        expectedRevision: plan.revision, requestId: 'pause', controlRevision: 0,
+      })).status).toBe(409)
+    } finally {
+      release()
+      await applying
+      request.mockRestore()
+    }
+    expect((await planRequest(h)).control.members[0]).toMatchObject({ state: 'idle', requestIds: [], runtime: { modelId: 'capable' } })
+  } finally { await h.cleanup() }
+}, 30_000)
+
+test('an older inbox acknowledgement cannot clear a different admission with the same message keys', async () => {
+  const mailbox = await import('../../utils/teammateMailbox.js')
+  const { mutateTeamFileAsync } = await import('../../utils/swarm/teamHelpers.js')
+  const { memberControl } = await import('./teamRuntimeControl.js')
+  const h = await startHarness(['reader'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial result')
+    const mark = mailbox.markMessagesAsReadByPredicate
+    let replaced = false
+    const acknowledge = spyOn(mailbox, 'markMessagesAsReadByPredicate').mockImplementation(async (...args: Parameters<typeof mark>) => {
+      const result = await mark(...args)
+      if (args[0] !== 'reader' || replaced) return result
+      await mutateTeamFileAsync(h.teamName, team => ({
+        ...team, members: team.members.map(raw => {
+          const prior = memberControl(raw).mailDelivery
+          return prior ? { ...raw, mailDelivery: { ...prior, id: 'new-admission', state: 'sending' } } : raw
+        }),
+      }))
+      replaced = true
+      return result
+    })
+    try {
+      await messageMember(h, 'reader', 'user', 'Once')
+      await h.waitFor(() => replaced && h.requests.length === 2, 'first receipt')
+      await Bun.sleep(550)
+      expect(await h.teamMember('reader')).toMatchObject({ mailDelivery: { id: 'new-admission', state: 'sending' } })
+      expect((await planRequest(h)).control.members[0]).toMatchObject({ state: 'unknown', selectable: false })
+    } finally { acknowledge.mockRestore() }
+  } finally { await h.cleanup() }
+}, 30_000)
+
+test.each(['accepted', 'uncertain'])('a cold restart never replays %s mail after an interrupted receipt', async outcome => {
+  const runtime = await import('./teamPlanRuntime.js')
+  const locks = await import('../../utils/lockfile.js')
+  const { getInboxPath, readUnreadMessages } = await import('../../utils/teammateMailbox.js')
+  const h = await startHarness(['reader'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial result')
+    const inbox = getInboxPath('reader', h.teamName)
+    const lock = locks.lock
+    const send = h.service.sendMessage.bind(h.service)
+    let attempts = 0
+    const blocked = spyOn(locks, 'lock').mockImplementation(async (file, options) => {
+      if (file === inbox && attempts) throw Object.assign(new Error('receipt unavailable'), { code: 'ELOCKED' })
+      return lock(file, options)
+    })
+    const sender = spyOn(h.service, 'sendMessage').mockImplementation(async (...args: Parameters<typeof send>) => {
+      const accepted = await send(...args)
+      if (args[0] === h.memberIds.reader) {
+        attempts++
+        if (outcome === 'uncertain') throw new Error('fixture socket disconnected after write')
+      }
+      return accepted
+    })
+    try {
+      await messageMember(h, 'reader', 'user', 'Only once')
+      await h.waitFor(async () => h.requests.some(item => item.prompt.includes('Only once')) &&
+        (await h.teamMember('reader'))?.isActive === false, 'worker result before receipt')
+      runtime.forgetTeamPlanRuntimesForTests()
+      await h.service.stopSessionAndWait(h.memberIds.reader!)
+    } finally {
+      blocked.mockRestore()
+      sender.mockRestore()
+    }
+    expect(await runtime.rehydrateTeamPlanRuntimesForSession(h.parentId)).toBe(true)
+    await Bun.sleep(900)
+    expect(h.requests.filter(item => item.prompt.includes('Only once'))).toHaveLength(1)
+    expect(h.service.hasSession(h.memberIds.reader!)).toBe(false)
+    expect(await readUnreadMessages('reader', h.teamName)).toHaveLength(outcome === 'accepted' ? 0 : 1)
+  } finally { await h.cleanup() }
+}, 30_000)
+
+test.each(['running', 'paused'])('roster lock loss holds a %s member until its instruction can be admitted', async state => {
+  const locks = await import('../../utils/lockfile.js')
+  const { getTeamFilePath } = await import('../../utils/swarm/teamHelpers.js')
+  const { readUnreadMessages } = await import('../../utils/teammateMailbox.js')
+  const h = await startHarness(['reader'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial result')
+    if (state === 'paused') {
+      h.service.sendInterrupt(h.parentId)
+      await h.service.waitForTeamWorkersStopped(h.parentId)
+      await h.waitFor(async () => (await h.teamMember('reader'))?.terminated === true, 'paused roster')
+    }
+    const lock = locks.lock
+    let denied = 0
+    const unavailable = spyOn(locks, 'lock').mockImplementation(async (path, options) => {
+      if (path !== getTeamFilePath(h.teamName)) return lock(path, options)
+      denied++
+      throw Object.assign(new Error('fixture roster lock lost'), { code: 'ECOMPROMISED' })
+    })
+    try {
+      await messageMember(h, 'reader', 'user', 'Run only after recovery')
+      await h.waitFor(() => denied >= 2 || h.requests.length > 1, 'roster admission attempts')
+      expect(h.service.hasSession(h.memberIds.reader!)).toBe(state === 'running')
+      expect(h.requests).toHaveLength(1)
+      expect((await readUnreadMessages('reader', h.teamName)).map(message => message.text)).toEqual(['Run only after recovery'])
+    } finally {
+      unavailable.mockRestore()
+    }
+    await h.waitFor(async () => h.requests.length > 1 && !(await readUnreadMessages('reader', h.teamName)).length, 'recovered delivery')
+    expect(h.requests.slice(1)).toMatchObject([{ agent: 'reader', prompt: expect.stringContaining('Run only after recovery') }])
+  } finally {
+    await h.cleanup()
+  }
+}, 30_000)
+
+test('losing the roster lock on retry commit requires an explicit continuation after reacquisition', async () => {
+  const runtime = await import('./teamPlanRuntime.js')
+  const locks = await import('../../utils/lockfile.js')
+  const { getTeamFilePath, readTeamFile } = await import('../../utils/swarm/teamHelpers.js')
+  runtime.setTeamRuntimeTimingForTests({ autoContinueDelaysMs: [150] })
+  const h = await startHarness(['reader'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial result')
+    const lock = locks.lock
+    let lost = false
+    const compromised = spyOn(locks, 'lock').mockImplementation(async (path, options) => {
+      const release = await lock(path, options)
+      if (path !== getTeamFilePath(h.teamName)) return release
+      return async () => {
+        await release()
+        if (!lost && readTeamFile(h.teamName)?.members.some(member => member.autoRetry)) {
+          lost = true
+          throw Object.assign(new Error('fixture lost the roster lock at release'), { code: 'ECOMPROMISED' })
+        }
+      }
+    })
+    try {
+      h.replies.push('FIXTURE_ERROR:API Error: 502 Bad Gateway')
+      await messageMember(h, 'reader', 'user', 'Review the runner')
+      await h.waitFor(() => lost, 'lock loss while recording retry')
+    } finally {
+      compromised.mockRestore()
+    }
+    await h.waitFor(async () => h.requests.length > 2 || (await h.teamMember('reader'))?.retryInterrupted === true, 'retry reconciliation')
+    expect(h.requests).toHaveLength(2)
+    expect(await h.teamMember('reader')).toMatchObject({ isActive: false, retryInterrupted: true, lastError: expect.stringContaining('502') })
+    expect((await h.teamMember('reader'))?.autoRetry).toBeUndefined()
+    await messageMember(h, 'reader', 'user', 'Continue after checking the failure')
+    await h.waitFor(async () => h.requests.length === 3 && !(await h.teamMember('reader'))?.retryInterrupted, 'explicit continuation')
+    expect(h.requests[2]!.prompt).toContain('Continue after checking the failure')
+  } finally {
+    await h.cleanup()
+  }
+}, 30_000)
+
+test.each(['Review once', '/compact'])('a lost inbox acknowledgement retries only the receipt for %s', async instruction => {
+  const locks = await import('../../utils/lockfile.js')
+  const { getInboxPath, readUnreadMessages, readMailboxHistory } = await import('../../utils/teammateMailbox.js')
+  const h = await startHarness(['reader'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial result')
+    const inbox = getInboxPath('reader', h.teamName)
+    const lock = locks.lock
+    let inboxWrites = 0
+    const contention = spyOn(locks, 'lock').mockImplementation(async (path, options) => {
+      // Admit the user message, then fail the first acknowledgement after the SDK accepted it.
+      if (path === inbox && ++inboxWrites === 2) {
+        throw Object.assign(new Error('fixture inbox busy'), { code: 'ELOCKED' })
+      }
+      return lock(path, options)
+    })
+    try {
+      await messageMember(h, 'reader', 'user', instruction)
+      await h.waitFor(async () => inboxWrites >= 3 && !(await readUnreadMessages('reader', h.teamName)).length, 'inbox lock recovery')
+    } finally {
+      contention.mockRestore()
+    }
+    await messageMember(h, 'reader', 'user', 'Next independent instruction')
+    await h.waitFor(() => h.requests.some(item => item.prompt.includes('Next independent instruction')), 'new delivery')
+    expect(h.requests.filter(item => item.prompt.includes(instruction))).toHaveLength(1)
+    expect((await readMailboxHistory('reader', h.teamName)).filter(item => item.text === instruction)).toMatchObject([{ read: true }])
+  } finally {
+    await h.cleanup()
+  }
+}, 30_000)
+
+test('rehydration checks archived receipts before waking a member on a stale live inbox', async () => {
+  const runtime = await import('./teamPlanRuntime.js')
+  const { getInboxPath, readUnreadMessages, readMailboxHistory } = await import('../../utils/teammateMailbox.js')
+  const h = await startHarness(['reader'])
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial result')
+    const inbox = getInboxPath('reader', h.teamName)
+    await messageMember(h, 'reader', 'user', 'Already accepted')
+    await h.waitFor(async () => (await h.leadNotifications()).length === 2 && !(await readUnreadMessages('reader', h.teamName)).length, 'archived delivery')
+    runtime.forgetTeamPlanRuntimesForTests()
+    await h.service.stopSessionAndWait(h.memberIds.reader!)
+    // A crash after history append and before the atomic inbox replacement leaves both copies.
+    const [archived] = await readMailboxHistory('reader', h.teamName)
+    await writeFile(inbox, JSON.stringify([{ ...archived, read: false }]))
+    await messageMember(h, 'reader', 'user', 'New work after restart')
+    expect(await runtime.rehydrateTeamPlanRuntimesForSession(h.parentId)).toBe(true)
+    await h.waitFor(() => h.requests.some(item => item.prompt.includes('New work after restart')), 'new work after recovery')
+    expect(h.requests.filter(item => item.prompt.includes('Already accepted'))).toHaveLength(1)
+    expect(h.requests.at(-1)?.resumed).toBe(h.memberIds.reader)
+  } finally {
+    await h.cleanup()
+  }
+}, 30_000)
 
 // shortcut: executable worker fixtures use POSIX shebangs; add native .exe fixtures for Windows.
 const restartRuntimes = ['default', ...(process.platform === 'win32' ? [] : ['installed', 'bundled', 'legacy'] as const)] as const
@@ -809,6 +1267,54 @@ test('ending a lead (/clear or deletion) stops its team and removes only its rev
   }
 }, 30_000)
 
+test.each(['plan', 'parent'])('ending the old %s cannot remove a same-name replacement during worker shutdown', async target => {
+  const runtime = await import('./teamPlanRuntime.js')
+  const { cleanupTeamDirectories, readTeamFile, writeTeamFileAsync } = await import('../../utils/swarm/teamHelpers.js')
+  const { readTeamPlan, ensureTeamDraft } = await import('../../utils/swarm/teamPlanStore.js')
+  const tasks = await import('../../utils/tasks.js')
+  const h = await startHarness(['reader'])
+  const release = Promise.withResolvers<void>()
+  const stop = h.service.stopSessionAndWait.bind(h.service)
+  let draining = false
+  const shutdown = spyOn(h.service, 'stopSessionAndWait').mockImplementation(async (...args) => {
+    await stop(...args)
+    if (args[0] === h.memberIds.reader) {
+      draining = true
+      await release.promise
+    }
+  })
+  const control = spyOn(h.service, 'requestControl')
+  let ending: Promise<unknown> | undefined
+  try {
+    await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial result')
+    const old = (await readTeamPlan(h.teamName))!
+    const team = readTeamFile(h.teamName)!
+    ending = target === 'plan' ? runtime.endTeamOfPlan(old) : runtime.endTeamsForParent(h.parentId)
+    await h.waitFor(() => draining, 'old worker shutdown')
+    await cleanupTeamDirectories(h.teamName)
+    const listId = tasks.getCanonicalTeamTaskListId(h.teamName)
+    const createdAt = team.createdAt + 1
+    await tasks.withTaskListLifecycleLock(listId, async () => {
+      await tasks.beginTaskListLifecycle(listId, { teamName: h.teamName, leadSessionId: h.parentId, createdAt })
+      await writeTeamFileAsync(h.teamName, { ...team, createdAt, members: [] })
+    })
+    const replacement = await ensureTeamDraft(h.teamName, h.parentId, old.leaderRuntime, { workDir: home })
+    await tasks.createTask(listId, { subject: 'Replacement task', description: '', status: 'pending', blocks: [], blockedBy: [] })
+    release.resolve()
+    await ending
+    expect(readTeamFile(h.teamName)?.createdAt).toBe(createdAt)
+    expect((await readTeamPlan(h.teamName))?.planId).toBe(replacement.planId)
+    expect((await tasks.listTasks(listId)).map(task => task.subject)).toEqual(['Replacement task'])
+    expect(control.mock.calls.some(([, request]) => request.subtype === 'team_runtime_ended')).toBe(false)
+  } finally {
+    release.resolve()
+    await ending?.catch(() => {})
+    shutdown.mockRestore()
+    control.mockRestore()
+    await h.cleanup()
+  }
+}, 30_000)
+
 test('a newly unblocked task wakes its idle owner once', async () => {
   const { setTeamRuntimeTimingForTests } = await import('./teamPlanRuntime.js')
   setTeamRuntimeTimingForTests({ unblockedTaskWakeDelayMs: 0 })
@@ -1265,7 +1771,7 @@ test("an idle member switched to another provider restarts from its own conversa
     await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial turn report')
     await h.waitFor(async () => (await h.teamMember('reader'))?.isActive === false, 'idle member')
     // Same loopback upstream, different provider: its model name shows which one the member uses.
-    const other = await new ProviderService().addProvider({ presetId: 'custom', name: 'other', baseUrl: h.upstreamUrl, apiKey: 'fake', models: { main: 'other-model', sonnet: 'other-model', opus: 'other-model', haiku: 'other-model' } })
+    const other = await new ProviderService().addProvider({ ...fixtureProvider, name: 'other', baseUrl: h.upstreamUrl, apiKey: 'fake', models: { main: 'other-model', sonnet: 'other-model', opus: 'other-model', haiku: 'other-model' } })
     const member = await changeTeamMemberRuntime(h.teamName, `reader@${h.teamName}`, { providerId: other.id, modelId: 'other-model' })
     expect(member).toMatchObject({ model: 'other-model', providerId: other.id, providerName: 'other' })
     await h.waitFor(() => h.service.hasSession(h.memberIds.reader!), 'member restarted')
@@ -1286,7 +1792,7 @@ test("a busy member's provider is not switched under it", async () => {
     const { changeTeamMemberRuntime } = await import('./teamPlanRuntime.js')
     const { ProviderService } = await import('./providerService.js')
     await h.waitFor(async () => (await h.leadNotifications()).length === 1, 'initial turn report')
-    const other = await new ProviderService().addProvider({ presetId: 'custom', name: 'other', baseUrl: 'http://127.0.0.1:9', apiKey: 'fake', models: { main: 'other-model', sonnet: 'other-model', opus: 'other-model', haiku: 'other-model' } })
+    const other = await new ProviderService().addProvider({ ...fixtureProvider, name: 'other', baseUrl: 'http://127.0.0.1:9', apiKey: 'fake', models: { main: 'other-model', sonnet: 'other-model', opus: 'other-model', haiku: 'other-model' } })
     const release = h.holdReplies()
     try {
       await messageMember(h, 'reader', 'team-lead', 'Review the runner')
@@ -1407,7 +1913,7 @@ test('a model switch the member cannot take changes nothing, and a failed restar
     expect((await planRuntime()).modelId).toBe('cheap')
 
     // A restart on another provider that fails (the fixture member dies when a new process is told its model).
-    const other = await new ProviderService().addProvider({ presetId: 'custom', name: 'other', baseUrl: h.upstreamUrl, apiKey: 'fake', models: { main: 'other-model', sonnet: 'other-model', opus: 'other-model', haiku: 'other-model' } })
+    const other = await new ProviderService().addProvider({ ...fixtureProvider, name: 'other', baseUrl: h.upstreamUrl, apiKey: 'fake', models: { main: 'other-model', sonnet: 'other-model', opus: 'other-model', haiku: 'other-model' } })
     process.env.FIXTURE_EXIT_ON_SET_MODEL = 'reader'
     await expect(changeTeamMemberRuntime(h.teamName, `reader@${h.teamName}`, { providerId: other.id, modelId: 'other-model' })).rejects.toThrow('could not start on other')
     expect(await h.teamMember('reader')).toMatchObject({ model: 'cheap', providerId: h.providerId })

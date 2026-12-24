@@ -120,6 +120,8 @@ export async function* handleStopHooks(
   StopHookResult
 > {
   const hookStartTime = Date.now()
+  const signal = toolUseContext.abortController.signal
+  if (signal.aborted) return { blockingErrors: [], preventContinuation: true }
 
   const stopHookContext: REPLHookContext = {
     messages: [...messagesForQuery, ...assistantMessages],
@@ -164,11 +166,18 @@ export async function* handleStopHooks(
           level: 'error',
         })
       })
-    await Promise.race([
-      p,
-      // eslint-disable-next-line no-restricted-syntax -- sleep() has no .unref(); timer must not block exit
-      new Promise<void>(r => setTimeout(r, 60_000).unref()),
-    ])
+    const timeout = Promise.withResolvers<void>()
+    const timer = setTimeout(timeout.resolve, 60_000)
+    timer.unref?.()
+    const onAbort = () => timeout.resolve()
+    signal.addEventListener('abort', onAbort, { once: true })
+    try {
+      await Promise.race([p, timeout.promise])
+    } finally {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', onAbort)
+    }
+    if (signal.aborted) return { blockingErrors: [], preventContinuation: true }
   }
   // --bare / SIMPLE: skip background bookkeeping (prompt suggestion,
   // memory extraction, auto-dream). Scripted -p calls don't want auto-memory
@@ -262,6 +271,7 @@ export async function* handleStopHooks(
     const goalBlockingMessages = new Set<Message>()
 
     for await (const result of generator) {
+      if (signal.aborted) return { blockingErrors: [], preventContinuation: true }
       if (result.message) {
         yield result.message
         // Track toolUseID from progress messages and count hooks
@@ -388,6 +398,8 @@ export async function* handleStopHooks(
         return { blockingErrors: [], preventContinuation: true }
       }
     }
+
+    if (signal.aborted) return { blockingErrors: [], preventContinuation: true }
 
     // Resolve any pending preventContinuation after collecting all results.
     // If a goal hook's blockingError was seen, the preventContinuation was
@@ -605,6 +617,7 @@ export async function* handleStopHooks(
 
     return { blockingErrors: [], preventContinuation: false }
   } catch (error) {
+    if (signal.aborted) return { blockingErrors: [], preventContinuation: true }
     const durationMs = Date.now() - hookStartTime
     logEvent('tengu_stop_hook_error', {
       duration: durationMs,

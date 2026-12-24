@@ -2,6 +2,12 @@ import { EventEmitter } from 'node:events'
 import { migrationMaintenance } from '../migrationMaintenance.js'
 import type { RuntimeEvent } from '../runtime/contract.js'
 import type { RuntimeTurnMessage } from '../ws/events.js'
+import { redactDiagnosticText } from './diagnosticRedaction.js'
+import { sanitizeRetryDiagnosticText } from '../../services/api/errorUtils.js'
+
+export function runtimeToolName(name: string): string {
+  return sanitizeRetryDiagnosticText(redactDiagnosticText(name.slice(0, 256))).trim() || 'tool'
+}
 
 // The outer seq belongs to resumable WebSocket delivery. Only expose known
 // product fields, never the engine's native records or approval payloads.
@@ -13,12 +19,40 @@ export function runtimeTurnMessage(event: RuntimeEvent, turnId: string, origin: 
     case 'assistant.thinking':
     case 'assistant.message': runtime.text = event.text; break
     case 'session.state': runtime.state = event.state; break
-    case 'turn.completed': runtime.reason = event.reason; break
+    case 'commands.changed': runtime.commands = event.commands; break
+    case 'session.title': runtime.title = event.title; break
+    case 'plan':
+      runtime.plan = event.entries
+      if (event.planId) runtime.planId = event.planId
+      if (event.removed) runtime.removed = true
+      break
+    case 'turn.completed':
+      runtime.reason = event.reason
+      if (event.sessionUsage) {
+        const { inputTokens, outputTokens } = event.sessionUsage
+        runtime.sessionUsage = { inputTokens, outputTokens }
+      }
+      break
+    case 'usage':
+      if (event.contextUsed !== undefined) runtime.contextUsed = event.contextUsed
+      if (event.contextSize !== undefined) runtime.contextSize = event.contextSize
+      if (event.cost) runtime.cost = { amount: event.cost.amount, currency: event.cost.currency }
+      break
     case 'tool.started':
-    case 'tool.updated':
-    case 'tool.completed': runtime.toolCallId = event.toolCallId; break
+      runtime.toolCallId = event.toolCallId
+      if (event.toolUseId) runtime.toolUseId = event.toolUseId
+      runtime.toolName = runtimeToolName(event.name)
+      break
+    case 'tool.updated': runtime.toolCallId = event.toolCallId; break
+    case 'tool.completed':
+      runtime.toolCallId = event.toolCallId
+      runtime.isError = event.isError
+      if (event.incomplete) runtime.incomplete = true
+      if (event.resultSummary) runtime.resultSummary = event.resultSummary
+      break
     case 'approval.requested':
       runtime.requestId = event.request.requestId
+      if (event.request.toolUseId) runtime.toolUseId = event.request.toolUseId
       runtime.approval = {
         title: event.request.title,
         kind: event.request.kind,

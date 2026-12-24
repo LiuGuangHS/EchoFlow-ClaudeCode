@@ -688,9 +688,11 @@ describe('SessionService', () => {
 
   it('should list sessions from JSONL files', async () => {
     const sessionId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+    const cwd = path.join(tmpDir, 'plain-project')
+    await fs.mkdir(cwd)
     await writeSessionFile('-tmp-testproject', sessionId, [
       makeSnapshotEntry(),
-      makeUserEntry('Hello Claude'),
+      { ...makeUserEntry('Hello Claude'), cwd },
       makeAssistantEntry('Hi there!'),
     ])
 
@@ -703,7 +705,7 @@ describe('SessionService', () => {
     expect(session.title).toBe('Hello Claude')
     expect(session.messageCount).toBe(2) // 1 user + 1 assistant
     expect(session.projectPath).toBe('-tmp-testproject')
-    expect(session.projectRoot).toBe('/tmp/test')
+    expect(session.projectRoot).toBe(await fs.realpath(cwd))
   })
 
   it('should keep duplicate session ids from different transcript paths distinct', async () => {
@@ -2156,6 +2158,21 @@ describe('SessionService', () => {
     const after = await service.getSessionMessagesSignature(sessionId)
 
     expect(before).not.toBe(after)
+  })
+
+  it('hides an explicit synthetic notice without isMeta in both full and paged histories', async () => {
+    const sessionId = crypto.randomUUID()
+    await writeSessionFile('-tmp-project', sessionId, [
+      makeSnapshotEntry(),
+      { ...makeUserEntry('Build finished', crypto.randomUUID()), isSynthetic: true },
+      makeAssistantEntry('Verified', crypto.randomUUID()),
+    ])
+    for (const messages of [
+      await service.getSessionMessages(sessionId),
+      (await service.getSessionHistoryPage(sessionId, { limit: 10 })).messages,
+    ]) {
+      expect(messages.map(message => message.type)).toEqual(['assistant'])
+    }
   })
 
   it('projects a synthetic interruption as stopped status while hiding no-response and malformed breadcrumbs', async () => {
@@ -5796,6 +5813,61 @@ describe('Sessions API', () => {
         source: 'plugin',
       }),
     )
+  })
+
+  it('links workspace Git identity to the same session review and rejects malformed PR revisions', async () => {
+    const workDir = await createWorkspaceApiGitRepo(tmpDir)
+    const { sessionId } = await service.createSession(workDir)
+    const sessionUrl = `${baseUrl}/api/sessions/${sessionId}`
+    const git = await fetch(`${sessionUrl}/workspace/git`)
+    expect(git.status).toBe(200)
+    const head = await git.json()
+    expect(head).toMatchObject({ state: 'ok', revision: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    const review = await fetch(`${sessionUrl}/review?source=uncommitted`)
+    expect(review.status).toBe(200)
+    expect(await review.json()).toMatchObject({ git: head, viewRevision: expect.any(String) })
+    expect((await fetch(`${sessionUrl}/workspace/git?pr=bad`)).status).toBe(400)
+    expect((await fetch(`${sessionUrl}/workspace/git?pr=${'0'.repeat(64)}&pr=bad`)).status).toBe(400)
+    expect((await fetch(`${sessionUrl}/workspace/git?cwd=/tmp`)).status).toBe(400)
+    expect((await fetch(`${sessionUrl}/workspace/git/extra`)).status).toBe(404)
+  })
+
+  it('limits session workflow history to display fields for a known session', async () => {
+    const workDir = await fs.mkdtemp(path.join(tmpDir, 'workflow-history-'))
+    const { sessionId } = await service.createSession(workDir)
+    const { workflowService } = await import('../services/workflowService.js')
+    const run = {
+      runId: 'run', taskId: 'attempt', ownerAgentId: 'lead', workflowName: 'review',
+      status: 'completed' as const, startedAt: 10, updatedAt: 20, result: 'finished',
+      script: 'private-code', scriptPath: '/private/directory/task.js',
+      agents: [{ agentId: 'agent', agentIndex: 0, label: 'test', state: 'done' as const, phaseIndex: 0, prompt: 'private-input' }],
+      progress: [
+        { type: 'workflow_phase' as const, index: 0, title: 'checks' },
+        { type: 'workflow_agent' as const, index: 0, label: 'test', state: 'done' as const, promptPreview: 'private-preview' },
+      ],
+    }
+    const runs = spyOn(workflowService, 'reconstructSessionRuns').mockResolvedValue([run])
+    try {
+      const url = `${baseUrl}/api/sessions/${sessionId}/workflows`
+      expect((await fetch(`${baseUrl}/api/sessions/${crypto.randomUUID()}/workflows`)).status).toBe(404)
+      expect((await fetch(url + '/run')).status).toBe(404)
+      expect((await fetch(url + '?cwd=/tmp')).status).toBe(400)
+      expect((await fetch(url, { method: 'POST' })).status).toBe(405)
+      expect(runs).not.toHaveBeenCalled()
+      const response = await fetch(url)
+      expect(response.status).toBe(200)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      const history = await response.json()
+      expect(history).toMatchObject({ runs: [{
+        runId: 'run', taskId: 'attempt', ownerAgentId: 'lead', result: 'finished',
+        agents: [{ label: 'test', state: 'done' }],
+        progress: [{ title: 'checks' }, { label: 'test' }],
+      }] })
+      expect(JSON.stringify(history)).not.toContain('private')
+      expect(runs).toHaveBeenCalledWith(sessionId)
+    } finally {
+      runs.mockRestore()
+    }
   })
 
   it('GET /api/sessions/:id/workspace/status|tree|search|file|diff should return workspace data', async () => {

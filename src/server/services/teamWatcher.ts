@@ -11,6 +11,7 @@
  */
 
 import { readTeamPlan } from '../../utils/swarm/teamPlanStore.js'
+import { observeSessionTurns } from './sessionTurnEvents.js'
 import { readMemberFailure } from '../../utils/swarm/turnFailure.js'
 import * as fs from 'fs'
 import * as path from 'path'
@@ -41,6 +42,8 @@ type WatchedTeamIdentity = {
 // ─── TeamWatcher ──────────────────────────────────────────────────────────
 
 export class TeamWatcher {
+  private unobserve?: () => void
+  private nativeFrames = new Map<string, WatchedTeamIdentity & { version: string }>()
   private intervalId: ReturnType<typeof setInterval> | null = null
   private checkPromise: Promise<void> | null = null
   private lastPlanRevisions = new Map<string, string>()
@@ -60,12 +63,13 @@ export class TeamWatcher {
     private readonly archive: Pick<
       TeamService,
       'getWorkbench' | 'markWorkbenchArchiveDeleted'
-    > = teamService,
+    > & Partial<Pick<TeamService, 'getTeam' | 'observeNativeTurn' | 'nativeWorkbenchUpdates'>> = teamService,
   ) {}
 
   /** Start polling for team changes. */
   start(intervalMs = 3000): void {
     if (this.intervalId) return // already running
+    this.unobserve = observeSessionTurns(event => this.archive.observeNativeTurn?.(event))
     // Run an initial check immediately, then start the interval
     void this.scheduleCheck()
     this.intervalId = setInterval(() => void this.scheduleCheck(), intervalMs)
@@ -73,6 +77,8 @@ export class TeamWatcher {
 
   /** Stop polling. */
   stop(): void {
+    this.unobserve?.()
+    this.unobserve = undefined
     if (this.intervalId) {
       clearInterval(this.intervalId)
       this.intervalId = null
@@ -91,6 +97,7 @@ export class TeamWatcher {
 
   /** Clear internal snapshot state (useful in tests). */
   reset(): void {
+    this.nativeFrames.clear()
     this.lastPlanRevisions.clear()
     this.lastSnapshots.clear()
     this.lastWorkbenchFingerprints.clear()
@@ -109,7 +116,33 @@ export class TeamWatcher {
     return current
   }
 
+  private async checkNativeSwarms() {
+    if (!this.archive.nativeWorkbenchUpdates) return
+    const current = await this.archive.nativeWorkbenchUpdates()
+    for (const [id, previous] of this.nativeFrames) {
+      if (current.has(id) && (!current.get(id) || current.get(id)?.team.incarnationId === previous.incarnationId)) continue
+      const { version: _version, ...identity } = previous
+      this.nativeFrames.delete(id)
+      this.broadcast({ type: 'team_deleted', ...identity }, id)
+    }
+    for (const [id, snapshot] of current) {
+      if (!snapshot) continue
+      const previous = this.nativeFrames.get(id)
+      if (previous?.version === snapshot.version) continue
+      const { name: teamName, incarnationId, createdAt, members } = snapshot.team
+      const identity = { teamName, incarnationId, createdAt, leadSessionId: id }
+      this.nativeFrames.set(id, { ...identity, version: snapshot.version })
+      if (!previous) this.broadcast({ type: 'team_created', ...identity }, id)
+      this.broadcast({ type: 'team_update', ...identity, members: members.map(member => ({
+        agentId: member.agentId, role: member.name, activity: member.activity,
+        status: member.status === 'failed' ? 'error' : member.status,
+      })) }, id)
+      this.broadcast({ type: 'team_workbench_updated', ...identity }, id)
+    }
+  }
+
   private async check(): Promise<void> {
+    await this.checkNativeSwarms()
     const teamsDir = getTeamsDir()
 
     let entries: fs.Dirent[]
@@ -131,7 +164,7 @@ export class TeamWatcher {
         )
       }
       this.lastPlanRevisions.clear()
-    this.lastSnapshots.clear()
+      this.lastSnapshots.clear()
       this.lastWorkbenchFingerprints.clear()
       this.lastLeadSessionIds.clear()
       this.lastTeamIdentities.clear()
@@ -174,7 +207,7 @@ export class TeamWatcher {
       const leadSessionId = currentIdentity?.leadSessionId ??
         previousIdentity?.leadSessionId ??
         this.lastLeadSessionIds.get(teamName)
-      const workbenchFingerprint = this.buildWorkbenchFingerprint(
+      const workbenchFingerprint = await this.buildWorkbenchFingerprint(
         teamsDir,
         teamName,
         content,
@@ -289,13 +322,24 @@ export class TeamWatcher {
    * Hash all three read-only surfaces so the desktop can invalidate its joined
    * workbench snapshot without receiving file paths or partial file contents.
    */
-  private buildWorkbenchFingerprint(
+  private async buildWorkbenchFingerprint(
     teamsDir: string,
     teamName: string,
     configContent: string,
-  ): string {
+  ): Promise<string> {
     const hash = crypto.createHash('sha256')
     hash.update(configContent)
+    if (this.archive.getTeam) {
+      try {
+        const config = JSON.parse(configContent)
+        if (config.leadSessionId && config.members.some((member: { isActive?: boolean }) => member.isActive === undefined)) {
+          const team = await this.archive.getTeam(teamName)
+          hash.update(JSON.stringify(team.members.map(member => [member.agentId, member.activity])))
+        }
+      } catch {
+        // A concurrent config replacement still invalidates the file fingerprint.
+      }
+    }
     const configDir = path.dirname(teamsDir)
     this.updateHashFromJsonDirectory(
       hash,
@@ -394,7 +438,7 @@ export class TeamWatcher {
         ...(m.terminated === true
           ? { activity: 'stopped' as const }
           : typeof m.isActive === 'boolean'
-            ? { activity: (m.isActive ? 'active' : 'idle') as const }
+            ? { activity: m.isActive ? 'active' as const : 'idle' as const }
             : {}),
         currentTask: (m.currentTask as string) || undefined,
         // Always present so a recovered member clears what the last read set.
@@ -456,7 +500,7 @@ export class TeamWatcher {
     const leadSessionId =
       typeof config.leadSessionId === 'string' ? config.leadSessionId : null
     const teamName = typeof config.name === 'string' ? config.name : 'team'
-    if (!leadSessionId) return []
+    if (!leadSessionId || config.reviewRequired === true) return []
 
     const configMembers = Array.isArray(config.members) ? config.members : []
     const configNames = new Set(

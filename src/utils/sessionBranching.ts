@@ -1,6 +1,7 @@
 import { randomUUID, type UUID } from 'crypto'
 import { mkdir, readFile, readdir, writeFile } from 'fs/promises'
 import * as path from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import type {
   AttributionSnapshotMessage,
   PersistedWorktreeSession,
@@ -98,6 +99,11 @@ export type CreateSessionBranchOptions = {
   sourceWorkDir?: string | null
   sourceRepository?: unknown
   sourceWorktreeSession?: PersistedWorktreeSession | null
+  /** Only the session service can supply a validated, independent ACP binding. */
+  antigravity?: {
+    original: Record<string, unknown>
+    child: Record<string, unknown>
+  }
 }
 
 export class SessionBranchingError extends Error {
@@ -114,7 +120,17 @@ export class SessionBranchingError extends Error {
   }
 }
 
-function isTranscriptEntry(entry: RawEntry): entry is TranscriptMessage {
+type TranscriptRow = {
+  type: 'user' | 'assistant' | 'attachment' | 'system'
+  uuid: UUID
+  sessionId?: string
+  isSidechain?: boolean
+  isMeta?: boolean
+  isSynthetic?: boolean
+  subtype?: string
+}
+
+function isTranscriptEntry(entry: RawEntry): entry is TranscriptRow {
   return (
     typeof entry === 'object' &&
     entry !== null &&
@@ -288,11 +304,17 @@ function buildPreservedMetadataEntries(
   sourceEntries: RawEntry[],
   copiedMessageIds: Set<string>,
   forkSessionId: UUID,
+  antigravity?: CreateSessionBranchOptions['antigravity'],
 ): RawEntry[] {
   return sourceEntries.flatMap<RawEntry>((entry) => {
     if (isSessionMetaEntry(entry)) {
       const binding = entry.executionBinding
       if (binding === undefined) return [entry]
+      if (antigravity && binding && typeof binding === 'object' &&
+          'schemaVersion' in binding && binding.schemaVersion === 1 &&
+          'driverId' in binding && binding.driverId === 'antigravity-acp') {
+        return [{ ...entry, executionBinding: antigravity.child }]
+      }
       if (!binding || typeof binding !== 'object' || !('schemaVersion' in binding) || binding.schemaVersion !== 1 ||
           !('driverId' in binding) || binding.driverId !== 'legacy-echoflow-runtime') {
         throw new SessionBranchingError('UNSUPPORTED_BINDING', 'This runtime requires its own session fork operation')
@@ -301,6 +323,7 @@ function buildPreservedMetadataEntries(
     }
 
     if (isWorktreeStateEntry(entry) && entry.worktreeSession) {
+      if (antigravity) return []
       return [{
         ...entry,
         sessionId: forkSessionId,
@@ -372,6 +395,22 @@ function ensureSyntheticWorktreeState(
   }, ...preservedMetadataEntries]
 }
 
+function antigravityHistory(entries: RawEntry[], sourceId: string, binding: NonNullable<CreateSessionBranchOptions['antigravity']>) {
+  const last = entries.findLast(entry => isSessionMetaEntry(entry) && entry.executionBinding !== undefined) as SessionMetaEntry | undefined
+  if (!last || !isDeepStrictEqual(last.executionBinding, binding.original) ||
+      binding.child.driverId !== 'antigravity-acp' || binding.child.nativeSessionId !== undefined) {
+    throw new SessionBranchingError('UNSUPPORTED_BINDING', 'Runtime ownership changed while creating the branch')
+  }
+  // Older ACP writers started each user turn at a new root. The visible stream is
+  // chronological even when consecutive rounds have no parent UUID.
+  return entries.filter((entry): entry is TranscriptMessage => {
+    if (!isTranscriptEntry(entry) || entry.isSidechain || (entry.sessionId && entry.sessionId !== sourceId)) return false
+    if (entry.type === 'system') return entry.subtype === 'compact_boundary'
+    if (entry.type !== 'user' && entry.type !== 'assistant') return false
+    return !entry.isMeta && !entry.isSynthetic
+  })
+}
+
 export async function createSessionBranch(
   options: CreateSessionBranchOptions,
 ): Promise<SessionBranchResult> {
@@ -396,19 +435,13 @@ export async function createSessionBranch(
     throw error
   })
 
-  const transcript = await loadTranscriptFile(sourceTranscriptPath, {
-    keepAllLeaves: true,
-  })
-  const activeLeaf = findLatestActiveLeaf(transcript.messages, transcript.leafUuids)
-  if (!activeLeaf) {
-    throw new SessionBranchingError(
-      'NO_BRANCHABLE_MESSAGES',
-      'No conversation to branch',
-    )
-  }
-
-  const activeChain = buildConversationChain(transcript.messages, activeLeaf)
-    .filter((message) => !message.isSidechain)
+  const transcript = options.antigravity ? undefined : await loadTranscriptFile(sourceTranscriptPath, { keepAllLeaves: true })
+  const activeLeaf = transcript && findLatestActiveLeaf(transcript.messages, transcript.leafUuids)
+  const activeChain = options.antigravity
+    ? antigravityHistory(sourceEntries, sourceSessionId, options.antigravity)
+    : transcript && activeLeaf
+      ? buildConversationChain(transcript.messages, activeLeaf).filter(message => !message.isSidechain)
+      : []
 
   if (activeChain.length === 0) {
     throw new SessionBranchingError(
@@ -421,7 +454,7 @@ export async function createSessionBranch(
     ? activeChain.findIndex((message) => message.uuid === targetMessageId)
     : activeChain.length - 1
 
-  if (targetIndex < 0) {
+  if (targetIndex < 0 || (options.antigravity && activeChain[targetIndex]?.type === 'system')) {
     throw new SessionBranchingError(
       'INVALID_TARGET',
       'targetMessageId must reference a main conversation message in the active chain',
@@ -447,7 +480,7 @@ export async function createSessionBranch(
       )
       .map((entry) => [entry.uuid, entry]),
   )
-  const branchMessageEntries = copiedMessages.flatMap((message) => {
+  const branchMessageEntries = options.antigravity ? copiedMessages : copiedMessages.flatMap((message) => {
     const entry = sourceMessageEntriesById.get(message.uuid)
     return entry ? [entry] : []
   })
@@ -463,7 +496,7 @@ export async function createSessionBranch(
     copiedMessages.flatMap((message) => extractToolResultIds(message)),
   )
   const contentReplacementRecords = (
-    transcript.contentReplacements.get(sourceSessionId as UUID) ?? []
+    transcript?.contentReplacements.get(sourceSessionId as UUID) ?? []
   ).filter((record) => copiedToolResultIds.has(record.toolUseId))
 
   const forkSessionId = randomUUID() as UUID
@@ -486,6 +519,7 @@ export async function createSessionBranch(
       },
     }
 
+    if (options.antigravity && 'runtimeUsage' in forkedEntry) delete forkedEntry.runtimeUsage
     serializedMessages.push({
       ...entry,
       sessionId: forkSessionId,
@@ -506,6 +540,7 @@ export async function createSessionBranch(
     sourceEntries,
     copiedMessageIds,
     forkSessionId,
+    options.antigravity,
   )
   metadataEntries = ensureSyntheticSessionMeta(
     metadataEntries,
@@ -515,7 +550,7 @@ export async function createSessionBranch(
   metadataEntries = ensureSyntheticWorktreeState(
     metadataEntries,
     forkSessionId,
-    sourceWorktreeSession,
+    options.antigravity ? undefined : sourceWorktreeSession,
   )
 
   const lines = [
@@ -540,6 +575,7 @@ export async function createSessionBranch(
   await writeFile(forkPath, `${lines.join('\n')}\n`, {
     encoding: 'utf8',
     mode: 0o600,
+    flag: 'wx',
   })
 
   const workDirFromMetadata =

@@ -139,6 +139,7 @@ import {
   type WindowsProcessTreeKillDeps,
 } from '../../utils/windowsProcessTree.js'
 import { getAllMcpConfigs, isMcpServerDisabled, isMcpServerDisabledForExecution } from './config.js'
+import { connectorToolPolicy, managedConnectorId } from '../connectors/toolPolicy.js'
 import { getCwd, runWithCwdOverride } from '../../utils/cwd.js'
 import { getMcpServerHeaders } from './headersHelper.js'
 import { SdkControlClientTransport } from './SdkControlTransport.js'
@@ -689,6 +690,16 @@ function clearServerFetchCaches(name: string, connectionKey: string): void {
   }
 }
 
+// Scope describes where the registration was found. A session reload can
+// change it without changing the server that owns a transport or tool list.
+function connectionConfig({ scope: _scope, ...config }: ScopedMcpServerConfig) {
+  return config
+}
+
+function isCustomConnector(name: string, config: ScopedMcpServerConfig) {
+  return managedConnectorId(name, config.pluginSource)?.startsWith('custom-') === true
+}
+
 /**
  * Generates the cache key for a server connection
  * @param name Server name
@@ -699,7 +710,7 @@ export function getServerCacheKey(
   name: string,
   serverRef: ScopedMcpServerConfig,
 ): string {
-  return jsonStringify([getCwd(), name, serverRef])
+  return jsonStringify([getCwd(), name, connectionConfig(serverRef)])
 }
 
 /**
@@ -753,12 +764,14 @@ const connectToServerMemoized = memoize(
 
       // If we have the session ingress JWT, we will connect via the session ingress rather than
       // to remote MCP's directly.
-      const sessionIngressToken = getSessionIngressAuthToken()
+      const customConnector = isCustomConnector(name, serverRef)
+      const sessionIngressToken = customConnector ? null : getSessionIngressAuthToken()
+      const authProvider = (serverRef.type === 'sse' || serverRef.type === 'http')
+        && (!customConnector || serverRef.oauth)
+        ? new ClaudeAuthProvider(name, serverRef)
+        : undefined
 
       if (serverRef.type === 'sse') {
-        // Create an auth provider for this server
-        const authProvider = new ClaudeAuthProvider(name, serverRef)
-
         // Get combined headers (static + dynamic)
         const combinedHeaders = await getMcpServerHeaders(name, serverRef)
 
@@ -768,9 +781,9 @@ const connectToServerMemoized = memoize(
           // Use fresh timeout per request to avoid stale AbortSignal bug.
           // Step-up detection wraps innermost so the 403 is seen before the
           // SDK's handler calls auth() → tokens().
-          fetch: wrapFetchWithTimeout(
-            wrapFetchWithStepUpDetection(createFetchWithInit(), authProvider),
-          ),
+          fetch: wrapFetchWithTimeout(authProvider
+            ? wrapFetchWithStepUpDetection(createFetchWithInit(), authProvider)
+            : createFetchWithInit()),
           requestInit: {
             headers: {
               'User-Agent': getMCPUserAgent(),
@@ -788,7 +801,7 @@ const connectToServerMemoized = memoize(
           fetch: async (url: string | URL, init?: RequestInit) => {
             // Get auth headers from the auth provider
             const authHeaders: Record<string, string> = {}
-            const tokens = await authProvider.tokens()
+            const tokens = await authProvider?.tokens()
             if (tokens) {
               authHeaders.Authorization = `Bearer ${tokens.access_token}`
             }
@@ -937,9 +950,6 @@ const connectToServerMemoized = memoize(
           })}`,
         )
 
-        // Create an auth provider for this server
-        const authProvider = new ClaudeAuthProvider(name, serverRef)
-
         // Get combined headers (static + dynamic)
         const combinedHeaders = await getMcpServerHeaders(name, serverRef)
 
@@ -948,7 +958,7 @@ const connectToServerMemoized = memoize(
         // session ingress token (SDK merges requestInit AFTER authProvider).
         // CCR proxy URLs (ccr_shttp_mcp) have no stored OAuth, so they still
         // get the ingress token. See PR #24454 discussion.
-        const hasOAuthTokens = !!(await authProvider.tokens())
+        const hasOAuthTokens = !!(await authProvider?.tokens())
 
         // Use the auth provider with StreamableHTTPClientTransport
         const proxyOptions = getProxyFetchOptions()
@@ -962,9 +972,9 @@ const connectToServerMemoized = memoize(
           // Use fresh timeout per request to avoid stale AbortSignal bug.
           // Step-up detection wraps innermost so the 403 is seen before the
           // SDK's handler calls auth() → tokens().
-          fetch: wrapFetchWithTimeout(
-            wrapFetchWithStepUpDetection(createFetchWithInit(), authProvider),
-          ),
+          fetch: wrapFetchWithTimeout(authProvider
+            ? wrapFetchWithStepUpDetection(createFetchWithInit(), authProvider)
+            : createFetchWithInit()),
           requestInit: {
             ...proxyOptions,
             headers: {
@@ -1752,7 +1762,7 @@ const connectToServerMemoized = memoize(
 
       attempt.cleanup = wrappedCleanup
       if (serverRef.type === 'http' || serverRef.type === 'sse') {
-        clearMcpDiscoveryWithoutTokens(name, serverRef)
+        if (authProvider) clearMcpDiscoveryWithoutTokens(name, serverRef)
         await clearMcpAuthCache(name)
       }
       const connectionDurationMs = Date.now() - connectStartTime
@@ -1938,11 +1948,7 @@ export function areMcpConfigsEqual(
   // Quick type check first
   if (a.type !== b.type) return false
 
-  // Compare by serializing - this handles all config variations
-  // We exclude 'scope' from comparison since it's metadata, not connection config
-  const { scope: _scopeA, ...configA } = a
-  const { scope: _scopeB, ...configB } = b
-  return jsonStringify(configA) === jsonStringify(configB)
+  return jsonStringify(connectionConfig(a)) === jsonStringify(connectionConfig(b))
 }
 
 // Max cache size for fetch* caches. Keyed by server name (stable across
@@ -1964,7 +1970,7 @@ export function mcpToolInputToAutoClassifierInput(
     : toolName
 }
 
-export const fetchToolsForClient = memoizeWithLRU(
+const fetchToolInventory = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<Tool[]> => {
     if (client.type !== 'connected') return []
 
@@ -2084,6 +2090,7 @@ export const fetchToolsForClient = memoizeWithLRU(
               const MAX_SESSION_RETRIES = 1
               for (let attempt = 0; ; attempt++) {
                 try {
+                  assertConnectorToolEnabled(client.name, client.config.pluginSource, tool.name)
                   const connectedClient = await ensureConnectedClient(client)
                   const mcpResult = await callMCPToolWithUrlElicitationRetry({
                     client: connectedClient,
@@ -2219,6 +2226,29 @@ export const fetchToolsForClient = memoizeWithLRU(
   },
   getMcpClientCacheKey,
   MCP_FETCH_CACHE_SIZE,
+)
+
+function assertConnectorToolEnabled(name: string, source: string | undefined, tool: string) {
+  const policy = connectorToolPolicy(name, source)
+  if (policy && (!policy.enabled || policy.disabled.has(tool))) throw new Error('MCP tool is disabled')
+}
+
+/** Settings need names even when every tool is switched off. */
+export async function fetchConnectorToolNames(client: MCPServerConnection): Promise<string[]> {
+  const tools = await fetchToolInventory(client)
+  return tools.map(tool => tool.mcpInfo?.toolName ?? tool.name)
+}
+
+export const fetchToolsForClient = Object.assign(
+  (client: MCPServerConnection): Promise<Tool[]> => {
+    const inventory = fetchToolInventory(client)
+    if (client.type !== 'connected' || !client.config.pluginSource || !client.name.startsWith('plugin:office-')) return inventory
+    return inventory.then(tools => {
+      const disabled = connectorToolPolicy(client.name, client.config.pluginSource)?.disabled
+      return disabled?.size ? tools.filter(tool => !disabled.has(tool.mcpInfo?.toolName ?? tool.name)) : tools
+    })
+  },
+  { cache: fetchToolInventory.cache },
 )
 
 export const fetchResourcesForClient = memoizeWithLRU(
@@ -2526,6 +2556,10 @@ export async function getMcpToolsCommandsAndResources(
         return
       }
 
+      // A custom connector may have switched away from OAuth while keeping
+      // the same server URL and name. Only its selected mode may offer login.
+      const useOAuth = !isCustomConnector(name, config)
+        || ((config.type === 'http' || config.type === 'sse') && !!config.oauth)
       // Skip connection for servers that recently returned 401 (15min TTL),
       // or that we have probed before but hold no token for. The second
       // check closes the gap the TTL leaves open: without it, every 15min
@@ -2537,13 +2571,13 @@ export async function getMcpToolsCommandsAndResources(
           config.type === 'http' ||
           config.type === 'sse') &&
         ((await isMcpAuthCached(name)) ||
-          ((config.type === 'http' || config.type === 'sse') &&
+          (useOAuth && (config.type === 'http' || config.type === 'sse') &&
             hasMcpDiscoveryButNoToken(name, config)))
       ) {
         logMCPDebug(name, `Skipping connection (cached needs-auth)`)
         onConnectionAttempt({
           client: { name, type: 'needs-auth' as const, config },
-          tools: [createMcpAuthTool(name, config)],
+          tools: useOAuth ? [createMcpAuthTool(name, config)] : [],
           commands: [],
         })
         return
@@ -2555,7 +2589,7 @@ export async function getMcpToolsCommandsAndResources(
         onConnectionAttempt({
           client,
           tools:
-            client.type === 'needs-auth'
+            client.type === 'needs-auth' && useOAuth
               ? [createMcpAuthTool(name, config)]
               : [],
           commands: [],
@@ -3447,6 +3481,7 @@ async function callMCPTool({
   structuredContent?: Record<string, unknown>
 }> {
   assertMcpServerEnabled(name, client)
+  assertConnectorToolEnabled(name, config.pluginSource, tool)
   const toolStartTime = Date.now()
   let progressInterval: NodeJS.Timeout | undefined
 

@@ -40,6 +40,7 @@ import { normalizePathForConfigKey } from '../../utils/path.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { conversationService } from '../services/conversationService.js'
 import { sessionService } from '../services/sessionService.js'
+import { importMcpServers } from './mcpImport.js'
 
 type McpEditableConfigDto =
   | {
@@ -341,7 +342,7 @@ async function getHostPreflightStatus(
     getCwd(),
     stdioConfig.env,
   )
-  if (result.ok) {
+  if (result.ok === true) {
     return null
   }
 
@@ -663,7 +664,11 @@ async function updateServerProjects(name: string, body: Record<string, unknown>)
       !(target.expectedRevision === null || typeof target.expectedRevision === 'string')) {
       throw ApiError.badRequest('Project targets require projectPath, selected and expectedRevision')
     }
-    return { projectPath: target.projectPath, selected: target.selected, expectedRevision: target.expectedRevision }
+    return {
+      projectPath: target.projectPath,
+      selected: target.selected,
+      expectedRevision: typeof target.expectedRevision === 'string' ? target.expectedRevision : null,
+    }
   })
   if (!targets.length) return Response.json({ results: [] })
   const config = buildServerConfig(body.config)
@@ -854,6 +859,12 @@ export async function handleMcpApi(
 
     const serverName = segments[2] ? decodeURIComponent(segments[2]) : undefined
     const action = segments[3]
+    if (serverName === 'import' && (action === 'preview' || action === 'apply')) {
+      if (segments.length !== 4) throw ApiError.notFound('Unknown MCP import endpoint')
+      if (req.method !== 'POST') throw new ApiError(405, 'Method not allowed', 'METHOD_NOT_ALLOWED')
+      return await importMcpServers(action, await parseJsonBody(req) ?? {}, checkProjectHostPrerequisites)
+    }
+
     const body =
       req.method === 'POST' || req.method === 'PUT'
         ? await parseJsonBody(req)

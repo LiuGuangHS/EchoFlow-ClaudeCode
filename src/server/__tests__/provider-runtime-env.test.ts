@@ -12,6 +12,8 @@ import {
 } from '../services/providerRuntimeEnv.js'
 import { PROVIDER_TOOL_SEARCH_OPT_IN_SCHEMA_VERSION } from '../types/provider.js'
 import { get3PModelCapabilityOverride } from '../../utils/model/modelSupportOverrides.js'
+import { runWithAgentProviderRoute } from '../../utils/model/providerEnvScope.js'
+import { getContextWindowForModel, getModelMaxOutputTokens } from '../../utils/context.js'
 
 let tmpDir: string
 let originalConfigDir: string | undefined
@@ -37,6 +39,26 @@ describe('providerRuntimeEnv', () => {
     if (originalHome !== undefined) process.env.HOME = originalHome
     else delete process.env.HOME
     await fs.rm(tmpDir, { recursive: true, force: true })
+  })
+
+  test('Fable 5.2 uses a 1M window on a saved route unless the user supplies a model limit', async () => {
+    const model = 'claude-fable-5-2'
+    const config = {
+      id: 'provider-fable', presetId: 'custom', name: 'Claude', apiFormat: 'anthropic',
+      apiKey: 'fixture', baseUrl: 'https://fixture.invalid',
+      models: { main: 'other', fable: model, haiku: 'other', sonnet: 'other', opus: 'other' },
+    }
+    for (const [modelContextWindows, expected] of [[undefined, 1_000_000], [{ [model]: 262_144 }, 262_144]] as const) {
+      await writeJson(path.join(tmpDir, 'echoflow-code', 'providers.json'), {
+        activeId: config.id, providers: [{ ...config, modelContextWindows }],
+      })
+      const env = readActiveProviderManagedEnv(tmpDir)!
+      expect(env.ANTHROPIC_DEFAULT_FABLE_MODEL).toBe(model)
+      runWithAgentProviderRoute({ providerId: config.id, providerName: config.name, env, model }, () => {
+        expect(getContextWindowForModel(model)).toBe(expected)
+        expect(getModelMaxOutputTokens(model).upperLimit).toBe(128_000)
+      })
+    }
   })
 
   test('routes Anthropic providers without nested tool media through the proxy', async () => {

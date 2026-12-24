@@ -17,17 +17,17 @@ import {
   mkdir,
   open,
   readFile,
-  rename,
-  rm,
   writeFile,
 } from 'fs/promises'
 import { join } from 'path'
+import { createReadStream } from 'node:fs'
+import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import { z } from 'zod/v4'
 import { TEAMMATE_MESSAGE_TAG } from '../constants/xml.js'
 import { PermissionModeSchema } from '../entrypoints/sdk/coreSchemas.js'
 import { SEND_MESSAGE_TOOL_NAME } from '../tools/SendMessageTool/constants.js'
-import type { Message } from '../types/message.js'
 import { generateRequestId } from './agentId.js'
 import { logForDebugging } from './debug.js'
 import { getTeamsDir } from './envUtils.js'
@@ -43,7 +43,6 @@ import {
   permissionBehaviorSchema,
   permissionRuleValueSchema,
 } from './permissions/PermissionRule.js'
-import { sleep } from './sleep.js'
 import { jsonParse, jsonStringify } from './slowOperations.js'
 import { firstLineOf } from './stringUtils.js'
 import {
@@ -52,7 +51,7 @@ import {
   type PaneBackendType,
 } from './swarm/backends/types.js'
 import { TEAM_LEAD_NAME } from './swarm/constants.js'
-import { sanitizePathComponent } from './tasks.js'
+import { assertTaskListLifecycleActive, getCanonicalTeamTaskListId, sanitizePathComponent } from './tasks.js'
 import { getAgentName, getTeammateColor, getTeamName } from './teammate.js'
 import { escapeXmlAttr } from './xml.js'
 
@@ -72,17 +71,7 @@ const LOCK_OPTIONS = {
     minTimeout: 5,
     maxTimeout: 100,
   },
-  // The default handler throws from a timer, which becomes an unhandled
-  // exception. A lock stolen after a long event-loop stall is recoverable.
-  onCompromised: (error: Error) => {
-    logForDebugging(`[TeammateMailbox] inbox lock compromised: ${error}`, {
-      level: 'error',
-    })
-  },
 }
-
-// Windows readers can briefly prevent a rename from replacing the inbox.
-const RENAME_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY'])
 
 export type TeammateMessage = {
   /** Stable envelope identity. Older mailbox records may not have one. */
@@ -138,6 +127,7 @@ async function ensureInboxDir(teamName?: string): Promise<void> {
   const team = teamName || getTeamName() || 'default'
   const safeTeam = sanitizePathComponent(team)
   const inboxDir = join(getTeamsDir(), safeTeam, 'inboxes')
+  await assertTaskListLifecycleActive(getCanonicalTeamTaskListId(team))
   await mkdir(inboxDir, { recursive: true })
   logForDebugging(`[TeammateMailbox] Ensured inbox directory: ${inboxDir}`)
 }
@@ -337,6 +327,7 @@ async function readInboxForUpdate(
   const messages = parseInboxContent(content)
   if (messages) return { messages, content }
   const preservedPath = `${inboxPath}.corrupt-${Date.now()}`
+  lockfile.assertHeld()
   await copyFile(inboxPath, preservedPath)
   logForDebugging(
     `[TeammateMailbox] unparseable inbox preserved at ${preservedPath} before it is replaced`,
@@ -354,6 +345,7 @@ async function appendInboxHistory(
   const lines = messages
     .map(message => jsonStringify({ ...message, read: true }))
     .join('\n')
+  lockfile.assertHeld()
   const handle = await open(historyPath, 'a+')
   try {
     // A crash can leave a torn last line; start on a fresh line so the torn
@@ -365,43 +357,55 @@ async function appendInboxHistory(
       await handle.read(last, 0, 1, size - 1)
       if (last[0] !== 0x0a) separator = '\n'
     }
+    lockfile.assertHeld()
     await handle.write(`${separator}${lines}\n`)
   } finally {
     await handle.close()
   }
 }
 
-// Call only while holding the inbox lock. Readers take no lock: rename
-// exposes either the complete previous inbox or the complete replacement.
-async function replaceInboxFile(
-  inboxPath: string,
-  content: string,
-): Promise<void> {
-  const temporaryPath = `${inboxPath}.${process.pid}.${randomUUID()}.tmp`
+// A failed publish can leave the same message in history and in the live
+// inbox. Check only the requested identities, without retaining the entire log.
+async function archivedReceipts(inboxPath: string, candidates: Array<Omit<TeammateMessage, 'read'>>) {
+  const receipts = new Map<string, TeammateMessage>()
+  if (!candidates.length) return receipts
+  const wanted = new Set(candidates.map(getMailboxMessageIdentity))
+  const stream = createReadStream(getInboxHistoryPath(inboxPath))
+  const lines = createInterface({ input: stream, crlfDelay: Infinity })
   try {
-    await writeFile(temporaryPath, content, {
-      encoding: 'utf-8',
-      flag: 'wx',
-    })
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await rename(temporaryPath, inboxPath)
-        return
-      } catch (error) {
-        // Never unlink the live inbox: exhausted retries must leave its
-        // previous contents intact.
-        if (
-          process.platform !== 'win32' ||
-          attempt >= 5 ||
-          !RENAME_RETRY_CODES.has(getErrnoCode(error) ?? '')
-        ) {
-          throw error
-        }
-        await sleep(10 * (attempt + 1))
-      }
+    for await (const line of lines) {
+      let data: unknown
+      try { data = jsonParse(line) } catch { continue } // torn tail
+      if (!isMailboxRecord(data)) continue
+      const key = getMailboxMessageIdentity(data)
+      if (wanted.delete(key)) receipts.set(key, data)
+      if (!wanted.size) break
     }
+  } catch (error) {
+    if (getErrnoCode(error) !== 'ENOENT') throw error
   } finally {
-    await rm(temporaryPath, { force: true })
+    lines.close()
+    stream.destroy()
+  }
+  return receipts
+}
+
+function matchesReceipt(id: string, previous: string, incoming: string): boolean {
+  if (previous === incoming) return true
+  // Only the sandbox protocol embeds a new delivery timestamp in the body.
+  // Match the complete decision, including any new fields in future versions.
+  if (!id.startsWith('sandbox_permission_')) return false
+  try {
+    const left = jsonParse(previous)
+    const right = jsonParse(incoming)
+    if (id !== `${left.type}:${left.requestId}`) return false
+    if (left.type === 'sandbox_permission_request') {
+      return isDeepStrictEqual({ ...left, createdAt: right.createdAt }, right)
+    }
+    return left.type === 'sandbox_permission_response' &&
+      isDeepStrictEqual({ ...left, timestamp: right.timestamp }, right)
+  } catch {
+    return false
   }
 }
 
@@ -414,31 +418,37 @@ async function replaceInboxFile(
 async function updateInbox(
   inboxPath: string,
   update: (messages: TeammateMessage[]) => TeammateMessage[],
+  incoming?: Omit<TeammateMessage, 'read'>,
 ): Promise<void> {
-  const release = await lockfile.lock(inboxPath, {
+  await lockfile.withLease(onCompromised => lockfile.lock(inboxPath, {
     lockfilePath: `${inboxPath}.lock`,
     ...LOCK_OPTIONS,
-  })
-  try {
+    onCompromised,
+  }), async lease => {
     const current = await readInboxForUpdate(inboxPath)
-    const next = update(current.messages)
-    // History first: a crash between the two steps can repeat an entry,
-    // which readers deduplicate, but can never lose one.
+    const receipts = await archivedReceipts(inboxPath, incoming
+      ? (incoming.id ? [incoming] : [])
+      : current.messages)
+    lease.assertHeld()
+    if (incoming?.id) {
+      const prior = current.messages.find(item => item.id === incoming.id)
+        ?? receipts.get(getMailboxMessageIdentity(incoming))
+      if (prior) {
+        if (prior.from !== incoming.from || !matchesReceipt(incoming.id, prior.text, incoming.text)) {
+          throw new Error('Mailbox identity already has a different message')
+        }
+        return
+      }
+    }
+    const next = update(current.messages.filter(message => !receipts.has(getMailboxMessageIdentity(message))))
+    // Only the acknowledgement is retried after an interrupted live replacement.
     await appendInboxHistory(
       getInboxHistoryPath(inboxPath),
       next.filter(message => message.read),
     )
     const content = jsonStringify(next.filter(message => !message.read))
-    if (content !== current.content) {
-      await replaceInboxFile(inboxPath, content)
-    }
-  } finally {
-    try {
-      await release()
-    } catch (error) {
-      logForDebugging(`[TeammateMailbox] inbox lock release failed: ${error}`)
-    }
-  }
+    if (content !== current.content) await lockfile.replaceLockedFile(inboxPath, content)
+  })
 }
 
 /**
@@ -467,6 +477,7 @@ export async function writeToMailbox(
 
     // Ensure the inbox file exists before locking (proper-lockfile requires the file to exist)
     try {
+      lockfile.assertHeld()
       await writeFile(inboxPath, '[]', { encoding: 'utf-8', flag: 'wx' })
       logForDebugging(
         `[TeammateMailbox] writeToMailbox: created new inbox file`,
@@ -476,7 +487,7 @@ export async function writeToMailbox(
     }
 
     const newMessage = createMailboxMessage(message)
-    await updateInbox(inboxPath, messages => [...messages, newMessage])
+    await updateInbox(inboxPath, messages => [...messages, newMessage], message)
     logForDebugging(
       `[TeammateMailbox] Wrote message to ${recipientName}'s inbox from ${message.from}`,
     )
@@ -1106,7 +1117,7 @@ export function createShutdownApprovedMessage(params: {
   from: string
   paneId?: string
   backendType?: BackendType
-}): ShutdownApprovedMessage {
+}): Omit<ShutdownApprovedMessage, 'backendType'> & { backendType?: BackendType } {
   return {
     type: 'shutdown_approved',
     requestId: params.requestId,
@@ -1495,17 +1506,19 @@ export async function markMessagesAsReadByPredicate(
  * if it ended with a SendMessage tool_use targeting a peer (not the team lead).
  * Returns undefined when the turn didn't end with a peer DM.
  */
-export function getLastPeerDmSummary(messages: Message[]): string | undefined {
+export function getLastPeerDmSummary(
+  messages: readonly { type: string; message?: { content?: unknown } }[],
+): string | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (!msg) continue
 
     // Stop at wake-up boundary: a user prompt (string content), not tool results (array content)
-    if (msg.type === 'user' && typeof msg.message.content === 'string') {
+    if (msg.type === 'user' && typeof msg.message?.content === 'string') {
       break
     }
 
-    if (msg.type !== 'assistant') continue
+    if (msg.type !== 'assistant' || !Array.isArray(msg.message?.content)) continue
     for (const block of msg.message.content) {
       if (
         block.type === 'tool_use' &&

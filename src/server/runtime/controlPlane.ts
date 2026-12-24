@@ -17,6 +17,7 @@ import {
   type InterruptResult,
   type NewSessionInput,
   type RuntimeCapabilities,
+  type RuntimeAnswer,
   type RuntimeConnection,
   type RuntimeDriver,
   type RuntimeEvent,
@@ -92,6 +93,7 @@ export type RuntimeHost = {
     replace?: boolean
   }): Promise<{ runId: string; connection: RuntimeConnection }>
   openSession(input: NewSessionInput & { installationId: InstallationId }): Promise<RuntimeSession>
+  openTextSession(input: { sessionId: string; installationId: InstallationId; cwd: string; systemPrompt: string }): Promise<RuntimeSession>
   resumeSession(input: ResumeSessionInput & { installationId: InstallationId }): Promise<RuntimeSession>
   getSession(sessionId: string): RuntimeSession
   hasSession(sessionId: string): boolean
@@ -99,23 +101,27 @@ export type RuntimeHost = {
   /** Throws `UnsupportedRuntimeCapabilityError` unless the engine claims the capability natively. */
   requireCapability(sessionId: string, path: CapabilityPath): void
   send(sessionId: string, turn: UserTurn): AsyncIterable<RuntimeEvent>
+  steer(sessionId: string, turn: UserTurn, messageUuid: string): void
   onEngineTurn(sessionId: string, listener: (events: AsyncIterable<RuntimeEvent>) => void | Promise<void>): () => void
   pendingApprovals(sessionId: string): PendingApproval[]
-  respondApproval(sessionId: string, requestId: string, optionId: string, owner?: { runId: string, turnId: string }): Promise<void>
+  respondApproval(sessionId: string, requestId: string, optionId: string, owner?: { runId: string, turnId: string }, answer?: RuntimeAnswer): Promise<void>
   interrupt(sessionId: string): Promise<InterruptResult>
   closeSession(sessionId: string, releaseConnection?: boolean): Promise<void>
   closeIdleConnection(installationId: InstallationId, runId: string): Promise<void>
+  disconnectDriver(driverId: DriverId): Promise<string[]>
   onConnectionExit(listener: (event: { installationId: InstallationId; exit: RuntimeExit }) => void): () => void
   close(): Promise<void>
 }
 
 export type RuntimeHostOptions = {
+  onSessionReleased?: (sessionId: string, session: RuntimeSession) => void | Promise<void>
   onApprovalRetired?: (sessionId: string, turnId: string, requestId: string) => void
   prepareSession?: (installation: RuntimeInstallation, request: NewSessionInput | ResumeSessionInput) =>
-    Promise<((session: RuntimeSession) => Promise<void>) | undefined>
+    Promise<((session: RuntimeSession, current: () => boolean) => Promise<void>) | undefined>
   newRunId?: () => string
   assertAvailable?: () => void
   onTurnEvent?: (event: RuntimeEvent, turnId: string, origin: 'user' | 'engine') => void
+  onEngineTurn?: (sessionId: string, owner: RuntimeSession, events: AsyncIterable<RuntimeEvent>) => Promise<void>
 }
 
 type ConnectionContext = {
@@ -125,6 +131,8 @@ type ConnectionContext = {
 }
 
 type SessionEntry = {
+  sessionId: string
+  privateSession?: boolean
   approvals: Map<string, PendingApproval>
   session: RuntimeSession
   installationId: InstallationId
@@ -138,6 +146,7 @@ type SessionEntry = {
 export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost {
   const newRunId = options.newRunId ?? (() => randomUUID())
   const drivers = new Map<DriverId, RuntimeDriver>()
+  const generations = new Map<DriverId, number>()
   const connections = new Map<InstallationId, {
     connection: RuntimeConnection
     runId: string
@@ -161,7 +170,10 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
         entry.background?.()
         entry.dispose?.()
       } finally {
-        await entry.session.close()
+        await Promise.all([
+          !entry.privateSession && options.onSessionReleased?.(entry.sessionId, entry.session),
+          entry.session.close(),
+        ])
       }
     })()
     releasing.set(operation, entry.installationId)
@@ -210,7 +222,7 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
       entry[slot] = undefined
       // A disconnected driver cannot send its terminal frame. Settle only
       // a turn the product has seen, before handing its slot to another run.
-      if (started && !completed) {
+      if (started && !completed && !entry.privateSession) {
         options.onTurnEvent?.({
           sessionId, runId: entry.runId, eventId: randomUUID(), at: Date.now(), seq: ++entry.lastSeq,
           source: 'echoflow', kind: 'turn.completed', reason, native: null,
@@ -263,7 +275,7 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
             entry.approvals.delete(outgoing.requestId)
           }
         }
-        options.onTurnEvent?.(outgoing, turnId, origin)
+        if (!entry.privateSession) options.onTurnEvent?.(outgoing, turnId, origin)
         return result
       }
       return finish()
@@ -294,6 +306,7 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
     installationId: InstallationId,
     request: NewSessionInput | ResumeSessionInput,
     open: (connection: RuntimeConnection) => Promise<RuntimeSession>,
+    privateSession = false,
   ): Promise<RuntimeSession> {
     const { sessionId } = request
     if (closing !== null) throw new RuntimeHostClosedError()
@@ -303,7 +316,8 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
     if (sessions.has(sessionId) || openingSessions.has(sessionId)) throw new RuntimeSessionAlreadyOpenError(sessionId)
     const opening = (async () => {
       const current = () => connections.get(installationId) === entry && closing === null
-      const commit = options.prepareSession ? await options.prepareSession(entry.context.installation, request) : undefined
+      const commit = !privateSession && options.prepareSession
+        ? await options.prepareSession(entry.context.installation, request) : undefined
       if (!current()) throw new UnknownRuntimeInstallationError(installationId)
       const session = await open(entry.connection)
       // The connection may have been replaced, or the host may have closed,
@@ -313,17 +327,18 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
         if (!current()) throw new UnknownRuntimeInstallationError(installationId)
         if (commit) {
           options.assertAvailable?.()
-          await commit(session)
+          await commit(session, current)
           if (!current()) throw new UnknownRuntimeInstallationError(installationId)
         }
       } catch (error) {
         await session.close()
         throw error
       }
-      sessions.set(sessionId, { session, installationId, runId: entry.runId, lastSeq: 0, approvals: new Map() })
-      if (options.onTurnEvent) {
+      sessions.set(sessionId, { sessionId, session, installationId, runId: entry.runId, lastSeq: 0, approvals: new Map(), privateSession })
+      if (!privateSession && (options.onTurnEvent || options.onEngineTurn)) {
         try {
           onEngineTurn(sessionId, async events => {
+            if (options.onEngineTurn) return options.onEngineTurn(sessionId, session, events)
             // Engine-initiated turns have no caller to pull their event stream.
             for await (const _event of events) { /* published by ownedEvents */ }
           })
@@ -350,6 +365,7 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
 
     async connect({ installation: requested, cwd, env: rawEnv, replace = false }) {
       const installation = structuredClone(requested)
+      const generation = generations.get(installation.driverId)
       const installationId = installation.installationId
       if (closing !== null) throw new RuntimeHostClosedError()
       options.assertAvailable?.()
@@ -384,7 +400,12 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
           if (closing !== null) throw new RuntimeHostClosedError()
         }
         const runId = newRunId()
+        if (generations.get(installation.driverId) !== generation) throw new UnknownRuntimeInstallationError(installationId)
         const connection = await driver.start({ ...structuredClone(context), runId })
+        if (generations.get(installation.driverId) !== generation) {
+          await connection.close()
+          throw new UnknownRuntimeInstallationError(installationId)
+        }
         connections.set(installationId, { connection, runId, context })
         exitSubscriptions.set(
           installationId,
@@ -413,6 +434,11 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
       return openOrResumeSession(installationId, sessionInput, connection => connection.openSession(sessionInput))
     },
 
+    openTextSession({ installationId, sessionId, cwd, systemPrompt }) {
+      const input: NewSessionInput = { sessionId, cwd, textOnly: true, systemPromptAppend: systemPrompt, mcpServers: [] }
+      return openOrResumeSession(installationId, input, connection => connection.openSession(input), true)
+    },
+
     resumeSession({ installationId, ...sessionInput }) {
       return openOrResumeSession(installationId, sessionInput, connection => connection.resumeSession(sessionInput))
     },
@@ -438,23 +464,32 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
       return ownedEvents(sessionId, entry, events, 'user')
     },
 
+    steer(sessionId, turn, messageUuid) {
+      const entry = requireEntry(sessionId)
+      options.assertAvailable?.()
+      this.requireCapability(sessionId, 'prompt.steer')
+      if (!entry.foreground || entry.approvals.size || !entry.session.steer) throw new RuntimeBusyError()
+      entry.session.steer(turn, messageUuid)
+    },
+
     onEngineTurn,
 
     pendingApprovals(sessionId) {
       return closing ? [] : Array.from(sessions.get(sessionId)?.approvals.values() ?? []).filter(item => !item.claimed)
     },
 
-    respondApproval(sessionId, requestId, optionId, owner) {
+    respondApproval(sessionId, requestId, optionId, owner, answer) {
       const entry = requireEntry(sessionId)
       options.assertAvailable?.()
       const approval = entry.approvals.get(requestId)
-      if (!approval || approval.claimed || (owner && (entry.runId !== owner.runId || approval.turnId !== owner.turnId)) ||
+      const acceptingForm = approval?.event.request.form && approval.event.request.options.some(item => item.id === optionId && item.effect === 'allow-once')
+      if (!approval || approval.claimed || Boolean(acceptingForm) !== Boolean(answer) || (owner && (entry.runId !== owner.runId || approval.turnId !== owner.turnId)) ||
           !approval.event.request.options.some(option => option.id === optionId)) {
         return Promise.reject(new Error('Invalid or expired runtime approval'))
       }
       // Claim synchronously. An uncertain transport result must not replay the decision.
       approval.claimed = true
-      return entry.session.respondApproval(requestId, optionId)
+      return entry.session.respondApproval(requestId, optionId, answer)
     },
 
     interrupt(sessionId) {
@@ -484,6 +519,31 @@ export function createRuntimeHost(options: RuntimeHostOptions = {}): RuntimeHost
       } finally {
         releasing.delete(operation)
       }
+    },
+
+    async disconnectDriver(driverId) {
+      generations.set(driverId, (generations.get(driverId) ?? 0) + 1)
+      const closed: string[] = []
+      const closingConnections: Promise<unknown>[] = []
+      for (const [id, pending] of connecting) {
+        if (pending.context.installation.driverId !== driverId) continue
+        connecting.delete(id)
+        closingConnections.push(pending.operation.catch(() => {}))
+      }
+      for (const [id, live] of connections) {
+        if (live.context.installation.driverId !== driverId) continue
+        connections.delete(id)
+        exitSubscriptions.get(id)?.()
+        exitSubscriptions.delete(id)
+        for (const entry of sessions.values()) {
+          if (!entry.privateSession && entry.installationId === id) closed.push(entry.sessionId)
+        }
+        releaseSessions(id)
+        for (const [task, installationId] of releasing) if (installationId === id) closingConnections.push(task)
+        closingConnections.push(live.connection.close())
+      }
+      await Promise.all(closingConnections)
+      return closed
     },
 
     onConnectionExit(listener) {

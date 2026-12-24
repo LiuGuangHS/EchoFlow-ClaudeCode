@@ -121,6 +121,7 @@ import {
 } from "@anthropic-ai/sdk/error";
 import { feature } from "bun:bundle";
 import {
+  addToTotalGenerationDuration,
   getAfkModeHeaderLatched,
   getCacheEditingHeaderLatched,
   getFastModeHeaderLatched,
@@ -1043,7 +1044,7 @@ export async function* executeNonStreamingRequest(
     }
   } while (!e.done);
 
-  return e.value as BetaMessage;
+  return { ...(e.value as BetaMessage), role: "assistant" };
 }
 
 /**
@@ -1060,7 +1061,7 @@ function getPreviousRequestIdFromMessages(
 ): string | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]!;
-    if (msg.type === "assistant" && msg.requestId) {
+    if (msg.type === "assistant" && msg.requestId && !msg.requestId.startsWith("local:")) {
       return msg.requestId;
     }
   }
@@ -1166,6 +1167,7 @@ async function* queryModel(
           ? (options.temperatureOverride ?? 1)
           : undefined;
 
+      const requestStart = Date.now();
       const result = await requestAzureOpenAI({
         model: options.model,
         systemPrompt: systemText,
@@ -1190,6 +1192,7 @@ async function* queryModel(
           usage: result.usage,
         },
         requestId: result.responseId ?? undefined,
+        durationMs: Math.max(0, Date.now() - requestStart),
         type: "assistant",
         uuid: randomUUID(),
         timestamp: new Date().toISOString(),
@@ -1239,10 +1242,10 @@ async function* queryModel(
       : options.model;
 
   queryCheckpoint("query_tool_schema_build_start");
+  const isMainQuery = options.querySource.startsWith("repl_main_thread") || options.querySource === "sdk";
   const isAgenticQuery =
-    options.querySource.startsWith("repl_main_thread") ||
+    isMainQuery ||
     options.querySource.startsWith("agent:") ||
-    options.querySource === "sdk" ||
     options.querySource === "hook_agent" ||
     options.querySource === "verification_agent";
   const betas = getMergedBetas(options.model, { isAgenticQuery });
@@ -2027,7 +2030,7 @@ async function* queryModel(
     // Keep local tools buffered until we know the response was not truncated.
     deferToolUseCommit: true,
   });
-  let ttftMs = 0;
+  let ttftMs: number | null = null;
   // Decode span for this request: first generated delta -> message_stop. Deliberately excludes
   // the prefill/TTFT phase, so output_tokens / decodeMs is real generation speed rather than a
   // number diluted by prompt processing. Tool execution happens between API requests, so it
@@ -2182,7 +2185,10 @@ async function* queryModel(
 
     // reset state
     newMessages.length = 0;
-    ttftMs = 0;
+    ttftMs = null;
+    // A gateway can omit request-id and reuse message.id, even across tool
+    // continuations. Correlate its blocks locally without changing wire headers.
+    const transcriptRequestId = streamRequestId || "local:" + randomUUID();
     decodeSpan.reset();
     partialMessage = undefined;
     contentBlocks.length = 0;
@@ -2398,6 +2404,7 @@ async function* queryModel(
         const now = Date.now();
 
         decodeSpan.record(receivedFirstContentDelta, now);
+        if (receivedFirstContentDelta) ttftMs = Math.max(0, now - start);
 
         // Detect and log streaming stalls (only after first event to avoid counting TTFB)
         if (lastEventTime !== null) {
@@ -2448,8 +2455,7 @@ async function* queryModel(
 
         switch (part.type) {
           case "message_start": {
-            partialMessage = part.message;
-            ttftMs = Date.now() - start;
+            partialMessage = { ...part.message, role: "assistant" };
             usage = updateUsage(usage, part.message?.usage);
             // Capture research from message_start if available (internal only).
             // Always overwrite with the latest value.
@@ -2684,7 +2690,7 @@ async function* queryModel(
                   options.agentId,
                 ),
               },
-              requestId: streamRequestId ?? undefined,
+              requestId: transcriptRequestId,
               type: "assistant",
               uuid: randomUUID(),
               timestamp: new Date().toISOString(),
@@ -2808,7 +2814,7 @@ async function* queryModel(
         yield {
           type: "stream_event",
           event: part,
-          ...(part.type === "message_start" ? { ttftMs } : undefined),
+          ...(receivedFirstContentDelta ? { ttftMs } : undefined),
           // message_stop is the last event of the stream, so `now` closes the decode span.
           // Absent when the span never opened (see StreamDecodeSpan).
           ...(part.type === "message_stop"
@@ -2944,10 +2950,29 @@ async function* queryModel(
         throw new StreamEndedEarlyError("incomplete", streamEndEvidence());
       }
 
-      // No tool boundary was crossed, so completed thinking/text blocks were
-      // intentionally held until the response proved it could finish. This
-      // keeps a watchdog retry from persisting orphan partial blocks.
-      for (const committedMessage of assistantCommitBuffer.flush()) {
+      // Finish the final block before consumers clone or persist it. A failed
+      // attempt, aborted stream or truncated tool call never reaches this point
+      // with a pending assistant. A terminal EOF has no measured decode end.
+      const completed = assistantCommitBuffer.flush();
+      const lastBlock = completed.at(-1);
+      if (lastBlock && lastEventTime !== null) {
+        const durationMs = Math.max(0, lastEventTime - start);
+        lastBlock.durationMs = durationMs;
+        if (ttftMs !== null) {
+          const decodeMs = streamWatchdogState.snapshot().messageStopReceived
+            ? decodeSpan.elapsedMs(lastEventTime)
+            : 0;
+          lastBlock.ttftMs = ttftMs;
+          lastBlock.decodeMs = decodeMs;
+          if (decodeMs > 0 && Number.isSafeInteger(usage.output_tokens) && usage.output_tokens > 0) {
+            lastBlock.otps = (usage.output_tokens * 1000) / decodeMs;
+          }
+          if (isMainQuery && !getAgentContext()) {
+            addToTotalGenerationDuration(decodeMs, ttftMs);
+          }
+        }
+      }
+      for (const committedMessage of completed) {
         yield committedMessage;
       }
 
@@ -3255,7 +3280,9 @@ async function* queryModel(
           apiAttemptBudget: options.apiAttemptBudget,
         },
         paramsFromContext,
-        (attempt, _startTime, tokens) => {
+        (attempt, startTime, tokens) => {
+          start = startTime;
+          ttftMs = null;
           attemptNumber = attempt;
           maxOutputTokens = tokens;
         },
@@ -3273,7 +3300,8 @@ async function* queryModel(
             options.agentId,
           ),
         },
-        requestId: streamRequestId ?? undefined,
+        requestId: "local:" + randomUUID(),
+        durationMs: Math.max(0, Date.now() - start),
         type: "assistant",
         uuid: randomUUID(),
         timestamp: new Date().toISOString(),
@@ -3363,7 +3391,9 @@ async function* queryModel(
             signal,
           },
           paramsFromContext,
-          (attempt, _startTime, tokens) => {
+          (attempt, startTime, tokens) => {
+            start = startTime;
+            ttftMs = null;
             attemptNumber = attempt;
             maxOutputTokens = tokens;
           },
@@ -3381,7 +3411,8 @@ async function* queryModel(
               options.agentId,
             ),
           },
-          requestId: streamRequestId ?? undefined,
+          requestId: "local:" + randomUUID(),
+          durationMs: Math.max(0, Date.now() - start),
           type: "assistant",
           uuid: randomUUID(),
           timestamp: new Date().toISOString(),
@@ -3558,8 +3589,7 @@ async function* queryModel(
   if (
     streamRequestId &&
     !getAgentContext() &&
-    (options.querySource.startsWith("repl_main_thread") ||
-      options.querySource === "sdk")
+    isMainQuery
   ) {
     setLastMainRequestId(streamRequestId);
   }

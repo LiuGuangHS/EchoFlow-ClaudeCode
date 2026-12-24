@@ -12,12 +12,12 @@ import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRo
 import { ApiError } from '../middleware/errorHandler.js'
 import { buildOpenaiEndpoint } from '../proxy/openaiEndpoint.js'
 import { normalizeAnthropicBaseUrl } from '../../services/api/anthropicBaseUrl.js'
+import { redactDiagnosticText } from './diagnosticRedaction.js'
 import { readRecoverableJsonFile } from './recoverableJsonFile.js'
 import { ManagedSettingsService } from './managedSettingsService.js'
 import { anthropicToOpenaiChat } from '../proxy/transform/anthropicToOpenaiChat.js'
 import { anthropicToOpenaiResponses } from '../proxy/transform/anthropicToOpenaiResponses.js'
-import { anthropicToGemini, type GeminiRequest } from '../proxy/transform/anthropicToGemini.js'
-import { geminiResponseToAnthropic } from '../proxy/streaming/geminiStreamToAnthropic.js'
+import { isCloudProbeTarget, probeCloudProvider } from './providerRequestCompatibility.js'
 import { resolveRequestCompatibility } from '../proxy/transform/requestCompatibility.js'
 import { hoistToolResultMediaForCompatibility, shouldHoistNestedToolResultMedia } from '../proxy/transform/anthropicMediaHoist.js'
 import { openaiChatToAnthropic } from '../proxy/transform/openaiChatToAnthropic.js'
@@ -48,7 +48,11 @@ import { shouldForceProxyForRedaction } from '../../services/localRedactionGuard
 import {
   fetchMagpieModels,
   isMagpieProvider,
+  MAGPIE_DEFAULT_PORT,
+  magpieBaseUrl,
   magpieModelLimits,
+  normalizeMagpieBaseUrl,
+  resolveMagpieBaseUrl,
   probeMagpie,
   type MagpieModel,
   type MagpieStatus,
@@ -65,6 +69,7 @@ import {
   getPresetAuthStrategy,
   getPresetDefaultEnv,
   getPresetModelApiFormats,
+  getPresetReasoningProviderKind,
   getPresetUpstreamHeaders,
   normalizeImageGeneration,
   normalizeModelMapping,
@@ -74,6 +79,7 @@ import {
   resolveProviderApiKey,
 } from './providerRuntimeEnv.js'
 import { resolveEchoFlowSiHubFormat, resolveModelApiBaseUrl, resolveModelApiRule, type ModelApiFormatRule } from '../../shared/modelApiFormats.js'
+import { resolveModelReasoningProfile } from '../../shared/modelReasoning.js'
 import { applyUpstreamHeaders, resolveUpstreamHeaders } from '../proxy/upstreamHeaders.js'
 import {
   getNetworkProxyFetchOptions,
@@ -83,6 +89,7 @@ import {
   resolveProviderNetworkSettings,
 } from './networkSettings.js'
 import { normalizeModelStringForAPI } from '../../utils/model/model.js'
+import { sequential } from '../../utils/sequential.js'
 import type {
   SavedProvider,
   EchoFlowSiHubSource,
@@ -101,6 +108,7 @@ import type {
 } from '../types/provider.js'
 import {
   BUILT_IN_PROVIDER_IDS,
+  ApiFormatSchema,
   ECHOFLOWSIHUB_DISPLAY_NAME,
   EchoFlowSiHubSourceSchema,
   CLAUDE_OFFICIAL_PROVIDER_ID,
@@ -108,12 +116,55 @@ import {
   GROK_OFFICIAL_PROVIDER_ID,
   OPENAI_OFFICIAL_PROVIDER_ID,
   isBuiltInProviderId,
+  supportsEnvironmentAuth,
 } from '../types/provider.js'
 
 type ProviderAuthStatus = {
   hasAuth: boolean
   source: 'cc-haha-provider' | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'echoflowsihub-app-oauth' | 'original-settings' | 'env' | 'none'
   activeProvider?: string
+}
+
+type ProxyProvider = {
+  echoflowsihub?: EchoFlowSiHubSource
+  id: string
+  name: string
+  baseUrl: string
+  apiKey: string
+  apiFormat: ApiFormat
+  supportsNestedToolResultMedia: boolean
+  authStrategy: ProviderAuthStrategy
+  modelApiFormats: ModelApiFormatRule<ModelApiFormat>[]
+  upstreamHeaders: Record<string, string>
+  requestCompatibility?: RequestCompatibility
+  proxy?: ProviderProxyConfig
+}
+
+// Keep the single path segment expected by the CLI's loopback access-token guard.
+// Only this server process owns the snapshot. A retired reference never resolves by provider ID.
+const PROCESS_PROXY_PREFIX = '~process-'
+export function isProcessProxyReference(id?: string): boolean {
+  return id?.startsWith(PROCESS_PROXY_PREFIX) === true
+}
+
+export type ProviderProcessBinding = {
+  controller: AbortController
+  proxy?: ProviderProxyConfig
+  prepareKeyRefresh: () => Promise<(() => void) | undefined>
+  onRevoke?: () => void
+}
+const processProxies = new Map<string, { config: ProxyProvider; binding: ProviderProcessBinding }>()
+const pendingProviderReads = new Set<{ id: string; revoked: boolean }>()
+
+function revokeProcessProxies(providerId: string) {
+  for (const read of pendingProviderReads) {
+    if (read.id === providerId) read.revoked = true
+  }
+  for (const { config, binding } of processProxies.values()) {
+    if (config.id !== providerId) continue
+    binding.controller.abort()
+    binding.onRevoke?.()
+  }
 }
 
 const DEFAULT_INDEX: ProvidersIndex = {
@@ -219,6 +270,10 @@ function appendNewProviderToOrder(providerOrder: string[], providerId: string, e
     ...providerOrder.slice(firstBuiltInIndex),
   ]
 }
+
+// Each gateway may answer concurrently. Serialize just the read/merge/write
+// across picker, settings and session users of the same provider index.
+const commitMagpieCatalog = sequential((write: () => Promise<void>) => write())
 
 export class ProviderService {
   private static serverPort = 3456
@@ -381,12 +436,13 @@ export class ProviderService {
     return normalized
   }
 
-  async configureEchoFlowSiHub(source: EchoFlowSiHubSource, main: string, signal: AbortSignal): Promise<void> {
-    const apiFormat = resolveEchoFlowSiHubFormat(source, main)
-    if (!apiFormat) throw ApiError.badRequest('Unknown EchoFlow SiHub model')
+  async configureEchoFlowSiHub(source: EchoFlowSiHubSource, main: string, signal: AbortSignal, explicit = false): Promise<void> {
     const index = await this.readIndex()
     const existing = index.providers.find(provider =>
       provider.credentialSource?.kind === source.kind && provider.credentialSource.subject === source.subject)
+    if (!explicit && existing && resolveEchoFlowSiHubFormat(source, existing.models.main)) main = existing.models.main
+    const apiFormat = resolveEchoFlowSiHubFormat(source, main)
+    if (!apiFormat) throw ApiError.badRequest('Unknown EchoFlow SiHub model')
     const provider: SavedProvider = {
       ...existing,
       id: existing?.id ?? crypto.randomUUID(),
@@ -400,6 +456,37 @@ export class ProviderService {
       models: { main, sonnet: main, opus: main, haiku: main },
       credentialSource: { ...existing?.credentialSource, ...source },
     }
+    await this.saveEchoFlowProvider(index, existing, provider, signal)
+  }
+
+  async configureEchoFlowKey(input: CreateProviderInput, signal: AbortSignal) {
+    const source = input.credentialSource
+    if (!source) throw ApiError.badRequest('Missing credential source')
+    const index = await this.readIndex()
+    const existing = index.providers.find(provider => {
+      const saved = provider.credentialSource
+      return provider.presetId === input.presetId && provider.baseUrl === input.baseUrl &&
+        saved?.kind === 'echoflow-token' && saved.endpoint === source.endpoint &&
+        saved.tokenId === source.tokenId && saved.personal === source.personal &&
+        (saved.accountId === source.accountId || (!saved.accountId && provider.apiKey === input.apiKey))
+    })
+    const provider = existing ? {
+      ...existing,
+      apiKey: input.apiKey,
+      apiFormat: input.apiFormat,
+      models: { ...existing.models, main: input.models.main },
+      credentialSource: { ...existing.credentialSource, ...source },
+    } : buildSavedProvider(input)
+    if (existing) {
+      for (const slot of ['haiku', 'sonnet', 'opus', 'fable'] as const) {
+        if (existing.models[slot] === existing.models.main) provider.models[slot] = input.models.main
+      }
+    }
+    await this.saveEchoFlowProvider(index, existing, provider, signal)
+    return provider.id
+  }
+
+  private async saveEchoFlowProvider(index: ProvidersIndex, existing: SavedProvider | undefined, provider: SavedProvider, signal: AbortSignal) {
     if (existing) {
       index.providers[index.providers.indexOf(existing)] = provider
     } else {
@@ -408,11 +495,18 @@ export class ProviderService {
     }
     signal.throwIfAborted()
     const active = existing && index.activeId === existing.id
-    if (active) await this.syncToSettings(provider)
+    const previous = active && existing.models.main !== provider.models.main ? await this.readSettings() : undefined
+    if (active) {
+      await this.syncToSettings(provider, previous ? { model: provider.models.main, modelContext: undefined } : undefined)
+    }
     try {
       await this.writeIndex(index, signal)
+      // A new authorization supersedes the previous grant even for the same subject.
+      if (existing) revokeProcessProxies(existing.id)
     } catch (error) {
-      if (active) await this.syncToSettings(existing)
+      if (active) {
+        await this.syncToSettings(existing, previous ? { model: previous.model, modelContext: previous.modelContext } : undefined)
+      }
       throw error
     }
   }
@@ -520,6 +614,12 @@ export class ProviderService {
 
     index.providers[idx] = updated
     await this.writeIndex(index)
+    if ((existing.apiKey && !updated.apiKey) ||
+        existing.credentialSource?.kind !== updated.credentialSource?.kind ||
+        (existing.credentialSource?.kind === 'echoflow-token' && updated.credentialSource?.kind === 'echoflow-token' &&
+          (existing.credentialSource.tokenId !== updated.credentialSource.tokenId || existing.credentialSource.endpoint !== updated.credentialSource.endpoint))) {
+      revokeProcessProxies(id)
+    }
 
     if (index.activeId === id) {
       await this.syncToSettings(updated)
@@ -529,17 +629,25 @@ export class ProviderService {
   }
 
   async deleteProvider(id: string): Promise<void> {
-    const index = await this.readIndex()
-    const idx = index.providers.findIndex((p) => p.id === id)
-    if (idx === -1) throw ApiError.notFound(`Provider not found: ${id}`)
+    await this.deleteProviders([id])
+  }
 
-    if (index.activeId === id) {
+  async deleteProviders(ids: string[], signal?: AbortSignal): Promise<void> {
+    if (ids.length === 0) return
+    const index = await this.readIndex()
+    const removing = new Set(ids)
+    const known = new Set(index.providers.map(provider => provider.id))
+    for (const id of removing) {
+      if (!known.has(id)) throw ApiError.notFound(`Provider not found: ${id}`)
+    }
+    if (index.activeId && removing.has(index.activeId)) {
       throw ApiError.conflict('Cannot delete the active provider. Switch to another provider first.')
     }
 
-    index.providers.splice(idx, 1)
-    index.providerOrder = index.providerOrder.filter((providerId) => providerId !== id)
-    await this.writeIndex(index)
+    index.providers = index.providers.filter(provider => !removing.has(provider.id))
+    index.providerOrder = index.providerOrder.filter(id => !removing.has(id))
+    await this.writeIndex(index, signal)
+    for (const id of removing) revokeProcessProxies(id)
   }
 
   /**
@@ -620,10 +728,33 @@ export class ProviderService {
    * are written back to them, so every session, settings sync and Agent route
    * built from the saved provider sees the same limits.
    */
-  async getMagpieState(options?: { force?: boolean }): Promise<{ status: MagpieStatus; models: MagpieModel[] | null }> {
-    const status = await probeMagpie()
-    const models = status.running ? await fetchMagpieModels(status.baseUrl, { force: options?.force }) : null
-    if (status.running) await this.syncMagpieProviders(status.baseUrl, models)
+  async getMagpieState(options?: { force?: boolean; providerId?: string }): Promise<{ status: MagpieStatus; models: MagpieModel[] | null }> {
+    const index = await this.readIndex()
+    const saved = index.providers.filter(isMagpieProvider)
+    const target = options?.providerId
+      ? saved.find(provider => provider.id === options.providerId)
+      : saved.find(provider => provider.id === index.activeId) ?? saved[0]
+    if (options?.providerId && !target) throw ApiError.notFound('Magpie provider not found')
+    const discovered = resolveMagpieBaseUrl()
+    const configured = target && normalizeMagpieBaseUrl(target.baseUrl)
+    if (target?.baseUrl && !configured) throw ApiError.badRequest('Invalid Magpie endpoint')
+    // Legacy auto-discovery records use the default loopback port. An explicit
+    // credential stays bound to the saved endpoint, even when discovery moves.
+    const automatic = !target?.apiKey && (!configured || configured === magpieBaseUrl(MAGPIE_DEFAULT_PORT))
+    const baseUrl = automatic ? discovered : configured
+    if (!baseUrl) throw ApiError.badRequest('Missing Magpie endpoint')
+    const apiKey = target?.apiKey
+    let status = await probeMagpie({ baseUrl, apiKey })
+    // A previously discovered port can move again. Prefer any working saved
+    // address, and limit recovery to credential-free local gateway roots.
+    const localRoot = /^http:\/\/127\.0\.0\.1:\d+$/
+    if (!status.running && !apiKey && baseUrl !== discovered && localRoot.test(baseUrl) && localRoot.test(discovered)) {
+      status = await probeMagpie({ baseUrl: discovered })
+    }
+    const models = status.running ? await fetchMagpieModels(status.baseUrl, { force: options?.force, apiKey }) : null
+    if (status.running && target) {
+      await commitMagpieCatalog(() => this.syncMagpieProvider(target, status.baseUrl, models))
+    }
     return { status, models }
   }
 
@@ -633,33 +764,30 @@ export class ProviderService {
     const provider = index.providers.find((candidate) => candidate.id === (id ?? index.activeId))
     if (!isMagpieProvider(provider)) return
     try {
-      await this.getMagpieState()
+      await this.getMagpieState({ providerId: provider.id })
     } catch {
       // Not running: the session reports that itself; the last limits stay.
     }
   }
 
-  private async syncMagpieProviders(baseUrl: string, models: MagpieModel[] | null): Promise<void> {
+  private async syncMagpieProvider(target: SavedProvider, baseUrl: string, models: MagpieModel[] | null): Promise<void> {
     const index = await this.readIndex()
-    const limits = models ? magpieModelLimits(models) : null
-    const changed: SavedProvider[] = []
-    index.providers = index.providers.map((provider) => {
-      if (!isMagpieProvider(provider)) return provider
-      const next: SavedProvider = { ...provider, baseUrl }
-      if (limits) {
-        delete next.modelContextWindows
-        delete next.modelMaxOutputTokens
-        if (Object.keys(limits.modelContextWindows).length) next.modelContextWindows = limits.modelContextWindows
-        if (Object.keys(limits.modelMaxOutputTokens).length) next.modelMaxOutputTokens = limits.modelMaxOutputTokens
-      }
-      if (JSON.stringify(next) === JSON.stringify(provider)) return provider
-      changed.push(next)
-      return next
-    })
-    if (!changed.length) return
+    const position = index.providers.findIndex(provider => provider.id === target.id)
+    // An external editor may have changed the endpoint or limits during the probe.
+    if (position < 0 || JSON.stringify(index.providers[position]) !== JSON.stringify(target)) return
+    const next = { ...target }
+    if (normalizeMagpieBaseUrl(target.baseUrl) !== baseUrl) next.baseUrl = baseUrl
+    if (models) {
+      const limits = magpieModelLimits(models)
+      if (Object.keys(limits.modelContextWindows).length) next.modelContextWindows = limits.modelContextWindows
+      else delete next.modelContextWindows
+      if (Object.keys(limits.modelMaxOutputTokens).length) next.modelMaxOutputTokens = limits.modelMaxOutputTokens
+      else delete next.modelMaxOutputTokens
+    }
+    if (JSON.stringify(next) === JSON.stringify(target)) return
+    index.providers[position] = next
     await this.writeIndex(index)
-    const active = changed.find((provider) => provider.id === index.activeId)
-    if (active) await this.syncToSettings(active)
+    if (next.id === index.activeId) await this.syncToSettings(next)
   }
 
   async activateOfficial(): Promise<void> {
@@ -706,13 +834,52 @@ export class ProviderService {
   }
 
   async getProviderRuntimeEnv(id: string): Promise<Record<string, string>> {
-    const provider = await this.getProvider(id)
-    return this.buildManagedEnv(provider, {
-      proxyPath: `/proxy/providers/${provider.id}`,
-    })
+    return this.buildProviderRuntimeEnv(await this.getProvider(id))
   }
 
-  private async syncToSettings(provider: SavedProvider): Promise<void> {
+  async resolveProcessProvider(id: string, capture?: { binding?: ProviderProcessBinding }) {
+    const read = { id, revoked: false }
+    pendingProviderReads.add(read)
+    try {
+      const provider = await this.getProvider(id)
+      if (read.revoked) throw ApiError.conflict('Provider binding expired. Reopen the session.')
+      return { provider, env: this.buildProviderRuntimeEnv(provider, capture) }
+    } finally {
+      pendingProviderReads.delete(read)
+    }
+  }
+
+  buildProviderRuntimeEnv(provider: SavedProvider, capture?: { binding?: ProviderProcessBinding }): Record<string, string> {
+    const proxyPath = `/proxy/providers/${provider.id}`
+    const env = this.buildManagedEnv(provider, { proxyPath })
+    if (!capture || isBuiltInProviderId(provider.id) || env.ANTHROPIC_API_KEY !== 'proxy-managed') return env
+    const origin = `http://127.0.0.1:${ProviderService.serverPort}`
+    if (env.ANTHROPIC_BASE_URL !== origin + proxyPath) return env
+    const config = this.toProxyConfig(provider)
+    if (!config) throw ApiError.badRequest('Invalid provider proxy configuration')
+    const reference = PROCESS_PROXY_PREFIX + crypto.randomUUID()
+    const controller = new AbortController()
+    // Only the credential can change between user turns. Each proxy request
+    // takes its own copy, so a retry inside that request keeps its original key.
+    const prepareKeyRefresh = async () => {
+      if (config.echoflowsihub || controller.signal.aborted) return
+      const current = await this.getProvider(provider.id).catch(() => null)
+      if (!current || controller.signal.aborted ||
+          current.baseUrl !== provider.baseUrl || current.presetId !== provider.presetId ||
+          current.runtimeKind !== provider.runtimeKind || current.apiFormat !== provider.apiFormat ||
+          (current.authStrategy ?? getPresetAuthStrategy(current.presetId)) !== config.authStrategy ||
+          JSON.stringify(current.credentialSource) !== JSON.stringify(provider.credentialSource)) return
+      const key = resolveProviderApiKey(current, getPresetDefaultEnv(current.presetId))
+      return () => { config.apiKey = key }
+    }
+    capture.binding = { controller, proxy: config.proxy, prepareKeyRefresh }
+    processProxies.set(reference, { config, binding: capture.binding })
+    controller.signal.addEventListener('abort', () => processProxies.delete(reference), { once: true })
+    env.ANTHROPIC_BASE_URL = origin + '/proxy/providers/' + reference
+    return env
+  }
+
+  private async syncToSettings(provider: SavedProvider, selection?: { model: unknown; modelContext: unknown }): Promise<void> {
     await this.managedSettingsService.updateSettings((settings) => {
       const existingEnv = (settings.env as Record<string, string>) || {}
       const cleanedEnv = { ...existingEnv }
@@ -728,6 +895,7 @@ export class ProviderService {
       return {
         settings: {
           ...settings,
+          ...selection,
           env: {
             ...cleanedEnv,
             ...providerEnv,
@@ -886,45 +1054,37 @@ export class ProviderService {
 
   // --- Proxy support ---
 
-  async getProviderForProxy(providerId?: string): Promise<{
-    echoflowsihub?: EchoFlowSiHubSource
-    id: string
-    name: string
-    baseUrl: string
-    apiKey: string
-    apiFormat: ApiFormat
-    supportsNestedToolResultMedia: boolean
-    authStrategy: ProviderAuthStrategy
-    modelApiFormats: ModelApiFormatRule<ModelApiFormat>[]
-    upstreamHeaders: Record<string, string>
-    requestCompatibility?: RequestCompatibility
-    proxy?: ProviderProxyConfig
-  } | null> {
-    const toProxyConfig = (provider: SavedProvider) => {
-      if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth') {
-        const parsed = EchoFlowSiHubSourceSchema.safeParse(provider.credentialSource)
-        if (!parsed.success || provider.baseUrl !== ECHOFLOWSIHUB_OAUTH.issuer || provider.presetId !== 'echoflowsihub') return null
-        return {
-          id: provider.id, name: provider.name, echoflowsihub: parsed.data,
-          baseUrl: ECHOFLOWSIHUB_OAUTH.issuer, apiKey: '', apiFormat: provider.apiFormat,
-          authStrategy: 'auth_token' as const, supportsNestedToolResultMedia: true,
-          modelApiFormats: [], upstreamHeaders: {},
-        }
-      }
-      const presetDefaultEnv = getPresetDefaultEnv(provider.presetId)
+  private toProxyConfig(provider: SavedProvider): ProxyProvider | null {
+    if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth') {
+      const parsed = EchoFlowSiHubSourceSchema.safeParse(provider.credentialSource)
+      if (!parsed.success || provider.baseUrl !== ECHOFLOWSIHUB_OAUTH.issuer || provider.presetId !== 'echoflowsihub') return null
       return {
-        id: provider.id,
-        name: provider.name,
-        baseUrl: provider.baseUrl,
-        apiKey: resolveProviderApiKey(provider, presetDefaultEnv),
-        apiFormat: resolveProviderApiFormat(provider),
-        supportsNestedToolResultMedia: provider.supportsNestedToolResultMedia ?? true,
-        authStrategy: provider.authStrategy ?? getPresetAuthStrategy(provider.presetId),
-        modelApiFormats: getPresetModelApiFormats(provider.presetId),
-        upstreamHeaders: getPresetUpstreamHeaders(provider.presetId),
-        ...(provider.requestCompatibility !== undefined && { requestCompatibility: provider.requestCompatibility }),
-        ...(provider.proxy !== undefined && { proxy: provider.proxy }),
+        id: provider.id, name: provider.name, echoflowsihub: parsed.data,
+        baseUrl: ECHOFLOWSIHUB_OAUTH.issuer, apiKey: '', apiFormat: provider.apiFormat,
+        authStrategy: 'auth_token' as const, supportsNestedToolResultMedia: true,
+        modelApiFormats: [], upstreamHeaders: {},
       }
+    }
+    const presetDefaultEnv = getPresetDefaultEnv(provider.presetId)
+    return {
+      id: provider.id,
+      name: provider.name,
+      baseUrl: provider.baseUrl,
+      apiKey: resolveProviderApiKey(provider, presetDefaultEnv),
+      apiFormat: resolveProviderApiFormat(provider),
+      supportsNestedToolResultMedia: provider.supportsNestedToolResultMedia ?? true,
+      authStrategy: provider.authStrategy ?? getPresetAuthStrategy(provider.presetId),
+      modelApiFormats: getPresetModelApiFormats(provider.presetId),
+      upstreamHeaders: getPresetUpstreamHeaders(provider.presetId),
+      ...(provider.requestCompatibility !== undefined && { requestCompatibility: provider.requestCompatibility }),
+      ...(provider.proxy !== undefined && { proxy: provider.proxy }),
+    }
+  }
+
+  async getProviderForProxy(providerId?: string): Promise<(ProxyProvider & { bindingSignal?: AbortSignal }) | null> {
+    if (providerId && isProcessProxyReference(providerId)) {
+      const entry = processProxies.get(providerId)
+      return entry ? { ...entry.config, bindingSignal: entry.binding.controller.signal } : null
     }
     if (providerId) {
       if (
@@ -934,7 +1094,7 @@ export class ProviderService {
       ) {
         return null
       }
-      return toProxyConfig(await this.getProvider(providerId))
+      return this.toProxyConfig(await this.getProvider(providerId))
     }
 
     const index = await this.readIndex()
@@ -947,7 +1107,7 @@ export class ProviderService {
       return null
     }
     const provider = await this.getProvider(index.activeId).catch(() => null)
-    return provider ? toProxyConfig(provider) : null
+    return provider ? this.toProxyConfig(provider) : null
   }
 
   async getActiveProviderForProxy(): Promise<{
@@ -990,9 +1150,9 @@ export class ProviderService {
     const authStrategy = provider.authStrategy ?? getPresetAuthStrategy(provider.presetId)
     const presetDefaultEnv = getPresetDefaultEnv(provider.presetId)
     const apiKey = resolveProviderApiKey(provider, presetDefaultEnv)
-      || (authStrategy === 'dual_dummy' ? 'dummy' : '')
+      || (authStrategy === 'dual_dummy' && !supportsEnvironmentAuth(apiFormat) ? 'dummy' : '')
 
-    if (!baseUrl || !apiKey) {
+    if (!baseUrl || (!apiKey && !supportsEnvironmentAuth(apiFormat))) {
       return { connectivity: { success: false, latencyMs: 0, error: 'Missing baseUrl or apiKey' } }
     }
     return this.testProviderConfig({
@@ -1010,7 +1170,6 @@ export class ProviderService {
 
   async testProviderConfig(input: TestProviderInput): Promise<ProviderTestResult> {
     const modelId = normalizeModelStringForAPI(input.modelId)
-    const authStrategy = input.authStrategy ?? 'api_key'
     const base = input.baseUrl.replace(/\/+$/, '')
     const networkSettings = resolveProviderNetworkSettings(await loadNetworkSettings(), input.proxy)
 
@@ -1018,6 +1177,7 @@ export class ProviderService {
     // caller passes its presetId and the server resolves the same rules the proxy
     // would. Keeps the probe honest without accepting rule data over HTTP.
     const presetId = input.presetId ?? ''
+    const authStrategy = input.authStrategy ?? (presetId ? getPresetAuthStrategy(presetId) : 'api_key')
     const modelApiFormats = presetId ? getPresetModelApiFormats(presetId) : []
     const upstreamHeaders = resolveUpstreamHeaders(
       presetId ? getPresetUpstreamHeaders(presetId) : {},
@@ -1029,11 +1189,33 @@ export class ProviderService {
     const providerFormat = resolveProviderApiFormat({ presetId, apiFormat: input.apiFormat })
     const modelApiRule = resolveModelApiRule(modelApiFormats, modelId)
     const format: ModelApiFormat = modelApiRule?.apiFormat ?? providerFormat
-    const routeBase = resolveModelApiBaseUrl(base, modelApiRule)
+    if (!ApiFormatSchema.safeParse(format).success) {
+      return { connectivity: { success: false, latencyMs: 0, error: 'Unknown provider protocol' } }
+    }
+    if (!input.apiKey.trim() && !supportsEnvironmentAuth(format)) {
+      return { connectivity: { success: false, latencyMs: 0, error: 'Missing apiKey' } }
+    }
+    const target: ProbeTarget = {
+      supportsNestedToolResultMedia: input.supportsNestedToolResultMedia,
+      base: resolveModelApiBaseUrl(base, modelApiRule),
+      apiKey: input.apiKey,
+      format,
+      authStrategy,
+      networkSettings,
+      requestCompatibility: input.requestCompatibility,
+      upstreamHeaders,
+    }
+    const reasoning = resolveProbeReasoning(modelId, format, presetId)
+    const probeRequest = (answerTokens: number): AnthropicRequest => ({
+      model: modelId,
+      max_tokens: answerTokens + (reasoning?.thinking.budget_tokens ?? 0),
+      messages: [{ role: 'user', content: PROBE_PROMPT }],
+      ...reasoning,
+    })
 
     // ── Step 1: Basic connectivity ───────────────────────────
     // Directly call the upstream API to verify URL, key, and model.
-    const step1 = await this.testConnectivity(routeBase, input.apiKey, modelId, format, authStrategy, networkSettings, input.requestCompatibility, upstreamHeaders)
+    const step1 = await this.testConnectivity(target, probeRequest(16))
 
     // If connectivity failed, no point running step 2
     if (!step1.success) {
@@ -1047,14 +1229,8 @@ export class ProviderService {
     // ── Step 2: Full proxy pipeline ──────────────────────────
     // Anthropic request → transform → upstream → transform back → validate
     const step2 = await this.testProxyPipeline(
-      routeBase,
-      input.apiKey,
-      modelId,
-      format,
-      authStrategy,
-      networkSettings,
-      input.requestCompatibility,
-      upstreamHeaders,
+      target,
+      probeRequest(64),
       shouldHoistNestedToolResultMedia({
         providerApiFormat: providerFormat,
         resolvedApiFormat: format,
@@ -1067,126 +1243,74 @@ export class ProviderService {
 
   /** Step 1: Direct upstream call to verify connectivity, auth, and model. */
   private async testConnectivity(
-    base: string,
-    apiKey: string,
-    modelId: string,
-    format: ModelApiFormat,
-    authStrategy: ProviderAuthStrategy,
-    networkSettings: NetworkSettings,
-    requestCompatibility?: RequestCompatibility,
-    upstreamHeaders: Record<string, string> = {},
+    target: ProbeTarget,
+    request: AnthropicRequest,
   ): Promise<ProviderTestStepResult> {
+    if (isCloudProbeTarget(target)) return probeCloudProvider(target, request, 'connectivity')
     const start = Date.now()
+    const { format, requestCompatibility } = target
+    const modelId = request.model
+    let httpStatus: number | undefined
     try {
-      const { url, headers, body } = buildDirectTestRequest(base, apiKey, modelId, format, authStrategy, requestCompatibility, upstreamHeaders)
-      const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
-      const response = await fetch(url, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(networkSettings.aiRequestTimeoutMs),
-        ...proxyOptions,
-      })
-
+      const body = buildDirectProbeBody(request, format, requestCompatibility)
+      const post = createProbeSender(target)
+      const response = await post(body)
+      httpStatus = response.status
+      const resBody = await response.json().catch((error: unknown) => {
+        if (error instanceof SyntaxError) return null
+        throw error
+      }) as Record<string, unknown> | null
       const latencyMs = Date.now() - start
-      const resBody = await response.json().catch(() => null) as Record<string, unknown> | null
-
-      if (!response.ok) {
-        let error = `HTTP ${response.status}`
-        if (resBody?.error && typeof resBody.error === 'object') {
-          error = ((resBody.error as Record<string, unknown>).message as string) || error
-        }
-        return { success: false, latencyMs, error, modelUsed: modelId, httpStatus: response.status }
+      const upstreamError = resBody?.error
+      if (!response.ok || (upstreamError && typeof upstreamError === 'object')) {
+        const message = (upstreamError as Record<string, unknown> | undefined)?.message
+        const fallback = response.ok ? 'Error in response body' : `HTTP ${httpStatus}`
+        const error = typeof message === 'string' && message ? redactProbeError(message, target.apiKey) : fallback
+        return { success: false, latencyMs, error, modelUsed: modelId, httpStatus }
       }
 
       // Validate response structure
       const valid = validateResponseBody(resBody, format)
       if (valid.ok === false) {
-        return { success: false, latencyMs, error: valid.error, modelUsed: modelId, httpStatus: response.status }
+        return { success: false, latencyMs, error: valid.error, modelUsed: modelId, httpStatus }
       }
 
-      return { success: true, latencyMs, modelUsed: valid.model || modelId, httpStatus: response.status }
+      return { success: true, latencyMs, modelUsed: valid.model || modelId, httpStatus }
     } catch (err: unknown) {
-      const latencyMs = Date.now() - start
-      if (err instanceof DOMException && err.name === 'TimeoutError') {
-        return { success: false, latencyMs, error: `Request timed out (${Math.round(networkSettings.aiRequestTimeoutMs / 1000)}s)`, modelUsed: modelId }
-      }
-      return { success: false, latencyMs, error: err instanceof Error ? err.message : String(err), modelUsed: modelId }
+      const error = describeProbeFailure(err, target, 'Request')
+      return { success: false, latencyMs: Date.now() - start, error, modelUsed: modelId, httpStatus }
     }
   }
 
   /** Step 2: Full proxy pipeline — Anthropic → transform → upstream → transform back → validate. */
   private async testProxyPipeline(
-    base: string,
-    apiKey: string,
-    modelId: string,
-    format: ModelApiFormat,
-    authStrategy: ProviderAuthStrategy,
-    networkSettings: NetworkSettings,
-    requestCompatibility?: RequestCompatibility,
-    upstreamHeaders: Record<string, string> = {},
-    hoistNestedMedia = true,
+    target: ProbeTarget,
+    anthropicReq: AnthropicRequest,
+    hoistNestedMedia: boolean,
   ): Promise<ProviderTestStepResult> {
+    if (isCloudProbeTarget(target)) return probeCloudProvider(target, anthropicReq, 'proxy')
     const start = Date.now()
+    const { format, requestCompatibility } = target
+    const modelId = anthropicReq.model
+    let httpStatus: number | undefined
     try {
-      // Build an Anthropic Messages API request (same shape as what CLI sends)
-      const anthropicReq: AnthropicRequest = {
-        model: modelId,
-        max_tokens: 64,
-        messages: [{ role: 'user', content: 'Say "ok" and nothing else.' }],
-      }
-
-      let upstreamUrl: string
       let transformedBody: unknown
-      let headers: Record<string, string>
       if (format === 'openai_chat') {
         transformedBody = anthropicToOpenaiChat(anthropicReq, { requestCompatibility, budgetSource: 'explicit' })
-        upstreamUrl = buildOpenaiEndpoint(base, 'chat/completions')
-        headers = {}
-        applyUpstreamHeaders(headers, upstreamHeaders)
-        headers['Content-Type'] = 'application/json'
-        headers.Authorization = `Bearer ${apiKey}`
       } else if (format === 'openai_responses') {
         transformedBody = anthropicToOpenaiResponses(anthropicReq, { requestCompatibility, budgetSource: 'explicit' })
-        upstreamUrl = buildOpenaiEndpoint(base, 'responses')
-        headers = {}
-        applyUpstreamHeaders(headers, upstreamHeaders)
-        headers['Content-Type'] = 'application/json'
-        headers.Authorization = `Bearer ${apiKey}`
-      } else if (format === 'gemini') {
-        transformedBody = anthropicToGemini(anthropicReq, { requestCompatibility, budgetSource: 'explicit' })
-        upstreamUrl = buildGeminiEndpoint(base, modelId)
-        headers = {}
-        applyUpstreamHeaders(headers, upstreamHeaders)
-        headers['Content-Type'] = 'application/json'
-        headers['x-goog-api-key'] = apiKey
       } else {
         transformedBody = hoistNestedMedia ? hoistToolResultMediaForCompatibility(anthropicReq) : anthropicReq
-        upstreamUrl = `${normalizeAnthropicBaseUrl(base)}/v1/messages`
-        headers = {
-          ...applyUpstreamHeaders({}, upstreamHeaders),
-          'Content-Type': 'application/json',
-          'anthropic-version': '2023-06-01',
-          ...buildAnthropicAuthHeaders(apiKey, authStrategy),
-        }
       }
-      const proxyOptions = getNetworkProxyFetchOptions(networkSettings, upstreamUrl)
-
-      // Call upstream with transformed request
-      const post = (payload: unknown) => fetch(upstreamUrl, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(networkSettings.aiRequestTimeoutMs),
-        ...proxyOptions,
-      })
+      const post = createProbeSender(target)
       const response = await post(transformedBody)
+      httpStatus = response.status
 
       if (!response.ok) {
+        const errText = redactProbeError(await response.text(), target.apiKey)
         const latencyMs = Date.now() - start
-        const errText = await response.text().catch(() => '')
-        return { success: false, latencyMs, modelUsed: modelId, httpStatus: response.status,
-          error: `Upstream HTTP ${response.status}: ${errText.slice(0, 200)}` }
+        return { success: false, latencyMs, modelUsed: modelId, httpStatus,
+          error: `Upstream HTTP ${httpStatus}: ${errText.slice(0, 200)}` }
       }
 
       // Transform response back to Anthropic format
@@ -1195,13 +1319,7 @@ export class ProviderService {
         ? openaiChatToAnthropic(responseBody, modelId)
         : format === 'openai_responses'
           ? openaiResponsesToAnthropic(responseBody, modelId)
-          : format === 'gemini'
-            ? await geminiResponseToAnthropic(responseBody, modelId, async (continuationToken) => {
-                const continued = await post({ ...(transformedBody as GeminiRequest), continuationToken })
-                if (!continued.ok) throw new Error(`Upstream HTTP ${continued.status} on continuation`)
-                return continued.json()
-              })
-            : responseBody
+          : responseBody
 
       const latencyMs = Date.now() - start
 
@@ -1213,11 +1331,8 @@ export class ProviderService {
 
       return { success: true, latencyMs, modelUsed: anthropicRes.model || modelId, httpStatus: response.status }
     } catch (err: unknown) {
-      const latencyMs = Date.now() - start
-      if (err instanceof DOMException && err.name === 'TimeoutError') {
-        return { success: false, latencyMs, error: `Proxy pipeline timed out (${Math.round(networkSettings.aiRequestTimeoutMs / 1000)}s)`, modelUsed: modelId }
-      }
-      return { success: false, latencyMs, error: err instanceof Error ? err.message : String(err), modelUsed: modelId }
+      const error = describeProbeFailure(err, target, 'Proxy pipeline')
+      return { success: false, latencyMs: Date.now() - start, error, modelUsed: modelId, httpStatus }
     }
   }
 }
@@ -1234,69 +1349,96 @@ function connectivityProbeSessionId(): string {
   return random ? `cc-haha-probe-${random}` : 'cc-haha-probe'
 }
 
-function buildDirectTestRequest(
-  base: string,
-  apiKey: string,
-  modelId: string,
-  format: ModelApiFormat,
-  authStrategy: ProviderAuthStrategy,
-  requestCompatibility?: RequestCompatibility,
-  upstreamHeaders: Record<string, string> = {},
-): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
-  const prompt = 'Say "ok" and nothing else.'
-  const outputBudget = format !== 'anthropic'
-    ? resolveRequestCompatibility({ model: modelId, max_tokens: 16, messages: [] }, {
-        // Gemini has one budget field and the same policy as OpenAI Chat.
-        protocol: format === 'gemini' ? 'openai_chat' : format,
-        requestCompatibility,
-        budgetSource: 'explicit',
-      }).outputBudget
-    : undefined
-  const budgetParams = outputBudget && outputBudget.field !== 'omit' && outputBudget.effective !== undefined
-    ? { [outputBudget.field]: outputBudget.effective }
-    : {}
+const PROBE_PROMPT = 'Say "ok" and nothing else.'
 
-  // Preset-declared headers first, so the credential and the framing headers added
-  // below always win over them.
-  const baseHeaders = applyUpstreamHeaders<Record<string, string>>({}, upstreamHeaders)
-  baseHeaders['Content-Type'] = 'application/json'
+type ProbeTarget = {
+  base: string
+  apiKey: string
+  format: ModelApiFormat
+  supportsNestedToolResultMedia?: boolean
+  authStrategy: ProviderAuthStrategy
+  networkSettings: NetworkSettings
+  requestCompatibility?: RequestCompatibility
+  upstreamHeaders: Record<string, string>
+}
 
-  if (format === 'openai_chat') {
-    return {
-      url: buildOpenaiEndpoint(base, 'chat/completions'),
-      headers: { ...baseHeaders, Authorization: `Bearer ${apiKey}` },
-      body: { model: modelId, ...budgetParams, stream: false, messages: [{ role: 'user', content: prompt }] },
-    }
+// Providers can echo a bare key without an auth header. Mask it before truncation
+// and before the result reaches either the client or provider_test_failed.
+function redactProbeError(message: string, apiKey: string): string {
+  const key = apiKey.trim()
+  return redactDiagnosticText(key ? message.replaceAll(key, '[REDACTED]') : message)
+}
+
+function describeProbeFailure(error: unknown, target: ProbeTarget, step: 'Request' | 'Proxy pipeline'): string {
+  if ((error instanceof DOMException || error instanceof Error) && error.name === 'TimeoutError') {
+    return `${step} timed out (${Math.round(target.networkSettings.aiRequestTimeoutMs / 1000)}s)`
   }
-  if (format === 'openai_responses') {
-    return {
-      url: buildOpenaiEndpoint(base, 'responses'),
-      headers: { ...baseHeaders, Authorization: `Bearer ${apiKey}` },
-      body: { model: modelId, ...budgetParams, input: [{ type: 'message', role: 'user', content: prompt }] },
-    }
-  }
-  if (format === 'gemini') {
-    return {
-      url: buildGeminiEndpoint(base, modelId),
-      headers: { ...baseHeaders, 'x-goog-api-key': apiKey },
-      body: {
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        ...(outputBudget?.effective !== undefined && outputBudget.field !== 'omit'
-          ? { generationConfig: { maxOutputTokens: outputBudget.effective } }
-          : {}),
-      },
-    }
-  }
-  // anthropic
+  return redactProbeError(error instanceof Error ? error.message : String(error), target.apiKey)
+}
+
+function resolveProbeReasoning(modelId: string, format: ModelApiFormat, presetId: string) {
+  // Only the resolved Messages route needs Anthropic thinking parameters.
+  if (format !== 'anthropic') return
+  const profile = resolveModelReasoningProfile(
+    modelId,
+    format,
+    undefined,
+    getPresetReasoningProviderKind(presetId),
+  )
+  if (!profile?.claudeCodeCapabilities.split(',').includes('required_thinking')) return
+
+  // Manual thinking needs at least 1024 tokens in addition to the short answer.
+  const effort = profile.defaultReasoningEffort
   return {
-    url: `${normalizeAnthropicBaseUrl(base)}/v1/messages`,
-    headers: {
-      ...baseHeaders,
-      'anthropic-version': '2023-06-01',
-      ...buildAnthropicAuthHeaders(apiKey, authStrategy),
-    },
-    body: { model: modelId, max_tokens: 16, messages: [{ role: 'user', content: prompt }] },
+    thinking: { type: 'enabled', budget_tokens: 1024 },
+    ...(effort && { output_config: { effort } }),
   }
+}
+
+function buildDirectProbeBody(
+  request: AnthropicRequest,
+  format: ModelApiFormat,
+  requestCompatibility?: RequestCompatibility,
+): Record<string, unknown> {
+  if (format === 'anthropic') return request
+  const { outputBudget, serviceTier } = resolveRequestCompatibility(request, {
+    protocol: format,
+    requestCompatibility,
+    budgetSource: 'explicit',
+  })
+  const budget = outputBudget.field === 'omit' ? undefined : outputBudget.effective
+  const budgetParams = {
+    ...(budget !== undefined && { [outputBudget.field]: budget }),
+    ...(serviceTier && { service_tier: serviceTier }),
+  }
+  if (format === 'openai_chat') {
+    return { model: request.model, ...budgetParams, stream: false, messages: request.messages }
+  }
+  return { model: request.model, ...budgetParams, input: [{ type: 'message', role: 'user', content: PROBE_PROMPT }] }
+}
+
+/** Direct and transformed probes share the route, credentials and timeout policy. */
+function createProbeSender(target: ProbeTarget) {
+  const { base, apiKey, format, authStrategy, networkSettings, upstreamHeaders } = target
+  const headers = applyUpstreamHeaders<Record<string, string>>({}, upstreamHeaders)
+  headers['Content-Type'] = 'application/json'
+  let url: string
+  if (format === 'anthropic') {
+    url = `${normalizeAnthropicBaseUrl(base)}/v1/messages`
+    headers['anthropic-version'] = '2023-06-01'
+    Object.assign(headers, buildAnthropicAuthHeaders(apiKey, authStrategy))
+  } else {
+    url = buildOpenaiEndpoint(base, format === 'openai_chat' ? 'chat/completions' : 'responses')
+    headers.Authorization = `Bearer ${apiKey}`
+  }
+  const proxyOptions = getNetworkProxyFetchOptions(networkSettings, url)
+  return (payload: unknown) => fetch(url, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(networkSettings.aiRequestTimeoutMs),
+    ...proxyOptions,
+  })
 }
 
 function buildAnthropicAuthHeaders(apiKey: string, authStrategy: ProviderAuthStrategy): Record<string, string> {
@@ -1313,19 +1455,11 @@ function buildAnthropicAuthHeaders(apiKey: string, authStrategy: ProviderAuthStr
   }
 }
 
-/** Non-stream `generateContent` for a Gemini route's base URL. */
-function buildGeminiEndpoint(base: string, modelId: string): string {
-  return `${base.replace(/\/+$/, '')}/models/${encodeURIComponent(modelId)}:generateContent`
-}
-
 function validateResponseBody(
   body: Record<string, unknown> | null,
   format: ModelApiFormat,
 ): { ok: true; model?: string } | { ok: false; error: string } {
   if (!body) return { ok: false, error: 'Empty response — not a valid API endpoint' }
-  if (body.error && typeof body.error === 'object') {
-    return { ok: false, error: ((body.error as Record<string, unknown>).message as string) || 'Error in response body' }
-  }
 
   if (format === 'openai_chat') {
     if (!Array.isArray(body.choices) || body.choices.length === 0) {
@@ -1338,12 +1472,6 @@ function validateResponseBody(
       return { ok: false, error: 'Response missing output — not a valid Responses API endpoint' }
     }
     return { ok: true, model: (body.model as string) || undefined }
-  }
-  if (format === 'gemini') {
-    if (!Array.isArray(body.candidates)) {
-      return { ok: false, error: 'Response missing candidates — not a valid Gemini generateContent endpoint' }
-    }
-    return { ok: true, model: (body.modelVersion as string) || undefined }
   }
   // anthropic
   if (body.type !== 'message' || !Array.isArray(body.content)) {

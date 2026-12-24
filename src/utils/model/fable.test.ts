@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { getContextWindowForModel, modelSupports1M } from '../context.js'
+import { getContextWindowForModel, getModelMaxOutputTokens, modelSupports1M } from '../context.js'
 import { computeSimpleEnvInfo } from '../../constants/prompts.js'
 import { SKILL_MODEL_VARS } from '../../skills/bundled/claudeApiContent.js'
 import { sanitizeModelName } from '../commitAttribution.js'
@@ -33,6 +33,7 @@ const ENV_KEYS = [
   'ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES',
   'ANTHROPIC_DEFAULT_OPUS_MODEL',
   'CLAUDE_CODE_DISABLE_1M_CONTEXT',
+  'CLAUDE_CODE_MODEL_CONTEXT_WINDOWS',
   'CLAUDE_CODE_USE_BEDROCK',
   'CLAUDE_CODE_SUBAGENT_MODEL',
 ] as const
@@ -131,6 +132,41 @@ describe('Fable model configuration', () => {
     expect(renderDefaultModelSetting('opusplan')).toBe(
       'Opus 5.5 in plan mode, else Sonnet 5.5',
     )
+  })
+
+  test('gives Fable 5.2 its native window and keeps explicit window overrides', () => {
+    const model = 'claude-fable-5-2'
+    expect(getContextWindowForModel(model)).toBe(1_000_000)
+    expect(modelSupports1M(model)).toBe(true)
+    expect(getModelMaxOutputTokens(model).upperLimit).toBe(128_000)
+    expect(getContextWindowForModel('anthropic/claude-fable-5.2')).toBe(1_000_000)
+    process.env.CLAUDE_CODE_MODEL_CONTEXT_WINDOWS = JSON.stringify({ [model]: 262_144 })
+    expect(getContextWindowForModel(model)).toBe(262_144)
+    expect(getContextWindowForModel(model + '[1m]')).toBe(262_144)
+  })
+
+  test('names Fable 5.2 independently and preserves the requested wire IDs', () => {
+    const model = 'claude-fable-5-2'
+    expect(firstPartyNameToCanonical('us.anthropic.claude-fable-5-2-v1:0')).toBe(model)
+    expect(getPublicModelDisplayName(model)).toBe('Fable 5.2')
+    expect(getPublicModelDisplayName(model + '[1m]')).toBe('Fable 5.2 (1M context)')
+    expect(getMarketingNameForModel('anthropic/claude-fable-5.2')).toBe('Fable 5.2')
+    expect(getMarketingNameForModel(model + '[1m]')).toBe('Fable 5.2 (with 1M context)')
+    for (const id of [model, 'claude-fable-5', 'claude-fable-5-1', 'anthropic/claude-fable-5.2']) {
+      expect(parseUserSpecifiedModel(id)).toBe(id)
+    }
+  })
+
+  test('distinguishes dated Fable 5 from 5.2 and recognizes namespaced 5.2 IDs', () => {
+    expect(firstPartyNameToCanonical('claude-fable-5-20260701')).toBe('claude-fable-5')
+    for (const id of ['us.anthropic.claude-fable-5-2-v1:0', 'anthropic.claude-fable-5-2', 'anthropic/claude-fable-5.2']) {
+      expect(getPublicModelDisplayName(id)).toBe('Fable 5.2')
+      expect(getContextWindowForModel(id)).toBe(1_000_000)
+      expect(getModelMaxOutputTokens(id).upperLimit).toBe(128_000)
+      expect(parseUserSpecifiedModel(id)).toBe(id)
+    }
+    process.env.CLAUDE_CODE_DISABLE_1M_CONTEXT = '1'
+    expect(getContextWindowForModel('claude-fable-5-2')).toBe(200_000)
   })
 
   test('keeps Fable 5.1 identity distinct from the Fable 5 default', () => {

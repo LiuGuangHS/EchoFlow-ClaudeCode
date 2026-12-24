@@ -1,7 +1,6 @@
 import { feature } from 'bun:bundle'
 import { open } from 'fs/promises'
-import { basename, join, sep } from 'path'
-import type { ModelUsage } from 'src/entrypoints/agentSdkTypes.js'
+import { basename, join } from 'path'
 import type { Entry, TranscriptMessage } from '../types/logs.js'
 import { logForDebugging } from './debug.js'
 import { errorMessage, isENOENT } from './errors.js'
@@ -13,12 +12,15 @@ import { extractShotCountFromAssistantContent } from './shotStats.js'
 import {
   activeGapMs,
   claimUsageIncrement,
-  estimateCostUSD,
+  isAntigravityWrapper,
+  sharedUsageKey,
+  usageIncrementCost,
+  usageReports,
   isBillableUsageRecord,
   resolveModelCosts,
   usageRecordKey,
-  type PricedTokens,
-  type UsageIncrement,
+  type ModelUsage,
+  type TranscriptUsage,
   type UsageLedger,
 } from './usageAccounting.js'
 import { jsonParse } from './slowOperations.js'
@@ -96,6 +98,7 @@ export type ClaudeCodeStats = {
   lastSessionDate: string | null
   peakActivityDay: string | null
   peakActivityHour: number | null
+  hourCounts?: Record<number, number>
 
   // Models whose tokens are counted but whose dollars are not, because no published rates exist
   // for them (third-party providers). Lets the UI say what the cost figure leaves out instead of
@@ -134,31 +137,6 @@ type ProcessOptions = {
   fromDate?: string
   // Only include data from dates <= this date (YYYY-MM-DD format)
   toDate?: string
-}
-
-type UsageLike = {
-  input_tokens?: number
-  output_tokens?: number
-  cache_read_input_tokens?: number
-  cache_creation_input_tokens?: number
-  cache_creation?: {
-    ephemeral_5m_input_tokens?: number
-    ephemeral_1h_input_tokens?: number
-  }
-  server_tool_use?: { web_search_requests?: number }
-  speed?: string
-}
-
-/** The 5m/1h split when the API sends it, else the legacy aggregate field. */
-function cacheCreationTokens(usage: UsageLike): number {
-  const split = usage.cache_creation
-  if (split) {
-    return (
-      (split.ephemeral_5m_input_tokens || 0) +
-      (split.ephemeral_1h_input_tokens || 0)
-    )
-  }
-  return usage.cache_creation_input_tokens || 0
 }
 
 /**
@@ -249,16 +227,59 @@ function getMessageDateKey(
   return toDateString(messageTimestamp)
 }
 
+type SessionFile = {
+  path: string
+  parentPath: string
+  baselineOnly?: boolean
+}
+
+const BATCH_SIZE = 20
+
+// A worker can repeat cumulative usage from its parent or an earlier worker.
+// Walk the grouped paths backwards to keep only the predecessors of active
+// files, then restore the same claim order as an unfiltered scan.
+async function selectSessionFiles(
+  files: SessionFile[],
+  fromDate?: string,
+): Promise<SessionFile[]> {
+  if (!fromDate) return files
+  const fs = getFsImplementation()
+  const start = Date.parse(fromDate)
+  const selected: SessionFile[] = []
+  let activeParent: string | undefined
+  for (let end = files.length; end > 0; end -= BATCH_SIZE) {
+    const batch = files.slice(Math.max(0, end - BATCH_SIZE), end)
+    const eligible = await Promise.all(batch.map(async file => {
+      try {
+        return (await fs.stat(file.path)).mtimeMs >= start
+      } catch {
+        // Preserve the read attempt when metadata is unavailable.
+        return true
+      }
+    }))
+    for (let i = batch.length - 1; i >= 0; i--) {
+      const file = batch[i]!
+      if (eligible[i]) {
+        activeParent = file.parentPath
+        selected.push(file)
+      } else if (file.parentPath === activeParent) {
+        selected.push({ ...file, baselineOnly: true })
+      }
+    }
+  }
+  return selected.reverse()
+}
+
 /**
  * Process session files and extract stats.
  * Can filter by date range.
  */
 async function processSessionFiles(
-  sessionFiles: string[],
+  files: SessionFile[],
   options: ProcessOptions = {},
 ): Promise<ProcessedStats> {
   const { fromDate, toDate } = options
-  const fs = getFsImplementation()
+  const sessionFiles = await selectSessionFiles(files, fromDate)
 
   const dailyActivityMap = new Map<string, DailyActivity>()
   const dailySessionIdsMap = new Map<string, Set<string>>()
@@ -300,40 +321,26 @@ async function processSessionFiles(
     getDailyActivity(date)
   }
 
+  // Discovery keeps each parent's files together, including across batch boundaries.
+  // Drop its ledger immediately when we reach the next family.
+  let currentFamily: string | undefined
+  const familyUsage: UsageLedger = new Map()
   // Process session files in parallel batches for better performance
-  const BATCH_SIZE = 20
   for (let i = 0; i < sessionFiles.length; i += BATCH_SIZE) {
     const batch = sessionFiles.slice(i, i + BATCH_SIZE)
     const results = await Promise.all(
-      batch.map(async sessionFile => {
+      batch.map(async file => {
         try {
-          // If we have a fromDate filter, skip files that haven't been modified since then
-          if (fromDate) {
-            try {
-              const fileStat = await fs.stat(sessionFile)
-              const fileModifiedDate = toDateString(fileStat.mtime)
-              if (isDateBefore(fileModifiedDate, fromDate)) {
-                return {
-                  sessionFile,
-                  entries: null,
-                  error: null,
-                  skipped: true,
-                }
-              }
-            } catch {
-              // If we can't stat the file, try to read it anyway
-            }
-          }
-          const entries = await readJSONLFile<Entry>(sessionFile)
-          return { sessionFile, entries, error: null, skipped: false }
+          const entries = await readJSONLFile<Entry>(file.path)
+          return { file, entries, error: null }
         } catch (error) {
-          return { sessionFile, entries: null, error, skipped: false }
+          return { file, entries: null, error }
         }
       }),
     )
 
-    for (const { sessionFile, entries, error, skipped } of results) {
-      if (skipped) continue
+    for (const { file, entries, error } of results) {
+      const { path: sessionFile, parentPath, baselineOnly } = file
       if (error || !entries) {
         logForDebugging(
           `Failed to read session file ${sessionFile}: ${errorMessage(error)}`,
@@ -341,36 +348,31 @@ async function processSessionFiles(
         continue
       }
 
-      const sessionId = basename(sessionFile, '.jsonl')
+      if (isAntigravityWrapper(entries)) continue
+      const isSubagentFile = sessionFile !== parentPath
+      const parentSessionId = basename(parentPath, '.jsonl')
       const messages: TranscriptMessage[] = []
 
       for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') continue
         if (isTranscriptMessage(entry)) {
           messages.push(entry)
-        } else if (entry.type === 'speculation-accept') {
+        } else if (!baselineOnly && entry.type === 'speculation-accept') {
           totalSpeculationTimeSavedMs += entry.timeSavedMs
         }
       }
 
       if (messages.length === 0) continue
 
-      // Subagent transcripts mark all messages as sidechain. We still want
-      // their token usage counted, but not as separate sessions.
-      const isSubagentFile = sessionFile.includes(`${sep}subagents${sep}`)
-      // The owning session is the directory just above `subagents/`. Taking two levels up instead
-      // breaks for workflow agents, which nest one group deeper
-      // (`<session>/subagents/workflows/<wf_id>/agent-*.jsonl`) and would be attributed to a
-      // session literally named "workflows".
-      const pathSegments = sessionFile.split(sep)
-      const subagentsIndex = pathSegments.indexOf('subagents')
-      const parentSessionId = isSubagentFile && subagentsIndex > 0
-        ? pathSegments[subagentsIndex - 1]!
-        : sessionId
+      if (currentFamily !== parentPath) {
+        familyUsage.clear()
+        currentFamily = parentPath
+      }
 
       // Extract shot count from PR attribution in gh pr create calls (ant-only)
       // This must run before the sidechain filter since subagent transcripts
       // mark all messages as sidechain
-      if (feature('SHOT_STATS') && shotDistributionMap) {
+      if (!baselineOnly && feature('SHOT_STATS') && shotDistributionMap) {
         if (!sessionsWithShotCount.has(parentSessionId)) {
           const shotCount = extractShotCountFromMessages(messages)
           if (shotCount !== null) {
@@ -413,7 +415,7 @@ async function processSessionFiles(
       // Session-level aggregates still represent newly started top-level
       // sessions. Daily activity is tracked below by each message date so token
       // totals and visible per-day session counts share one date bucket.
-      if (!isSubagentFile && includeSessionInRange) {
+      if (!baselineOnly && !isSubagentFile && includeSessionInRange) {
         // Time actually worked, not `last - first`: a session picked up the next morning spans
         // the whole night, and reporting that as task length produced figures like "436 hours".
         let duration = 0
@@ -426,7 +428,7 @@ async function processSessionFiles(
         }
 
         sessions.push({
-          sessionId,
+          sessionId: parentSessionId,
           duration,
           messageCount: mainMessages.length,
           timestamp: firstMessage.timestamp,
@@ -438,36 +440,19 @@ async function processSessionFiles(
         hourCounts.set(hour, (hourCounts.get(hour) || 0) + 1)
       }
 
-      // One assistant reply is written as one JSONL line per content block, each carrying a usage
-      // object that may be zero/partial until the last line. Each field is counted at the largest
-      // value any line reported, billing only the excess. Scoped per transcript, matching how the
-      // local index reducer keys its own deduplication, so both paths produce identical totals.
-      const usageLedger: UsageLedger = new Map()
-      const claimUsage = (
-        message: TranscriptMessage,
-        tokens: PricedTokens,
-        suffix = '',
-      ): UsageIncrement | null => {
-        const record = message as unknown as Record<string, unknown>
-        const identity = {
-          version: record.version,
-          sessionId: record.sessionId,
-          requestId: record.requestId,
-          messageId: (message.message as { id?: unknown } | undefined)?.id,
-          forkedFrom: record.forkedFrom,
-        }
-        if (!isBillableUsageRecord(identity)) return null
-        return claimUsageIncrement(usageLedger, usageRecordKey(identity, suffix), tokens)
-      }
+      const localUsage: UsageLedger = new Map()
 
       // Process messages for tool usage and model stats
       for (const message of mainMessages) {
+        if (baselineOnly && (message.type !== 'assistant' || !message.message?.usage)) continue
         const messageDateKey = getMessageDateKey(message)
-        const includeMessageInRange =
-          messageDateKey !== null &&
-          isDateInRange(messageDateKey, fromDate, toDate)
+        if (messageDateKey === null) continue
+        // A stale source's in-window messages were excluded by the mtime
+        // filter, so their usage cannot offset an eligible worker's report.
+        if (baselineOnly && fromDate && !isDateBefore(messageDateKey, fromDate)) continue
+        const includeMessageInRange = isDateInRange(messageDateKey, fromDate, toDate)
 
-        if (includeMessageInRange && messageDateKey !== null) {
+        if (includeMessageInRange) {
           markSessionActiveOnDate(messageDateKey, parentSessionId)
           if (!isSubagentFile) {
             getDailyActivity(messageDateKey).messageCount++
@@ -476,11 +461,7 @@ async function processSessionFiles(
 
         if (message.type === 'assistant') {
           const content = message.message?.content
-          if (
-            includeMessageInRange &&
-            messageDateKey !== null &&
-            Array.isArray(content)
-          ) {
+          if (includeMessageInRange && Array.isArray(content)) {
             for (const block of content) {
               if (block.type === 'tool_use') {
                 getDailyActivity(messageDateKey).toolCallCount++
@@ -508,69 +489,62 @@ async function processSessionFiles(
               continue
             }
 
-            if (!includeMessageInRange || messageDateKey === null) {
-              continue
+            const record = message as unknown as Record<string, unknown>
+            const identity = {
+              version: record.version,
+              sessionId: record.sessionId,
+              requestId: record.requestId,
+              messageId: message.message.id,
+              forkedFrom: record.forkedFrom,
             }
-
-            const webSearchRequests =
-              (usage as UsageLike).server_tool_use?.web_search_requests || 0
-            const increment = claimUsage(message, {
-              inputTokens: usage.input_tokens || 0,
-              outputTokens: usage.output_tokens || 0,
-              cacheReadInputTokens: usage.cache_read_input_tokens || 0,
-              cacheCreationInputTokens: cacheCreationTokens(usage),
-              webSearchRequests,
-            })
-            if (!increment || (increment.isEmpty && increment.previous)) {
-              continue
-            }
-
-            if (!modelUsageAgg[model]) {
-              modelUsageAgg[model] = {
-                inputTokens: 0,
-                outputTokens: 0,
-                cacheReadInputTokens: 0,
-                cacheCreationInputTokens: 0,
-                webSearchRequests: 0,
-                costUSD: 0,
-                contextWindow: 0,
-                maxOutputTokens: 0,
+            if (!isBillableUsageRecord(identity)) continue
+            for (const report of usageReports(model, usage as TranscriptUsage)) {
+              const sharedKey = sharedUsageKey(identity, report.suffix)
+              if (baselineOnly && !sharedKey) continue
+              const increment = claimUsageIncrement(
+                sharedKey ? familyUsage : localUsage,
+                sharedKey ?? usageRecordKey(identity, report.suffix),
+                report.tokens,
+              )
+              // Earlier blocks establish the baseline for cumulative usage crossing a date boundary.
+              if (!includeMessageInRange || (increment.isEmpty && increment.previous)) continue
+              const { model, speed } = report
+              if (!modelUsageAgg[model]) {
+                modelUsageAgg[model] = {
+                  inputTokens: 0,
+                  outputTokens: 0,
+                  cacheReadInputTokens: 0,
+                  cacheCreationInputTokens: 0,
+                  webSearchRequests: 0,
+                  costUSD: 0,
+                  contextWindow: 0,
+                  maxOutputTokens: 0,
+                }
               }
-            }
 
-            const { delta, total, previous } = increment
-            modelUsageAgg[model]!.inputTokens += delta.inputTokens
-            modelUsageAgg[model]!.outputTokens += delta.outputTokens
-            modelUsageAgg[model]!.cacheReadInputTokens +=
-              delta.cacheReadInputTokens
-            modelUsageAgg[model]!.cacheCreationInputTokens +=
-              delta.cacheCreationInputTokens
-            modelUsageAgg[model]!.webSearchRequests += delta.webSearchRequests
+              const { delta } = increment
+              modelUsageAgg[model]!.inputTokens += delta.inputTokens
+              modelUsageAgg[model]!.outputTokens += delta.outputTokens
+              modelUsageAgg[model]!.cacheReadInputTokens +=
+                delta.cacheReadInputTokens
+              modelUsageAgg[model]!.cacheCreationInputTokens +=
+                delta.cacheCreationInputTokens
+              modelUsageAgg[model]!.webSearchRequests += delta.webSearchRequests
 
-            // A model with no published rates (every third-party provider) contributes tokens but
-            // no dollars — a null must never be folded in as a zero. Priced on the reply's running
-            // total and billed as the difference, so a prompt-length tier is decided by the whole
-            // prompt rather than by whichever fragment arrived last.
-            const speed = (usage as UsageLike).speed
-            const totalCost = estimateCostUSD(model, total, speed)
-            if (totalCost !== null) {
-              const previousCost = previous
-                ? estimateCostUSD(model, previous, speed)
-                : 0
-              modelUsageAgg[model]!.costUSD += totalCost - (previousCost ?? 0)
-            }
+              modelUsageAgg[model]!.costUSD += usageIncrementCost(model, increment, speed)
 
-            // Track daily tokens per model
-            const totalTokens =
-              delta.inputTokens +
-              delta.outputTokens +
-              delta.cacheReadInputTokens +
-              delta.cacheCreationInputTokens
-            if (totalTokens > 0) {
-              const tokenDateKey = messageDateKey
-              const dayTokens = dailyModelTokensMap.get(tokenDateKey) || {}
-              dayTokens[model] = (dayTokens[model] || 0) + totalTokens
-              dailyModelTokensMap.set(tokenDateKey, dayTokens)
+              // Track daily tokens per model
+              const totalTokens =
+                delta.inputTokens +
+                delta.outputTokens +
+                delta.cacheReadInputTokens +
+                delta.cacheCreationInputTokens
+              if (totalTokens > 0) {
+                const tokenDateKey = messageDateKey
+                const dayTokens = dailyModelTokensMap.get(tokenDateKey) || {}
+                dayTokens[model] = (dayTokens[model] || 0) + totalTokens
+                dailyModelTokensMap.set(tokenDateKey, dayTokens)
+              }
             }
           }
         }
@@ -646,7 +620,7 @@ async function collectSubagentFiles(
  * Get all session files from all project directories.
  * Includes both main session files and subagent transcript files.
  */
-async function getAllSessionFiles(): Promise<string[]> {
+async function getAllSessionFiles(): Promise<SessionFile[]> {
   const projectsDir = getProjectsDir()
   const fs = getFsImplementation()
 
@@ -683,7 +657,23 @@ async function getAllSessionFiles(): Promise<string[]> {
           ),
         )
 
-        return [...mainFiles, ...subagentResults.flat()]
+        const children = new Map(sessionDirs.map((dir, i) => [dir.name, subagentResults[i]!]))
+        const files: SessionFile[] = []
+        function addAgents(parentPath: string, agents: string[]) {
+          for (const path of agents.sort()) files.push({ path, parentPath })
+        }
+        for (const main of mainFiles) {
+          const id = basename(main, '.jsonl')
+          files.push({ path: main, parentPath: main })
+          const agents = children.get(id)
+          if (agents) addAgents(main, agents)
+          children.delete(id)
+        }
+        // A removed parent may still have independently billable workers.
+        for (const [id, agents] of children) {
+          addAgents(join(projectDir, `${id}.jsonl`), agents)
+        }
+        return files
       } catch (error) {
         logForDebugging(
           `Failed to read project directory ${projectDir}: ${errorMessage(error)}`,
@@ -835,12 +825,7 @@ function cacheToStats(
         ).date
       : null
 
-  const peakActivityHour =
-    hourCountsMap.size > 0
-      ? Array.from(hourCountsMap.entries()).reduce((max, [hour, count]) =>
-          count > max[1] ? [hour, count] : max,
-        )[0]
-      : null
+  const hourCounts = Object.fromEntries(hourCountsMap)
 
   const totalDays = countUtcCalendarDaysInclusive(firstSessionDate, lastSessionDate)
 
@@ -864,7 +849,8 @@ function cacheToStats(
     firstSessionDate,
     lastSessionDate,
     peakActivityDay,
-    peakActivityHour,
+    hourCounts,
+    peakActivityHour: peakHour(hourCounts),
     totalSpeculationTimeSavedMs,
   }
 
@@ -1047,6 +1033,15 @@ export async function aggregateClaudeCodeStatsForRange(
   return processedStatsToClaudeCodeStats(stats, options.now ?? new Date())
 }
 
+function peakHour(hours: Record<number, number>): number | null {
+  // Numeric keys enumerate in ascending order, so ties use the earliest local hour.
+  let peak: number | null = null
+  for (const [hour, count] of Object.entries(hours)) {
+    if (peak === null || count > hours[peak]!) peak = Number(hour)
+  }
+  return peak
+}
+
 /**
  * Convert ProcessedStats to ClaudeCodeStats.
  * Used for filtered date ranges that bypass the cache.
@@ -1094,18 +1089,6 @@ export function processedStatsToClaudeCodeStats(
         ).date
       : null
 
-  // Peak activity hour
-  const hourEntries = Object.entries(stats.hourCounts)
-  const peakActivityHour =
-    hourEntries.length > 0
-      ? parseInt(
-          hourEntries.reduce((max, [hour, count]) =>
-            count > parseInt(max[1].toString()) ? [hour, count] : max,
-          )[0],
-          10,
-        )
-      : null
-
   // Total days in range
   const totalDays = countUtcCalendarDaysInclusive(firstSessionDate, lastSessionDate)
 
@@ -1125,7 +1108,8 @@ export function processedStatsToClaudeCodeStats(
     firstSessionDate,
     lastSessionDate,
     peakActivityDay,
-    peakActivityHour,
+    hourCounts: stats.hourCounts,
+    peakActivityHour: peakHour(stats.hourCounts),
     totalSpeculationTimeSavedMs: stats.totalSpeculationTimeSavedMs,
   }
 
@@ -1354,6 +1338,7 @@ function getEmptyStats(): ClaudeCodeStats {
     lastSessionDate: null,
     peakActivityDay: null,
     peakActivityHour: null,
+    hourCounts: {},
     totalSpeculationTimeSavedMs: 0,
   }
 }

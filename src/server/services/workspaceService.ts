@@ -4,10 +4,12 @@ import { constants as fsConstants, watch, type FSWatcher } from 'node:fs'
 import { execFile as execFileCallback } from 'node:child_process'
 import * as path from 'node:path'
 import { promisify } from 'node:util'
-import { diffLines } from 'diff'
+import { FILE_HEADERS_ONLY, formatPatch, structuredPatch } from 'diff'
 import type { MessageEntry } from './sessionService.js'
-import type { FileHistorySnapshot } from '../../utils/fileHistory.js'
-import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
+import { readBackupFileSafely, resolveBackupPath, type FileHistorySnapshot } from '../../utils/fileHistory.js'
+import {
+  isHistoryText, MAX_FILE_BYTES, pinDirectory, readRuntimeFile, runtimeHistoryScope,
+} from './runtimeFileHistoryFiles.js'
 import { isWithinRegisteredFilesystemRoot } from './filesystemAccessRoots.js'
 import {
   changedWorkspaceWatchEntries,
@@ -41,7 +43,7 @@ function isVcsMetadataDirectoryName(name: string): boolean {
 }
 
 /** Downloads may include arbitrary binary artifacts, but never known credential stores. */
-function isProtectedDownloadPath(filePath: string): boolean {
+export function isProtectedDownloadPath(filePath: string): boolean {
   const parts = filePath.toLowerCase().split(/[\\/]/)
   return parts.some((name, index) => {
     // These agents keep authorized source checkouts under their config home.
@@ -337,22 +339,19 @@ export class WorkspaceService {
     // evidence only adds paths git cannot see, so evidence past its viewing
     // budget is dropped. Without git it is the only evidence, and an
     // incomplete record must fail rather than under-report.
-    const sessionEvidence = (changes: Promise<SessionFileChange[]>) => changes.catch((error) => {
-      if (repoInfo.kind === 'ok' && error instanceof ApiError && error.statusCode === 413) return []
+    const sessionEvidence = <T>(changes: Promise<T>, fallback: T) => changes.catch((error) => {
+      if (repoInfo.kind === 'ok' && error instanceof ApiError && error.statusCode === 413) return fallback
       throw error
     })
-    const sessionChanges = this.mergeSessionFileChanges(
-      [
-        ...await sessionEvidence(this.getSessionFileChanges(
-          sessionId,
-          workspaceInfo.workspaceRoot,
-        )),
-        ...await sessionEvidence(this.getFileHistoryChanges(
-          sessionId,
-          workspaceInfo.workspaceRoot,
-        )),
-      ],
+    const transcript = await sessionEvidence(this.getSessionFileChanges(sessionId, workspaceInfo.workspaceRoot), [])
+    const history = await sessionEvidence(
+      this.getFileHistoryChanges(sessionId, workspaceInfo.workspaceRoot),
+      new Map<string, SessionFileChange | null>(),
     )
+    const sessionChanges = transcript.filter(change => !history.has(this.historyPathKey(change.path)))
+    for (const change of history.values()) {
+      if (change) sessionChanges.push(change)
+    }
 
     if (repoInfo.kind === 'not_git_repo') {
       sessionChanges.sort((a, b) => a.path.localeCompare(b.path))
@@ -1054,14 +1053,10 @@ export class WorkspaceService {
     workspaceRoot: string,
     relativePath: string,
   ): Promise<string | null> {
-    const sessionDiff = await this.getSessionDiff(sessionId, relativePath)
-    if (sessionDiff) return sessionDiff
-
-    return await this.getFileHistoryDiff(
-      sessionId,
-      workspaceRoot,
-      relativePath,
-    )
+    const key = this.historyPathKey(relativePath)
+    const history = await this.getFileHistoryChanges(sessionId, workspaceRoot, key)
+    if (history.has(key)) return history.get(key)?.diff ?? null
+    return this.getSessionDiff(sessionId, relativePath)
   }
 
   private async getSessionDiff(
@@ -1095,6 +1090,8 @@ export class WorkspaceService {
       return []
     }
 
+    if (!messages.length) return []
+    const scope = runtimeHistoryScope(workspaceRoot, 'workspace')
     const changes = new Map<string, SessionFileChange>()
     const erroredToolUseIds = collectErroredToolUseIds(messages)
 
@@ -1114,6 +1111,7 @@ export class WorkspaceService {
           input as Record<string, unknown>,
           workspaceRoot,
         )) {
+          if (!scope.relativePath(change.path)) continue
           const existing = changes.get(change.path)
           if (!existing) {
             changes.set(change.path, change)
@@ -1134,108 +1132,76 @@ export class WorkspaceService {
     return [...changes.values()]
   }
 
+  private historyPathKey(name: string) {
+    return process.platform === 'win32' ? name.toLowerCase() : name
+  }
+
+  // A present null entry proves there is no net change. Missing evidence
+  // leaves a recorded Edit/Write available as a fallback.
   private async getFileHistoryChanges(
     sessionId: string,
     workspaceRoot: string,
-  ): Promise<SessionFileChange[]> {
+    requestedKey?: string,
+  ): Promise<Map<string, SessionFileChange | null>> {
+    const changes = new Map<string, SessionFileChange | null>()
     let snapshots: FileHistorySnapshot[]
     try {
       snapshots = await this.resolveSessionFileHistorySnapshots(sessionId)
     } catch (error) {
       if (error instanceof ApiError && error.statusCode === 413) throw error
-      return []
+      return changes
     }
-    if (snapshots.length === 0) return []
-
-    const changes: SessionFileChange[] = []
-    const trackedPaths = this.collectFileHistoryTrackedPaths(snapshots)
-
-    for (const trackingPath of trackedPaths) {
-      const relativePath = this.resolveFileHistoryRelativePath(trackingPath, workspaceRoot)
-      if (!relativePath) continue
-
-      const beforeContent = await this.readFileHistoryBackupContent(
-        sessionId,
-        this.getEarliestFileHistoryBackupName(trackingPath, snapshots),
-      )
+    if (!snapshots.length) return changes
+    const scope = runtimeHistoryScope(workspaceRoot, 'workspace')
+    const root = await pinDirectory(workspaceRoot).catch(() => null)
+    if (!root) return changes
+    const baselines = new Map<string, { relativePath: string; backupFileName?: string | null }>()
+    for (const snapshot of snapshots) {
+      for (const [trackingPath, backup] of Object.entries(snapshot.trackedFileBackups)) {
+        const relativePath = this.resolveFileHistoryRelativePath(trackingPath, workspaceRoot)
+        if (!relativePath || !scope.relativePath(relativePath)) continue
+        const key = this.historyPathKey(relativePath)
+        if ((requestedKey !== undefined && key !== requestedKey) || baselines.has(key)) continue
+        baselines.set(key, { relativePath, backupFileName: backup?.backupFileName })
+      }
+    }
+    for (const [key, { relativePath, backupFileName }] of baselines) {
+      const beforeContent = await this.readFileHistoryBackupContent(sessionId, backupFileName)
       if (beforeContent === undefined) continue
+      const after = await readRuntimeFile(root, relativePath)
+      if (after === undefined) continue
+      const afterContent = after === null ? null : after.toString('utf8')
+      if (beforeContent === afterContent) {
+        changes.set(key, null)
+        continue
+      }
 
-      const absolutePath = path.resolve(workspaceRoot, relativePath)
-      const afterContent = await this.readTextFileOrNull(absolutePath)
-      if (beforeContent === afterContent) continue
-
-      const stats = this.countDiffStats(beforeContent ?? '', afterContent ?? '')
-      changes.push({
+      const from = beforeContent === null ? '/dev/null' : 'a/' + relativePath
+      const to = afterContent === null ? '/dev/null' : 'b/' + relativePath
+      const patch = structuredPatch(from, to, beforeContent ?? '', afterContent ?? '', undefined, undefined, {
+        context: 3, timeout: 500,
+      })
+      if (!patch) throw new ApiError(413, 'Workspace comparison exceeds the viewing budget', 'HISTORY_WORKSPACE_LIMIT')
+      let additions = 0
+      let deletions = 0
+      for (const hunk of patch.hunks) {
+        for (const line of hunk.lines) {
+          if (line.startsWith('+')) additions++
+          if (line.startsWith('-')) deletions++
+        }
+      }
+      changes.set(key, {
         path: relativePath,
-        status: beforeContent === null
-          ? 'added'
-          : afterContent === null
-            ? 'deleted'
-            : 'modified',
-        additions: stats.additions,
-        deletions: stats.deletions,
-        diff: this.buildSyntheticDiff(
-          beforeContent === null ? '/dev/null' : relativePath,
-          afterContent === null ? '/dev/null' : relativePath,
-          beforeContent ?? '',
-          afterContent ?? '',
-        ),
+        status: beforeContent === null ? 'added' : afterContent === null ? 'deleted' : 'modified',
+        additions,
+        deletions,
+        ...(requestedKey !== undefined && {
+          diff: 'diff --session ' + from + ' ' + to + '\n' + formatPatch(patch, FILE_HEADERS_ONLY),
+        }),
       })
     }
 
     return changes
-  }
-
-  private async getFileHistoryDiff(
-    sessionId: string,
-    workspaceRoot: string,
-    relativePath: string,
-  ): Promise<string | null> {
-    const changes = await this.getFileHistoryChanges(sessionId, workspaceRoot)
-    return changes.find((change) => change.path === relativePath)?.diff ?? null
-  }
-
-  private mergeSessionFileChanges(changes: SessionFileChange[]): SessionFileChange[] {
-    const merged = new Map<string, SessionFileChange>()
-    for (const change of changes) {
-      const existing = merged.get(change.path)
-      if (!existing) {
-        merged.set(change.path, change)
-        continue
-      }
-
-      merged.set(change.path, {
-        ...existing,
-        status: change.status,
-        additions: change.additions,
-        deletions: change.deletions,
-        diff: change.diff ?? existing.diff,
-      })
-    }
-    return [...merged.values()]
-  }
-
-  private collectFileHistoryTrackedPaths(snapshots: FileHistorySnapshot[]): Set<string> {
-    const trackedPaths = new Set<string>()
-    for (const snapshot of snapshots) {
-      for (const trackingPath of Object.keys(snapshot.trackedFileBackups)) {
-        trackedPaths.add(trackingPath)
-      }
-    }
-    return trackedPaths
-  }
-
-  private getEarliestFileHistoryBackupName(
-    trackingPath: string,
-    snapshots: FileHistorySnapshot[],
-  ): string | null | undefined {
-    for (const snapshot of snapshots) {
-      const backup = snapshot.trackedFileBackups[trackingPath]
-      if (backup !== undefined) {
-        return backup.backupFileName
-      }
-    }
-    return undefined
   }
 
   private resolveFileHistoryRelativePath(
@@ -1255,29 +1221,15 @@ export class WorkspaceService {
   ): Promise<string | null | undefined> {
     if (backupFileName === undefined) return undefined
     if (backupFileName === null) return null
-    return await this.readTextFileOrNull(
-      path.join(getClaudeConfigHomeDir(), 'file-history', sessionId, backupFileName),
-    )
-  }
-
-  private async readTextFileOrNull(filePath: string): Promise<string | null> {
+    if (!sessionId || typeof backupFileName !== 'string') return undefined
     try {
-      const content = await fs.readFile(filePath)
-      if (content.includes(0)) return null
-      return content.toString('utf8')
+      const stats = await fs.lstat(resolveBackupPath(backupFileName, sessionId))
+      if (!stats.isFile() || stats.size > MAX_FILE_BYTES) return undefined
+      const { content } = await readBackupFileSafely(backupFileName, sessionId)
+      return isHistoryText(content) ? content.toString('utf8') : undefined
     } catch {
-      return null
+      return undefined
     }
-  }
-
-  private countDiffStats(oldContent: string, newContent: string): { additions: number; deletions: number } {
-    let additions = 0
-    let deletions = 0
-    for (const change of diffLines(oldContent, newContent)) {
-      if (change.added) additions += change.count || 0
-      if (change.removed) deletions += change.count || 0
-    }
-    return { additions, deletions }
   }
 
   private extractSessionChangesFromTool(

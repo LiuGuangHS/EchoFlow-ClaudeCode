@@ -110,6 +110,33 @@ test('successful connections preserve refresh-token-only OAuth credentials and d
   expect(credentials).toEqual(previousCredentials)
 })
 
+test('a custom anonymous connector bypasses stale OAuth discovery and never offers an OAuth tool on rejection', async () => {
+  const id = 'office-custom-0123456789abcdef01234567'
+  const server = 'plugin:' + id + ':service'
+  const anonymous = { ...config, pluginSource: id + '@echoflow-connectors' }
+  credentials.mcpOAuth[getServerKey(server, anonymous)] = {
+    accessToken: '', discoveryState: { authorizationServerUrl: 'https://auth.fixture.invalid' },
+  }
+  const previous = structuredClone(credentials)
+  const scan = async () => {
+    const tools: string[] = []
+    await getMcpToolsCommandsAndResources(result => {
+      tools.push(...result.tools.map(tool => tool.mcpInfo?.toolName ?? tool.name))
+    }, { [server]: anonymous })
+    return tools
+  }
+  try {
+    expect(await scan()).toEqual(['list_projects'])
+    expect(credentials).toEqual(previous)
+    await clearServerCache(server, anonymous)
+    spyOn(Client.prototype, 'connect').mockRejectedValueOnce(new UnauthorizedError())
+    expect(await scan()).toEqual([])
+    expect(Client.prototype.connect).toHaveBeenCalledTimes(2)
+  } finally {
+    await clearServerCache(server, anonymous)
+  }
+})
+
 test('unresolved OAuth discovery still avoids repeated connection attempts after the short failure cache expires', async () => {
   credentials.mcpOAuth[getServerKey(name, config)] = { accessToken: '', discoveryState: { authorizationServerUrl: 'https://auth.fixture.invalid' } }
   await writeFile(cachePath(), JSON.stringify({ [name]: { timestamp: Date.now() - 16 * 60_000 } }))

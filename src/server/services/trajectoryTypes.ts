@@ -42,6 +42,7 @@ export type TrajectorySnapshotRef = {
  *   u:<uuid>         user prompt (or queued/steering input)
  *   c:<uuid>         context injection (attachment, isMeta user, compact summary, api error)
  *   a:<message.id>   one assistant API response (its block lines are merged)
+ *   r:<[id,request]> another request reusing a message id on the same page
  *   t:<tool_use_id>  one tool call, paired with its tool_result
  *   m:<uuid>         compact / microcompact boundary
  *   s:<scope>:<n>    prompt snapshot change (system prompt / tools / user context)
@@ -77,7 +78,7 @@ export type TrajectoryRow = {
   // tool
   toolName?: string
   toolUseId?: string
-  /** `a:<message.id>` of the assistant response that issued this call. */
+  /** Id of the assistant response that issued this call. */
   parentId?: string
   inputPreview?: string
   /**
@@ -99,6 +100,10 @@ export type TrajectoryRow = {
   // assistant
   messageId?: string
   requestId?: string
+  /** Measurements for this request only. Absent on older or failed responses. */
+  ttftMs?: number
+  durationMs?: number
+  tokensPerSecond?: number
   model?: string
   usage?: TrajectoryUsage
   /** Timestamp of the record preceding this response — the request start estimate. */
@@ -115,8 +120,14 @@ export type TrajectoryRow = {
   snapshot?: TrajectorySnapshotRef
 }
 
+export type TrajectoryRequestMetrics = Pick<TrajectoryRow, 'ttftMs' | 'durationMs' | 'tokensPerSecond'> & {
+  requestId: string
+}
+
 export type TrajectoryPage = {
   rows: TrajectoryRow[]
+  /** Keyed metrics whose response is on another page or live append. */
+  requestMetrics?: TrajectoryRequestMetrics[]
   /**
    * Present on the tail read and on `after` appends: the complete snapshot row
    * set for the requested scope. When present it replaces the client's set.

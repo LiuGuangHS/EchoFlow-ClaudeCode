@@ -3,7 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { handleDesktopUiApi } from '../api/desktop-ui.js'
-import { DesktopUiPreferencesService } from '../services/desktopUiPreferencesService.js'
+import { DesktopUiPreferencesService, type DesktopVoiceInputPreferences } from '../services/desktopUiPreferencesService.js'
 import { PRODUCT_NAME, PRODUCT_REPO_URL } from '../../utils/productIdentity.generated.js'
 
 let tmpDir: string
@@ -19,7 +19,7 @@ const DEFAULT_PET_PREFERENCES = {
   lastSessionId: null,
 }
 
-const DEFAULT_VOICE_INPUT_PREFERENCES = {
+const DEFAULT_VOICE_INPUT_PREFERENCES: DesktopVoiceInputPreferences = {
   enabled: true,
   providerId: 'sensevoice-local',
   language: 'auto',
@@ -54,7 +54,7 @@ function makeRequest(
   const init: RequestInit = { method }
   if (body !== undefined) {
     init.headers = { 'Content-Type': contentType }
-    init.body = body instanceof Uint8Array ? body : JSON.stringify(body)
+    init.body = body instanceof Uint8Array ? new Uint8Array(body) : JSON.stringify(body)
   }
   const req = new Request(url.toString(), init)
   const segments = url.pathname.split('/').filter(Boolean)
@@ -170,6 +170,62 @@ describe('DesktopUiPreferencesService', () => {
 
     const service = new DesktopUiPreferencesService()
     expect((await service.readPreferences()).preferences.profile).toEqual({ ...expected, avatarFile: null, avatarUpdatedAt: null })
+  })
+
+  test('normalizes old schema files on the first pin and isolates sidebar writes across windows', async () => {
+    const file = path.join(tmpDir, 'echoflow-code', 'desktop-ui.json')
+    const old = {
+      schemaVersion: 4, sidebar: { pinnedProjects: ['/one'], futureSidebar: { keep: 1 } },
+      projectDisplayNames: { '/one': 'One' }, profile: { displayName: 'Local' }, futureField: { keep: true },
+    }
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, JSON.stringify(old))
+    const service = new DesktopUiPreferencesService()
+    const before = await service.readPreferences()
+    expect(await readDesktopUiFile()).toEqual(old)
+    const pin = async (sessionId: string, pinned: boolean) => {
+      const { req, url, segments } = makeRequest('POST', '/api/desktop-ui/preferences/sidebar/pin', { sessionId, pinned })
+      const response = await handleDesktopUiApi(req, url, segments)
+      expect(response.status).toBe(200)
+      return response.json()
+    }
+    expect(await pin('one', true)).toEqual({ pinnedSessions: ['one'] })
+    await Promise.all([
+      pin('two', true),
+      new DesktopUiPreferencesService().updateSidebarPreferences({ ...before.preferences.sidebar, pinnedSessions: [], projectSortBy: 'createdAt' }),
+      service.updatePetPreferences({ enabled: true }),
+    ])
+    expect(await pin('one', true)).toEqual({ pinnedSessions: ['two', 'one'] })
+    const get = makeRequest('GET', '/api/desktop-ui/preferences')
+    const result = await handleDesktopUiApi(get.req, get.url, get.segments)
+    expect(await result.json()).toMatchObject({ preferences: {
+      ...old, schemaVersion: 7,
+      sidebar: { ...old.sidebar, projectSortBy: 'createdAt', pinnedSessions: ['two', 'one'] },
+      pet: { enabled: true },
+    } })
+    expect(await pin('one', false)).toEqual({ pinnedSessions: ['two'] })
+    expect(await pin('one', false)).toEqual({ pinnedSessions: ['two'] })
+    expect((await new DesktopUiPreferencesService().readPreferences()).preferences.sidebar).toMatchObject({ pinnedSessions: ['two'] })
+  })
+
+  test('rejects invalid pin requests, extra paths and writes to future preferences without changing the file', async () => {
+    const file = path.join(tmpDir, 'echoflow-code', 'desktop-ui.json')
+    const future = JSON.stringify({ schemaVersion: 99, sidebar: { pinnedSessions: ['one'] } })
+    await fs.mkdir(path.dirname(file), { recursive: true })
+    await fs.writeFile(file, future)
+    const endpoint = '/api/desktop-ui/preferences/sidebar/pin'
+    const request = (method: string, body: Record<string, unknown>, route = endpoint) => {
+      const { req, url, segments } = makeRequest(method, route, body)
+      return handleDesktopUiApi(req, url, segments)
+    }
+    const valid = { sessionId: 'one', pinned: false }
+    for (const body of [{}, { ...valid, pinned: 1 }, { ...valid, sessionId: '' }, { ...valid, sessionId: '../bad' }, { ...valid, sessionId: 'a'.repeat(5000) }]) {
+      expect((await request('POST', body)).status).toBe(400)
+    }
+    expect((await request('PUT', valid)).status).toBe(405)
+    expect((await request('POST', valid, endpoint + '/extra')).status).toBe(404)
+    expect((await request('POST', valid)).status).toBe(409)
+    expect(await fs.readFile(file, 'utf8')).toBe(future)
   })
 
   test('normalizes old schema files and preserves unknown fields when updating sidebar preferences', async () => {

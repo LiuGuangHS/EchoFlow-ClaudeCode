@@ -2,11 +2,14 @@ import { execFile as execFileCallback } from 'node:child_process'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { promisify } from 'node:util'
+import { z } from 'zod/v4'
 import { ApiError } from '../middleware/errorHandler.js'
 import { ProjectDirectoryIoError, readProjectDirectory } from '../../services/mcp/projectDirectoryIo.js'
 import { registerCanonicalFilesystemAccessRoot } from './filesystemAccessRoots.js'
 import { normalizeDriveRootPathForPlatform } from './windowsDrivePath.js'
+import type { PersistedRepositorySession } from './localIndex/types.js'
 import {
+  assertSafeWorktreeLocation,
   ensureWorktreesDirExcluded,
   performPostCreationSetup,
   validateWorktreeSlug,
@@ -92,23 +95,16 @@ export type CreateRepositoryBranchResult = {
   context: RepositoryContextResult
 }
 
-export type CreateSessionRepositoryOptions = {
-  branch?: string | null
-  worktree?: boolean
-}
+const runtimeRepositoryChoice = z.strictObject({
+  branch: z.string().trim().min(1).nullish(),
+  worktree: z.boolean().optional(),
+}).refine(value => Boolean(value.branch || value.worktree))
+
+export type CreateSessionRepositoryOptions = z.infer<typeof runtimeRepositoryChoice>
 
 export type PreparedSessionWorkspace = {
   workDir: string
-  repository?: {
-    requestedWorkDir: string
-    repoRoot: string
-    branch: string
-    worktree: boolean
-    baseRef: string
-    worktreePath?: string
-    worktreeBranch?: string
-    worktreeSlug?: string
-  }
+  repository?: PersistedRepositorySession
 }
 
 export type RepositorySessionLaunchState = {
@@ -638,27 +634,17 @@ function safeWorktreeSlug(branchName: string, sessionId: string): string {
   return slug
 }
 
-async function createDesktopWorktree(
-  context: RepositoryContextResult,
-  branch: ResolvedBranch,
-  sessionId: string,
-): Promise<PreparedSessionWorkspace> {
-  if (context.state !== 'ok' || !context.repoRoot) {
-    throw repositoryBadRequest(
-      REPOSITORY_ERROR.notGit,
-      'Cannot create a worktree outside a Git repository',
-    )
-  }
-
-  const slug = safeWorktreeSlug(branch.name, sessionId)
-  const worktreePath = path.join(context.repoRoot, '.claude', 'worktrees', slug)
-  const branchName = worktreeBranchName(slug)
-
-  await ensureWorktreesDirExcluded(context.repoRoot)
+async function addDesktopWorktree(repoRoot: string, worktreePath: string, branchName: string, startPoint: string, sessionId?: string) {
+  await assertSafeWorktreeLocation(repoRoot, worktreePath)
+  await ensureWorktreesDirExcluded(repoRoot)
   await fs.mkdir(path.dirname(worktreePath), { recursive: true })
+  await assertSafeWorktreeLocation(repoRoot, worktreePath)
+  // Git persists the lock as part of add. A retry can prove who created the
+  // checkout even if startup was interrupted before the owner file was saved.
+  const lock = sessionId ? ['--lock', '--reason', `echoflow:${sessionId}:${startPoint}`] : []
   const result = await runGit(
-    context.repoRoot,
-    ['worktree', 'add', '-b', branchName, worktreePath, branch.baseRef],
+    repoRoot,
+    ['worktree', 'add', ...lock, '-b', branchName, worktreePath, startPoint],
     WORKTREE_TIMEOUT_MS,
   )
   if (result.code !== 0) {
@@ -667,29 +653,25 @@ async function createDesktopWorktree(
       `Failed to create worktree: ${result.stderr.trim() || result.stdout.trim() || 'git worktree add failed'}`,
     )
   }
+}
 
-  await performPostCreationSetup(context.repoRoot, worktreePath)
-
-  return {
-    workDir: worktreePath,
-    repository: {
-      requestedWorkDir: context.workDir,
-      repoRoot: context.repoRoot,
-      branch: branch.name,
-      worktree: true,
-      baseRef: branch.baseRef,
-      worktreePath,
-      worktreeBranch: branchName,
-      worktreeSlug: slug,
-    },
-  }
+async function createDesktopWorktree(
+  context: RepositoryContextResult,
+  branch: ResolvedBranch,
+  sessionId: string,
+): Promise<PreparedSessionWorkspace> {
+  const { repository } = planIsolatedWorktree(context, branch, sessionId)
+  const { repoRoot, worktreePath, worktreeBranch } = repository
+  await addDesktopWorktree(repoRoot, worktreePath, worktreeBranch, branch.baseRef)
+  await performPostCreationSetup(repoRoot, worktreePath)
+  return { workDir: worktreePath, repository }
 }
 
 function planIsolatedWorktree(
   context: RepositoryContextResult,
   branch: ResolvedBranch,
   sessionId: string,
-): PreparedSessionWorkspace {
+) {
   if (context.state !== 'ok' || !context.repoRoot) {
     throw repositoryBadRequest(
       REPOSITORY_ERROR.notGit,
@@ -707,12 +689,31 @@ function planIsolatedWorktree(
       requestedWorkDir: context.workDir,
       repoRoot: context.repoRoot,
       branch: branch.name,
-      worktree: true,
+      worktree: true as const,
       baseRef: branch.baseRef,
       worktreePath,
       worktreeBranch: branchName,
       worktreeSlug: slug,
     },
+  }
+}
+
+// Multiple turns may share one checkout, but a branch switch must be exclusive.
+// Use the linked checkout root, not the common repository or selected subfolder.
+const activeCheckouts = new Map<string, number>()
+const switchingCheckouts = new Set<string>()
+
+export async function withRuntimeCheckout<T>(workDir: string, run: () => Promise<T>): Promise<T> {
+  const { gitRoot } = await readProjectDirectory({ kind: 'project', path: workDir })
+  if (!gitRoot) return run()
+  if (switchingCheckouts.has(gitRoot)) throw ApiError.conflict('Checkout is changing branches')
+  activeCheckouts.set(gitRoot, (activeCheckouts.get(gitRoot) ?? 0) + 1)
+  try {
+    return await run()
+  } finally {
+    const remaining = activeCheckouts.get(gitRoot)! - 1
+    if (remaining) activeCheckouts.set(gitRoot, remaining)
+    else activeCheckouts.delete(gitRoot)
   }
 }
 
@@ -747,15 +748,22 @@ async function switchExistingCheckout(
     )
   }
 
-  const args = branch.local
-    ? ['switch', branch.name]
-    : ['switch', '--track', '-c', branch.name, branch.baseRef]
-  const result = await runGit(context.workDir, args)
-  if (result.code !== 0) {
-    throw repositoryBadRequest(
-      REPOSITORY_ERROR.switchFailed,
-      `Failed to switch branch: ${result.stderr.trim() || result.stdout.trim() || 'git switch failed'}`,
-    )
+  const { gitRoot } = await readProjectDirectory({ kind: 'project', path: context.workDir })
+  if (!gitRoot || activeCheckouts.has(gitRoot) || switchingCheckouts.has(gitRoot)) {
+    throw ApiError.conflict('Checkout is in use')
+  }
+  switchingCheckouts.add(gitRoot)
+  try {
+    const args = branch.local ? [branch.name] : ['--track', '-c', branch.name, branch.baseRef]
+    const result = await runGit(context.workDir, ['switch', '--no-overwrite-ignore', ...args])
+    if (result.code !== 0) {
+      throw repositoryBadRequest(
+        REPOSITORY_ERROR.switchFailed,
+        `Failed to switch branch: ${result.stderr.trim() || result.stdout.trim() || 'git switch failed'}`,
+      )
+    }
+  } finally {
+    switchingCheckouts.delete(gitRoot)
   }
 
   return {
@@ -768,6 +776,134 @@ async function switchExistingCheckout(
       baseRef: branch.baseRef,
     },
   }
+}
+
+async function inspectRuntimeCheckout(workDir: string, repository: PersistedRepositorySession) {
+  const project = await readProjectDirectory({ kind: 'project', path: workDir })
+  if (!project.gitRoot || !samePath(project.root, repository.repoRoot) || !samePath(project.directory, workDir) ||
+      (repository.checkoutRoot && !samePath(project.gitRoot, repository.checkoutRoot))) {
+    throw ApiError.conflict('Repository checkout changed')
+  }
+  const [ref, identity] = await Promise.all([
+    runGit(workDir, ['symbolic-ref', '--quiet', 'HEAD']),
+    runGit(workDir, ['rev-parse', '--show-toplevel', '--absolute-git-dir', 'HEAD']),
+  ])
+  const [top, gitDir, headCommit] = identity.stdout.trimEnd().split(/\r?\n/)
+  const branch = repository.worktree ? repository.worktreeBranch : repository.branch
+  if (!branch || ref.code || ref.stdout.trim() !== 'refs/heads/' + branch ||
+      identity.code || !samePath(top, project.gitRoot) || !gitDir || !headCommit ||
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(headCommit)) {
+    throw ApiError.conflict('Repository branch or commit changed')
+  }
+  return { checkoutRoot: project.gitRoot, headCommit, gitDir }
+}
+
+// The slug only contains eight characters of the session ID. Store ownership
+// outside the checkout, in the per-worktree Git directory removed by Git itself.
+async function checkRuntimeWorktree(sessionId: string, repository: PersistedRepositorySession, gitDir: string, preparing = false) {
+  const slug = safeWorktreeSlug(repository.branch, sessionId)
+  const expected = path.join(repository.repoRoot, '.claude', 'worktrees', slug)
+  await assertSafeWorktreeLocation(repository.repoRoot, expected)
+  if (!samePath(repository.worktreePath, expected) || !samePath(repository.checkoutRoot, expected) ||
+      repository.worktreeBranch !== worktreeBranchName(slug) || repository.worktreeSlug !== slug ||
+      !samePath(path.dirname(gitDir), path.join(repository.repoRoot, '.git', 'worktrees'))) {
+    throw ApiError.conflict('Unexpected runtime worktree')
+  }
+  const owner = path.join(gitDir, 'echoflow-session')
+  const lock = preparing ? await fs.readFile(path.join(gitDir, 'locked'), 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null
+    throw error
+  }) : null
+  const completeCreation = lock?.trimEnd() === `echoflow:${sessionId}:${repository.headCommit}`
+  if (completeCreation) {
+    await fs.writeFile(owner, sessionId, { flag: 'wx' }).catch(error => {
+      if (error.code !== 'EEXIST') throw error
+    })
+  }
+  if (await fs.readFile(owner, 'utf8') !== sessionId) throw ApiError.conflict('Worktree belongs to another session')
+  if (completeCreation) {
+    const unlocked = await runGit(repository.repoRoot, ['worktree', 'unlock', expected])
+    if (unlocked.code) throw ApiError.conflict('Cannot finish worktree creation')
+  }
+}
+
+export async function verifyRuntimeWorkspace(
+  sessionId: string,
+  { workDir, repository, executionBinding }: PreparedSessionWorkspace & {
+    executionBinding?: { driverId: string; sharedCheckoutOwnerId?: string }
+  },
+) {
+  if (!repository) return
+  if (!repository.checkoutRoot || !repository.headCommit || !samePath(workDir,
+    repository.worktree ? repository.worktreePath : repository.requestedWorkDir)) {
+    throw ApiError.conflict('Runtime workspace has not been prepared')
+  }
+  const { headCommit, gitDir } = await inspectRuntimeCheckout(workDir, repository)
+  if (repository.worktree) {
+    const ownerId = executionBinding?.driverId === 'antigravity-acp' && executionBinding.sharedCheckoutOwnerId
+    await checkRuntimeWorktree(ownerId || sessionId, repository, gitDir)
+  }
+  if (headCommit !== repository.headCommit) {
+    const ancestry = await runGit(workDir, ['merge-base', '--is-ancestor', '--', repository.headCommit, headCommit])
+    if (ancestry.code) throw ApiError.conflict('Runtime checkout no longer contains its starting commit')
+  }
+}
+
+export async function prepareRuntimeWorkspace(
+  sessionId: string,
+  launch: PreparedSessionWorkspace,
+  input?: CreateSessionRepositoryOptions,
+): Promise<PreparedSessionWorkspace> {
+  const parsed = runtimeRepositoryChoice.optional().safeParse(input)
+  if (!parsed.success) throw ApiError.badRequest('Invalid repository selection')
+  const choice = parsed.data
+  const stored = launch.repository
+  if (stored && choice && (stored.worktree !== Boolean(choice.worktree) || (choice.branch && choice.branch !== stored.branch))) {
+    throw ApiError.conflict('Repository selection differs from this session')
+  }
+  if (stored?.checkoutRoot || stored?.headCommit) {
+    await verifyRuntimeWorkspace(sessionId, launch)
+    return { workDir: launch.workDir, repository: stored }
+  }
+  if (!choice && !stored) return { workDir: launch.workDir }
+  const context = await getRepositoryContext(launch.workDir)
+  assertUsableContext(context)
+  if (stored && (!samePath(context.repoRoot, stored.repoRoot) || !samePath(context.workDir, stored.requestedWorkDir))) {
+    throw ApiError.conflict('Repository no longer matches the launch directory')
+  }
+  const branch = resolveBranch(context, stored?.branch ?? choice?.branch)
+  if (!branch?.commit || branch.name.startsWith('-')) throw ApiError.conflict('No valid starting commit for this branch')
+  const worktree = stored?.worktree ?? Boolean(choice?.worktree)
+  let created = false
+  let workDir = context.workDir
+  let repository: PersistedRepositorySession
+  if (worktree) {
+    const planned = planIsolatedWorktree(context, branch, sessionId).repository
+    workDir = planned.worktreePath
+    repository = { ...stored, ...planned }
+    await assertSafeWorktreeLocation(context.repoRoot, workDir)
+    const existing = await fs.lstat(workDir).catch(error => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (!existing) {
+      await addDesktopWorktree(context.repoRoot, workDir, planned.worktreeBranch, branch.commit, sessionId)
+      created = true
+    }
+  } else {
+    if (context.currentBranch !== branch.name) {
+      const status = await runGit(workDir, ['--no-optional-locks', 'status', '--porcelain'])
+      if (status.code || status.stdout) throw repositoryBadRequest(REPOSITORY_ERROR.dirtyWorktree, 'Cannot switch a dirty checkout')
+    }
+    const switched = await switchExistingCheckout(context, branch)
+    repository = { ...stored, ...switched.repository! }
+  }
+  const { checkoutRoot, headCommit, gitDir } = await inspectRuntimeCheckout(workDir, repository)
+  if ((created || !worktree) && headCommit !== branch.commit) throw ApiError.conflict('Starting commit changed during launch')
+  repository = { ...repository, checkoutRoot, headCommit }
+  if (worktree) await checkRuntimeWorktree(sessionId, repository, gitDir, true)
+  registerCanonicalFilesystemAccessRoot(workDir)
+  return { workDir, repository }
 }
 
 export async function prepareSessionWorkspace(

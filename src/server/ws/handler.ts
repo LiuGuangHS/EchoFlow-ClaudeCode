@@ -1,5 +1,11 @@
+import { readRuntimeModes, reportedServiceTier, sameRuntimeModes, supportsClaudeFast, supportsClaudeXHigh, type FastModeStatus, type RuntimeConfig, type RuntimeModes } from '../../shared/runtimeModes.js'
 import { getMobileActivityTiming, mobileActivityClock } from './mobileActivityClock.js'
 import { getSideChat, isSideChatId } from '../services/sideChatRegistry.js'
+import { runtimeIncomplete, runtimeTurnOutput } from '../services/runtimeTurnOutput.js'
+import { cancelRuntimeSuggestion, suggestRuntimePrompt } from '../services/runtimePromptAssist.js'
+import { antigravityInstallation } from '../services/antigravityLifecycle.js'
+import { startRuntimeFileHistory } from '../services/runtimeFileHistory.js'
+import { withRuntimeHistory } from '../services/runtimeHistory.js'
 import { migrationMaintenance } from '../migrationMaintenance.js'
 /**
  * WebSocket connection handler
@@ -10,7 +16,7 @@ import { migrationMaintenance } from '../migrationMaintenance.js'
  */
 
 import type { ServerWebSocket } from 'bun'
-import { createHash } from 'node:crypto'
+import { persistRuntimeConfiguration, startAntigravitySession } from '../services/sessionExecutionBinding.js'
 import { isAbsolute } from 'node:path'
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
 import { sessionMessageUuid } from '../../utils/sessionMessageInbox.js'
@@ -19,12 +25,15 @@ import { isShutdownTeamPrompt } from '../../utils/swarm/teamShutdownPrompt.js'
 import { isTeamLeadNotice } from '../../utils/swarm/teamLeadNotice.js'
 import { admitSessionUserTurn, emitSessionTurnEvent, runtimeTurnMessage } from '../services/sessionTurnEvents.js'
 import type { RuntimeHost } from '../runtime/controlPlane.js'
-import type { RuntimeEvent } from '../runtime/contract.js'
+import { RuntimeConfigurationUnknownError, type RuntimeConfigKey, type RuntimeEvent, type RuntimeSession } from '../runtime/contract.js'
+import type { BrowserSessions } from '../services/browserSessions.js'
+import type { AntigravityLocalTools } from '../services/antigravityLocalTools.js'
+import type { BrowserSummary } from '../services/browserUseService.js'
 import { SessionTurnOwnership } from '../services/sessionTurnOwnership.js'
 import { ApiError } from '../middleware/errorHandler.js'
 import type { SessionRuntimeSelection } from '../../shared/sessionDelegation.js'
 import { validateSessionRuntime, resolveSessionRuntime } from '../services/sessionModelCatalog.js'
-import { resolveSessionReferenceContext, splitSessionReferenceContext } from '../services/sessionReferenceContext.js'
+import { resolveSessionReferenceContext, runtimeReferenceContext, splitSessionReferenceContext } from '../services/sessionReferenceContext.js'
 
 export type SessionConnection = Pick<ServerWebSocket<WebSocketData>, 'data' | 'send' | 'close'>
 import type {
@@ -90,7 +99,12 @@ import {
 } from '../services/titleService.js'
 import { parseSlashCommand } from '../../utils/slashCommandParsing.js'
 import { archiveRemoteSession } from '../../utils/teleport/api.js'
-import { shouldCreateWorktreeForSessionLaunch } from '../services/repositoryLaunchService.js'
+import {
+  prepareRuntimeWorkspace,
+  shouldCreateWorktreeForSessionLaunch,
+  verifyRuntimeWorkspace,
+  withRuntimeCheckout,
+} from '../services/repositoryLaunchService.js'
 import { getDisconnectGraceMs } from './disconnectGraceConfig.js'
 import {
   isPetClientMessageAllowed,
@@ -241,17 +255,19 @@ const sessionTitleState = new Map<string, {
   generationSeq: number
 }>()
 
-type RuntimeOverride = {
+type RuntimeOverride = RuntimeModes & {
   providerId: string | null
   modelId: string
   effort?: string
-  openAIFastMode?: boolean
-  requestedConfig?: { providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean }
+  requestedConfig?: RuntimeConfig
 }
 const strictCollaborationRuntimeSessions = new Set<string>()
 
 type ActiveUserTurnState = {
   runtimeHost?: RuntimeHost
+  localController?: AbortController
+  guideQueue?: Promise<void>
+  steer?: (message: RuntimeInputMessage, historyText: string) => Promise<void>
   powerCompletionRecorded?: boolean
   admissionPending?: boolean
   messageSent: boolean
@@ -500,6 +516,7 @@ function trackCliBackgroundTaskLifecycle(
 
 
 function projectUserReplay(cliMsg: any): Extract<ServerMessage, { type: 'user_message_replay' }> | undefined {
+  if (cliMsg.isSynthetic === true) return
   const text = extractReplayUserText(cliMsg)
   if (!text) return
   const type = 'user_message_replay' as const
@@ -699,6 +716,7 @@ export function getSessionChatActivityState(sessionId: string): SessionChatActiv
   // in waiting until that asynchronous cleanup arrived.
   if (interruptedSessionChats.has(sessionId)) return 'idle'
   if (
+    (activeUserTurns.get(sessionId)?.runtimeHost ?? engineOutputs.get(sessionId)?.host)?.pendingApprovals(sessionId).length ||
     conversationService.getPendingPermissionRequests(sessionId).length > 0 ||
     computerUseApprovalService.getPendingRequests(sessionId).length > 0
   ) {
@@ -779,6 +797,8 @@ export function listMobileSessionActivity() {
   return [...ids].filter(id => !conversationService.isTeamWorkerSession(id)).map(id => {
     const activityState = getSessionChatActivityState(id)
     const request = activityState === 'waiting' ? conversationService.getPendingPermissionRequests(id)[0] : undefined
+    const pending = activityState === 'waiting'
+      ? (activeUserTurns.get(id)?.runtimeHost ?? engineOutputs.get(id)?.host)?.pendingApprovals(id)[0] : undefined
     const computerUse = activityState === 'waiting' ? computerUseApprovalService.getPendingRequests(id)[0] : undefined
     const timing = getMobileActivityTiming(id)
     const questions = request?.toolName === 'AskUserQuestion' ? request.input.questions : undefined
@@ -796,6 +816,10 @@ export function listMobileSessionActivity() {
         toolName: request.toolName,
         preview: preview || (request.toolName === 'AskUserQuestion' ? '等待你回答问题' : request.toolName === 'ExitPlanMode' ? '计划等待确认' : '等待工具权限确认'),
         ...(request.autoAnswerDeadline !== undefined ? { autoAnswerDeadline: request.autoAnswerDeadline } : {}),
+      } : pending ? {
+        requestId: runtimeRequestId(pending.turnId, pending.event.request.requestId),
+        toolName: pending.event.request.form ? 'AskUserQuestion' : pending.event.request.tool?.name ?? 'RuntimeTool',
+        preview: (pending.event.request.form?.questions[0]?.question || pending.event.request.title).slice(0, 200),
       } : computerUse ? { requestId: computerUse.requestId, toolName: 'ComputerUse', preview: '等待电脑操作权限确认' } : {}),
     }
   })
@@ -854,7 +878,14 @@ async function sendRepositoryStartupStatus(
 }
 
 export function getSlashCommands(sessionId: string): SessionSlashCommand[] {
+  const snapshot = getRuntimeSnapshot(sessionId)
+  if (snapshot) return snapshot.commands ?? []
   return sessionSlashCommands.get(sessionId) || []
+}
+
+export function getRuntimeSnapshot(sessionId: string) {
+  const host = activeUserTurns.get(sessionId)?.runtimeHost ?? activeSessions.get(sessionId)?.values().next().value?.data.runtimeHost
+  return host?.hasSession(sessionId) ? host.getSession(sessionId).snapshot : undefined
 }
 
 function usageNumber(value: unknown): number {
@@ -902,8 +933,12 @@ function translateCliUsage(usage: unknown): TokenUsage {
 }
 
 export type WebSocketData = {
+  browserSessions?: BrowserSessions
+  localTools?: AntigravityLocalTools
   runtimeHost?: RuntimeHost
   localRuntimeControl?: boolean
+  /** Set by the paired-device listener after authentication. */
+  remoteDeviceId?: string
   sessionId: string
   connectedAt: number
   /** `p2p` is the desktop WebRTC endpoint's relay link; index.ts routes it to the P2P broker. */
@@ -964,6 +999,10 @@ export const handleWebSocket = {
       return
     }
 
+    if (getSideChat(sessionId)?.purpose === 'theme' && !ws.data.localRuntimeControl) {
+      ws.close(1008, 'Local theme editor required')
+      return
+    }
     if (ws.data.clientKind === 'pet') {
       const previousPetClient = activePetClient
       activePetClient = ws
@@ -1084,9 +1123,13 @@ export const handleWebSocket = {
 
       switch (message.type) {
         case 'user_message': {
-          if (ws.data.runtimeHost?.hasSession(ws.data.sessionId) && activeUserTurns.has(ws.data.sessionId) && message.content.trim() !== '/clear') {
+          const { sessionId, runtimeHost } = ws.data
+          const running = activeUserTurns.get(sessionId)
+          const engine = engineOutputs.get(sessionId)
+          if (message.guideId !== undefined || (runtimeHost?.hasSession(sessionId) &&
+              (running || engine?.blocked || runtimeHost.pendingApprovals(sessionId).length) && message.content.trim() !== '/clear')) {
             releaseAcceptedPowerLease(ws, message.powerActivityLeaseId)
-            sendMessage(ws, { type: 'error', code: 'RUNTIME_BUSY', message: 'A runtime turn is already active.', replyAnchor: message.replyAnchor })
+            void migrationMaintenance.track(handleRuntimeGuide(ws, message, running))
             break
           }
           const activeTurn: ActiveUserTurnState = { messageSent: false }
@@ -1150,8 +1193,12 @@ export const handleWebSocket = {
           void migrationMaintenance.track(handleSetCliRuntime(ws, message))
           break
 
+        case 'set_antigravity_config':
+          void migrationMaintenance.track(handleAntigravityConfig(ws, message))
+          break
+
         case 'open_antigravity':
-          void migrationMaintenance.track(openAntigravitySession(ws, message.modelId))
+          void migrationMaintenance.track(openAntigravitySession(ws, message))
           break
 
         case 'prewarm_session':
@@ -1265,47 +1312,249 @@ function releaseAcceptedPowerLease(ws: SessionConnection, leaseId: unknown): voi
   if (ws.data.powerActivityLeaseAuthorized === true) releasePowerActivityLease(leaseId)
 }
 
-async function runBoundRuntimeTurn(host: RuntimeHost, sessionId: string, turn: ActiveUserTurnState, text: string) {
-  const owner = host.getSession(sessionId)
-  turn.runtimeHost = host
-  const uuid = turn.expectedReplayUuid!
-  const current = () => activeUserTurns.get(sessionId) === turn && !turn.cancelled
-  await sessionService.appendRuntimeMessage(sessionId, owner, { text, uuid })
-  if (!current()) return
-  let reply = ''
-  let completed = false
+type RuntimeInputMessage = Extract<ClientMessage, { type: 'user_message' }>
+
+function handleRuntimeGuide(ws: SessionConnection, message: RuntimeInputMessage, turn?: ActiveUserTurnState) {
+  const { sessionId, runtimeHost: host, localRuntimeControl } = ws.data
+  const guideId = typeof message.guideId === 'string' && /^[\w-]{1,128}$/.test(message.guideId) ? message.guideId : undefined
+  function reject(code = 'RUNTIME_BUSY') {
+    sendMessage(ws, { type: 'error', code, guideId, message: 'The active turn cannot take this guide.', replyAnchor: message.replyAnchor })
+  }
+  if (!host || !turn?.steer || turn.runtimeHost !== host || turn.cancelled || !turn.messageSent ||
+      (!localRuntimeControl && turn.localController) || host.pendingApprovals(sessionId).length) {
+    reject()
+    return Promise.resolve()
+  }
+  const submit = async () => {
+    if ((message.guideId !== undefined && !guideId) || typeof message.content !== 'string' ||
+        message.ultracode || message.replyAnchor || getDesktopSlashCommand(message.content) ||
+        (!localRuntimeControl && (message.sessionReferences?.length || message.attachments?.some(item => item.path)))) {
+      return reject('RUNTIME_GUIDE_UNSUPPORTED')
+    }
+    if (turn.cancelled || activeUserTurns.get(sessionId) !== turn) return reject()
+    const historyText = await resolveSessionReferenceContext(message.content, message.sessionReferences,
+      id => sessionService.getSessionSummary(id).then(Boolean))
+    if (!turn.steer || turn.cancelled || activeUserTurns.get(sessionId) !== turn) return reject()
+    await turn.steer(message, historyText)
+  }
+  // Keep attachment preparation in submission order, even across two clients.
+  turn.guideQueue = (turn.guideQueue ?? Promise.resolve()).then(submit).catch(() => reject())
+  return turn.guideQueue
+}
+
+async function prepareRuntimeInput(
+  sessionId: string, owner: RuntimeSession, message: RuntimeInputMessage, historyText: string,
+  tools?: AntigravityLocalTools, signal?: AbortSignal,
+) {
+  const context = await (tools && signal && tools.prepareInput(sessionId, owner, message.content, message.sessionReferences, signal)
+    || runtimeReferenceContext(message.content, message.sessionReferences,
+      id => sessionService.getSessionHistoryPage(id, { limit: 24, mediaRefs: true, projectContext: false, signal }), { signal }))
+  const prepared = message.attachments?.length
+    ? await conversationService.prepareRuntimeAttachments(sessionId, message.attachments, owner.capabilities.prompt.image.state === 'native')
+    : undefined
+  const references = [...(prepared?.files ?? []), ...context.references]
+  return {
+    content: prepared?.history(historyText),
+    prompt: {
+      text: context.text,
+      ...(prepared?.media.length && { attachments: prepared.media }),
+      ...(references.length && { references }),
+    },
+  }
+}
+
+const engineOutputs = new Map<string, { host: RuntimeHost; owner: RuntimeSession; finished: Promise<void>; blocked: boolean }>()
+
+async function publishRuntimeTitle(host: RuntimeHost, sessionId: string, owner: RuntimeSession, title?: string) {
+  if (!title || isSideChatId(sessionId) || !isCurrentRuntime(host, sessionId, owner)) return
+  if (await saveAiTitle(sessionId, title).catch(() => false) && isCurrentRuntime(host, sessionId, owner)) {
+    sendToSession(sessionId, { type: 'session_title_updated', sessionId, title })
+  }
+}
+
+export async function consumeEngineTurn(
+  host: RuntimeHost, sessionId: string, owner: RuntimeSession, events: AsyncIterable<RuntimeEvent>,
+) {
+  if (!owner.accountFingerprint) {
+    for await (const _event of events) { /* The host publishes events for unbound drivers. */ }
+    return
+  }
+  let visible = false
+  const completion = Promise.withResolvers<void>()
+  const entry = { host, owner, finished: completion.promise, blocked: false }
+  const openTools = new Set<string>()
+  const current = () => engineOutputs.get(sessionId) === entry && isCurrentRuntime(host, sessionId, owner)
+  const output = runtimeTurnOutput(sessionService, sessionId, owner, message => {
+    if (!current()) return
+    if (!visible) {
+      visible = true
+      beginSessionChatActivity(sessionId)
+      sendToSession(sessionId, { type: 'status', state: 'thinking' })
+    }
+    sendToSession(sessionId, message)
+  }, current)
+  engineOutputs.set(sessionId, entry)
   try {
-    if (host.getSession(sessionId) !== owner) throw new Error('Runtime changed during admission')
-    const events = host.send(sessionId, { text })
-    turn.messageSent = true
-    emitSessionTurnEvent({ type: 'input-committed', sessionId })
     for await (const event of events) {
-      if (!current()) continue
-      if (event.kind === 'assistant.delta' && event.text) {
-        if (!reply) sendToSession(sessionId, { type: 'content_start', blockType: 'text' })
-        reply += event.text
-        sendToSession(sessionId, { type: 'content_delta', text: event.text })
-      } else if (event.kind === 'assistant.thinking') {
-        sendToSession(sessionId, { type: 'thinking', text: event.text })
-      } else if (event.kind === 'turn.completed') {
-        completed = event.reason === 'end_turn'
-      }
+      if (!current()) break
+      if (event.kind === 'tool.started') openTools.add(event.toolCallId)
+      if (event.kind === 'tool.completed') openTools.delete(event.toolCallId)
+      entry.blocked = openTools.size > 0 || host.pendingApprovals(sessionId).length > 0
+      output.consume(event)
     }
     if (!current()) return
-    if (reply) await sessionService.appendRuntimeMessage(sessionId, owner, { text: reply, uuid: crypto.randomUUID(), parentUuid: uuid })
+    const { title, completed, reply } = await output.finish(false)
+    if (!current()) return
+    await publishRuntimeTitle(host, sessionId, owner, title)
+    if ((!visible && completed) || !current()) return
+    const result = { type: 'result', is_error: !completed, result: reply }
+    settleSessionChatActivity(sessionId, result)
+    emitSessionTurnEvent({ type: 'output', sessionId, message: result })
+    sendToSession(sessionId, completed
+      ? { type: 'message_complete', usage: translateCliUsage(undefined), usageScope: 'unavailable' }
+      : output.error)
+  } catch {
+    if (visible && current()) sendToSession(sessionId, runtimeIncomplete)
+  } finally {
+    if (engineOutputs.get(sessionId) === entry) {
+      engineOutputs.delete(sessionId)
+      if (!activeUserTurns.has(sessionId)) flushAntigravityConfig(host, sessionId, owner)
+      if (visible && isCurrentRuntime(host, sessionId, owner) && !activeUserTurns.get(sessionId)?.messageSent) {
+        sendToSession(sessionId, { type: 'status', state: 'idle' })
+      }
+      scheduleDisconnectedSessionCleanupIfIdle(sessionId, host)
+    }
+    completion.resolve()
+  }
+}
+
+async function runBoundRuntimeTurn(
+  host: RuntimeHost,
+  sessionId: string,
+  turn: ActiveUserTurnState,
+  message: Extract<ClientMessage, { type: 'user_message' }>,
+  historyText: string,
+  workDir: string,
+  { browserSessions: browsers, localTools }: WebSocketData,
+) {
+  const owner = host.getSession(sessionId)
+  turn.runtimeHost = host
+  cancelRuntimeSuggestion(host, sessionId)
+  const uuid = turn.expectedReplayUuid!
+  const ownsTurn = () => activeUserTurns.get(sessionId) === turn
+  const current = () => ownsTurn() && !turn.cancelled
+  const canSubmit = () => current() && isCurrentRuntime(host, sessionId, owner)
+  const background = engineOutputs.get(sessionId)
+  if (background?.owner === owner) {
+    if (host.pendingApprovals(sessionId).length) throw ApiError.conflict('Resolve the active request first')
+    await background.finished
+    if (!canSubmit()) return
+  }
+  const controller = localTools ? new AbortController() : undefined
+  turn.localController = controller
+  const { prompt, content } = await prepareRuntimeInput(sessionId, owner, message, historyText, localTools, controller?.signal)
+  if (!current()) return
+  if (!isCurrentRuntime(host, sessionId, owner)) throw ApiError.conflict('Runtime changed during input preparation')
+  const history = !isSideChatId(sessionId) && sessionService.shouldPersistSession()
+    ? await startRuntimeFileHistory(sessionId, workDir, uuid) : undefined
+  let keepFiles = false
+  // A crashed process may leave confirmed tool starts without terminal frames.
+  let exitedInstallation: string | undefined
+  const unsubscribe = host.onConnectionExit(({ installationId }) => {
+    if (!host.hasSession(sessionId)) exitedInstallation ??= installationId
+  })
+  const canWrite = () => ownsTurn() && (isCurrentRuntime(host, sessionId, owner) ||
+    Boolean(exitedInstallation && !host.hasSession(sessionId)))
+  const output = runtimeTurnOutput(sessionService, sessionId, owner,
+    frame => sendToSession(sessionId, frame), canWrite, uuid)
+  let completed = false
+  let reply = ''
+  try {
+    if (!canSubmit()) return
+    const inherited = await sessionService.appendRuntimeMessage(sessionId, owner, {
+      text: historyText, uuid, content,
+    }, canSubmit)
+    if (!canSubmit()) return
+    const browserTurn = browsers?.begin(sessionId, owner, uuid)
+    const localTurn = controller && localTools?.begin(sessionId, owner, uuid, controller.signal, message.sessionReferences)
+    try {
+      const events = host.send(sessionId, {
+        ...prompt,
+        text: inherited ? withRuntimeHistory(prompt.text, inherited, isSideChatId(sessionId)) : prompt.text,
+        ...(history && { beforeTool: history.beforeTool }),
+        ...(localTurn && { resolveLocalTool: localTurn.resolveTool }),
+      })
+      localTurn?.activate()
+      const guides = new Map<string, { message: RuntimeInputMessage; content: string | Record<string, unknown>[] }>()
+      turn.steer = async (guide, text) => {
+        if (!canSubmit() || !turn.steer || host.pendingApprovals(sessionId).length) throw ApiError.conflict('Runtime is busy')
+        const input = await prepareRuntimeInput(sessionId, owner, guide, text, localTools, controller?.signal)
+        if (!canSubmit() || !turn.steer) throw ApiError.conflict('Runtime changed')
+        const id = crypto.randomUUID()
+        host.steer(sessionId, input.prompt, id)
+        guides.set(id, { message: guide, content: input.content ?? text })
+      }
+      turn.messageSent = true
+      emitSessionTurnEvent({ type: 'input-committed', sessionId })
+      sendToSession(sessionId, {
+        type: 'user_message_replay', content: message.content, messageUuid: uuid,
+        ...(message.sessionReferences?.length && { sessionReferences: message.sessionReferences }),
+      })
+      for await (const event of events) {
+        if (!ownsTurn()) break
+        if (event.kind === 'input.steered') {
+          const guide = guides.get(event.messageUuid)
+          if (!guide) continue
+          guides.delete(event.messageUuid)
+          localTurn?.replaceReferences(guide.message.sessionReferences)
+          output.guide(event.messageUuid, guide.content)
+          emitSessionTurnEvent({ type: 'input-committed', sessionId })
+          const { content, guideId, sessionReferences } = guide.message
+          sendToSession(sessionId, { type: 'user_message_replay', messageUuid: event.messageUuid, content, guideId, sessionReferences })
+          continue
+        }
+        if (turn.cancelled && !(event.kind === 'tool.completed' && event.incomplete)) continue
+        output.consume(event)
+      }
+    } finally {
+      turn.steer = undefined
+      browserTurn?.dispose()
+      controller?.abort()
+      await localTurn?.dispose()
+    }
+    if (!canWrite() || (turn.cancelled && !sessionStopRequested.has(sessionId))) return
+    if (!host.hasSession(sessionId)) {
+      if (!current() || !exitedInstallation || !output.hadTools) return
+      const binding = (await sessionService.getSessionLaunchInfo(sessionId))?.executionBinding
+      if (!current() || host.hasSession(sessionId) || binding?.installationId !== exitedInstallation ||
+          binding.nativeSessionId !== owner.nativeSessionId || binding.accountFingerprint !== owner.accountFingerprint) return
+    }
+    const snapshot = output.hasFileOperations ? await history?.finish() : undefined
+    const saved = await output.finish(Boolean(turn.cancelled), snapshot)
+    keepFiles = Boolean(saved.saved && snapshot)
+    if (current()) await publishRuntimeTitle(host, sessionId, owner, saved.title)
+    completed = saved.completed
+    reply = saved.reply
   } catch {
     // The prompt may already have been consumed. Never reroute or suggest automatic retry.
     completed = false
   } finally {
+    await output.drain()
+    unsubscribe()
+    if (!keepFiles) await history?.dispose().catch(() => {})
     if (current()) {
       const result = { type: 'result', is_error: !completed, result: reply }
       settleSessionChatActivity(sessionId, result)
       emitSessionTurnEvent({ type: 'output', sessionId, message: result })
-      if (completed) sendToSession(sessionId, { type: 'message_complete', usage: translateCliUsage(undefined) })
-      else sendToSession(sessionId, { type: 'error', code: 'RUNTIME_TURN_INCOMPLETE', message: 'Check the session before sending again.', retryable: false })
-      sendToSession(sessionId, { type: 'status', state: 'idle' })
+      if (completed) sendToSession(sessionId, { type: 'message_complete', usage: translateCliUsage(undefined), usageScope: 'unavailable' })
+      else sendToSession(sessionId, output.error)
     }
+    const notifyIdle = ownsTurn() && (!turn.cancelled || sessionStopRequested.has(sessionId))
     releaseUserTurnWithoutResult(sessionId, turn)
+    if (notifyIdle) sendToSession(sessionId, { type: 'status', state: 'idle' })
+    if (notifyIdle && completed && !turn.cancelled && !isSideChatId(sessionId)) {
+      void suggestAfterRuntimeTurn(host, sessionId, owner).catch(() => {})
+    }
   }
 }
 
@@ -1379,7 +1628,7 @@ async function handleUserMessage(
   try {
     if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
     activeTurn.admissionPending = false
-    if (!collaboration) emitSessionTurnEvent({ type: 'user-input', sessionId })
+    if (!delivery) emitSessionTurnEvent({ type: 'user-input', sessionId })
 
     const initialRuntimeTransition = await waitForRuntimeTransitionBeforeUserTurn(ws, sessionId, message.replyAnchor)
     if (
@@ -1394,12 +1643,27 @@ async function handleUserMessage(
       sendMessage(ws, { type: 'status', state: 'thinking', verb: 'Thinking' })
     }
 
+    if (delivery) {
+      await getCliDeliveryLaunch(sessionId)
+      if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+      if (delivery.scheduledTask) emitSessionTurnEvent({ type: 'user-input', sessionId })
+    }
     const host = ws.data.runtimeHost
     if (host?.hasSession(sessionId)) {
-      if (delivery || desktopSlashCommand || message.attachments?.length || message.sessionReferences?.length) {
-        throw ApiError.conflict('This runtime currently accepts ordinary text messages only')
+      const commandAllowed = !desktopSlashCommand ||
+        host.getSession(sessionId).snapshot?.commands?.some(command => command.name === desktopSlashCommand.commandName)
+      if (delivery || !commandAllowed || message.ultracode) {
+        throw ApiError.conflict('The bound runtime does not support this operation')
       }
-      await runBoundRuntimeTurn(host, sessionId, activeTurn, content)
+      if (!ws.data.localRuntimeControl && (message.sessionReferences?.length || message.attachments?.some(item => item.path))) {
+        throw ApiError.conflict('Local file and session references require the desktop host')
+      }
+      const workDir = await sessionService.getSessionWorkDir(sessionId)
+      if (!workDir) throw ApiError.conflict('Runtime workspace is unavailable')
+      await withRuntimeCheckout(workDir, async () => {
+        if (activeUserTurns.get(sessionId) !== activeTurn || activeTurn.cancelled) return
+        await runBoundRuntimeTurn(host, sessionId, activeTurn, message, content, workDir, ws.data)
+      })
       return
     }
 
@@ -1485,6 +1749,14 @@ async function handleUserMessage(
       return
     }
 
+    const oneTurnUltracode = message.ultracode === true && !delivery && message.replyAnchor === undefined && !desktopSlashCommand
+    if (oneTurnUltracode) {
+      const runtime = conversationService.getSessionRuntimeSelection(sessionId)
+      if (!ws.data.localRuntimeControl || runtime?.providerId !== null || !supportsClaudeXHigh(runtime.modelId) ||
+          conversationService.getSessionCliRuntimeId(sessionId) === 'installed') {
+        throw ApiError.badRequest('One-turn Ultracode requires the bundled desktop runtime and an xhigh-capable Claude model.')
+      }
+    }
     bindSessionTurnObserver(sessionId)
 
     // Register the callback before sending the turn so startup errors are not lost.
@@ -1545,6 +1817,9 @@ async function handleUserMessage(
         canSend: () =>
           activeUserTurns.get(sessionId) === activeTurn && !activeTurn.cancelled,
         messageUuid: activeTurn.expectedReplayUuid,
+        ...(ws.data.browserSessions && !desktopSlashCommand && message.replyAnchor === undefined
+          ? { browserSessions: ws.data.browserSessions } : {}),
+        ...(oneTurnUltracode ? { ultracode: true } : {}),
         onCommitted: () => {
           userMessageSent = true
           activeTurn.messageSent = true
@@ -1678,8 +1953,20 @@ export function stopScheduledTaskTurn(sessionId: string, messageId: string): voi
   stopSessionTurn(sessionId)
 }
 
+// Background connections carry no RuntimeHost. Check the durable binding before
+// using any live CLI, provider override or global default for delivery.
+async function getCliDeliveryLaunch(sessionId: string) {
+  const saved = await sessionService.getSessionLaunchInfo(sessionId)
+  const binding = saved?.executionBinding
+  if (binding && binding.driverId !== 'legacy-echoflow-runtime') {
+    throw new ApiError(409, `The ${binding.engineId} runtime does not support CLI delivery receipts.`, 'SESSION_ENGINE_UNAVAILABLE')
+  }
+  return saved
+}
+
 /** Read the applied process snapshot; never substitute the global provider for a stale explicit choice. */
 export async function getCollaborationRuntime(sessionId: string): Promise<SessionRuntimeSelection> {
+  const saved = await getCliDeliveryLaunch(sessionId)
   strictCollaborationRuntimeSessions.add(sessionId)
   const live = conversationService.getSessionRuntimeSelection(sessionId)
   if (live) return resolveSessionRuntime({}, live)
@@ -1689,7 +1976,6 @@ export async function getCollaborationRuntime(sessionId: string): Promise<Sessio
     ...(selected.effort ? { effortLevel: selected.effort } : {}),
     ...(selected.openAIFastMode !== undefined ? { openAIFastMode: selected.openAIFastMode } : {}),
   })
-  const saved = await sessionService.getSessionLaunchInfo(sessionId)
   if (saved?.runtimeModelId) return resolveSessionRuntime({}, {
     providerId: saved.runtimeProviderId ?? null, modelId: saved.runtimeModelId,
     ...(saved.effortLevel ? { effortLevel: saved.effortLevel } : {}),
@@ -1719,8 +2005,9 @@ export async function stopCollaborationRuntime(sessionId: string): Promise<void>
 
 /** Apply an idle worker's complete runtime without a renderer or a speculative CLI launch. */
 export async function applyCollaborationRuntime(sessionId: string, selection: SessionRuntimeSelection): Promise<void> {
-  strictCollaborationRuntimeSessions.add(sessionId)
   await enqueueRuntimeTransition(sessionId, async () => {
+    await getCliDeliveryLaunch(sessionId)
+    strictCollaborationRuntimeSessions.add(sessionId)
     if (getSessionTurnState(sessionId) !== 'idle') throw ApiError.conflict('Wait for the session to stop before changing its model')
     const runtime = await validateSessionRuntime(selection)
     if (getSessionTurnState(sessionId) !== 'idle') throw ApiError.conflict('Session started while validating its model')
@@ -1744,7 +2031,10 @@ export async function applyCollaborationRuntime(sessionId: string, selection: Se
 }
 
 export function revokeSessionAdmissionsForMigration(): void {
-  for (const turn of activeUserTurns.values()) turn.cancelled = true
+  for (const turn of activeUserTurns.values()) {
+    turn.cancelled = true
+    turn.localController?.abort()
+  }
   for (const timer of prewarmIdleTimers.values()) clearTimeout(timer)
   for (const timer of sessionCleanupTimers.values()) clearTimeout(timer)
   prewarmIdleTimers.clear()
@@ -1825,6 +2115,8 @@ function clearSessionTurnObserver(sessionId: string): void {
 
 function clearActiveUserTurn(sessionId: string, activeTurn: ActiveUserTurnState): void {
   if (activeUserTurns.release(sessionId, activeTurn)) {
+    const host = activeTurn.runtimeHost
+    if (host?.hasSession(sessionId)) flushAntigravityConfig(host, sessionId, host.getSession(sessionId))
     powerActivityClock.changed()
     refreshBackgroundTaskDisconnectCeiling(sessionId)
   }
@@ -2042,7 +2334,7 @@ function applyDeferredRuntimeRestartAfterActiveTurn(
       currentOverride.providerId === deferred.providerId &&
       currentOverride.modelId === deferred.modelId &&
       currentOverride.effort === deferred.effort &&
-      (currentOverride.openAIFastMode ?? false) === (deferred.openAIFastMode ?? false)
+      sameRuntimeModes(currentOverride, deferred)
     const cliSelection = deferredCliRuntime?.runtimeId === cliRuntimeOverrides.get(sessionId)
       ? deferredCliRuntime : undefined
     if (!modelSelectionCurrent && !cliSelection) return
@@ -2067,7 +2359,10 @@ async function handleDesktopClearCommand(
   replyAnchor?: string | null,
 ) {
   const turnToCancel = activeUserTurns.get(ws.data.sessionId)
-  if (turnToCancel) turnToCancel.cancelled = true
+  if (turnToCancel) {
+    turnToCancel.cancelled = true
+    turnToCancel.localController?.abort()
+  }
   await enqueueRuntimeTransition(ws.data.sessionId, () =>
     performDesktopClearCommand(ws, turnToCancel, replyAnchor),
   )
@@ -2117,6 +2412,7 @@ async function performDesktopClearCommand(
     const runtime = host?.hasSession(sessionId) ? host.getSession(sessionId) : undefined
     if (runtime) await host?.closeSession(sessionId, true)
     await sessionService.clearSessionTranscript(sessionId, workDir || undefined, permissionMode)
+    ws.data.browserSessions?.forget(sessionId)
     if (runtime) sendToSession(sessionId, { type: 'antigravity_session', state: 'resume', modelId: runtime.modelId })
   } catch (err) {
     sessionClearInProgress.delete(sessionId)
@@ -2245,6 +2541,9 @@ function retireImReplyReceipt(sessionId: string, messageUuid: string): void {
 
 function syncPermissionRequests(ws: SessionConnection): void {
   const { sessionId } = ws.data
+  if (ws.data.browserSessions) {
+    sendMessage(ws, { type: 'browser_activity', sessionId, activities: ws.data.browserSessions.snapshot(sessionId) })
+  }
   const runtimeIds: string[] = []
   if (ws.data.clientKind !== 'pet') {
     for (const { event, turnId, origin } of ws.data.runtimeHost?.pendingApprovals(sessionId) ?? []) {
@@ -2280,20 +2579,39 @@ async function syncCliRuntime(ws: SessionConnection): Promise<void> {
     if (!activeSessions.get(sessionId)?.has(ws)) return
     // The send gate belongs to the session, so every window must see the same failure.
     if (rejectedCliRuntimeConfigs.get(sessionId) === ANTIGRAVITY_OPEN_FAILED) {
-      sendMessage(ws, { type: 'antigravity_session', state: 'failed' })
+      sendMessage(ws, { type: 'antigravity_session', state: 'failed', repositoryLaunch: true })
       return
     }
     const cliRuntimeId = conversationService.hasSession(sessionId)
       ? conversationService.getSessionCliRuntimeId(sessionId) : launchInfo?.cliRuntimeId
     if (cliRuntimeId) sendMessage(ws, { type: CLI_RUNTIME_APPLIED_EVENT, cliRuntimeId })
-    if (!ws.data.localRuntimeControl || !launchInfo || runtimeTransitionPromises.has(sessionId)) return
+    if (runtimeTransitionPromises.has(sessionId) && launchInfo?.executionBinding?.driverId !== 'antigravity-acp') return
+    if (!deferredRuntimeRestarts.has(sessionId) && !rejectedRuntimeConfigs.has(sessionId) && !launchInfo?.executionBinding) {
+      const selection = runtimeOverrides.get(sessionId)
+      if (selection) {
+        sendMessage(ws, appliedRuntimeConfig(sessionId, selection))
+      } else if (launchInfo?.runtimeModelId) {
+        sendMessage(ws, appliedRuntimeConfig(sessionId, {
+          providerId: launchInfo.runtimeProviderId ?? null,
+          modelId: launchInfo.runtimeModelId,
+          effort: launchInfo.effortLevel,
+          ...readRuntimeModes(launchInfo),
+        }))
+      }
+    }
+    if (!launchInfo || ws.data.clientKind === 'pet') return
     const binding = launchInfo.executionBinding
     if (binding?.driverId === 'antigravity-acp') {
-      const state = ws.data.runtimeHost?.hasSession(sessionId) ? 'active' : 'resume'
-      sendMessage(ws, { type: 'antigravity_session', state, modelId: binding.modelId })
-    } else if (process.env.ECHOFLOW_AGY_EXECUTABLE && !cliRuntimeId && !binding && !launchInfo.transcriptMessageCount &&
-        !launchInfo.repository && !isSideChatId(sessionId) && !activeUserTurns.has(sessionId)) {
-      sendMessage(ws, { type: 'antigravity_session', state: 'available' })
+      const active = ws.data.runtimeHost?.hasSession(sessionId) ? ws.data.runtimeHost.getSession(sessionId) : undefined
+      sendMessage(ws, {
+        type: 'antigravity_session', state: active ? 'active' : 'resume', modelId: active?.modelId ?? binding.modelId,
+        ...(active && deferredAntigravity.has(active) && { configStatus: 'deferred' as const }),
+        ...(ws.data.localRuntimeControl && { workDir: binding.cwd }),
+        image: active?.capabilities.prompt.image.state === 'native', snapshot: active?.snapshot,
+      })
+    } else if (ws.data.localRuntimeControl && antigravityInstallation(ws.data.runtimeHost).executablePath && !cliRuntimeId && !binding && !launchInfo.transcriptMessageCount &&
+        !isSideChatId(sessionId) && !activeUserTurns.has(sessionId)) {
+      sendMessage(ws, { type: 'antigravity_session', state: 'available', repositoryLaunch: true })
     }
   } catch {
     // An unreadable transcript must not prevent reconnecting.
@@ -2343,10 +2661,23 @@ export function runtimeRequestId(turnId: string, requestId: string) {
 }
 
 export function runtimePermissionMessage(event: RuntimeEvent, turnId: string): ServerMessage | undefined {
-  if (event.kind === 'approval.requested' && event.request.kind === 'tool') {
+  if (event.kind === 'approval.requested' && event.request.kind === 'user-input' && event.request.form) {
     return {
       type: 'permission_request', requestId: runtimeRequestId(turnId, event.request.requestId),
-      toolName: 'RuntimeTool', description: event.request.title, input: { title: event.request.title },
+      toolUseId: event.request.toolUseId, toolName: 'AskUserQuestion',
+      description: event.request.title, input: { questions: event.request.form.questions },
+    }
+  }
+  if (event.kind === 'approval.requested' && event.request.kind === 'tool') {
+    const { request } = event
+    const always = request.options.filter(option => option.effect === 'allow-always')
+    return {
+      type: 'permission_request', requestId: runtimeRequestId(turnId, request.requestId),
+      ...(request.toolUseId && { toolUseId: request.toolUseId }),
+      ...(request.parentToolUseId && { parentToolUseId: request.parentToolUseId }),
+      toolName: request.tool?.name ?? 'RuntimeTool', description: request.title,
+      input: request.tool?.input ?? { title: request.title },
+      allowAlwaysLabel: always.length === 1 ? always[0]!.label || null : null,
     }
   }
   if (event.kind === 'approval.resolved') {
@@ -2367,12 +2698,18 @@ async function respondRuntimePermission(ws: SessionConnection, message: Extract<
   })
   if (!pending || !runtimeHost) return reject('uncertain')
   const { event, turnId } = pending
-  const effect = message.allowed ? 'allow-once' : 'deny'
-  const option = event.request.options.find(item => item.effect === effect)
-  if (!option || event.request.kind !== 'tool' || typeof message.allowed !== 'boolean' || message.rule ||
-      message.permissionUpdates?.length || message.runtimeOverride || message.updatedInput) return reject('rejected')
+  const form = event.request.kind === 'user-input' ? event.request.form : undefined
+  const always = message.rule === 'always' && message.allowed && !form
+  if (message.rule !== undefined && !always) return reject('rejected')
+  const effect = always ? 'allow-always' : message.allowed ? 'allow-once' : 'deny'
+  const matches = event.request.options.filter(item => item.effect === effect)
+  const option = matches.length === 1 ? matches[0] : undefined
+  if (!option || (always && !option.label) || (!form && event.request.kind !== 'tool') || typeof message.allowed !== 'boolean' ||
+      message.permissionUpdates?.length || message.runtimeOverride || (message.updatedInput && (!form || !message.allowed))) return reject('rejected')
+  const answer = message.allowed ? form?.readAnswers(message.updatedInput?.answers) : undefined
+  if (form && message.allowed && !answer) return reject('rejected')
   try {
-    await runtimeHost.respondApproval(sessionId, event.request.requestId, option.id, { runId: event.runId, turnId })
+    await runtimeHost.respondApproval(sessionId, event.request.requestId, option.id, { runId: event.runId, turnId }, answer)
   } catch {
     reject('uncertain')
   }
@@ -2495,13 +2832,10 @@ async function handlePlanApprovalWithRuntimeOverride(
   const { sessionId } = ws.data
   if (rejectStartedSideChatProviderChange(ws, message.runtimeOverride!.providerId, message.requestId)) return
   const normalized = await normalizeRuntimeOverrideInput(message.runtimeOverride!)
-  if (!normalized.ok) {
+  if (normalized.ok === false) {
     sendApprovalError(ws, {
       type: 'error',
-      message:
-        normalized.reason === 'model'
-          ? 'Runtime model selection is invalid.'
-          : 'Runtime effort selection is invalid.',
+      message: runtimeConfigError(normalized.reason),
       code: 'RUNTIME_CONFIG_INVALID',
       requestId: message.requestId,
       permissionType: 'tool',
@@ -2518,7 +2852,16 @@ async function handlePlanApprovalWithRuntimeOverride(
   if (isOpenAIOfficialProviderId(nextOverride.providerId) && message.runtimeOverride!.openAIFastMode === undefined) {
     nextOverride = { ...nextOverride, openAIFastMode: prevOverride?.openAIFastMode ?? launchInfo?.openAIFastMode ?? false }
   }
-  const currentProviderId = prevOverride?.providerId ?? launchInfo?.runtimeProviderId ?? null
+  const currentProviderId = prevOverride ? prevOverride.providerId : launchInfo?.runtimeProviderId ?? null
+  if (currentProviderId === null && nextOverride.providerId === null) {
+    const previous = prevOverride ?? launchInfo
+    if (nextOverride.claudeFastMode === undefined && supportsClaudeFast(nextOverride.modelId)) {
+      nextOverride.claudeFastMode = previous?.claudeFastMode
+    }
+    if (nextOverride.ultracode === undefined && supportsClaudeXHigh(nextOverride.modelId)) {
+      nextOverride.ultracode = previous?.ultracode
+    }
+  }
   const currentModelId = prevOverride?.modelId ?? launchInfo?.runtimeModelId ?? undefined
   const currentEffort = prevOverride?.effort ?? launchInfo?.effortLevel ?? undefined
 
@@ -2526,7 +2869,7 @@ async function handlePlanApprovalWithRuntimeOverride(
     currentProviderId === nextOverride.providerId &&
     currentModelId === nextOverride.modelId &&
     currentEffort === nextOverride.effort &&
-    (prevOverride?.openAIFastMode ?? launchInfo?.openAIFastMode ?? false) === (nextOverride.openAIFastMode ?? false)
+    sameRuntimeModes(prevOverride ?? launchInfo, nextOverride)
   ) {
     rejectedRuntimeConfigs.delete(sessionId)
     submission.started = true
@@ -2534,7 +2877,7 @@ async function handlePlanApprovalWithRuntimeOverride(
     return
   }
 
-  if (isSideChatId(sessionId) && (currentProviderId !== nextOverride.providerId || (nextOverride.effort !== undefined && nextOverride.effort !== currentEffort) || (prevOverride?.openAIFastMode ?? launchInfo?.openAIFastMode ?? false) !== (nextOverride.openAIFastMode ?? false))) {
+  if (isSideChatId(sessionId) && (currentProviderId !== nextOverride.providerId || (nextOverride.effort !== undefined && nextOverride.effort !== currentEffort) || !sameRuntimeModes(prevOverride ?? launchInfo, nextOverride))) {
     sendApprovalError(ws, { type: 'error', code: 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE', message: 'Open a new side chat to change provider or reasoning effort.', requestId: message.requestId, permissionType: 'tool', approvalOutcome: 'rejected' })
     return
   }
@@ -2543,7 +2886,7 @@ async function handlePlanApprovalWithRuntimeOverride(
     conversationService.hasSession(sessionId) &&
     currentProviderId === nextOverride.providerId &&
     (nextOverride.effort === undefined || nextOverride.effort === currentEffort) &&
-    (prevOverride?.openAIFastMode ?? launchInfo?.openAIFastMode ?? false) === (nextOverride.openAIFastMode ?? false)
+    sameRuntimeModes(prevOverride ?? launchInfo, nextOverride)
 
   if (canSwitchInProcess) {
     // Same provider: the CLI is blocked on this very permission request, so a
@@ -2658,20 +3001,34 @@ async function handleSetPermissionMode(
     })
     return
   }
-  if (message.mode === 'plan' && (await sessionService.getSessionLaunchInfo(sessionId))?.agentProfile === 'lean') {
-    sendMessage(ws, { type: 'error', message: 'Plan mode is unavailable in lean sessions. Choose another permission mode.', code: 'LEAN_CAPABILITY_UNAVAILABLE' })
-    return
-  }
   // Cold sessions must participate in the same transition queue: a following
   // turn or prewarm must not start with stale metadata while this write waits.
   await enqueueRuntimeTransition(sessionId, async () => {
+    if (message.mode === 'plan' && (await sessionService.getSessionLaunchInfo(sessionId))?.agentProfile === 'lean') {
+      sendMessage(ws, { type: 'error', message: 'Plan mode is unavailable in lean sessions. Choose another permission mode.', code: 'LEAN_CAPABILITY_UNAVAILABLE' })
+      return
+    }
     const pendingStartup = sessionStartupPromises.get(sessionId)
     if (pendingStartup) {
       await pendingStartup.catch(() => undefined)
       if (!conversationService.hasSession(sessionId)) return
     }
 
+    const host = ws.data.runtimeHost
+    if (host?.hasSession(sessionId)) {
+      const owner = host.getSession(sessionId)
+      if (!ws.data.localRuntimeControl || !owner.snapshot?.configuration?.permissionModes.some(mode => mode === message.mode)) {
+        sendMessage(ws, activeAntigravity(owner, 'failed'))
+        return
+      }
+      await applyAntigravityConfiguration(host, sessionId, owner, { key: 'permissionMode', value: message.mode })
+      return
+    }
     if (!conversationService.hasSession(sessionId)) {
+      if ((await sessionService.getSessionLaunchInfo(sessionId))?.executionBinding?.driverId === 'antigravity-acp') {
+        sendMessage(ws, { type: 'antigravity_session', state: 'resume', configStatus: 'failed' })
+        return
+      }
       if (await persistSessionPermissionMode(sessionId, message.mode)) {
         sendMessage(ws, { type: 'permission_mode_changed', mode: message.mode })
       }
@@ -2741,6 +3098,15 @@ async function applyPermissionModeToActiveSession(
   }
 }
 
+function runtimeConfigError(reason: 'model' | 'effort' | 'fast' | 'ultracode'): string {
+  switch (reason) {
+    case 'model': return 'Runtime model selection is invalid.'
+    case 'effort': return 'Runtime effort selection is invalid.'
+    case 'fast': return 'Claude Fast requires Opus 4.8 or 4.6 on Claude Official.'
+    case 'ultracode': return 'Ultracode requires an xhigh-capable Claude model.'
+  }
+}
+
 /**
  * Shared normalization for runtime overrides arriving over WS
  * (set_runtime_config and the plan-approval runtimeOverride): trims and
@@ -2748,13 +3114,19 @@ async function applyPermissionModeToActiveSession(
  * the requested effort against the provider's reasoning profile.
  */
 async function normalizeRuntimeOverrideInput(
-  input: { providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean },
+  input: RuntimeConfig,
 ): Promise<
   | { ok: true; override: RuntimeOverride }
-  | { ok: false; reason: 'model' | 'effort' }
+  | { ok: false; reason: 'model' | 'effort' | 'fast' | 'ultracode' }
 > {
   let modelId = typeof input.modelId === 'string' ? input.modelId.trim() : ''
   if (!modelId) return { ok: false, reason: 'model' }
+  if (input.claudeFastMode === true && (input.providerId !== null || !supportsClaudeFast(modelId))) {
+    return { ok: false, reason: 'fast' }
+  }
+  if (input.ultracode === true && (input.providerId !== null || !supportsClaudeXHigh(modelId))) {
+    return { ok: false, reason: 'ultracode' }
+  }
   const requestedEffort =
     typeof input.effortLevel === 'string' ? input.effortLevel.trim() : undefined
   if (typeof input.providerId === 'string') {
@@ -2797,15 +3169,120 @@ async function normalizeRuntimeOverrideInput(
       providerId: input.providerId ?? null,
       modelId,
       ...(effortResolution.effort ? { effort: effortResolution.effort } : {}),
+      ...(input.providerId === null
+        ? readRuntimeModes({ claudeFastMode: input.claudeFastMode, ultracode: input.ultracode }) : {}),
       ...(isOpenAIOfficialProviderId(input.providerId) && typeof input.openAIFastMode === 'boolean'
         ? { openAIFastMode: input.openAIFastMode } : {}),
     },
   }
 }
 
-async function openAntigravitySession(ws: SessionConnection, modelId?: string) {
+type AntigravityChange = Extract<ClientMessage, { type: 'set_antigravity_config' }>
+type AntigravityState = Extract<ServerMessage, { type: 'antigravity_session' }>
+const deferredAntigravity = new WeakMap<RuntimeSession, Map<AntigravityChange['key'], string>>()
+
+function activeAntigravity(owner: RuntimeSession, configStatus?: AntigravityState['configStatus']): AntigravityState {
+  return {
+    type: 'antigravity_session', state: 'active', modelId: owner.modelId, configStatus,
+    snapshot: owner.snapshot, image: owner.capabilities.prompt.image.state === 'native',
+  }
+}
+
+function isCurrentRuntime(host: RuntimeHost, sessionId: string, owner: RuntimeSession) {
+  return host.hasSession(sessionId) && host.getSession(sessionId) === owner
+}
+
+async function applyAntigravityConfiguration(
+  host: RuntimeHost, sessionId: string, owner: RuntimeSession,
+  change?: { key: RuntimeConfigKey; value: string },
+) {
+  const current = () => isCurrentRuntime(host, sessionId, owner)
+  if (!current()) return
+  let confirmed = !change
+  try {
+    if (change) {
+      if (!owner.setConfig) throw new Error('Cannot configure this runtime')
+      await owner.setConfig(change.key, change.value)
+      confirmed = true
+    }
+    if (!current()) return
+    await persistRuntimeConfiguration(sessionService, sessionId, owner, current)
+    if (!current()) return
+    const mode = owner.snapshot?.configuration?.permissionMode
+    sendToSession(sessionId, activeAntigravity(owner, change ? 'applied' : deferredAntigravity.has(owner) ? 'deferred' : undefined))
+    if (mode && (!change || change.key === 'permissionMode')) {
+      sendToSession(sessionId, { type: 'permission_mode_changed', mode })
+    }
+  } catch (error) {
+    if (!current()) return
+    if (confirmed || error instanceof RuntimeConfigurationUnknownError) {
+      // A timed out RPC can still take effect. Discard the live handle so the
+      // next explicit resume negotiates the last durable selection again.
+      deferredAntigravity.delete(owner)
+      await host.closeSession(sessionId, true).catch(() => {})
+      if (!host.hasSession(sessionId)) {
+        const info = await sessionService.getSessionLaunchInfo(sessionId).catch(() => null)
+        if (!host.hasSession(sessionId)) sendToSession(sessionId, {
+          type: 'antigravity_session', state: 'resume', configStatus: 'failed', modelId: info?.executionBinding?.modelId,
+        })
+      }
+      return
+    }
+    sendToSession(sessionId, activeAntigravity(owner, 'failed'))
+    const mode = owner.snapshot?.configuration?.permissionMode
+    if (change?.key === 'permissionMode' && mode) sendToSession(sessionId, { type: 'permission_mode_changed', mode })
+  }
+}
+
+export function observeRuntimeConfiguration(host: RuntimeHost, sessionId: string) {
+  if (!host.hasSession(sessionId)) return
+  const owner = host.getSession(sessionId)
+  if (!owner.snapshot?.configuration) return
+  void migrationMaintenance.track(enqueueRuntimeTransition(sessionId,
+    () => applyAntigravityConfiguration(host, sessionId, owner)))
+}
+
+function handleAntigravityConfig(ws: SessionConnection, change: AntigravityChange) {
   const { sessionId, runtimeHost: host, localRuntimeControl } = ws.data
-  const executablePath = process.env.ECHOFLOW_AGY_EXECUTABLE
+  return enqueueRuntimeTransition(sessionId, async () => {
+    if (!host?.hasSession(sessionId)) {
+      await syncCliRuntime(ws)
+      return
+    }
+    const owner = host.getSession(sessionId)
+    const config = owner.snapshot?.configuration
+    const { key, value } = change
+    if (!localRuntimeControl || !owner.setConfig || !config || config.revision !== change.revision ||
+        (key !== 'model' && key !== 'effort') || !config[key]?.options.some(item => item.value === value)) {
+      sendMessage(ws, activeAntigravity(owner, 'failed'))
+      return
+    }
+    if (activeUserTurns.get(sessionId)?.runtimeHost === host || engineOutputs.get(sessionId)?.owner === owner) {
+      const pending = deferredAntigravity.get(owner) ?? new Map<AntigravityChange['key'], string>()
+      if (key === 'model') pending.delete('effort')
+      pending.set(key, value)
+      deferredAntigravity.set(owner, pending)
+      sendToSession(sessionId, activeAntigravity(owner, 'deferred'))
+      return
+    }
+    await applyAntigravityConfiguration(host, sessionId, owner, change)
+  })
+}
+
+function flushAntigravityConfig(host: RuntimeHost, sessionId: string, owner: RuntimeSession) {
+  const changes = deferredAntigravity.get(owner)
+  if (!changes) return
+  deferredAntigravity.delete(owner)
+  void migrationMaintenance.track(enqueueRuntimeTransition(sessionId, async () => {
+    for (const [key, value] of changes) {
+      await applyAntigravityConfiguration(host, sessionId, owner, { key, value })
+    }
+  }))
+}
+
+async function openAntigravitySession(ws: SessionConnection, { modelId, repository }: Extract<ClientMessage, { type: 'open_antigravity' }>) {
+  const { sessionId, runtimeHost: host, localRuntimeControl } = ws.data
+  const executablePath = antigravityInstallation(host).executablePath
   const failed = () => sendMessage(ws, { type: 'antigravity_session', state: 'failed' })
   if (!localRuntimeControl || !host || !executablePath || !isAbsolute(executablePath) ||
       isSideChatId(sessionId)) return failed()
@@ -2815,7 +3292,8 @@ async function openAntigravitySession(ws: SessionConnection, modelId?: string) {
       const binding = info?.executionBinding
       // Another window may have committed the binding while this selection was queued.
       if (binding?.driverId === 'antigravity-acp' && host.hasSession(sessionId)) {
-        sendMessage(ws, { type: 'antigravity_session', state: 'active', modelId: host.getSession(sessionId).modelId })
+        const active = host.getSession(sessionId)
+        sendMessage(ws, { type: 'antigravity_session', state: 'active', modelId: active.modelId, workDir: binding.cwd, image: active.capabilities.prompt.image.state === 'native', snapshot: active.snapshot })
         return
       }
       if (info?.cliRuntimeId) {
@@ -2823,13 +3301,12 @@ async function openAntigravitySession(ws: SessionConnection, modelId?: string) {
         return
       }
       if (activeUserTurns.has(sessionId)) return failed()
-      if (!info || info.repository || (info.transcriptMessageCount && !binding) ||
+      if (!info || (binding && repository !== undefined) || (info.transcriptMessageCount && !binding) ||
           (binding && binding.driverId !== 'antigravity-acp') || (binding && modelId && binding.modelId !== modelId) ||
           (modelId !== undefined && (typeof modelId !== 'string' || !modelId.trim() || modelId.length > 512 || /[\x00-\x1f\x7f]/.test(modelId)))) {
         throw ApiError.conflict('Invalid Antigravity selection')
       }
-      const cwd = info.workDir
-      const installationId = 'agy:' + createHash('sha256').update(cwd).digest('hex')
+      let cwd = info.workDir
       const selected = binding?.modelId ?? modelId
       if (!host.hasSession(sessionId)) {
         const startup = sessionStartupPromises.get(sessionId)
@@ -2839,25 +3316,25 @@ async function openAntigravitySession(ws: SessionConnection, modelId?: string) {
           await conversationService.stopSessionAndWait(sessionId, undefined, { requireExit: true })
           clearPrewarmState(sessionId)
         }
-        const { runId } = await host.connect({ cwd, installation: {
-          engineId: 'antigravity', driverId: 'antigravity-acp', installationId, executablePath,
-          distribution: 'system', location: { kind: 'local' }, version: null,
-        } })
-        const request = { cwd, installationId, sessionId }
-        try {
-          if (binding?.nativeSessionId) await host.resumeSession({ ...request, nativeSessionId: binding.nativeSessionId })
-          else await host.openSession({ ...request, model: selected ? { provider: 'antigravity', model: selected } : undefined })
-        } catch (error) {
-          await host.closeIdleConnection(installationId, runId)
-          throw error
+        if (binding) {
+          await verifyRuntimeWorkspace(sessionId, info)
+        } else if (info.repository || repository !== undefined) {
+          const workspace = await prepareRuntimeWorkspace(sessionId, info, repository)
+          await sessionService.appendSessionMetadata(sessionId, workspace, info)
+          cwd = workspace.workDir
         }
+        await startAntigravitySession({ host, browsers: ws.data.browserSessions, tools: ws.data.localTools },
+          sessionId, cwd, binding, selected, info.permissionMode, info.additionalDirectories)
       }
       rejectedCliRuntimeConfigs.delete(sessionId)
       rejectedRuntimeConfigs.delete(sessionId)
-      sendToSession(sessionId, { type: 'antigravity_session', state: 'active', modelId: host.getSession(sessionId).modelId })
+      const active = host.getSession(sessionId)
+      for (const client of activeSessions.get(sessionId) ?? []) {
+        sendMessage(client, { ...activeAntigravity(active), ...(client.data.localRuntimeControl && { workDir: cwd }) })
+      }
     } catch {
       rejectedCliRuntimeConfigs.set(sessionId, ANTIGRAVITY_OPEN_FAILED)
-      sendToSession(sessionId, { type: 'antigravity_session', state: 'failed' })
+      sendToSession(sessionId, { type: 'antigravity_session', state: 'failed', repositoryLaunch: true })
     }
   })
 }
@@ -2867,6 +3344,10 @@ async function handleSetCliRuntime(
   message: Extract<ClientMessage, { type: 'set_cli_runtime' }>,
 ): Promise<void> {
   const { sessionId } = ws.data
+  if (!ws.data.localRuntimeControl) {
+    sendMessage(ws, { type: 'error', code: 'CLI_RUNTIME_INVALID', message: 'Select the runtime on the desktop host.' })
+    return
+  }
   // Register before validation so a following input cannot use the old process.
   await enqueueRuntimeTransition(sessionId, async () => {
     const cliRuntimeId = message.cliRuntimeId
@@ -2967,10 +3448,8 @@ async function handleSetRuntimeConfig(
       }
     }
     const normalized = await normalizeRuntimeOverrideInput(message)
-    if (!normalized.ok) {
-      const message = normalized.reason === 'model'
-        ? 'Runtime model selection is invalid.'
-        : 'Runtime effort selection is invalid.'
+    if (normalized.ok === false) {
+      const message = runtimeConfigError(normalized.reason)
       rejectedRuntimeConfigs.set(sessionId, message)
       sendMessage(ws, { type: 'error', message, code: 'RUNTIME_CONFIG_INVALID' })
       return
@@ -2982,7 +3461,7 @@ async function handleSetRuntimeConfig(
       const current = runtimeOverrides.get(sessionId)
       const provider = current?.providerId ?? side.launchInfo.runtimeProviderId ?? null
       const effort = current?.effort ?? side.launchInfo.effortLevel
-      if (!conversationService.hasSession(sessionId) || provider !== nextOverride.providerId || (nextOverride.effort !== undefined && nextOverride.effort !== effort) || (current?.openAIFastMode ?? side.launchInfo.openAIFastMode ?? false) !== (nextOverride.openAIFastMode ?? false)) {
+      if (!conversationService.hasSession(sessionId) || provider !== nextOverride.providerId || (nextOverride.effort !== undefined && nextOverride.effort !== effort) || !sameRuntimeModes(current ?? side.launchInfo, nextOverride)) {
         sendMessage(ws, { type: 'error', code: 'SIDE_CHAT_RUNTIME_RESTART_UNAVAILABLE', message: 'A temporary side chat cannot restart without losing its history. Open a new side chat to change provider or reasoning effort.' })
         return
       }
@@ -3000,7 +3479,7 @@ async function handleSetRuntimeConfig(
       prevOverride.providerId === nextOverride.providerId &&
       prevOverride.modelId === nextOverride.modelId &&
       prevOverride.effort === nextOverride.effort &&
-      (prevOverride.openAIFastMode ?? false) === (nextOverride.openAIFastMode ?? false)
+      sameRuntimeModes(prevOverride, nextOverride)
     ) {
       // Replayed selections still need confirmation, including the original
       // stale provider that this request resolved to the existing runtime.
@@ -3042,7 +3521,7 @@ async function handleSetRuntimeConfig(
         currentOverride?.providerId !== nextOverride.providerId ||
         currentOverride.modelId !== nextOverride.modelId ||
         currentOverride.effort !== nextOverride.effort ||
-        (currentOverride.openAIFastMode ?? false) !== (nextOverride.openAIFastMode ?? false) ||
+        !sameRuntimeModes(currentOverride, nextOverride) ||
         !conversationService.hasSession(sessionId)
       ) {
         return
@@ -3166,6 +3645,7 @@ async function persistSessionRuntimeConfig(
     runtimeProviderId: runtime.providerId,
     runtimeModelId: runtime.modelId,
     ...(runtime.effort ? { effortLevel: runtime.effort } : {}),
+    ...(runtime.providerId === null ? readRuntimeModes(runtime) : {}),
     openAIFastMode: isOpenAIOfficialProviderId(runtime.providerId) && runtime.openAIFastMode === true,
   })
 }
@@ -3173,15 +3653,21 @@ async function persistSessionRuntimeConfig(
 function broadcastAppliedRuntimeConfig(sessionId: string): void {
   const runtime = runtimeOverrides.get(sessionId)
   if (!runtime) return
-  sendToSession(sessionId, {
+  sendToSession(sessionId, appliedRuntimeConfig(sessionId, runtime))
+}
+
+function appliedRuntimeConfig(sessionId: string, runtime: RuntimeOverride): ServerMessage {
+  return {
     type: RUNTIME_CONFIG_APPLIED_EVENT,
+    configVersion: runtimeOverrideVersions.get(sessionId) ?? 0,
     ...(runtime.requestedConfig ? { requestedConfig: runtime.requestedConfig } : {}),
     providerId: runtime.providerId,
     modelId: runtime.modelId,
     ...(runtime.effort ? { effortLevel: runtime.effort } : {}),
+    ...(runtime.providerId === null ? readRuntimeModes(runtime) : {}),
     ...(isOpenAIOfficialProviderId(runtime.providerId)
       ? { openAIFastMode: runtime.openAIFastMode === true } : {}),
-  })
+  }
 }
 
 async function resolveRuntimeRestartWorkDir(sessionId: string): Promise<string> {
@@ -3283,7 +3769,9 @@ function handleStopGeneration(
   const { sessionId } = ws.data
   emitSessionTurnEvent({ type: 'stopped', sessionId })
   const stoppedTurn = activeUserTurns.get(sessionId)
+  stoppedTurn?.localController?.abort()
   const interruptedInput = executingInputUuids.get(sessionId)
+  ws.data.browserSessions?.end(sessionId, undefined, true)
   const queuedOrdinaryTurn = stoppedTurn?.messageSent && !stoppedTurn.collaborationAck &&
     (interruptedInput ? belongsToEarlierInput(sessionId, stoppedTurn) : stoppedTurn.waitingAfterEarlierResult === true)
   const agentTasks = [...(activeAgentTasks.get(sessionId)?.values() ?? [])]
@@ -3298,6 +3786,12 @@ function handleStopGeneration(
   const backgroundTaskIds = backgroundTasks.map((task) => task.taskId)
   console.log(`[WS] Stop generation requested for session: ${sessionId}`)
 
+  if (!stoppedTurn?.messageSent) {
+    const engine = engineOutputs.get(sessionId)
+    if (engine && isCurrentRuntime(engine.host, sessionId, engine.owner)) {
+      void engine.host.interrupt(sessionId).catch(() => {})
+    }
+  }
   if (stoppedTurn) {
     sessionStopRequested.add(sessionId)
     if (stoppedTurn.messageSent && stoppedTurn.runtimeHost?.hasSession(sessionId)) {
@@ -3411,7 +3905,11 @@ function handleStopGeneration(
     }, 3_000)
   }
 
-  sendToSession(sessionId, { type: 'status', state: 'idle' })
+  // A bound turn drains tool results and commits history before releasing admission.
+  // Clients can send their next queued message as soon as they see idle.
+  if (!stoppedTurn?.runtimeHost || !stoppedTurn.messageSent) {
+    sendToSession(sessionId, { type: 'status', state: 'idle' })
+  }
 }
 
 async function handleStopBackgroundTask(
@@ -4219,8 +4717,8 @@ function triggerTitleGeneration(
 }
 
 async function getResponseLanguageSetting(): Promise<string | undefined> {
-  const userSettings = await settingsService.getUserSettings().catch(() => ({}))
-  return typeof userSettings.language === 'string'
+  const userSettings = await settingsService.getUserSettings().catch(() => undefined)
+  return typeof userSettings?.language === 'string'
     ? userSettings.language
     : undefined
 }
@@ -4483,6 +4981,7 @@ function cleanupSessionRuntimeState(
   rejectedCliRuntimeConfigs.delete(sessionId)
   strictCollaborationRuntimeSessions.delete(sessionId)
   rejectedRuntimeConfigs.delete(sessionId)
+  activeUserTurns.get(sessionId)?.localController?.abort()
   activeUserTurns.delete(sessionId)
   forgetRuntimeInput(sessionId)
   activeCliRuns.delete(sessionId)
@@ -4899,6 +5398,10 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
       switch (event.type) {
         case 'message_start': {
           const scope = cliStreamScope(cliMsg)
+          if (!cliParentToolUseId(cliMsg)) {
+            const usage = event.message?.usage
+            streamState.serviceTier = reportedServiceTier(usage?.speed) ?? reportedServiceTier(usage?.service_tier)
+          }
           const messageId = typeof event.message?.id === 'string'
             ? event.message.id
             : undefined
@@ -5034,7 +5537,11 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
         }
 
         case 'message_delta': {
-          // message_delta may contain stop_reason or usage updates
+          if (!cliParentToolUseId(cliMsg)) {
+            const usage = event.usage
+            streamState.serviceTier = reportedServiceTier(usage?.speed) ??
+              reportedServiceTier(usage?.service_tier) ?? streamState.serviceTier
+          }
           return []
         }
 
@@ -5106,8 +5613,17 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
       const scheduledTask = remembered?.sessionId === sessionId
         ? remembered.metadata
         : activeTurn && !belongsToEarlierInput(sessionId, activeTurn, cliMsg) ? activeTurn.scheduledTask : undefined
+      // Aggregate SDK usage fills missing speed with "standard". Only the
+      // provider's raw attempt can confirm which tier actually served it.
+      let fastModeStatus: FastModeStatus | undefined = streamState.serviceTier
+      if (cliMsg.fast_mode_state === 'cooldown') fastModeStatus = 'cooldown'
+      else if (!fastModeStatus && cliMsg.fast_mode_state === 'on') fastModeStatus = 'unconfirmed'
+      else if (!fastModeStatus && cliMsg.fast_mode_state === 'off' && conversationService.getSessionRuntimeSelection(sessionId)?.claudeFastMode) {
+        fastModeStatus = 'unavailable'
+      }
       const completion: ServerMessage = {
         type: 'message_complete', usage,
+        ...(fastModeStatus ? { fastModeStatus } : {}),
         ...(timing ? { timing } : {}),
         ...(scheduledTask ? { scheduledTask } : {}),
       }
@@ -5397,6 +5913,9 @@ function sendMessage(ws: SessionConnection, message: ServerMessage) {
   let outgoing = ws.data.clientKind === 'pet'
     ? toPetServerMessage(message)
     : message
+  if (outgoing?.type === 'antigravity_session' && outgoing.snapshot?.configuration) {
+    outgoing = { ...outgoing, canConfigure: Boolean(ws.data.localRuntimeControl) }
+  }
   if (outgoing?.type === 'tool_result' && ws.data.mediaRefs) {
     outgoing = projectLiveToolResult(outgoing, ws.data.sessionId)
   }
@@ -5434,7 +5953,7 @@ function hasPendingOrActiveUserTurn(sessionId: string): boolean {
 
 function hasLiveUserTurnForClient(sessionId: string): boolean {
   const activeTurn = activeUserTurns.get(sessionId)
-  return Boolean(activeTurn && !activeTurn.cancelled)
+  return Boolean(activeTurn && (!activeTurn.cancelled || (activeTurn.runtimeHost && activeTurn.messageSent)))
 }
 
 export function scheduleDisconnectedRuntimeApprovalCleanup(sessionId: string, host: RuntimeHost): void {
@@ -5515,6 +6034,7 @@ function finishDisconnectCleanup(
     const turn = activeUserTurns.get(sessionId)
     if (turn) {
       turn.cancelled = true
+      turn.localController?.abort()
       turn.replacementAfterStop = false
     }
     forceStopSharedRuntimeForAgentCancellation(sessionId)
@@ -5860,14 +6380,29 @@ function removeActiveClient(
   if (clients.size === 0) {
     activeSessions.delete(sessionId)
   }
-  syncPromptSuggestionClient(sessionId)
+  syncPromptSuggestionClient(sessionId, ws.data.runtimeHost)
   return true
 }
 
-function syncPromptSuggestionClient(sessionId: string): void {
+async function suggestAfterRuntimeTurn(host: RuntimeHost, sessionId: string, owner: RuntimeSession) {
+  const clients = () => [...(activeSessions.get(sessionId) ?? [])]
+    .filter(client => client.data.runtimeHost === host && client.data.promptSuggestions)
+  const enabled = settingsService.promptSuggestionSignal
+  const ready = () => !enabled.aborted && isCurrentRuntime(host, sessionId, owner) && !activeUserTurns.has(sessionId) &&
+    !engineOutputs.has(sessionId) && owner.snapshot?.configuration?.permissionMode !== 'plan' && clients().length > 0
+  if (!ready() || !await settingsService.getNextPromptSuggestionsEnabled() || !ready()) return
+  const suggestion = await suggestRuntimePrompt(host, sessionId, enabled)
+  if (!suggestion || !await settingsService.getNextPromptSuggestionsEnabled() || !ready()) return
+  for (const client of clients()) sendMessage(client, { type: 'prompt_suggestion', suggestion })
+}
+
+function syncPromptSuggestionClient(sessionId: string, departed?: RuntimeHost): void {
   const clients = activeSessions.get(sessionId)
   const present = clients ? [...clients].some((client) => client.data.promptSuggestions === true) : false
   conversationService.setPromptSuggestionClientPresent(sessionId, present)
+  if (departed && ![...(clients ?? [])].some(client => client.data.runtimeHost === departed && client.data.promptSuggestions)) {
+    cancelRuntimeSuggestion(departed, sessionId)
+  }
 }
 
 function hasActiveClients(sessionId: string): boolean {
@@ -6141,12 +6676,11 @@ function handleCliPermissionModeBroadcast(sessionId: string, cliMsg: any): void 
   })
 }
 
-type RuntimeSettings = {
+type RuntimeSettings = RuntimeModes & {
   cliRuntimeId?: ClaudeCodeRuntimeId
   permissionMode?: string
   model?: string
   effort?: string
-  openAIFastMode?: boolean
   thinking?: 'disabled'
   providerId?: string | null
 }
@@ -6289,7 +6823,7 @@ export async function getRuntimeSettings(sessionId?: string): Promise<RuntimeSet
           providerId: launchInfo.runtimeProviderId ?? null,
           modelId: launchInfo.runtimeModelId,
           ...(launchInfo.effortLevel ? { effort: launchInfo.effortLevel } : {}),
-          openAIFastMode: launchInfo.openAIFastMode === true,
+          ...readRuntimeModes(launchInfo),
         }
       : undefined
   const runtimeOverride = sessionId
@@ -6362,6 +6896,7 @@ export async function getRuntimeSettings(sessionId?: string): Promise<RuntimeSet
       effort,
       thinking,
       providerId: runtimeOverride.providerId,
+      ...(runtimeOverride.providerId === null ? readRuntimeModes(runtimeOverride) : {}),
       openAIFastMode: isOpenAIOfficialProviderId(runtimeOverride.providerId) && runtimeOverride.openAIFastMode === true,
     }
   }
@@ -6603,6 +7138,24 @@ async function waitForRuntimeTransitionBeforeUserTurn(
 /**
  * Send a message to a specific session's WebSocket (for use by services)
  */
+export function sendThemePreview(
+  source: AntigravityLocalTools, sessionId: string, draft: Extract<ServerMessage, { type: 'theme_preview' }>['draft'],
+) {
+  let delivered = false
+  for (const client of activeSessions.get(sessionId) ?? []) {
+    if (client.data.localTools !== source || !client.data.localRuntimeControl) continue
+    sendMessage(client, { type: 'theme_preview', draft })
+    delivered = true
+  }
+  return delivered
+}
+
+export function sendBrowserActivities(source: BrowserSessions, sessionId: string, activities: BrowserSummary[]) {
+  for (const client of activeSessions.get(sessionId) ?? []) {
+    if (client.data.browserSessions === source) sendMessage(client, { type: 'browser_activity', sessionId, activities })
+  }
+}
+
 export function sendToSession(sessionId: string, message: ServerMessage): boolean {
   const clients = activeSessions.get(sessionId)
   if (!clients || clients.size === 0) return false
@@ -6677,6 +7230,7 @@ export function closeSessionConnection(sessionId: string, reason = 'session clos
   activeSessions.delete(sessionId)
   syncPromptSuggestionClient(sessionId)
   for (const ws of clients) {
+    if (ws.data.runtimeHost) cancelRuntimeSuggestion(ws.data.runtimeHost, sessionId)
     if (activePetClient === ws) activePetClient = null
     clientOutputCallbacks.delete(ws)
     ws.close(1000, reason)

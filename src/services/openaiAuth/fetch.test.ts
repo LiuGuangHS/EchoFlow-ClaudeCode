@@ -74,6 +74,28 @@ describe('buildOpenAICodexFetch', () => {
     await fs.rm(tmpDir, { recursive: true, force: true })
   })
 
+  test.each([true, false])('keeps the returned service tier distinct from requested priority (stream=%s)', async stream => {
+    process.env.CC_HAHA_OPENAI_FAST_MODE = '1'
+    for (const tier of ['priority', 'default', undefined]) {
+      const payload = { id: 'fixture', status: 'completed', service_tier: tier, output: [], usage: { input_tokens: 1 } }
+      const fetcher = buildOpenAICodexFetch(async (_input, init) => {
+        expect(readWireBody(init).service_tier).toBe('priority')
+        return stream
+          ? new Response('event: response.completed\ndata: ' + JSON.stringify({ response: payload }) + '\n\n', {
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+          : Response.json(payload)
+      }, 'test')!
+      const result = await fetcher('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        body: JSON.stringify({ stream, model: 'gpt-6-sol', max_tokens: 64, messages: [{ role: 'user', content: 'Hi' }] }),
+      })
+      const body = await result.text()
+      if (tier) expect(body).toContain(`"service_tier":"${tier}"`)
+      else expect(body).not.toContain('service_tier')
+    }
+  })
+
   test('only explicit Fast mode adds priority to OAuth Responses wire for unknown models', async () => {
     const bodies: Record<string, any>[] = []
     const fetcher = buildOpenAICodexFetch(async (_input, init) => {

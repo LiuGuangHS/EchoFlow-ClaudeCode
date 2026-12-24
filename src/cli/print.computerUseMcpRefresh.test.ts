@@ -83,6 +83,10 @@ test('explicit desktop requests do not batch with general prompts', () => {
   const normal = { mode: 'prompt', value: 'Read a file' } as const
   const explicit = { mode: 'prompt', value: 'Use Computer Use to open Calculator' } as const
   expect(canBatchWith(normal, normal)).toBe(true)
+  const ultra = { ...normal, ultracode: true }
+  expect(canBatchWith(ultra, normal)).toBe(false)
+  expect(canBatchWith(normal, ultra)).toBe(false)
+  expect(canBatchWith(ultra, ultra)).toBe(false)
   expect(canBatchWith(normal, explicit)).toBe(false)
   expect(canBatchWith(explicit, normal)).toBe(false)
 })

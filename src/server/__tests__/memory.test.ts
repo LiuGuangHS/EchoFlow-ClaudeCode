@@ -54,6 +54,8 @@ describe('memory API', () => {
 
   it('lists current project memory files with frontmatter metadata', async () => {
     const cwd = path.join(tmpDir, 'workspace', 'app')
+    // A sandbox can itself have a .git ancestor above the temporary directory.
+    await fs.mkdir(path.join(cwd, '.git'), { recursive: true })
     const projectId = sanitizePath(cwd)
     const memoryDir = path.join(tmpDir, 'projects', projectId, 'memory')
     await fs.mkdir(path.join(memoryDir, 'notes'), { recursive: true })
@@ -159,6 +161,133 @@ describe('memory API', () => {
       path: 'notes/project.md',
       content: '# Edited Memory\n',
     })
+  })
+
+  it('returns a typed 404 for missing files and directories without creating them', async () => {
+    const memoryDir = path.join(tmpDir, 'projects', 'demo', 'memory')
+    await fs.mkdir(memoryDir, { recursive: true })
+    await fs.writeFile(path.join(memoryDir, 'plain'), 'file')
+    for (const filename of ['missing.md', 'absent/note.md', 'plain/note.md']) {
+      const response = await request('GET', `/api/memory/file?projectId=demo&path=${filename}`)
+      expect(response.status).toBe(404)
+      expect(await response.json()).toMatchObject({ error: 'NOT_FOUND' })
+    }
+    expect(await fs.readdir(memoryDir)).toEqual(['plain'])
+    const missing = await request('GET', '/api/memory/files?projectId=missing')
+    expect(await missing.json()).toEqual({ files: [] })
+  })
+
+  it('lists and edits internal directory and file aliases without replacing links or following cycles', async () => {
+    const project = path.join(tmpDir, 'projects', 'demo')
+    const memory = path.join(project, 'saved-memory')
+    const notes = path.join(memory, 'notes')
+    await fs.mkdir(notes, { recursive: true })
+    await fs.symlink(memory, path.join(project, 'memory'), 'dir')
+    await fs.writeFile(path.join(notes, 'topic.md'), 'original')
+    await fs.symlink(notes, path.join(memory, 'linked'), 'dir')
+    await fs.symlink(memory, path.join(notes, 'parent'), 'dir')
+    await fs.symlink(path.join(notes, 'topic.md'), path.join(memory, 'alias.md'), 'file')
+    await fs.symlink(path.join(tmpDir, 'missing.md'), path.join(memory, 'broken.md'), 'file')
+
+    const projects = await request('GET', '/api/memory/projects')
+    expect(await projects.json()).toMatchObject({
+      projects: [{ id: 'demo', memoryDir: path.join(project, 'memory'), fileCount: 3 }],
+    })
+    const listed = await request('GET', '/api/memory/files?projectId=demo')
+    const { files } = await listed.json() as { files: Array<{ path: string }> }
+    expect(files.map(file => file.path)).toEqual(['alias.md', 'linked/topic.md', 'notes/topic.md'])
+    const read = await request('GET', '/api/memory/file?projectId=demo&path=linked/topic.md')
+    expect(await read.json()).toMatchObject({ file: { path: 'linked/topic.md', content: 'original' } })
+    const saved = await request('PUT', '/api/memory/file', {
+      projectId: 'demo', path: 'alias.md', content: 'new',
+    })
+    expect(saved.status).toBe(200)
+    expect((await fs.lstat(path.join(memory, 'alias.md'))).isSymbolicLink()).toBe(true)
+    expect(await fs.readFile(path.join(notes, 'topic.md'), 'utf8')).toBe('new')
+    const created = await request('PUT', '/api/memory/file', {
+      projectId: 'demo', path: 'linked/nested/new.md', content: 'created',
+    })
+    expect(created.status).toBe(200)
+    expect(await fs.readFile(path.join(notes, 'nested', 'new.md'), 'utf8')).toBe('created')
+  })
+
+  it('skips escaped projects and rejects unsafe links before creating any directories', async () => {
+    const projects = path.join(tmpDir, 'projects')
+    const memory = path.join(projects, 'demo', 'memory')
+    const outside = path.join(tmpDir, 'other')
+    await fs.mkdir(memory, { recursive: true })
+    await fs.mkdir(outside)
+    await fs.writeFile(path.join(outside, 'private.md'), 'unchanged')
+    await fs.mkdir(path.join(projects, 'unsafe'))
+    await fs.symlink(outside, path.join(projects, 'unsafe', 'memory'), 'dir')
+    await fs.symlink(outside, path.join(memory, 'outside'), 'dir')
+    await fs.symlink(path.join(outside, 'private.md'), path.join(memory, 'private.md'), 'file')
+    await fs.symlink(path.join(outside, 'absent.md'), path.join(memory, 'dangling.md'), 'file')
+    await fs.symlink(path.join(memory, 'loop'), path.join(memory, 'loop'), 'dir')
+
+    const listed = await request('GET', '/api/memory/projects')
+    const body = await listed.json() as { projects: Array<{ id: string }> }
+    expect(body.projects.map(project => project.id)).toEqual(['demo'])
+    expect(await (await request('GET', '/api/memory/files?projectId=demo')).json()).toEqual({ files: [] })
+    expect((await request('GET', '/api/memory/files?projectId=unsafe')).status).toBe(400)
+    expect((await request('GET', '/api/memory/file?projectId=demo&path=outside/private.md')).status).toBe(400)
+    expect((await request('GET', '/api/memory/file?projectId=demo&path=dangling.md')).status).toBe(404)
+    for (const filename of ['outside/new/note.md', 'private.md', 'dangling.md', 'loop/note.md']) {
+      const response = await request('PUT', '/api/memory/file', {
+        projectId: 'demo', path: filename, content: 'must not escape',
+      })
+      expect(response.status).toBe(400)
+    }
+    expect(await fs.readdir(outside)).toEqual(['private.md'])
+    expect(await fs.readFile(path.join(outside, 'private.md'), 'utf8')).toBe('unchanged')
+    expect((await fs.lstat(path.join(memory, 'dangling.md'))).isSymbolicLink()).toBe(true)
+  })
+
+  it('detects same-size external edits with restored timestamps and advances the saved revision', async () => {
+    const memory = path.join(tmpDir, 'projects', 'demo', 'memory')
+    const filename = path.join(memory, 'MEMORY.md')
+    await fs.mkdir(memory, { recursive: true })
+    await fs.writeFile(filename, 'before')
+    const time = new Date('2026-06-01T12:00:00Z')
+    await fs.utimes(filename, time, time)
+    const read = async () => {
+      const response = await request('GET', '/api/memory/file?projectId=demo&path=MEMORY.md')
+      const { file } = await response.json() as { file: { updatedAt: string; bytes: number; revision: string } }
+      return { expectedUpdatedAt: file.updatedAt, expectedBytes: file.bytes, expectedRevision: file.revision }
+    }
+    const original = await read()
+    await fs.writeFile(filename, 'edited')
+    await fs.utimes(filename, time, time)
+    const input = { projectId: 'demo', path: 'MEMORY.md', content: 'mine' }
+    const stale = await request('PUT', '/api/memory/file', { ...input, ...original })
+    expect(stale.status).toBe(409)
+    expect(await fs.readFile(filename, 'utf8')).toBe('edited')
+    const current = await read()
+    expect(current.expectedRevision).not.toBe(original.expectedRevision)
+    const result = await request('PUT', '/api/memory/file', { ...input, ...current })
+    expect(result.status).toBe(200)
+    const saved = await read()
+    expect(saved.expectedRevision).not.toBe(current.expectedRevision)
+    expect(await result.json()).toMatchObject({ file: { revision: saved.expectedRevision } })
+    await fs.rm(memory, { recursive: true })
+    expect((await request('PUT', '/api/memory/file', { ...input, ...saved })).status).toBe(409)
+    await expect(fs.stat(memory)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('serializes aliases by destination and does not overwrite a concurrent creation', async () => {
+    const memory = path.join(tmpDir, 'projects', 'demo', 'memory')
+    await fs.mkdir(memory, { recursive: true })
+    await fs.symlink(path.join(memory, 'notes'), path.join(memory, 'alias'), 'dir')
+    await fs.mkdir(path.join(memory, 'notes'))
+    const responses = await Promise.all(['alias', 'notes'].map(dir =>
+      request('PUT', '/api/memory/file', {
+        projectId: 'demo', path: `${dir}/topic.md`, content: dir, createOnly: true,
+      }),
+    ))
+    expect(responses.map(response => response.status).sort()).toEqual([200, 409])
+    expect(await fs.readFile(path.join(memory, 'notes', 'topic.md'), 'utf8'))
+      .toBe(responses[0]?.status === 200 ? 'alias' : 'notes')
+    expect(await fs.readdir(path.join(memory, 'notes'))).toEqual(['topic.md'])
   })
 
   it('rejects malformed request bodies and absolute memory paths as bad requests', async () => {

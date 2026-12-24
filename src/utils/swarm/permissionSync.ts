@@ -18,7 +18,7 @@
  * 6. Worker polls mailbox for responses and continues execution
  */
 
-import { mkdir, readdir, readFile, unlink, writeFile } from 'fs/promises'
+import { mkdir, readdir, readFile, unlink } from 'fs/promises'
 import { join } from 'path'
 import { z } from 'zod/v4'
 import { logForDebugging } from '../debug.js'
@@ -28,6 +28,7 @@ import * as lockfile from '../lockfile.js'
 import { logError } from '../log.js'
 import type { PermissionUpdate } from '../permissions/PermissionUpdateSchema.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
+import { assertTaskListLifecycleActive, getCanonicalTeamTaskListId } from '../tasks.js'
 import {
   getAgentId,
   getAgentName,
@@ -131,11 +132,13 @@ function getResolvedDir(teamName: string): string {
  * Ensure the permissions directory structure exists (async)
  */
 async function ensurePermissionDirsAsync(teamName: string): Promise<void> {
+  await assertTaskListLifecycleActive(getCanonicalTeamTaskListId(teamName))
   const permDir = getPermissionDir(teamName)
   const pendingDir = getPendingDir(teamName)
   const resolvedDir = getResolvedDir(teamName)
 
   for (const dir of [permDir, pendingDir, resolvedDir]) {
+    lockfile.assertHeld()
     await mkdir(dir, { recursive: true })
   }
 }
@@ -206,6 +209,36 @@ export function createPermissionRequest(params: {
   }
 }
 
+function withPermissionLock<T>(team: string, run: () => Promise<T>): Promise<T> {
+  const file = join(getPendingDir(team), '.lock')
+  return lockfile.withLease(onCompromised => lockfile.lock(file, {
+    realpath: false, onCompromised,
+  }), run)
+}
+
+async function existingResolution(team: string, id: string): Promise<SwarmPermissionRequest | undefined> {
+  try {
+    const raw = jsonParse(await readFile(getResolvedRequestPath(team, id), 'utf8'))
+    const receipt = SwarmPermissionRequestSchema().parse(raw)
+    if (receipt.id !== id || receipt.teamName !== team || receipt.status === 'pending') {
+      throw new Error('Invalid permission receipt')
+    }
+    return receipt
+  } catch (error) {
+    if (getErrnoCode(error) !== 'ENOENT') throw error
+    return undefined
+  }
+}
+
+async function clearPending(team: string, id: string) {
+  lockfile.assertHeld()
+  try {
+    await unlink(getPendingRequestPath(team, id))
+  } catch (error) {
+    if (getErrnoCode(error) !== 'ENOENT') throw error
+  }
+}
+
 /**
  * Write a permission request to the pending directory with file locking
  * Called by worker agents when they need permission approval from the leader
@@ -218,34 +251,28 @@ export async function writePermissionRequest(
   await ensurePermissionDirsAsync(request.teamName)
 
   const pendingPath = getPendingRequestPath(request.teamName, request.id)
-  const lockDir = getPendingDir(request.teamName)
-
-  // Create a directory-level lock file for atomic writes
-  const lockFilePath = join(lockDir, '.lock')
-  await writeFile(lockFilePath, '', 'utf-8')
-
-  let release: (() => Promise<void>) | undefined
   try {
-    release = await lockfile.lock(lockFilePath)
-
-    // Write the request file
-    await writeFile(pendingPath, jsonStringify(request, null, 2), 'utf-8')
-
-    logForDebugging(
-      `[PermissionSync] Wrote pending request ${request.id} from ${request.workerName} for ${request.toolName}`,
-    )
-
-    return request
+    return await withPermissionLock(request.teamName, async () => {
+      const receipt = await existingResolution(request.teamName, request.id)
+      if (receipt) {
+        if (receipt.workerId !== request.workerId || receipt.toolUseId !== request.toolUseId) {
+          throw new Error('Permission request identity changed')
+        }
+        await clearPending(request.teamName, request.id)
+        return receipt
+      }
+      await lockfile.replaceLockedFile(pendingPath, jsonStringify(request, null, 2))
+      logForDebugging(
+        `[PermissionSync] Wrote pending request ${request.id} from ${request.workerName} for ${request.toolName}`,
+      )
+      return request
+    })
   } catch (error) {
     logForDebugging(
       `[PermissionSync] Failed to write permission request: ${error}`,
     )
     logError(error)
     throw error
-  } finally {
-    if (release) {
-      await release()
-    }
   }
 }
 
@@ -288,7 +315,8 @@ export async function readPendingPermissions(
           jsonParse(content),
         )
         if (parsed.success) {
-          return parsed.data
+          if (parsed.data.teamName !== team || file !== `${parsed.data.id}.json`) return null
+          return await existingResolution(team, parsed.data.id) ? null : parsed.data
         }
         logForDebugging(
           `[PermissionSync] Invalid request file ${file}: ${parsed.error.message}`,
@@ -372,73 +400,64 @@ export async function resolvePermission(
 
   const pendingPath = getPendingRequestPath(team, requestId)
   const resolvedPath = getResolvedRequestPath(team, requestId)
-  const lockFilePath = join(getPendingDir(team), '.lock')
-
-  await writeFile(lockFilePath, '', 'utf-8')
-
-  let release: (() => Promise<void>) | undefined
   try {
-    release = await lockfile.lock(lockFilePath)
+    return await withPermissionLock(team, async () => {
+      // Publication precedes pending-file removal. A retry repairs only the latter.
+      if (await existingResolution(team, requestId)) {
+        await clearPending(team, requestId)
+        return false
+      }
 
-    // Read the pending request
-    let content: string
-    try {
-      content = await readFile(pendingPath, 'utf-8')
-    } catch (e: unknown) {
-      const code = getErrnoCode(e)
-      if (code === 'ENOENT') {
+      // Read the pending request
+      let content: string
+      try {
+        content = await readFile(pendingPath, 'utf-8')
+      } catch (e: unknown) {
+        const code = getErrnoCode(e)
+        if (code === 'ENOENT') {
+          logForDebugging(
+            `[PermissionSync] Pending request not found: ${requestId}`,
+          )
+          return false
+        }
+        throw e
+      }
+
+      const parsed = SwarmPermissionRequestSchema().safeParse(jsonParse(content))
+      if (!parsed.success) {
         logForDebugging(
-          `[PermissionSync] Pending request not found: ${requestId}`,
+          `[PermissionSync] Invalid pending request ${requestId}: ${parsed.error.message}`,
         )
         return false
       }
-      throw e
-    }
 
-    const parsed = SwarmPermissionRequestSchema().safeParse(jsonParse(content))
-    if (!parsed.success) {
+      const request = parsed.data
+      if (request.id !== requestId || request.teamName !== team || request.status !== 'pending') return false
+
+      // Update the request with resolution data
+      const resolvedRequest: SwarmPermissionRequest = {
+        ...request,
+        status: resolution.decision === 'approved' ? 'approved' : 'rejected',
+        resolvedBy: resolution.resolvedBy,
+        resolvedAt: Date.now(),
+        feedback: resolution.feedback,
+        updatedInput: resolution.updatedInput,
+        permissionUpdates: resolution.permissionUpdates,
+      }
+
+      await lockfile.replaceLockedFile(resolvedPath, jsonStringify(resolvedRequest, null, 2))
+      await clearPending(team, requestId)
+
       logForDebugging(
-        `[PermissionSync] Invalid pending request ${requestId}: ${parsed.error.message}`,
+        `[PermissionSync] Resolved request ${requestId} with ${resolution.decision}`,
       )
-      return false
-    }
 
-    const request = parsed.data
-
-    // Update the request with resolution data
-    const resolvedRequest: SwarmPermissionRequest = {
-      ...request,
-      status: resolution.decision === 'approved' ? 'approved' : 'rejected',
-      resolvedBy: resolution.resolvedBy,
-      resolvedAt: Date.now(),
-      feedback: resolution.feedback,
-      updatedInput: resolution.updatedInput,
-      permissionUpdates: resolution.permissionUpdates,
-    }
-
-    // Write to resolved directory
-    await writeFile(
-      resolvedPath,
-      jsonStringify(resolvedRequest, null, 2),
-      'utf-8',
-    )
-
-    // Remove from pending directory
-    await unlink(pendingPath)
-
-    logForDebugging(
-      `[PermissionSync] Resolved request ${requestId} with ${resolution.decision}`,
-    )
-
-    return true
+      return true
+    })
   } catch (error) {
     logForDebugging(`[PermissionSync] Failed to resolve request: ${error}`)
     logError(error)
     return false
-  } finally {
-    if (release) {
-      await release()
-    }
   }
 }
 
@@ -473,47 +492,25 @@ export async function cleanupOldResolutions(
     return 0
   }
 
-  const now = Date.now()
-  const jsonFiles = files.filter(f => f.endsWith('.json'))
-
-  const cleanupResults = await Promise.all(
-    jsonFiles.map(async file => {
-      const filePath = join(resolvedDir, file)
-      try {
-        const content = await readFile(filePath, 'utf-8')
-        const request = jsonParse(content) as SwarmPermissionRequest
-
-        // Check if the resolution is old enough to clean up
-        // Use >= to handle edge case where maxAgeMs is 0 (clean up everything)
-        const resolvedAt = request.resolvedAt || request.createdAt
-        if (now - resolvedAt >= maxAgeMs) {
-          await unlink(filePath)
-          logForDebugging(`[PermissionSync] Cleaned up old resolution: ${file}`)
-          return 1
-        }
-        return 0
-      } catch {
-        // If we can't parse it, clean it up anyway
-        try {
-          await unlink(filePath)
-          return 1
-        } catch {
-          // Ignore deletion errors
-          return 0
-        }
+  try {
+    return await withPermissionLock(team, async () => {
+      let cleaned = 0
+      for (const file of files) {
+        if (!file.endsWith('.json')) continue
+        const id = file.slice(0, -5)
+        const receipt = await existingResolution(team, id)
+        if (!receipt || Date.now() - (receipt.resolvedAt ?? receipt.createdAt) < maxAgeMs) continue
+        await clearPending(team, id)
+        lockfile.assertHeld()
+        await unlink(join(resolvedDir, file))
+        cleaned++
       }
-    }),
-  )
-
-  const cleanedCount = cleanupResults.reduce<number>((sum, n) => sum + n, 0)
-
-  if (cleanedCount > 0) {
-    logForDebugging(
-      `[PermissionSync] Cleaned up ${cleanedCount} old resolutions`,
-    )
+      return cleaned
+    })
+  } catch (error) {
+    logForDebugging(`[PermissionSync] Cleanup interrupted: ${error}`)
+    return 0
   }
-
-  return cleanedCount
 }
 
 /**
@@ -616,7 +613,12 @@ export async function deleteResolvedPermission(
   const resolvedPath = getResolvedRequestPath(team, requestId)
 
   try {
-    await unlink(resolvedPath)
+    await withPermissionLock(team, async () => {
+      if (!await existingResolution(team, requestId)) throw new Error('Missing permission receipt')
+      await clearPending(team, requestId)
+      lockfile.assertHeld()
+      await unlink(resolvedPath)
+    })
     logForDebugging(
       `[PermissionSync] Deleted resolved permission: ${requestId}`,
     )
@@ -697,9 +699,10 @@ export async function sendPermissionRequestViaMailbox(
     })
 
     // Send to leader's mailbox (routes to in-process or file-based based on recipient)
-    await writeToMailbox(
+    const sent = await writeToMailbox(
       leaderName,
       {
+        id: `${message.type}:${request.id}`,
         from: request.workerName,
         text: jsonStringify(message),
         timestamp: new Date().toISOString(),
@@ -708,6 +711,7 @@ export async function sendPermissionRequestViaMailbox(
       request.teamName,
     )
 
+    if (!sent) return false
     logForDebugging(
       `[PermissionSync] Sent permission request ${request.id} to leader ${leaderName} via mailbox`,
     )
@@ -759,9 +763,10 @@ export async function sendPermissionResponseViaMailbox(
     const senderName = getAgentName() || 'team-lead'
 
     // Send to worker's mailbox (routes to in-process or file-based based on recipient)
-    await writeToMailbox(
+    const sent = await writeToMailbox(
       workerName,
       {
+        id: `${message.type}:${requestId}`,
         from: senderName,
         text: jsonStringify(message),
         timestamp: new Date().toISOString(),
@@ -769,6 +774,7 @@ export async function sendPermissionResponseViaMailbox(
       team,
     )
 
+    if (!sent) return false
     logForDebugging(
       `[PermissionSync] Sent permission response for ${requestId} to worker ${workerName} via mailbox`,
     )
@@ -844,9 +850,10 @@ export async function sendSandboxPermissionRequestViaMailbox(
     })
 
     // Send to leader's mailbox (routes to in-process or file-based based on recipient)
-    await writeToMailbox(
+    const sent = await writeToMailbox(
       leaderName,
       {
+        id: `${message.type}:${requestId}`,
         from: workerName,
         text: jsonStringify(message),
         timestamp: new Date().toISOString(),
@@ -855,6 +862,7 @@ export async function sendSandboxPermissionRequestViaMailbox(
       team,
     )
 
+    if (!sent) return false
     logForDebugging(
       `[PermissionSync] Sent sandbox permission request ${requestId} for host ${host} to leader ${leaderName} via mailbox`,
     )
@@ -904,9 +912,10 @@ export async function sendSandboxPermissionResponseViaMailbox(
     const senderName = getAgentName() || 'team-lead'
 
     // Send to worker's mailbox (routes to in-process or file-based based on recipient)
-    await writeToMailbox(
+    const sent = await writeToMailbox(
       workerName,
       {
+        id: `${message.type}:${requestId}`,
         from: senderName,
         text: jsonStringify(message),
         timestamp: new Date().toISOString(),
@@ -914,6 +923,7 @@ export async function sendSandboxPermissionResponseViaMailbox(
       team,
     )
 
+    if (!sent) return false
     logForDebugging(
       `[PermissionSync] Sent sandbox permission response for ${requestId} (host: ${host}, allow: ${allow}) to worker ${workerName} via mailbox`,
     )

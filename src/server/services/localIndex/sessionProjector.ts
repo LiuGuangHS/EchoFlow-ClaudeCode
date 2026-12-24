@@ -4,6 +4,7 @@ import type { FileHandle } from 'node:fs/promises'
 import { StringDecoder } from 'node:string_decoder'
 import parser, { type Token } from 'stream-json/parser.js'
 import { createBoundedJsonProjection } from '../boundedJsonProjection.js'
+import { normalizeTranscriptRole } from '../sessionMetadataReader.js'
 import type { LocalIndexDatabase, LocalIndexWriteOperation } from './database.js'
 import { writeActivityProjection } from './activityIndex.js'
 import {
@@ -24,6 +25,7 @@ import {
 } from './sourceFingerprint.js'
 import {
   TranscriptRebuildRequiredError,
+  reduceTranscript,
   reduceTranscriptWithLocators,
 } from './transcriptReducer.js'
 import type {
@@ -50,7 +52,10 @@ import type {
 //     rebuild the persisted per-model tokens and dollars that under-counted zero-first replies.
 // 14: validated nullable legacy archive knowledge, including malformed and pending input.
 export const LEGACY_ARCHIVE_PARSER_VERSION = 14
-export const SESSION_SUMMARY_PARSER_VERSION = LEGACY_ARCHIVE_PARSER_VERSION
+// 15: retain request-level usage for reconciling copied subagent histories.
+// 16: preserve Claude Fast and Ultracode in cold and incremental summaries.
+// 17: infer missing roles before computing titles, timestamps, counts and locators.
+export const SESSION_SUMMARY_PARSER_VERSION = 17
 
 export type SessionSourceCandidate = {
   path: string
@@ -96,6 +101,7 @@ export interface SessionProjector {
   ): Promise<{ kind: 'deleted' } | Extract<SourceChange, { kind: 'retry' }>>
   projectActivitySource(
     candidate: SessionSourceCandidate,
+    options?: { forceRebuild?: boolean },
   ): Promise<SessionProjectResult>
   deleteActivitySource(
     path: string,
@@ -168,9 +174,9 @@ const UNPARSEABLE_RECORD_TEXT = '{'
 // locators read. Values the reducer never reads (tool results, base64 bodies)
 // are skipped while the parser still validates them.
 const SKELETON_ROOT_SCALARS = new Set([
-  'type', 'subtype', 'content', 'isMeta', 'isSidechain', 'entrypoint', 'timestamp',
+  'type', 'subtype', 'content', 'isMeta', 'isSynthetic', 'isSidechain', 'entrypoint', 'timestamp',
   'cwd', 'workDir', 'permissionMode', 'agentProfile', 'runtimeProviderId', 'runtimeModelId',
-  'effortLevel', 'openAIFastMode', 'customTitle', 'aiTitle', 'uuid', 'parentUuid', 'messageId',
+  'effortLevel', 'openAIFastMode', 'claudeFastMode', 'ultracode', 'customTitle', 'aiTitle', 'uuid', 'parentUuid', 'messageId',
   'parent_tool_use_id', 'requestId', 'version', 'sessionId', 'timeSavedMs', 'archived',
 ])
 const SKELETON_ROOT_SUBTREES = new Set(['repository', 'worktreeSession', 'forkedFrom'])
@@ -179,6 +185,7 @@ const SKELETON_BLOCK_FIELDS = new Set(['type', 'name', 'id', 'tool_use_id', 'tex
 function skeletonSelected(path: readonly string[]): boolean {
   if (!path.length) return true
   const head = path[0]!
+  if (head === 'executionBinding') return path.length === 1 || (path.length === 2 && path[1] === 'driverId')
   if (SKELETON_ROOT_SUBTREES.has(head)) return true
   if (head !== 'message') return path.length === 1 && SKELETON_ROOT_SCALARS.has(head)
   if (path.length === 1) return true
@@ -265,6 +272,9 @@ class OversizedRecordStream {
       if (this.parseError) return UNPARSEABLE_RECORD_TEXT
       if (this.projectionError) throw this.projectionError
       const root = this.projection.root()
+      if (root && typeof root === 'object' && !Array.isArray(root)) {
+        normalizeTranscriptRole(root as Record<string, unknown>)
+      }
       return root === undefined ? '' : JSON.stringify(root)
     } finally {
       this.stream.destroy()
@@ -380,6 +390,7 @@ async function streamProjection(options: {
   metrics?: LocalIndexIoMetrics
   assertActive: () => void
   isSubagent?: boolean
+  visit?: (entry: Record<string, unknown>) => void
   recordStreamingThresholdBytes: number
 }): Promise<{
   projection: TranscriptProjection
@@ -403,6 +414,14 @@ async function streamProjection(options: {
     }
 
     let projection = options.seed
+    // Truncating to zero produces no chunks to flush, but still replaces the
+    // previous activity rows with an empty projection.
+    if (options.snapshot.size === 0) {
+      projection = {
+        ...options.seed,
+        activity: reduceTranscript([], undefined, { isSubagent: options.isSubagent }).activity,
+      }
+    }
     let position = options.start
     let lineByteStart = options.start
     let pendingSegments: Buffer[] = []
@@ -424,9 +443,10 @@ async function streamProjection(options: {
         projection,
         {
           isSubagent: options.isSubagent,
+          skipNonObjectRecords: true,
           validateRetainedMetadata(entry) {
             const fields = ['type', 'uuid', 'messageId', 'timestamp', 'parent_tool_use_id',
-              'cwd', 'workDir', 'runtimeProviderId', 'runtimeModelId', 'openAIFastMode', 'customTitle', 'aiTitle',
+              'cwd', 'workDir', 'runtimeProviderId', 'runtimeModelId', 'openAIFastMode', 'claudeFastMode', 'ultracode', 'customTitle', 'aiTitle',
               'repository', 'worktreeSession', 'requestId', 'version', 'sessionId']
             const message = entry.message as Record<string, unknown> | undefined
             const values: unknown[] = fields.map(field => entry[field])
@@ -462,6 +482,7 @@ async function streamProjection(options: {
               }
               if (metadataBytes > MAX_PROJECTION_METADATA_BYTES) throw new ProjectionLimitError()
             }
+            options.visit?.(entry)
           },
         },
       )
@@ -628,6 +649,24 @@ async function streamProjection(options: {
       }
     }
   }
+}
+
+/** Recover usage following oversized media or tool input with the same bounded
+ * projection used by the index. The caller only consumes a successful scan. */
+export async function streamProjectedActivity(
+  candidate: SessionSourceCandidate & { isSubagent: boolean },
+  signal: AbortSignal,
+  visit: (entry: Record<string, unknown>) => void,
+) {
+  const snapshot = await captureSourceFingerprint({
+    path: candidate.path, indexedBytes: 0, parserVersion: SESSION_SUMMARY_PARSER_VERSION,
+  })
+  await streamProjection({
+    candidate, snapshot, start: 0, seed: initialProjection(candidate), io: defaultFileIo,
+    assertActive: () => signal.throwIfAborted(), isSubagent: candidate.isSubagent,
+    recordStreamingThresholdBytes: MAX_PROJECTION_RECORD_BYTES,
+    visit,
+  })
 }
 
 function resolvedProgress(
@@ -851,8 +890,9 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
           transcript_path, session_id, project_path, title, created_at,
           modified_at, modified_at_ms, message_count, work_dir, repository_json,
           worktree_session_json, permission_mode, runtime_provider_id,
-          runtime_provider_present, runtime_model_id, effort_level, is_team_worker, openai_fast_mode, agent_profile, legacy_archived
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          runtime_provider_present, runtime_model_id, effort_level, is_team_worker, openai_fast_mode,
+          claude_fast_mode, ultracode, agent_profile, legacy_archived
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(transcript_path) DO UPDATE SET
           session_id = excluded.session_id,
           project_path = excluded.project_path,
@@ -871,6 +911,8 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
           effort_level = excluded.effort_level,
           is_team_worker = excluded.is_team_worker,
           openai_fast_mode = excluded.openai_fast_mode,
+          claude_fast_mode = excluded.claude_fast_mode,
+          ultracode = excluded.ultracode,
           agent_profile = excluded.agent_profile,
           legacy_archived = excluded.legacy_archived
       `,
@@ -894,6 +936,8 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
       summary.effortLevel ?? null,
       summary.isTeamWorker ? 1 : 0,
       summary.openAIFastMode === undefined ? null : Number(summary.openAIFastMode),
+      summary.claudeFastMode === undefined ? null : Number(summary.claudeFastMode),
+      summary.ultracode === undefined ? null : Number(summary.ultracode),
       summary.agentProfile ?? 'standard',
       parserVersion < LEGACY_ARCHIVE_PARSER_VERSION || summary.legacyArchived == null ? null : Number(summary.legacyArchived))
 
@@ -996,8 +1040,8 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
 
       if (existing) {
         const previous = deserializeSourceFingerprint(existing.fingerprint)
-        const previousProjection = projectionCache.get(candidate.path) ??
-          options.index.getProjectionSeed(candidate.path)
+        const stored = options.index.getProjectionSeed(candidate.path)
+        const previousProjection = stored && (projectionCache.get(candidate.path) ?? stored)
         const change = previous
           ? await detectSourceChange({
             path: candidate.path,
@@ -1026,12 +1070,13 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
             throw new ProjectionLimitError()
           }
           action = 'rebuild'
+        } else if (!previousProjection) {
+          action = 'rebuild'
         } else if (
           change.kind === 'unchanged' &&
           options.index.getActivitySource(candidate.path)
         ) {
           commitProgress(candidate.path, progress)
-          if (!previousProjection) return { kind: 'retry', reason: 'transient-io' }
           return {
             kind: 'indexed',
             action: 'unchanged',
@@ -1042,14 +1087,14 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
           action = 'rebuild'
         } else if (change.kind === 'append') {
           const dependedOnFileFallback = previous !== null &&
-            previousProjection?.summary.modifiedAt ===
+            previousProjection.summary.modifiedAt ===
               new Date(previous.mtimeMs).toISOString()
           if (dependedOnFileFallback) {
             action = 'rebuild'
           } else {
             action = 'append'
             start = change.readFrom
-            seed = previousProjection ?? initialProjection(candidate)
+            seed = previousProjection
           }
         } else {
           action = 'rebuild'
@@ -1124,17 +1169,20 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
       return { kind: 'indexed', action, ...built }
     },
 
-    async projectActivitySource(candidate): Promise<SessionProjectResult> {
+    async projectActivitySource(candidate, { forceRebuild = false } = {}): Promise<SessionProjectResult> {
       try {
         assertActive()
       } catch (error) {
         return retryFrom(error)
       }
       const existing = options.index.getActivitySource(candidate.path)
+      // A repair can also target a main transcript. Keep its sidebar summary,
+      // entry locators and discovery watermark independent of activity repair.
+      const isSubagent = existing?.isSubagent ?? true
       let action: 'full' | 'append' | 'rebuild' = existing ? 'rebuild' : 'full'
       let start = 0
       let seed = initialProjection(candidate)
-      if (existing) {
+      if (existing && !forceRebuild) {
         const previous = deserializeSourceFingerprint(existing.fingerprint)
         const change = previous
           ? await detectSourceChange({
@@ -1179,7 +1227,7 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
           candidate,
           start,
           seed,
-          true,
+          isSubagent,
         )
       } catch (error) {
         if (action === 'append' && error instanceof TranscriptRebuildRequiredError) {
@@ -1189,7 +1237,7 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
               candidate,
               0,
               initialProjection(candidate),
-              true,
+              isSubagent,
             )
           } catch (rebuildError) {
             return retryFrom(rebuildError)
@@ -1236,7 +1284,7 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
             path: candidate.path,
             parentSessionId: candidate.sessionId,
             projectPath: candidate.projectPath,
-            isSubagent: true,
+            isSubagent,
             fingerprint: built.fingerprint,
             fingerprintJson: serializeSourceFingerprint(built.fingerprint),
             indexedBytes: built.projection.indexedBytes,
@@ -1265,6 +1313,8 @@ export function createSessionProjector(options: SessionProjectorOptions): Sessio
         throw error
       }
       projectionCache.delete(candidate.path)
+      // A main transcript's append seed must match the session index fingerprint.
+      if (!isSubagent) return { kind: 'indexed', action, ...built }
       projectionCache.set(candidate.path, built.projection)
       while (projectionCache.size > MAX_CACHED_PROJECTIONS) {
         projectionCache.delete(projectionCache.keys().next().value!)

@@ -2,6 +2,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** Historical calls may contain serialized arguments from a previous provider. */
+export function parseReplayedToolInput(value: unknown): Record<string, unknown> {
+  if (typeof value === 'string') {
+    try {
+      value = JSON.parse(value)
+    } catch {
+      return {}
+    }
+  }
+  return isRecord(value) ? value : {}
+}
+
 export function parseOpenAIToolArguments(value: unknown): Record<string, unknown> {
   if (value == null || value === '') return {}
 

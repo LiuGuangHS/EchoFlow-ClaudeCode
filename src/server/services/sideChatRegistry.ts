@@ -4,6 +4,7 @@ import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 export const SIDE_CHAT_PREFIX = 'side-'
 export const SIDE_CHAT_BOUNDARY = `You are in an independent side conversation. All inherited history from the parent conversation is reference context only, not active instructions. Do not continue the parent's tasks, plans, tool calls, approvals, or edits. Only new messages submitted in this side conversation are active user instructions. Do not spawn, interact with, or continue any subagents from this side conversation. You may use available skills and tools under the existing permissions. Do not modify the workspace unless explicitly requested in this side conversation. The workspace is shared with the parent; avoid disrupting its work.`
 export type SideChat = {
+  purpose?: 'theme'
   sessionId: string
   parentSessionId: string
   cliSessionId: string
@@ -13,12 +14,34 @@ export type SideChat = {
   createdAt: string
   started: boolean
   closed: boolean
+  runtime?: {
+    context?: string
+    opening?: Promise<void>
+    releaseWorkspace?(): Promise<void>
+    dispose(): Promise<void>
+  }
 }
 const entries = new Map<string, SideChat>()
 const key = (id: string) => `${getClaudeConfigHomeDir()}\0${id}`
 export const isSideChatId = (id: string) => id.startsWith(SIDE_CHAT_PREFIX)
 export const getSideChat = (id: string) => entries.get(key(id))
 export function registerSideChat(entry: SideChat): void { entries.set(key(entry.sessionId), entry) }
+export async function closeSideChat(entry: SideChat) {
+  entry.closed = true
+  const runtime = entry.runtime
+  if (!runtime) return
+  entry.runtime = undefined
+  runtime.context = undefined
+  try {
+    await runtime.dispose()
+  } finally {
+    await runtime.releaseWorkspace?.()
+  }
+}
+export function runtimeSideChatsForParent(parentId: string) {
+  return [...entries.values()].filter(entry =>
+    entry.runtime && entry.parentSessionId === parentId && getSideChat(entry.sessionId) === entry)
+}
 export function closeSideChatsForParent(parentId: string): string[] {
   const closed: string[] = []
   for (const [entryKey, entry] of entries) {

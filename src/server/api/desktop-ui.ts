@@ -3,6 +3,7 @@
  *
  * GET  /api/desktop-ui/preferences          — read cc-haha UI preferences
  * PUT  /api/desktop-ui/preferences/sidebar  — persist sidebar project preferences
+ * POST /api/desktop-ui/preferences/sidebar/pin — set one session's pin state
  * PUT  /api/desktop-ui/preferences/project-display-name — set or reset one project display name
  * GET  /api/desktop-ui/preferences/profile  — read profile identity and inline avatar
  * PUT  /api/desktop-ui/preferences/profile  — persist local profile preferences
@@ -40,6 +41,12 @@ export async function handleDesktopUiApi(
     }
 
     if (detail === 'sidebar') {
+      if (segments[4] === 'pin' && segments.length === 5) {
+        if (req.method !== 'POST') throw methodNotAllowed(req.method)
+        const pinnedSessions = await desktopUiPreferencesService.setSessionPinned(await parseJsonBody(req))
+        return Response.json({ pinnedSessions })
+      }
+      if (segments.length !== 4) throw ApiError.notFound('Unknown sidebar preference')
       if (req.method !== 'PUT') throw methodNotAllowed(req.method)
       const body = await parseJsonBody(req)
       return Response.json({
@@ -104,7 +111,7 @@ export async function handleDesktopUiApi(
           if (!avatar) {
             throw ApiError.notFound('Profile avatar is not configured')
           }
-          return new Response(avatar.bytes, {
+          return new Response(new Uint8Array(avatar.bytes), {
             headers: {
               'Content-Type': avatar.contentType,
               'Cache-Control': 'no-store',

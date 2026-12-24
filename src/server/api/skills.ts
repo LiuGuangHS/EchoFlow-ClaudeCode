@@ -21,7 +21,7 @@ import {
   type SkillRootFlavor,
 } from '../../skills/skillRoots.js'
 import { clearInstalledPluginsCache } from '../../utils/plugins/installedPluginsManager.js'
-import { clearPluginCache, loadAllPlugins, loadAllPluginsCacheOnly } from '../../utils/plugins/pluginLoader.js'
+import { clearPluginCache, loadAllPlugins, loadAllPluginsCacheOnly, loadInstalledPluginsForProject } from '../../utils/plugins/pluginLoader.js'
 import { getSkillDirCommands } from '../../skills/loadSkillsDir.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 import type { LoadedPlugin } from '../../types/plugin.js'
@@ -331,20 +331,22 @@ function buildPluginSkillName(pluginName: string, skillDir: string): string {
   return `${pluginName}:${path.basename(skillDir)}`
 }
 
-async function collectPluginSkillDirectories(): Promise<Map<string, PluginSkillLocation>> {
+async function collectPluginSkillDirectories(cwd?: string): Promise<Map<string, PluginSkillLocation>> {
   const locations = new Map<string, PluginSkillLocation>()
 
   let enabledPlugins: LoadedPlugin[]
   try {
     resetSettingsCache()
     clearInstalledPluginsCache()
-    clearPluginCache('skills-api-external-plugin-state')
-
-    const result = await loadAllPluginsCacheOnly()
-    if (result.errors.some((error) => error.type === 'plugin-cache-miss')) {
-      enabledPlugins = (await loadAllPlugins()).enabled
+    if (cwd) {
+      // Match capability mentions on the very first request. A cache miss
+      // in this project must never fall back to another project's plugins.
+      enabledPlugins = (await loadInstalledPluginsForProject(cwd)).enabled
     } else {
-      enabledPlugins = result.enabled
+      clearPluginCache('skills-api-external-plugin-state')
+      const result = await loadAllPluginsCacheOnly()
+      enabledPlugins = result.errors.some(error => error.type === 'plugin-cache-miss')
+        ? (await loadAllPlugins()).enabled : result.enabled
     }
   } catch {
     return locations
@@ -400,8 +402,8 @@ async function collectPluginSkillDirectories(): Promise<Map<string, PluginSkillL
   return locations
 }
 
-async function collectPluginSkills(): Promise<SkillMeta[]> {
-  const locations = await collectPluginSkillDirectories()
+async function collectPluginSkills(cwd?: string): Promise<SkillMeta[]> {
+  const locations = await collectPluginSkillDirectories(cwd)
   const skills: SkillMeta[] = []
 
   for (const [name, location] of locations) {
@@ -423,7 +425,7 @@ async function collectAllSkills(cwd?: string): Promise<SkillMeta[]> {
   const [userSkills, projectSkills, pluginSkills] = await Promise.all([
     collectSkillsFromRoots(getUserSkillRoots(), 'user'),
     collectSkillsFromRoots(getProjectSkillRoots(cwd ?? getCwd()), 'project'),
-    collectPluginSkills(),
+    collectPluginSkills(cwd),
   ])
 
   const skills = [...userSkills, ...projectSkills, ...pluginSkills]
@@ -467,6 +469,7 @@ async function collectCompiledInSlashCommands(lean: boolean): Promise<SkillSlash
       .map(command => ({
         name: command.name,
         description: command.description || '',
+        kind: command.type === 'prompt' && command.source === 'bundled' ? 'skill' : 'command',
         ...(command.argumentHint ? { argumentHint: command.argumentHint } : {}),
       }))
   } catch (error) {
@@ -499,7 +502,7 @@ export async function listSkillSlashCommands(
 ): Promise<SkillSlashCommand[]> {
   const requestedCwd = cwd || getCwd()
   const [skills, legacyCommands, compiledInCommands] = await Promise.all([
-    collectAllSkills(requestedCwd),
+    collectAllSkills(cwd),
     collectLegacySlashCommands(requestedCwd, options.agentProfile === 'lean'),
     options.includeCompiledIn === false
       ? Promise.resolve([])
@@ -602,8 +605,7 @@ export async function handleSkillsApi(
 // ─── Handlers ────────────────────────────────────────────────────────────────
 
 async function listSkills(url: URL): Promise<Response> {
-  const cwd = getRequestedCwd(url)
-  const skills = await collectAllSkills(cwd)
+  const skills = await collectAllSkills(url.searchParams.get('cwd') || undefined)
   return Response.json({ skills })
 }
 
@@ -626,7 +628,7 @@ async function getSkillDetail(url: URL): Promise<Response> {
 
   const cwd = getRequestedCwd(url)
   const pluginLocations =
-    source === 'plugin' ? await collectPluginSkillDirectories() : null
+    source === 'plugin' ? await collectPluginSkillDirectories(url.searchParams.get('cwd') || undefined) : null
 
   const pluginLocation = pluginLocations?.get(name)
   const resolved =

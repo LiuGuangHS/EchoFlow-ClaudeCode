@@ -58,6 +58,22 @@ describe('concurrent transcript recording', () => {
     await rm(directory, { recursive: true, force: true })
   })
 
+  it('flushes the final assistant block even when shutdown begins before its UUID lookup finishes', async () => {
+    const prompt = createUserMessage({ content: 'Last question' })
+    const reply = createAssistantMessage({ content: 'Final answer' })
+    await recordTranscript([prompt])
+    await flushSessionStorage()
+    clearSessionMessagesCache()
+    const write = recordTranscript([prompt, reply])
+    try {
+      await flushSessionStorage()
+      expect(await transcriptUuids(getTranscriptPathForSession(sessionId)))
+        .toEqual([prompt.uuid, reply.uuid])
+    } finally {
+      await write
+    }
+  })
+
   it('records each streamed block once when growing transcript writes overlap', async () => {
     const history: Message[] = [
       createUserMessage({ content: 'Read each file in sequence' }),

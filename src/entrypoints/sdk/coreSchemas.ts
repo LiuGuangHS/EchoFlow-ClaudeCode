@@ -1312,6 +1312,7 @@ const SDKUserMessageContentSchema = lazySchema(() =>
     message: APIUserMessagePlaceholder(),
     parent_tool_use_id: z.string().nullable(),
     isSynthetic: z.boolean().optional(),
+    ultracode: z.boolean().optional(),
     tool_use_result: z.unknown().optional(),
     priority: z.enum(['now', 'next', 'later']).optional(),
     timestamp: z

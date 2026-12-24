@@ -1025,6 +1025,15 @@ describe('Models API', () => {
     const body = await res.json()
     expect(body.models).toEqual([
       {
+        id: 'claude-fable-5-2',
+        name: 'Fable 5.2',
+        description: 'Highest capability for long-running tasks',
+        context: '1m',
+        maxOutputTokens: 128000,
+        defaultReasoningEffort: 'medium',
+        supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+      },
+      {
         id: 'claude-fable-5-1',
         name: 'Fable 5.1',
         description: 'Highest capability for long-running tasks',
@@ -1324,6 +1333,7 @@ describe('Models API', () => {
     )
     const listBody = await listResponse.json()
     expect(listBody.models.map((model: { id: string }) => model.id)).toEqual([
+      'claude-fable-5-2',
       'claude-fable-5-1',
       'claude-fable-5',
       'claude-opus-5-5',

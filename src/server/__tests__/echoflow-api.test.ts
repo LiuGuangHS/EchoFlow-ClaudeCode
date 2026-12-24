@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -44,7 +44,329 @@ async function readStoredJson<T>(relativePath: string): Promise<T> {
   return JSON.parse(await fs.readFile(path.join(temporaryConfigDir, 'echoflow-code', relativePath), 'utf-8')) as T
 }
 
+describe('EchoFlow channel commits', () => {
+  let original: typeof fetch
+  const key = 'sk-personal-fixture-1234'
+  const model = 'Code'
+  const service = new ProviderService()
+  const catalog = { data: [{ id: model, protocol: 'openai_responses' }] }
+  const accountSource = { kind: 'account', endpoint: 'main', userId: '42', id: '7' }
+
+  beforeEach(() => {
+    original = globalThis.fetch
+    globalThis.fetch = (async (url, init) => {
+      if (String(url).endsWith('/self')) {
+        return Response.json({ success: true, data: { id: new Headers(init?.headers).get('new-api-user') } })
+      }
+      if (String(url).includes('/api/token/')) {
+        return Response.json({ success: true, data: [{ id: 7, name: 'desk', key: 'sk-main-fixture' }] })
+      }
+      return Response.json(catalog)
+    }) as typeof fetch
+  })
+  afterEach(() => { globalThis.fetch = original })
+
+  async function call(action: string, body: Record<string, unknown>) {
+    const { req, url, segments } = makeApiRequest('/api/echoflow/' + action, 'POST', body)
+    const response = await handleEchoFlowApi(req, url, segments)
+    expect(await response.clone().text()).not.toContain(key)
+    return response
+  }
+  const bind = (userId = '42') => call('account', { userId, managementToken: 'fixture-' + userId })
+  const personal = async () => {
+    const result = await call('personal-keys', { action: 'add', name: 'desk', key })
+    const entry = await result.json() as { key: { id: string } }
+    return { kind: 'personal', id: entry.key.id }
+  }
+
+  test('reuses a managed channel on concurrent advanced saves and keeps other accounts separate', async () => {
+    const save = (userId: string, main: string) => call('provider', {
+      endpoint: 'main', tokenId: '7', userId, name: 'advanced', baseUrl: 'https://api.echoflowai.cc',
+      apiFormat: 'anthropic', models: { main, haiku: 'small', sonnet: main, opus: main },
+    })
+    expect((await bind()).status).toBe(200)
+    const responses = await Promise.all([save('42', model), save('42', model)])
+    expect(responses[0].status).toBe(201)
+    expect(await responses[1].json()).toEqual(await responses[0].json())
+    expect((await save('42', 'New')).status).toBe(201)
+    await bind('43')
+    expect((await save('43', model)).status).toBe(201)
+    const { providers } = await service.listProviders()
+    expect(providers).toHaveLength(2)
+    expect(providers[0]).toMatchObject({ models: { main: 'New', haiku: 'small' }, credentialSource: { accountId: '42' } })
+    expect(providers[1]).toMatchObject({ credentialSource: { accountId: '43' } })
+  })
+
+  test('discards a delayed catalog and save after switching away and back to the same account', async () => {
+    await bind()
+    const gateway = globalThis.fetch
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    let lookups = 0
+    globalThis.fetch = (async (url, init) => {
+      if (String(url).endsWith('/models')) {
+        if (++lookups === 2) started.resolve()
+        await release.promise
+      }
+      return gateway(url, init)
+    }) as typeof fetch
+    const requests = [call('channel', { source: accountSource }), call('channel', { source: accountSource, model })]
+    try {
+      await started.promise
+      await bind('43')
+      await bind()
+    } finally {
+      release.resolve()
+    }
+    expect((await Promise.all(requests)).map(response => response.status)).toEqual([400, 400])
+    expect((await service.listProviders()).providers).toHaveLength(0)
+  })
+
+  test('reports safe catalog failures and rejects a refusal containing a model list', async () => {
+    for (const [payload, code] of [
+      [{ success: false, code: 401, message: key, ...catalog }, 'token_invalid'],
+      [{ data: [] }, 'invalid_response'],
+      [{ data: [...catalog.data, { id: model, protocol: 'anthropic_messages' }] }, 'invalid_response'],
+    ] as const) {
+      globalThis.fetch = (async _url => Response.json(payload)) as typeof fetch
+      const response = await call('personal-keys', { action: 'add', name: 'desk', key })
+      expect(await response.json()).toMatchObject({ error: code, detail: expect.any(String) })
+    }
+    expect(await new EchoFlowApiService().personalKeys()).toEqual([])
+  })
+
+  test('stops an in-flight provider write if a refresh disables its token', async () => {
+    await bind()
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const writeFile = fs.writeFile
+    const write = spyOn(fs, 'writeFile').mockImplementation(async (...args) => {
+      await writeFile(...args)
+      if (String(args[0]).includes('/providers.json.tmp.')) {
+        started.resolve()
+        await release.promise
+      }
+    })
+    const save = call('channel', { source: accountSource, model })
+    try {
+      await started.promise
+      globalThis.fetch = (async url => Response.json({
+        success: true, data: String(url).endsWith('/self') ? { id: 42 } : [{ id: 7, status: 2 }],
+      })) as typeof fetch
+      const refresh = makeApiRequest('/api/echoflow/account', 'PUT', { endpoint: 'main' })
+      expect((await handleEchoFlowApi(refresh.req, refresh.url, refresh.segments)).status).toBe(200)
+    } finally {
+      release.resolve()
+      write.mockRestore()
+    }
+    expect((await save).status).toBe(400)
+    expect((await service.listProviders()).providers).toHaveLength(0)
+  })
+
+  test('a personal key loses only the stale group when revalidation no longer reports it', async () => {
+    const gateway = globalThis.fetch
+    globalThis.fetch = (async _url => Response.json({ ...catalog, group_name: 'old' })) as typeof fetch
+    const source = await personal()
+    globalThis.fetch = gateway
+    expect(await (await call('channel', { source })).json()).toEqual({ models: catalog.data })
+    const entries = await new EchoFlowApiService().personalKeys()
+    expect(entries).toHaveLength(1)
+    expect(entries[0]?.group).toBeUndefined()
+    expect((await call('channel', { source, model, group: 'old' })).status).toBe(502)
+  })
+
+  test('removes only the local personal channel matching the actual credential and endpoint', async () => {
+    const source = await personal()
+    await call('channel', { source, model })
+    const [linked] = (await service.listProviders()).providers
+    const credentialSource = { kind: 'echoflow-token' as const, personal: true as const, tokenName: 'desk', tokenId: source.id, endpoint: 'dedicated' as const }
+    const unrelated = [
+      await service.addProvider({ ...linked!, credentialSource, apiKey: 'other-credential' }),
+      await service.addProvider({ ...linked!, credentialSource: { ...credentialSource, accountId: 'other' } }),
+      await service.addProvider({ ...linked!, credentialSource: { ...credentialSource, endpoint: 'main' } }),
+      await service.addProvider({ ...linked!, credentialSource, presetId: 'custom' }),
+      await service.addProvider({ ...linked!, credentialSource, baseUrl: 'https://custom.example' }),
+    ]
+    expect((await call('personal-keys', { action: 'remove', id: source.id })).status).toBe(200)
+    expect((await service.listProviders()).providers.map(item => item.id)).toEqual(unrelated.map(item => item.id))
+  })
+
+  test('removes duplicate personal channels and their ordering in one provider index commit', async () => {
+    const source = await personal()
+    await call('channel', { source, model })
+    const [first] = (await service.listProviders()).providers
+    const second = await service.addProvider({ ...first!, credentialSource: {
+      kind: 'echoflow-token', endpoint: 'dedicated', personal: true, tokenName: 'desk', tokenId: source.id,
+    } })
+    const rename = spyOn(fs, 'rename')
+    try {
+      expect((await call('personal-keys', { action: 'remove', id: source.id })).status).toBe(200)
+      expect(rename.mock.calls.filter(([, to]) => String(to).endsWith('/providers.json'))).toHaveLength(1)
+    } finally {
+      rename.mockRestore()
+    }
+    const index = await service.listProviders()
+    expect(index.providers).toHaveLength(0)
+    expect(index.providerOrder).not.toContain(first!.id)
+    expect(index.providerOrder).not.toContain(second.id)
+    expect(await new EchoFlowApiService().personalKeys()).toHaveLength(0)
+  })
+
+  test('preserves every channel if a later matching channel is active', async () => {
+    const source = await personal()
+    await call('channel', { source, model })
+    const [first] = (await service.listProviders()).providers
+    const active = await service.addProvider({ ...first!, credentialSource: {
+      kind: 'echoflow-token', endpoint: 'dedicated', personal: true, tokenName: 'desk', tokenId: source.id,
+    } })
+    const file = path.join(temporaryConfigDir, 'echoflow-code', 'providers.json')
+    const index = await readStoredJson<object>('providers.json')
+    await fs.writeFile(file, JSON.stringify({ ...index, activeId: active.id }))
+    const before = await service.listProviders()
+    expect((await call('personal-keys', { action: 'remove', id: source.id })).status).toBe(409)
+    expect(await service.listProviders()).toEqual(before)
+    expect(await new EchoFlowApiService().personalKeys()).toHaveLength(1)
+  })
+
+  test('restores the active model and settings if a channel update fails, then applies a successful retry', async () => {
+    const source = await personal()
+    const { id } = await (await call('channel', { source, model })).json() as { id: string }
+    await service.activateProvider(id)
+    await service.updateManagedSettings({ model, modelContext: '1m', other: { keep: true } })
+    const before = await service.getManagedSettings()
+    const index = await service.listProviders()
+    const next = 'OtherModel'
+    globalThis.fetch = (async _url => Response.json({ data: [{ id: next, protocol: 'anthropic_messages' }] })) as typeof fetch
+    const renameFile = fs.rename
+    const rename = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (String(to).endsWith('/providers.json')) throw new Error('fixture disk failure')
+      await renameFile(from, to)
+    })
+    try {
+      expect((await call('channel', { source, model: next })).status).toBe(500)
+      expect(await service.getManagedSettings()).toEqual(before)
+      expect(await service.listProviders()).toEqual(index)
+    } finally {
+      rename.mockRestore()
+    }
+    expect((await call('channel', { source, model: next })).status).toBe(200)
+    const reopened = new ProviderService()
+    expect((await reopened.listProviders()).activeId).toBe(id)
+    expect(await reopened.getProvider(id)).toMatchObject({ models: { main: next }, apiFormat: 'anthropic' })
+    const settings = await reopened.getManagedSettings()
+    expect(settings).toMatchObject({ model: next, other: { keep: true } })
+    expect(settings.modelContext).toBeUndefined()
+  })
+
+  test('rolls back the key and group when the channel index cannot be written', async () => {
+    const source = await personal()
+    await call('channel', { source, model })
+    const account = new EchoFlowApiService()
+    const before = await account.personalKeys()
+    const providers = await service.listProviders()
+    globalThis.fetch = (async _url => Response.json({ ...catalog, group_name: 'new' })) as typeof fetch
+    const renameFile = fs.rename
+    const rename = spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+      if (String(to).endsWith('/providers.json')) throw new Error('fixture disk failure')
+      await renameFile(from, to)
+    })
+    try {
+      expect((await call('channel', { source, model, group: 'new' })).status).toBe(500)
+      expect(await account.personalKeys()).toEqual(before)
+      expect((await call('personal-keys', { action: 'remove', id: source.id })).status).toBe(500)
+      expect(await account.personalKeys()).toEqual(before)
+      expect(await service.listProviders()).toEqual(providers)
+    } finally {
+      rename.mockRestore()
+    }
+  })
+})
+
 describe('EchoFlow account API', () => {
+  test('configures personal keys independently and verifies the group again before an idempotent save', async () => {
+    const original = globalThis.fetch
+    let group = 'standard'
+    const key = 'sk-personal-fixture-8765'
+    globalThis.fetch = (async (url, init) => {
+      expect(String(url)).toBe('https://expapi.echoflowai.cc/v1/models')
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer ' + key)
+      expect(init?.redirect).toBe('error')
+      return Response.json({ group_name: group, data: [
+        { id: 'CaseSensitive', protocol: 'anthropic_messages' },
+        { id: 'Code', protocol: 'openai_responses' },
+      ] })
+    }) as typeof fetch
+    const call = async (action: string, body?: Record<string, unknown>, remoteBrowser = false) => {
+      const { req, url, segments } = makeApiRequest('/api/echoflow/' + action, body ? 'POST' : 'GET', body)
+      const response = await handleEchoFlowApi(req, url, segments, { remoteBrowser })
+      expect(await response.clone().text()).not.toContain(key)
+      return response
+    }
+    try {
+      const add = { action: 'add', name: 'desk', key }
+      expect((await call('personal-keys', add, true)).status).toBe(403)
+      const { key: entry } = await (await call('personal-keys', add)).json() as { key: { id: string } }
+      expect(await (await call('personal-keys', add)).json()).toEqual({ key: entry })
+      const source = { kind: 'personal', id: entry.id }
+      expect(await (await call('channel', { source })).json()).toMatchObject({ group: 'standard' })
+      expect((await call('channel', { source, model: 'casesensitive', group })).status).toBe(502)
+      const save = () => call('channel', { source, model: 'Code', group: 'standard' })
+      const [first, second] = await Promise.all([save(), save()])
+      expect(first.status).toBe(200)
+      expect(await first.json()).toEqual(await second.json())
+      const service = new ProviderService()
+      const { providers, activeId } = await service.listProviders()
+      expect(providers).toHaveLength(1)
+      expect(activeId).toBeNull()
+      expect(providers[0]).toMatchObject({ apiFormat: 'openai_responses', models: { main: 'Code' } })
+      group = 'changed'
+      expect((await save()).status).toBe(502)
+      expect((await call('channel', { source, group, model: 'CaseSensitive' })).status).toBe(200)
+      expect((await service.listProviders()).providers[0]).toMatchObject({ id: providers[0]!.id, apiFormat: 'anthropic' })
+      await call('personal-keys', { action: 'rename', id: entry.id, name: 'updated' })
+      expect(await (await call('personal-keys')).json()).toMatchObject({ keys: [{ name: 'updated', group }] })
+      await call('personal-keys', { action: 'remove', id: entry.id })
+      expect(await (await call('personal-keys')).json()).toEqual({ keys: [] })
+      expect((await service.listProviders()).providers).toHaveLength(0)
+      expect((await save()).status).toBe(400)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
+  test('scopes managed token catalogs to the account, masks missing ids and rejects disabled tokens', async () => {
+    const original = globalThis.fetch
+    globalThis.fetch = (async input => {
+      if (String(input).endsWith('/api/user/self')) return Response.json({ success: true, data: { id: 42 } })
+      if (String(input).includes('/api/token/')) return Response.json({ success: true, data: [
+        { key: 'sk-private-no-id', group: 'code' },
+        { id: 4, name: 'restricted', key: 'sk-disabled', status: 2 },
+        { id: 5, name: 'smart', key: 'sk-masked****', routing_priority: 'auto' },
+      ] })
+      return Response.json({ data: [{ id: 'model' }] })
+    }) as typeof fetch
+    try {
+      const binding = makeRequest({ userId: '42', managementToken: 'fixture' })
+      const result = await handleEchoFlowApi(binding.req, binding.url, binding.segments)
+      expect(await result.clone().text()).not.toContain('sk-private-no-id')
+      const { account } = await result.json() as { account: { tokens: { id: string }[] } }
+      expect(account.tokens[0]).toMatchObject({ group: 'code' })
+      expect(account.tokens[2]).toMatchObject({ automatic: true, keyPreview: '' })
+      const channel = async (userId: string, id: string) => {
+        const { req, url, segments } = makeApiRequest('/api/echoflow/channel', 'POST', {
+          source: { kind: 'account', endpoint: 'main', userId, id }, model: 'model', group: 'code', apiFormat: 'openai_chat',
+        })
+        return handleEchoFlowApi(req, url, segments)
+      }
+      expect((await channel('other', account.tokens[0]!.id)).status).toBe(400)
+      expect((await channel('42', '4')).status).toBe(400)
+      expect((await channel('42', '5')).status).toBe(400)
+      expect((await channel('42', account.tokens[0]!.id)).status).toBe(200)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+
   test('preserves boolean token quota flags while binding an account', async () => {
     const originalFetch = globalThis.fetch
     globalThis.fetch = mock(async (input: string | URL | Request) => {

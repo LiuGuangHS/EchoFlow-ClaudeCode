@@ -61,11 +61,17 @@ function snapshot(value: unknown): Map<number, { created: string; sid: string }>
 
 /** Validates the entire receipt, not just its owner list. Fixture validation is
  * deliberately separate from permission to proceed on an unqualified platform. */
-export function validateWindowsInventory(output: string, request: WindowsInventoryRequest, inspectorPid: number | undefined): void {
+export function validateWindowsInventory(
+  output: string,
+  request: WindowsInventoryRequest,
+  inspectorPid: number | undefined,
+  expectedArchitecture = process.arch,
+): void {
   if (Buffer.byteLength(output, 'utf8') > maxOutput) throw incomplete()
   let evidence: Record<string, unknown>
   try { evidence = object(JSON.parse(output), ['version', 'architecture', 'currentSid', 'inspectorPid', 'roots', 'before', 'after', 'processes', 'owners', 'error']) } catch { throw incomplete() }
-  if (evidence.version !== 1 || evidence.architecture !== 'x64' || evidence.error !== null || !validSid(evidence.currentSid) ||
+  if (evidence.version !== 1 || (expectedArchitecture !== 'x64' && expectedArchitecture !== 'arm64') ||
+    evidence.architecture !== expectedArchitecture || evidence.error !== null || !validSid(evidence.currentSid) ||
     !validPid(inspectorPid) || evidence.inspectorPid !== inspectorPid || request.ownedPids.includes(inspectorPid)) throw incomplete()
   const roots = array(evidence.roots, 64)
   if (!request.roots.length || roots.length !== request.roots.length) throw incomplete()
@@ -128,8 +134,8 @@ export async function assertWindowsMigrationInventory(request: WindowsInventoryR
   try { result = await run(input) } catch { throw unavailable() }
   if (typeof result?.stdout !== 'string' || typeof result.stderr !== 'string' || result.stderr.trim()) throw unavailable()
   validateWindowsInventory(result.stdout, request, result.pid)
-  // shortcut: native behavior is not Windows-qualified, retain the barrier until
-  // real handle/map/alias and inaccessible-identity fixtures establish completeness.
+  // Each architecture needs native handle/map/alias and inaccessible-identity
+  // qualification before a complete receipt can authorize migration.
   throw new Error('Storage migration blocked: Windows native per-PID inspector is not platform-qualified; Windows handle, mapped-file, alias and foreign-identity evidence is required')
 }
 
@@ -397,8 +403,13 @@ public static class EchoFlowMigrationInspector {
     Receipt result = new Receipt(); clock = Stopwatch.StartNew(); result.inspectorPid = GetCurrentProcessId();
     try {
       ushort machine, native;
-      if (IntPtr.Size != 8 || !IsWow64Process2(GetCurrentProcess(), out machine, out native) || machine != 0 || native != 0x8664) throw new InvalidOperationException();
-      result.architecture = "x64"; result.currentSid = WindowsIdentity.GetCurrent().User.Value;
+      // The pointer offsets below require a native 64-bit inspector. Reject
+      // emulation even if the host itself is a supported machine.
+      if (IntPtr.Size != 8 || !IsWow64Process2(GetCurrentProcess(), out machine, out native) || machine != 0) throw new InvalidOperationException();
+      if (native == 0x8664) result.architecture = "x64";
+      else if (native == 0xAA64) result.architecture = "arm64";
+      else throw new InvalidOperationException();
+      result.currentSid = WindowsIdentity.GetCurrent().User.Value;
       if (roots.Length == 0 || roots.Length > 64 || owned.Length == 0 || owned.Length > 32768 || patterns.Length > 8) throw new InvalidOperationException();
       foreach (string input in roots) {
         Root row = new Root(); row.index = result.roots.Count; row.requested = input;

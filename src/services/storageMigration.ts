@@ -1803,17 +1803,53 @@ function destinationFor(source: StorageMigrationSource, relative: string, global
 function historicalMaterial(destination: string): boolean {
   return destination.startsWith(path.join('echoflow-code', 'migration-history') + path.sep)
 }
+
+// Keep file descriptors bounded and drain every operation before releasing the
+// migration lock, including when a sibling fails partway through a batch.
+async function runMigrationBatches<T>(items: readonly T[], run: (item: T) => Promise<void>): Promise<void> {
+  const batchSize = 8
+  for (let start = 0; start < items.length; start += batchSize) {
+    const results = await Promise.allSettled(items.slice(start, start + batchSize).map(run))
+    const failure = results.find(result => result.status === 'rejected')
+    if (failure) throw failure.reason
+  }
+}
+
 async function assertBoundary(binding: StorageBinding, journal: StorageJournal, hooks: StorageMigrationHooks): Promise<void> {
   hooks.signal?.throwIfAborted()
   await assertMigrationDirectory(binding.root, journal.rootIdentity)
   await assertUnlinkedDirectoryPath(transactionPath(binding, journal.id))
   await assertMigrationDirectory(transactionPath(binding, journal.id), journal.transactionIdentity)
-  for (const directory of journal.directories) await assertMigrationDirectory(path.join(binding.root, directory.relative), directory.identity)
+  await runMigrationBatches(journal.directories, directory =>
+    assertMigrationDirectory(path.join(binding.root, directory.relative), directory.identity))
   await hooks.assertQuiescent([binding.root, ...journal.sources.map(source => source.directory)])
   for (const source of journal.sources) {
     if (source.handoff && !['accepted', 'completed'].includes(journal.phase)) await checkFile(path.join(source.directory, source.handoff.relative), source.handoff.identity)
   }
 }
+
+/** Cold discovery may verify an interrupted copy, but only the migration lock holder can unlink it. */
+export async function inspectStorageCopyLink(transaction: string, target: string, digest: string) {
+  const scratch = path.join(transaction, 'copying')
+  const temporary = path.join(scratch, createHash('sha256').update(target).digest('hex'))
+  if (!await present(temporary) || !await present(target)) return { temporary, linked: false }
+  await assertUnlinkedDirectoryPath(scratch)
+  await assertUnlinkedDirectoryPath(path.dirname(target))
+  const output = await fs.lstat(target, { bigint: true })
+  const pending = await fs.lstat(temporary, { bigint: true })
+  if (!output.isFile() || !pending.isFile() || output.nlink !== 2n || pending.nlink !== 2n ||
+    output.dev !== pending.dev || output.ino !== pending.ino || await hashFile(temporary) !== digest) {
+    throw new Error(`Unrecognized interrupted backup: ${target}`)
+  }
+  return { temporary, linked: true }
+}
+
+async function reconcileCopyLink(transaction: string, target: string, digest: string): Promise<string> {
+  const { temporary, linked } = await inspectStorageCopyLink(transaction, target, digest)
+  if (linked) await fs.unlink(temporary)
+  return temporary
+}
+
 async function copyExclusive(source: string, target: string, digest: string, transaction: string, root: string, preserveTimes = false): Promise<void> {
   const directory = path.dirname(target)
   if (!isWithin(root, directory)) throw new Error('Unsafe backup directory')
@@ -1829,13 +1865,7 @@ async function copyExclusive(source: string, target: string, digest: string, tra
   await fs.mkdir(scratch, { recursive: true, mode: 0o700 })
   await assertUnlinkedDirectoryPath(scratch)
   await syncDirectory(transaction)
-  const temporary = path.join(scratch, createHash('sha256').update(target).digest('hex'))
-  if (await present(target) && await present(temporary)) {
-    const output = await fs.lstat(target, { bigint: true })
-    const pending = await fs.lstat(temporary, { bigint: true })
-    if (!output.isFile() || !pending.isFile() || output.nlink !== 2n || output.dev !== pending.dev || output.ino !== pending.ino || await hashFile(temporary) !== digest) throw new Error(`Unrecognized interrupted backup: ${target}`)
-    await fs.unlink(temporary)
-  }
+  const temporary = await reconcileCopyLink(transaction, target, digest)
   if (!await present(target)) {
     if (await present(temporary)) {
       const pending = await regularIdentity(temporary)
@@ -2508,6 +2538,19 @@ async function advanceTransaction(binding: StorageBinding, journal: StorageJourn
   const im = assertImTransactionScope(journal.sources, journal)
   const whatsapp = await whatsappTransaction(binding, journal.sources, journal)
   if (journal.phase === 'copying') {
+    // A crash between link and unlink can leave two names for a staged file.
+    // Finish that unlink before retiring the attempt into future move history.
+    const scratch = path.join(transaction, 'copying')
+    if (journal.attempt && await present(scratch)) {
+      await assertUnlinkedDirectoryPath(scratch)
+      if ((await fs.readdir(scratch)).length) {
+        for (const entry of journal.entries) {
+          signal.throwIfAborted()
+          await reconcileCopyLink(transaction, stagedFile(binding, journal, entry), entry.original.digest)
+        }
+      }
+      await syncDirectory(scratch)
+    }
     // Each interrupted transform gets a new private attempt; verified source
     // backups are reused, never overwritten with partially transformed bytes.
     journal.attempt = randomUUID()
@@ -2525,7 +2568,7 @@ async function advanceTransaction(binding: StorageBinding, journal: StorageJourn
       await hooks.permissions.preflight(journal.entries.map(entry => path.join(journal.sources[entry.source]!.directory, entry.relative)), probe, signal)
       await fs.rmdir(probe)
     }
-    for (const entry of journal.entries) {
+    const stageEntry = async (entry: ImportEntry) => {
       signal.throwIfAborted()
       const source = journal.sources[entry.source]!
       await assertMigrationDirectory(source.directory, source.identity)
@@ -2537,6 +2580,15 @@ async function advanceTransaction(binding: StorageBinding, journal: StorageJourn
       const preserveTimes = entry.destination.startsWith(`im-downloads${path.sep}`)
       await copyExclusive(original, backup, entry.original.digest, transaction, binding.root, preserveTimes)
       await copyExclusive(backup, stagedFile(binding, journal, entry), entry.original.digest, transaction, binding.root, preserveTimes)
+    }
+    // A second move includes the previous transaction history. Only overlap
+    // private copies for a single handoff with distinct staging destinations.
+    const handoff = journal.sources.length === 1 ? journal.sources[0]!.handoff : undefined
+    if (handoff && !handoff.import &&
+      new Set(journal.entries.map(entry => entry.destination.toLowerCase())).size === journal.entries.length) {
+      await runMigrationBatches(journal.entries, stageEntry)
+    } else {
+      for (const entry of journal.entries) await stageEntry(entry)
     }
     for (let index = 0; index < journal.sources.length; index++) {
       const source = journal.sources[index]!

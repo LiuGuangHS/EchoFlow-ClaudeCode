@@ -168,7 +168,7 @@ describe('scheduled turn network refresh', () => {
     expect(f.session.pendingControlRequests.size).toBe(0)
   })
 
-  test.each([{ status: 'consumed', message_id: 'other' }, {}])('ignores an unrelated or incomplete collaboration acknowledgment %j', async response => {
+  test.each([{ status: 'consumed', message_id: 'other' }, { status: 'consumed' }, {}])('ignores an unrelated or incomplete delivery acknowledgment %j', async response => {
     const f = fixture()
     f.session.sdkSocket.send = line => {
       const frame = JSON.parse(line)
@@ -176,8 +176,24 @@ describe('scheduled turn network refresh', () => {
         request_id: frame.request_id, subtype: 'success', response,
       } })
     }
-    await expect(f.service.requestControl('scheduled-session', { subtype: 'enqueue_session_message', message_id: 'ours' }, 1000))
+    for (const subtype of ['enqueue_session_message', 'enqueue_scheduled_task']) {
+      await expect(f.service.requestControl('scheduled-session', { subtype, message_id: 'ours' }, 1000))
+        .rejects.toBeInstanceOf(ControlRequestOutcomeUnknownError)
+    }
+    expect(f.session.pendingControlRequests.size).toBe(0)
+  })
+
+  test('scheduled work interrupted after the control frame was written has an unknown outcome', async () => {
+    const f = fixture()
+    f.session.sdkSocket.send = line => {
+      const frame = JSON.parse(line)
+      if (frame.type !== 'control_request') return
+      f.frames.push(frame)
+      f.service.cancelPendingControlRequests(f.session, new Error('CLI exited'))
+    }
+    await expect(f.service.requestControl('scheduled-session', scheduled, 1000))
       .rejects.toBeInstanceOf(ControlRequestOutcomeUnknownError)
+    expect(f.frames).toHaveLength(1)
     expect(f.session.pendingControlRequests.size).toBe(0)
   })
 })

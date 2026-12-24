@@ -1,16 +1,23 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, writeFile, unlink } from 'node:fs/promises'
+import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isValidTeamMemberName, teamPlanRecordSchema, type TeamPlanIdentity, type TeamPlanMember, type TeamPlanPatch, type TeamPlanRecord, type TeamPlanRuntime } from '../../shared/teamPlan.js'
+import { replaceLockedFile } from '../lockfile.js'
 import { getTeamsDir } from '../envUtils.js'
-import { getCanonicalTeamTaskListId, withTaskListLifecycleLock } from '../tasks.js'
+import { assertTaskListLifecycleActive, getCanonicalTeamTaskListId, withTaskListLifecycleLock } from '../tasks.js'
 import { getTeamDir, readTeamFileAsync } from './teamHelpers.js'
 
 export class TeamPlanError extends Error {
   constructor(message: string, public status = 409) { super(message) }
 }
 const planPath = (name: string) => join(getTeamDir(name), 'plan.json')
-const locked = <T>(name: string, run: () => Promise<T>) => withTaskListLifecycleLock(getCanonicalTeamTaskListId(name), run)
+function locked<T>(name: string, run: () => Promise<T>) {
+  const listId = getCanonicalTeamTaskListId(name)
+  return withTaskListLifecycleLock(listId, async () => {
+    await assertTaskListLifecycleActive(listId)
+    return run()
+  })
+}
 
 async function incarnation(teamName: string, sessionId: string): Promise<string> {
   const team = await readTeamFileAsync(teamName)
@@ -31,12 +38,8 @@ export async function readTeamPlan(teamName: string): Promise<TeamPlanRecord | n
 }
 
 async function writePlan(plan: TeamPlanRecord, path = planPath(plan.teamName)): Promise<void> {
-  await mkdir(getTeamDir(plan.teamName), { recursive: true })
-  const temp = `${path}.${randomUUID()}.tmp`
-  try {
-    await writeFile(temp, JSON.stringify(teamPlanRecordSchema.parse(plan), null, 2))
-    await rename(temp, path)
-  } finally { await unlink(temp).catch(() => {}) }
+  // A plan can only belong to an existing team. Never resurrect a deleted directory.
+  await replaceLockedFile(path, JSON.stringify(teamPlanRecordSchema.parse(plan), null, 2))
 }
 
 export function validateTeamPlanGraph(plan: Pick<TeamPlanRecord, 'members' | 'tasks'>, runnable = false): void {
@@ -135,7 +138,7 @@ export async function stageMember(teamName: string, member: TeamPlanMember): Pro
     await requireCurrent(teamName, { ...plan, expectedRevision: plan.revision })
     if (await isTeamExecutionApproved(teamName, member.name)) throw new TeamPlanError(`A running team already has member ${member.name}. Give it more work with SendMessage instead; a stopped member restarts from its saved conversation when messaged.`)
     if (plan.state === 'running') {
-      await writeFile(join(getTeamDir(teamName), `plan-${plan.planId}.json`), JSON.stringify(plan, null, 2))
+      await writePlan(plan, join(getTeamDir(teamName), `plan-${plan.planId}.json`))
       plan = { ...plan, parentPlanId: plan.planId, planId: randomUUID(), revision: 0, state: 'draft', members: [], tasks: [], approvedSnapshot: undefined, launch: undefined }
     }
     if (plan.state !== 'draft' && plan.state !== 'review_pending') throw new TeamPlanError('Plan is not editable')

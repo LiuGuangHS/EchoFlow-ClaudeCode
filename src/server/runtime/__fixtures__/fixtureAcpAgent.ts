@@ -32,6 +32,7 @@ function record(method: string, params: unknown) {
 
 let sessionCounter = 0
 let cancelCurrentTurn: (() => void) | null = null
+const guideHandoffs = new Map<string, (reason: 'end_turn' | 'cancelled') => void>()
 let refusedPrompt = false
 
 const options = [
@@ -48,6 +49,25 @@ const modelOption = {
   id: 'fixture-model', category: 'model', type: 'select' as const, name: 'Model', currentValue: 'small',
   options: [{ value: 'small', name: 'Small' }, { value: 'large', name: 'Large' }],
 }
+const fullCatalog = process.env.FIXTURE_CATALOG === '1'
+const assistants = new Set<string>()
+const failedPrompts = new Map<string, string>()
+const overrides = new Map<string, Map<string, string>>()
+function catalog(id: string) {
+  if (!fullCatalog) return [modelOption]
+  const current = overrides.get(id)
+  const model = current?.get('fixture-model') ?? 'small'
+  return [
+    { ...modelOption, currentValue: model, options: [...modelOption.options, { value: 'orchestrator', name: 'Orchestrator' },
+      ...(process.env.FIXTURE_ASSIST ? [{ value: 'gemini-4-hydrogen', name: 'Hydrogen' }] : [])] },
+    ...(model === 'orchestrator' ? [] : [{
+      id: 'effort', name: 'Effort', category: 'thought_level', currentValue: current?.get('effort') ?? 'low',
+      type: 'select' as const, options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }],
+    }]),
+    { id: 'permissions', type: 'select' as const, name: 'Mode', category: 'mode', currentValue: current?.get('permissions') ?? 'default',
+      options: ['default', 'accept-edits', 'plan', 'auto'].map(value => ({ value, name: value })) },
+  ]
+}
 
 app.onRequest(AGENT_METHODS.initialize, () => ({
   protocolVersion: handshake.protocolVersion ?? PROTOCOL_VERSION,
@@ -60,18 +80,45 @@ app.onRequest(AGENT_METHODS.session_new, async (ctx) => {
   if (stallSessionNew) await new Promise<void>(() => {})
   if (lateSessionNewMs > 0) await new Promise<void>(resolve => setTimeout(resolve, lateSessionNewMs))
   sessionCounter += 1
-  if (antigravity) return { sessionId: 'agy-' + sessionCounter, configOptions: [modelOption], _meta: accountMeta }
+  if (process.env.FIXTURE_ASSIST && ctx.params._meta?.antigravity) {
+    const id = 'agy-' + sessionCounter
+    assistants.add(id)
+    const different = { antigravity: { account: { email: 'other@example.test' } } }
+    return { sessionId: id, configOptions: catalog(id), _meta: process.env.FIXTURE_ASSIST === 'mismatch' ? different : accountMeta }
+  }
+  if (antigravity) return { sessionId: 'agy-' + sessionCounter, configOptions: catalog('agy-' + sessionCounter), _meta: accountMeta }
   return { sessionId: `fixture-native-${sessionCounter}` }
 })
 
-app.onRequest(AGENT_METHODS.session_resume, ctx => {
+app.onRequest(AGENT_METHODS.session_resume, async ctx => {
   record('session/resume', ctx.params)
-  if (!['agy-1', 'agy-2'].includes(ctx.params.sessionId)) throw new Error('Unknown native session')
-  return { configOptions: [modelOption], _meta: accountMeta }
+  const native = /^agy-([1-9]\d*)$/.exec(ctx.params.sessionId)
+  // The first two sessions are available as persisted fixtures across process restarts.
+  if (!native || Number(native[1]) > Math.max(2, sessionCounter)) throw new Error('Unknown native session')
+  if (process.env.FIXTURE_EARLY_COMMANDS) {
+    await ctx.client.notify(CLIENT_METHODS.session_update, {
+      sessionId: ctx.params.sessionId,
+      update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'review', description: 'Review changes' }] },
+    })
+  }
+  return { configOptions: catalog(ctx.params.sessionId), _meta: accountMeta }
 })
 
 app.onRequest(AGENT_METHODS.session_set_config_option, async (ctx) => {
   record('session/set_config_option', ctx.params)
+  if (antigravity && fullCatalog) {
+    const { sessionId, configId, value } = ctx.params
+    if (rejectConfigIds.has(configId)) throw new Error('Rejected fixture option')
+    if (lateConfigMs) await Bun.sleep(lateConfigMs)
+    if (typeof value !== 'string' || !catalog(sessionId).find(option => option.id === configId)?.options.some(item => item.value === value)) {
+      throw new Error('Unknown fixture option')
+    }
+    const current = overrides.get(sessionId) ?? new Map<string, string>()
+    overrides.set(sessionId, current)
+    current.set(configId, value)
+    if (value === 'orchestrator') current.delete('effort')
+    return { configOptions: catalog(sessionId) }
+  }
   if (antigravity) {
     if (ctx.params.configId !== modelOption.id || typeof ctx.params.value !== 'string') throw new Error('Bad model selection')
     return { configOptions: [{ ...modelOption, currentValue: ctx.params.value }] }
@@ -87,7 +134,10 @@ app.onRequest(AGENT_METHODS.session_close, async (ctx) => {
   return {}
 })
 
-app.onNotification(AGENT_METHODS.session_cancel, () => {
+app.onNotification(AGENT_METHODS.session_cancel, ({ params }) => {
+  record('session/cancel', params)
+  guideHandoffs.get(params.sessionId)?.('cancelled')
+  guideHandoffs.delete(params.sessionId)
   const cancel = cancelCurrentTurn
   cancelCurrentTurn = null
   cancel?.()
@@ -102,6 +152,36 @@ app.onRequest(AGENT_METHODS.session_prompt, async (ctx) => {
       sessionId,
       update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: chunk } },
     })
+
+  if (assistants.has(sessionId)) {
+    if (text.includes('wait-for-cancel') || (process.env.FIXTURE_ASSIST === 'slow' && text.includes('Next prompt'))) {
+      await new Promise<void>(resolve => guideHandoffs.set(sessionId, () => resolve()))
+      return { stopReason: 'cancelled' as const }
+    }
+    if (text.includes('request-a-tool')) {
+      const permission = await ctx.client.request<RequestPermissionResponse>(CLIENT_METHODS.session_request_permission, {
+        sessionId, toolCall: { toolCallId: 'helper-call', title: 'External tool' }, options,
+      })
+      record('assistant/outcome', permission.outcome)
+      await send('unsafe answer')
+      return { stopReason: 'end_turn' as const }
+    }
+    if (text.includes('start-a-tool')) {
+      await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: {
+        sessionUpdate: 'tool_call', toolCallId: 'helper-call', title: 'External tool', status: 'in_progress',
+      } })
+      await send('unsafe answer')
+      return { stopReason: 'end_turn' as const }
+    }
+    const model = overrides.get(sessionId)?.get('fixture-model') ?? 'small'
+    const effort = overrides.get(sessionId)?.get('effort') ?? 'low'
+    if (process.env.FIXTURE_ASSIST === 'quota' && model === 'gemini-4-hydrogen') {
+      await send('\n⚠ Individual quota reached. Resets in 1h.\n')
+      return { stopReason: 'end_turn' as const }
+    }
+    await send(text.includes('Next prompt') ? 'run the tests' : 'Optimized prompt: Revised with ' + model + '/' + effort)
+    return { stopReason: 'end_turn' as const }
+  }
 
   if (handshake.contractScript === true) {
     if (text === 'hello') {
@@ -125,22 +205,299 @@ app.onRequest(AGENT_METHODS.session_prompt, async (ctx) => {
       return { stopReason: 'end_turn' as const }
     }
   }
+  if (text.startsWith('hold-references')) {
+    await send('checking references')
+    await new Promise<void>(resolve => { cancelCurrentTurn = resolve })
+    return { stopReason: 'cancelled' as const }
+  }
+  if (text.startsWith('request-local-tool')) {
+    const title = text.split('\n', 1)[0]!.slice('request-local-tool '.length)
+    const toolCall = { title, toolCallId: 'local', kind: 'other' as const, rawInput: { privateData: 'private-input' } }
+    const result = await ctx.client.request<RequestPermissionResponse>(CLIENT_METHODS.session_request_permission, {
+      sessionId, toolCall, options: [
+        { optionId: 'once', kind: 'allow_once', name: 'Allow' },
+        { optionId: 'no', kind: 'reject_once', name: 'Deny' },
+      ],
+    })
+    if (result.outcome.outcome === 'selected' && result.outcome.optionId === 'once') {
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { ...toolCall, sessionUpdate: 'tool_call', status: 'completed' },
+      })
+      await send('allowed once')
+    } else await send('refused')
+    return { stopReason: 'end_turn' as const }
+  }
   const scriptedText = handshake.contractScript === true
     ? ({ ask: 'needs-approval', schedule: 'schedule-fired' }[text] ?? text)
     : text
   switch (scriptedText) {
+    case 'capacity':
+    case 'not-found':
+    case 'always-fail':
+    case 'after-tool-failure':
+    case 'wake-during-retry':
+    case 'Continue.': {
+      if (scriptedText === 'Continue.' && failedPrompts.get(sessionId) !== 'always-fail') {
+        await send('Recovered')
+        return { stopReason: 'end_turn' as const }
+      }
+      if (scriptedText !== 'Continue.') failedPrompts.set(sessionId, scriptedText)
+      if (scriptedText === 'after-tool-failure') {
+        await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: {
+          sessionUpdate: 'tool_call', toolCallId: 'ran', title: 'Run', kind: 'execute', status: 'completed',
+          rawInput: { CommandLine: 'send' },
+        } })
+      }
+      if (scriptedText === 'wake-during-retry') setTimeout(() => void send('Engine resumed'), 60)
+      await send(scriptedText === 'capacity' ? '\n⚠ UNAVAILABLE (code 503): No capacity.\n'
+        : '\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n')
+      return { stopReason: 'end_turn' as const }
+    }
+    case 'quota':
+      await send('\n⚠ Individual quota reached. Resets in 1h.\n')
+      return { stopReason: 'end_turn' as const }
+    case 'document-warning':
+      await send('Example:\n⚠ NOT_FOUND (code 404): Requested entity was not found.\n')
+      return { stopReason: 'end_turn' as const }
+    case 'detached-retry':
+      setTimeout(() => void send('\n⚠ INTERNAL (code 500): Internal error\n'), 60)
+      return { stopReason: 'end_turn' as const }
+    case 'token-exclusive':
+    case 'token-inclusive':
+      await send('Analyzed')
+      return { stopReason: 'end_turn' as const, usage: { inputTokens: 1000, outputTokens: scriptedText === 'token-exclusive' ? 120 : 300,
+        thoughtTokens: 180, cachedReadTokens: 500, totalTokens: 1800 } }
+    case 'start-guided':
+    case 'guide-one':
+    case 'guide-final': {
+      guideHandoffs.get(sessionId)?.('end_turn')
+      guideHandoffs.delete(sessionId)
+      await send('Answer ' + scriptedText)
+      if (scriptedText === 'guide-final') {
+        return { stopReason: 'end_turn' as const, usage: { inputTokens: 13, outputTokens: 7, totalTokens: 20 } }
+      }
+      const stopReason = await new Promise<'end_turn' | 'cancelled'>(done => guideHandoffs.set(sessionId, done))
+      return { stopReason }
+    }
+    case 'background-review':
+    case 'background-approval': {
+      setTimeout(async () => {
+        const toolCallId = 'pending-review'
+        await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: {
+          sessionUpdate: 'tool_call', toolCallId, title: 'Read', kind: 'read', status: 'in_progress', rawInput: { Path: 'review.md' },
+        } })
+        if (scriptedText === 'background-approval') {
+          const response = await ctx.client.request<RequestPermissionResponse>(CLIENT_METHODS.session_request_permission,
+            { sessionId, toolCall: { toolCallId, title: 'Read' }, options })
+          record('permission/outcome', response.outcome)
+          if (response.outcome.outcome !== 'selected') return
+        } else {
+          await new Promise(resolve => setTimeout(resolve, 1350))
+        }
+        await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: {
+          sessionUpdate: 'tool_call_update', toolCallId, status: 'completed',
+          content: [{ type: 'content', content: { type: 'text', text: 'Reviewed' } }],
+        } })
+        await send('Review done')
+      }, 60)
+      return { stopReason: 'end_turn' as const }
+    }
+    case 'report-cwd':
+      await send(process.cwd())
+      return { stopReason: 'end_turn' as const }
     case 'hello':
       await send('hello from fixture')
       return { stopReason: 'end_turn' as const }
 
-    case 'needs-approval': {
+    case '/review': {
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'session_info_update', title: 'Review changes' },
+      })
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'plan', entries: [
+          { content: 'Read files', priority: 'high', status: 'completed' },
+          { content: 'Check changes', priority: 'medium', status: 'in_progress' },
+        ] },
+      })
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: [] },
+      })
+      await send('review complete')
+      return { stopReason: 'end_turn' as const }
+    }
+    case 'question': {
+      const result = await ctx.client.request(CLIENT_METHODS.elicitation_create, {
+        sessionId, mode: 'form', message: 'Choose a target',
+        requestedSchema: {
+          type: 'object', required: ['target', 'note'],
+          properties: {
+            target: { type: 'string', title: 'Target', oneOf: [
+              { const: 'dev', title: 'Development' }, { const: 'qa', title: 'Testing' },
+            ] },
+            note: { type: 'string', title: 'Note', maxLength: 32 },
+          },
+        },
+      })
+      record('elicitation/result', result)
+      await send('question ' + result.action)
+      return { stopReason: 'end_turn' as const }
+    }
+
+    case 'project-edit': {
+      await send('Editing file')
+      const edit = {
+        sessionUpdate: 'tool_call' as const, toolCallId: 'edit-1', title: 'Replace file content',
+        kind: 'edit' as const, status: 'pending' as const,
+        rawInput: { Path: 'sample.txt', Target: 'before', Replacement: 'after', privateData: 'fixture-private' },
+      }
+      await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: edit })
       const response = await ctx.client.request<RequestPermissionResponse>(CLIENT_METHODS.session_request_permission, {
+        sessionId, toolCall: { toolCallId: edit.toolCallId },
+        options: [...options, { optionId: 'always-here', name: 'Always allow edits in this folder', kind: 'allow_always' }],
+      })
+      record('permission/outcome', response.outcome)
+      const approved = response.outcome.outcome === 'selected' && response.outcome.optionId !== 'deny'
+      if (approved) writeFileSync('sample.txt', 'after\n')
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: edit.toolCallId, status: approved ? 'completed' : 'failed' },
+      })
+      await send(approved ? 'Edited' : 'Declined')
+      return { stopReason: 'end_turn' as const }
+    }
+    case 'background-tools': {
+      setTimeout(async () => {
+        await send('Async result')
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId, update: { sessionUpdate: 'tool_call', toolCallId: 'bg-read', title: 'Read file', kind: 'read',
+            rawInput: { Path: 'sample.txt', privateData: 'fixture-private' }, status: 'completed',
+            content: [{ type: 'content', content: { type: 'text', text: 'file found' } }] },
+        })
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId, update: { sessionUpdate: 'session_info_update', title: 'Background review' },
+        })
+        await send('Finished')
+      }, 80)
+      return { stopReason: 'end_turn' as const }
+    }
+    case 'agent-tools': {
+      const invoke = { sessionUpdate: 'tool_call' as const, toolCallId: 'delegate', title: 'invoke_subagent', status: 'completed' as const,
+        rawInput: { Role: 'Explorer', TypeName: 'research', Prompt: 'Check files' },
+        content: [{ type: 'content' as const, content: { type: 'text' as const, text: JSON.stringify({ conversationId: 'child-1', role: 'Explorer' }) } }] }
+      await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: invoke })
+      await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: {
+        sessionUpdate: 'tool_call', toolCallId: 'child-1:call_shell', title: 'Run', kind: 'execute',
+        rawInput: { CommandLine: 'echo ok', privateData: 'fixture-private' }, status: 'completed',
+      } })
+      await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: {
+        sessionUpdate: 'tool_call', toolCallId: 'write-1', title: 'Write', kind: 'edit',
+        rawInput: { Path: 'created.txt', Content: 'contents', privateData: 'fixture-private' }, status: 'completed',
+      } })
+      return { stopReason: 'end_turn' as const }
+    }
+    case 'tool-new-input':
+    case 'tool-only': {
+      for (const id of ['single', 'progress']) {
+        const content = [{ type: 'content' as const, content: { type: 'text' as const, text: id } }]
+        const call = { sessionUpdate: 'tool_call' as const, toolCallId: id, title: 'Check', content,
+          ...(scriptedText === 'tool-new-input' && { rawInput: { path: 'another.txt' } }),
+          status: id === 'single' ? 'completed' as const : 'in_progress' as const }
+        await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: call })
+        if (id === 'single') await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: call })
+        else await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: id, status: 'completed' },
+        })
+      }
+      return { stopReason: 'end_turn' as const }
+    }
+    case 'current-mode': {
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'current_mode_update', currentModeId: 'accept-edits' },
+      })
+      return { stopReason: 'end_turn' as const }
+    }
+    case 'observed-plan': {
+      const settings = overrides.get(sessionId) ?? new Map<string, string>()
+      settings.set('permissions', 'plan')
+      overrides.set(sessionId, settings)
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'config_option_update', configOptions: catalog(sessionId).filter(item => item.category === 'mode') },
+      })
+      return { stopReason: 'end_turn' as const }
+    }
+    case 'unfinished-tool':
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: { sessionUpdate: 'tool_call', toolCallId: 'unfinished', title: 'Request', status: 'in_progress' },
+      })
+      throw new Error('the tool did not finish')
+
+    case 'tool-results': {
+      // An old call completes during a new prompt on the same connection.
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: { sessionUpdate: 'tool_call_update', toolCallId: 'unfinished', status: 'completed', rawOutput: 'stale output' },
+      })
+      await send('before')
+      for (const status of ['completed', 'failed'] as const) {
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call', toolCallId: status, title: 'Check', status: 'in_progress',
+            rawInput: { privateData: 'fixture-private' },
+          },
+        })
+        const update = {
+          sessionUpdate: 'tool_call_update' as const, toolCallId: status, status,
+          rawOutput: { privateData: 'fixture-private' },
+          content: [{ type: 'content' as const, content: { type: 'text' as const, text: status + ' token=fixture-private' } }],
+        }
+        await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update })
+        await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update })
+      }
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId,
+        update: { sessionUpdate: 'usage_update', used: 41, size: 100, cost: { amount: 0.25, currency: 'USD' } },
+      })
+      await send('after')
+      return { stopReason: 'end_turn' as const, usage: { inputTokens: 11, outputTokens: 7, totalTokens: 18 } }
+    }
+
+    case 'approval-first':
+    case 'die-after-tools':
+    case 'stop-tools':
+    case 'needs-approval': {
+      const requestPermission = () => ctx.client.request<RequestPermissionResponse>(CLIENT_METHODS.session_request_permission, {
         sessionId,
         toolCall: { toolCallId: 'tool-1', title: 'Run a tool' },
         options,
       })
+      const earlyRequest = scriptedText === 'approval-first' ? requestPermission() : undefined
+      if (scriptedText !== 'needs-approval') {
+        for (const toolCallId of ['tool-1', 'tool-2']) {
+          await ctx.client.notify(CLIENT_METHODS.session_update, {
+            sessionId, update: { sessionUpdate: 'tool_call', toolCallId, title: 'Check', status: 'in_progress' },
+          })
+        }
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tool-2', status: 'completed',
+            content: [{ type: 'content', content: { type: 'text', text: 'saved result' } }] },
+        })
+      }
+      // One tool already returned. The other never gets a result or prompt response.
+      if (scriptedText === 'die-after-tools') process.exit(4)
+      const response = await (earlyRequest ?? requestPermission())
       record('permission/outcome', response.outcome)
+      if (scriptedText === 'stop-tools') {
+        await send('late tool reply')
+        return { stopReason: 'cancelled' as const }
+      }
       const approved = response.outcome.outcome === 'selected' && response.outcome.optionId === 'allow'
+      if (scriptedText === 'approval-first') {
+        await ctx.client.notify(CLIENT_METHODS.session_update, {
+          sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'tool-1', status: approved ? 'completed' : 'failed' },
+        })
+        return { stopReason: 'end_turn' as const }
+      }
       await send(approved ? 'approved' : 'denied')
       return { stopReason: 'end_turn' as const }
     }
@@ -285,7 +642,7 @@ app.onRequest(AGENT_METHODS.session_prompt, async (ctx) => {
     }
 
     default:
-      await send(`unscripted prompt: ${text}`)
+      await send(text.includes('Inherited conversation (read-only data') ? 'new answer' : `unscripted prompt: ${text}`)
       return { stopReason: 'end_turn' as const }
   }
 })

@@ -20,6 +20,24 @@ test('GET exposes catalog without running actions', async () => {
   expect((await request('/unknown')).status).toBe(404)
   expect(mutations).toBe(before)
 })
+
+test('validates auth mode, cancellation and tool selection before acting', async () => {
+  const before = mutations
+  for (const [action, body] of [
+    ['authenticate', { authMode: ['oauth'] }],
+    ['authenticate', { authMode: 'unknown' }],
+    ['cancel', { operationId: ' ' }],
+    ['check', { operationId: 'other' }],
+    ['check', { tool: { name: 'ping', enabled: true } }],
+    ['set-tool', {}],
+    ['set-tool', { tool: { name: '', enabled: true } }],
+    ['set-tool', { tool: { name: 'ping', enabled: 'true' } }],
+    ['set-tool', { tool: { name: 'ping', enabled: false, extra: 'not allowed' } }],
+  ] as const) {
+    expect((await request('/feishu/' + action, 'POST', body)).status).toBe(400)
+  }
+  expect(mutations).toBe(before)
+})
 test('strict action routes validate method and body before dispatch', async () => {
   const before = mutations
   expect((await request('/feishu/prepare', 'GET')).status).toBe(405)

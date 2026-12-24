@@ -16,6 +16,7 @@
  * PUT    /api/providers/:id              — update a provider
  * DELETE /api/providers/:id              — delete a provider
  * POST   /api/providers/:id/activate     — activate a saved provider
+ * GET    /api/providers/:id/quota        — current Grok allowance or DeepSeek wallet
  * GET    /api/providers/:id/models       — read built-in OAuth model mapping
  * PUT    /api/providers/:id/models       — update built-in OAuth model mapping
  * POST   /api/providers/official         — activate official (clear env)
@@ -28,7 +29,10 @@ import { ProviderService } from '../services/providerService.js'
 import { openMagpieApp } from '../services/magpieGateway.js'
 import { PROVIDER_PRESETS } from '../config/providerPresets.js'
 import {
+  ApiFormatSchema,
   CreateProviderSchema,
+  hasProbeCredential,
+  ProviderAuthStrategySchema,
   DEEPSEEK_ACCOUNT_PROVIDER_ID,
   ModelMappingSchema,
   ProviderProxyConfigSchema,
@@ -44,6 +48,7 @@ import {
   toCcSwitchScanResult,
 } from '../services/ccSwitchImport.js'
 import { fetchProviderModels } from '../services/providerModelCatalog.js'
+import { getProviderQuota } from '../services/providerQuota.js'
 
 const providerService = new ProviderService()
 
@@ -53,14 +58,17 @@ const CcSwitchImportSchema = z.object({
 
 const FetchProviderModelsSchema = z.object({
   baseUrl: z.string().min(1),
-  apiKey: z.string().min(1),
+  apiKey: z.string(),
+  apiFormat: ApiFormatSchema.optional(),
+  authStrategy: ProviderAuthStrategySchema.optional(),
+  presetId: z.string().optional(),
   isFullUrl: z.boolean().optional(),
   proxy: ProviderProxyConfigSchema.optional(),
   // `modelsUrl` is deliberately NOT accepted over HTTP. The service still
   // supports the override for internal callers, but exposing a free-form
   // endpoint on an authenticated route only widens the request surface — no
   // client sends it.
-})
+}).refine(hasProbeCredential, { path: ['apiKey'], message: 'API key is required for this protocol' })
 
 const OfficialProviderModelsUpdateSchema = z.object({
   models: ModelMappingSchema.extend({
@@ -104,7 +112,10 @@ export async function handleProvidersApi(
     if (id === 'magpie') {
       if (!action) {
         if (req.method !== 'GET') throw methodNotAllowed(req.method)
-        return Response.json(await providerService.getMagpieState({ force: url.searchParams.get('refresh') === '1' }))
+        return Response.json(await providerService.getMagpieState({
+          force: url.searchParams.get('refresh') === '1',
+          providerId: url.searchParams.get('providerId') || undefined,
+        }))
       }
       if (action === 'open') {
         if (req.method !== 'POST') throw methodNotAllowed(req.method)
@@ -172,6 +183,16 @@ export async function handleProvidersApi(
       if (req.method !== 'POST') throw methodNotAllowed(req.method)
       await providerService.activateProvider(id)
       return Response.json({ ok: true })
+    }
+
+    if (action === 'quota') {
+      if (req.method !== 'GET') throw methodNotAllowed(req.method)
+      if (segments.length !== 4 || (id !== 'grok-official' && id !== 'deepseek-account')) {
+        throw ApiError.notFound('Unknown provider quota')
+      }
+      return Response.json(await getProviderQuota(id, url.searchParams.get('refresh') === '1'), {
+        headers: { 'Cache-Control': 'no-store' },
+      })
     }
 
     // /api/providers/:id/models — built-in OAuth provider model aliases

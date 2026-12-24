@@ -349,6 +349,7 @@ export function isH5AccessControlPath(pathname: string): boolean {
  * ordinary `/api` surface.
  */
 const LOCAL_CREDENTIAL_ONLY_PATHS: ReadonlySet<string> = new Set([
+  '/api/browser-use',
   '/api/settings/session-cleanup',
 ])
 

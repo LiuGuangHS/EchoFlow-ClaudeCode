@@ -118,6 +118,21 @@ export function isDurableWorkflowEvent(event: WorkflowProgressEvent): boolean {
   return event.type !== 'workflow_log'
 }
 
+/** Resolve only unfinished rows when the run has a terminal receipt. */
+export function settleWorkflowProgress(
+  rows: WorkflowProgressEvent[],
+  status: 'completed' | 'failed' | 'stopped',
+): WorkflowProgressEvent[] {
+  return rows.map(row => {
+    if (row.type !== 'workflow_agent' || row.state === 'done' || row.state === 'error') return row
+    return {
+      ...row,
+      state: status === 'completed' ? 'done' : 'error',
+      ...(status !== 'failed' ? { skipped: true } : {}),
+    }
+  })
+}
+
 /** Options a script may pass as the second argument to `agent()`. */
 export type WorkflowAgentOptions = {
   label?: string

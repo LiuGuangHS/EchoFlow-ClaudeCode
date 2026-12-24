@@ -691,7 +691,7 @@ describe('local index database', () => {
       }
       const reopened = openLocalIndexDatabase({ path: databasePath })
       try {
-        expect(reopened.read(operation => operation.all('SELECT * FROM sessions'))).toEqual(original.map(row => ({ agent_profile: 'standard', legacy_archived: null, ...row })))
+        expect(reopened.read(operation => operation.all('SELECT * FROM sessions'))).toEqual(original.map(row => ({ claude_fast_mode: null, ultracode: null, agent_profile: 'standard', legacy_archived: null, ...row })))
         expect(reopened.read(operation => operation.get<{ value: string }>("SELECT value FROM schema_meta WHERE key = 'future-extension'")?.value)).toBe('preserved')
         expect(reopened.read(operation => operation.get<{ user_version: number }>('PRAGMA user_version')?.user_version)).toBe(LOCAL_INDEX_SCHEMA_VERSION)
         expect(reopened.read(operation => operation.get('SELECT legacy_archived FROM sessions'))).toEqual({ legacy_archived: version === 9 ? 1 : null })
@@ -704,7 +704,7 @@ describe('local index database', () => {
       } finally { reopened.close() }
       const again = openLocalIndexDatabase({ path: databasePath })
       try {
-        expect(again.read(operation => operation.all('SELECT * FROM sessions'))).toEqual(original.map(row => ({ agent_profile: 'standard', ...row, legacy_archived: 1 })))
+        expect(again.read(operation => operation.all('SELECT * FROM sessions'))).toEqual(original.map(row => ({ claude_fast_mode: null, ultracode: null, agent_profile: 'standard', ...row, legacy_archived: 1 })))
         expect(again.read(operation => operation.get<{ user_version: number }>('PRAGMA user_version')?.user_version)).toBe(LOCAL_INDEX_SCHEMA_VERSION)
       } finally { again.close() }
     })
@@ -730,8 +730,12 @@ describe('local index database', () => {
       expect(reopened.read(operation => operation.get<{ user_version: number }>(
         'PRAGMA user_version',
       )?.user_version)).toBe(LOCAL_INDEX_SCHEMA_VERSION)
-      expect(reopened.read(operation => operation.all('SELECT * FROM sessions'))).toEqual(originalSessions.map(row => ({ ...row, is_team_worker: 0, openai_fast_mode: null, agent_profile: 'standard', legacy_archived: null })))
-      expect(reopened.read(operation => operation.all('SELECT * FROM activity_sessions'))).toEqual(originalActivity)
+      expect(reopened.read(operation => operation.all('SELECT * FROM sessions'))).toEqual(originalSessions.map(row => ({ ...row, is_team_worker: 0, openai_fast_mode: null, claude_fast_mode: null, ultracode: null, agent_profile: 'standard', legacy_archived: null })))
+      expect(reopened.read(operation => operation.all('SELECT * FROM activity_sessions'))).toEqual(
+        originalActivity.map(row => ({ ...row, usage_claims: null })),
+      )
+      const { needsActivityClaimsRepair } = await import('./activityIndex.js')
+      expect(reopened.read(operation => needsActivityClaimsRepair(operation, '/fixture/activity.jsonl'))).toBe(false)
       expect(reopened.read(operation => operation.get<{ value: string }>(
         "SELECT value FROM schema_meta WHERE key = 'future-extension'",
       )?.value)).toBe('keep-me')
@@ -1254,6 +1258,27 @@ describe('local index database', () => {
     expect((await readdir(dirname(databasePath)))
       .filter(name => name === basename(databasePath) || name.startsWith(`${basename(databasePath)}-`))
       .sort()).toEqual(familyBefore)
+  })
+
+  it('releases the runtime statement cache before strict close', async () => {
+    const { closeIndexConnection } = await loadDatabase()
+    const raw = await openRawDatabase(':memory:')
+    const statement = raw.query('SELECT 1 AS value')
+    expect(statement.get()).toEqual({ value: 1 })
+    const calls: string[] = []
+    const clearCache = Reflect.get(raw, 'clearQueryCache')
+    const close = raw.close.bind(raw)
+    Object.defineProperty(raw, 'clearQueryCache', { value() {
+      calls.push('clear')
+      clearCache.call(raw)
+    } })
+    Object.defineProperty(raw, 'close', { value(strict: boolean) {
+      calls.push(strict ? 'strict' : 'normal')
+      close(strict)
+    } })
+    closeIndexConnection(raw)
+    expect(calls).toEqual(['clear', 'strict'])
+    expect(() => statement.get()).toThrow()
   })
 
   it('reuses owned statements, scopes operations, and strictly closes them', async () => {

@@ -7,11 +7,22 @@ import { hahaOpenAIOAuthService } from './hahaOpenAIOAuthService.js'
 import { hahaGrokOAuthService } from './hahaGrokOAuthService.js'
 import { hahaDeepSeekOAuthService } from './hahaDeepSeekOAuthService.js'
 
-const provider = (id: string): SavedProvider => ({ id, name: 'Same provider name', presetId: 'custom', apiKey: 'secret-key', baseUrl: 'https://secret.invalid', apiFormat: 'anthropic', models: { main: 'shared-model', opus: 'shared-model', sonnet: 'small-model', haiku: 'small-model' } })
+const provider = (id: string): SavedProvider => ({ id, name: 'Same provider name', presetId: 'custom', apiKey: 'secret-key', baseUrl: 'https://secret.invalid', apiFormat: 'anthropic', runtimeKind: 'anthropic_compatible', models: { main: 'shared-model', opus: 'shared-model', sonnet: 'small-model', haiku: 'small-model' } })
 const accounts = { claude: false, openai: false, grok: false, deepseek: false }
 const parent = { providerId: 'first', modelId: 'shared-model', effortLevel: 'high' }
 
 describe('session model catalog and strict runtime identity', () => {
+  test('the official Fable alias resolves to 5.2 medium while earlier explicit versions remain selectable', () => {
+    const catalog = buildSessionModelCatalog([], { ...accounts, claude: true })
+    const select = (model: string) => resolveSessionRuntimeFromCatalog({ providerId: 'claude-official', model }, parent, catalog)
+    expect(catalog.find(item => item.modelId === 'claude-fable-5-2')?.defaultEffort).toBe('medium')
+    expect(catalog.find(item => item.modelId === 'claude-fable-5-1')?.defaultEffort).toBe('high')
+    expect(select('fable')).toEqual({ providerId: null, modelId: 'claude-fable-5-2' })
+    for (const id of ['claude-fable-5-2', 'claude-fable-5-1', 'claude-fable-5']) {
+      expect(select(id)).toEqual({ providerId: null, modelId: id })
+    }
+  })
+
   test('catalog is a whitelist projection, deduplicated within each provider only', () => {
     const catalog = buildSessionModelCatalog([provider('first'), provider('second')], accounts, 'first')
     expect(catalog).toHaveLength(4)

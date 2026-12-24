@@ -11,6 +11,7 @@ import type { ModelApiFormatRule } from '../../shared/modelApiFormats.js'
 import {
   MODEL_CONTEXT_WINDOWS_ENV_KEY,
   MODEL_MAX_OUTPUT_TOKENS_ENV_KEY,
+  normalizeModelContextKey,
 } from '../../utils/model/modelContextWindows.js'
 import { PROVIDER_MAX_OUTPUT_TOKENS_ENV_KEY } from '../../utils/managedEnvConstants.js'
 import {
@@ -31,6 +32,7 @@ import type {
   SavedProvider,
 } from '../types/provider.js'
 import {
+  ApiFormatSchema,
   BUILT_IN_PROVIDER_IDS,
   DEEPSEEK_ACCOUNT_PROVIDER_ID,
   ECHOFLOWSIHUB_DISPLAY_NAME,
@@ -39,6 +41,7 @@ import {
   OPENAI_OFFICIAL_PROVIDER_ID,
   PROVIDER_DEEPSEEK_ACCOUNT_MODEL_IDS_SCHEMA_VERSION,
   PROVIDER_TOOL_SEARCH_OPT_IN_SCHEMA_VERSION,
+  supportsEnvironmentAuth,
 } from '../types/provider.js'
 import {
   ATTRIBUTION_HEADER_ENV_KEY,
@@ -523,7 +526,9 @@ function getProviderCapabilityEnv(
   provider: SavedProvider,
   models: SavedProvider['models'],
 ): Record<string, string> {
-  const apiFormat = resolveProviderApiFormat(provider)
+  // A future format in an existing record has no protocol-specific profile.
+  // Keep model defaults here and let the proxy reject an unsupported route.
+  const apiFormat = ApiFormatSchema.safeParse(resolveProviderApiFormat(provider)).data
   const providerKind = getPresetReasoningProviderKind(provider.presetId)
   return {
     ...(models.fable
@@ -545,6 +550,7 @@ export function resolveProviderApiKey(
   provider: SavedProvider,
   presetDefaultEnv: Record<string, string>,
 ): string {
+  if (supportsEnvironmentAuth(resolveProviderApiFormat(provider))) return provider.apiKey.trim()
   return provider.apiKey
     || presetDefaultEnv.ANTHROPIC_AUTH_TOKEN
     || presetDefaultEnv.ANTHROPIC_API_KEY
@@ -637,7 +643,9 @@ export function buildProviderManagedEnv(
 
   const models = normalizeModelMapping(provider.models)
   const runtimeModels = applyModel1mSupportMapping(models, provider.model1mSupport)
+  const fable52 = 'claude-fable-5-2'
   const modelContextWindows = {
+    ...(Object.values(models).some(model => normalizeModelContextKey(model) === fable52) && { [fable52]: 1_000_000 }),
     ...getPresetModelContextWindows(provider.presetId),
     ...(provider.modelContextWindows ?? {}),
   }

@@ -14,6 +14,54 @@ function request(overrides: Partial<AnthropicRequest>): AnthropicRequest {
 }
 
 describe('anthropicToGemini', () => {
+  test('Vertex parallel replies follow call order even when the result IDs must be removed', () => {
+    const body = anthropicToGemini(request({
+      messages: [
+        { role: 'user', content: 'Fetch both' },
+        { role: 'assistant', content: [
+          { type: 'thinking', thinking: '', signature: encodeGeminiThoughtSignature('pair') },
+          { type: 'tool_use', id: 'b', name: 'Fetch', input: { n: 2 } },
+          { type: 'tool_use', id: 'a', name: 'Fetch', input: { n: 1 } },
+        ] },
+        { role: 'user', content: [
+          { type: 'tool_result', tool_use_id: 'a', content: 'first' },
+          { type: 'tool_result', tool_use_id: 'b', content: 'second' },
+        ] },
+      ],
+    }), { isVertex: true })
+    expect(body.contents[1]?.parts).toEqual([
+      { functionCall: { name: 'Fetch', args: { n: 2 } }, thoughtSignature: 'pair' },
+      { functionCall: { name: 'Fetch', args: { n: 1 } } },
+    ])
+    expect(body.contents[2]?.parts).toEqual(['second', 'first'].map(output => ({
+      functionResponse: { name: 'Fetch', response: { output } },
+    })))
+  })
+
+  test('Gemini 2 sends a numeric thinking budget and lifts binary results into the next turn', () => {
+    const body = anthropicToGemini(request({
+      model: 'google/gemini-2.5-pro', thinking: { type: 'adaptive' }, output_config: { effort: 'high' },
+      messages: [
+        { role: 'user', content: 'Picture' },
+        { role: 'assistant', content: [{ type: 'tool_use', id: 'pic', name: 'Capture', input: {} }] },
+        { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'pic', content: [
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AA==' } },
+        ] }] },
+      ],
+    }))
+    expect(body.generationConfig?.thinkingConfig).toEqual({ includeThoughts: true, thinkingBudget: 24576 })
+    expect(body.contents[2]?.parts[0]?.functionResponse?.parts).toBeUndefined()
+    expect(body.contents[3]?.parts.at(-1)?.inlineData?.data).toBe('AA==')
+  })
+
+  test('keeps non-object output schemas and cleans invalid constraints without changing the input', () => {
+    const schema = { anyOf: [{ type: 'number', minimum: 0, exclusiveMinimum: true }, { type: 'null' }] }
+    const body = anthropicToGemini(request({ output_config: { effort: 'none', format: { type: 'json_schema', schema } } }))
+    expect(body.generationConfig?.responseJsonSchema).toEqual({ anyOf: [{ type: 'number', exclusiveMinimum: 0 }, { type: 'null' }] })
+    expect(body.generationConfig?.thinkingConfig).toBeUndefined()
+    expect(schema.anyOf[0]?.minimum).toBe(0)
+  })
+
   test('maps the system prompt to systemInstruction without the rotating billing header', () => {
     const body = anthropicToGemini(request({
       system: [

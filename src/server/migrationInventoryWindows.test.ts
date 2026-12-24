@@ -26,15 +26,38 @@ function fixture() {
     error: null as string | null,
   }
 }
-const validate = (evidence: unknown, pid: number | undefined = inspectorPid) => validateWindowsInventory(JSON.stringify(evidence), request, pid)
+const validate = (evidence: unknown, pid: number | undefined = inspectorPid) => validateWindowsInventory(JSON.stringify(evidence), request, pid, 'x64')
 
 // These are parser fixtures, NOT evidence that the Windows APIs run correctly.
 test('a nonempty stable snapshot with exact inspector/caller exceptions and complete per-PID receipts validates offline', () => {
   validate(fixture())
 })
 
+test('native ARM64 receipts require matching architecture and the same complete handle and map evidence as x64', () => {
+  const receipt = { ...fixture(), architecture: 'arm64' }
+  const validateArm = () => validateWindowsInventory(JSON.stringify(receipt), request, inspectorPid, 'arm64')
+  validateArm()
+  expect(() => validate(receipt)).toThrow('per-PID completeness')
+  for (const kind of ['handles', 'maps'] as const) {
+    const section = receipt.processes[2]![kind]
+    section.complete = false
+    expect(validateArm).toThrow('per-PID completeness')
+    section.complete = true
+    section.roots = [0]
+    receipt.owners = [{ pid: 123, kind, root: 0 }]
+    expect(validateArm).toThrow('holds selected storage')
+    section.roots = []
+    receipt.owners = []
+  }
+  for (const architecture of ['x64', 'ia32', 'arm64ec', 'unknown']) {
+    receipt.architecture = architecture
+    expect(validateArm).toThrow('per-PID completeness')
+  }
+})
+
 test('even a complete offline receipt cannot qualify the native Windows inspector or open the migration barrier', async () => {
-  await expect(assertWindowsMigrationInventory(request, async () => ({ stdout: JSON.stringify(fixture()), stderr: '', pid: inspectorPid }))).rejects.toThrow('not platform-qualified')
+  const receipt = { ...fixture(), architecture: process.arch }
+  await expect(assertWindowsMigrationInventory(request, async () => ({ stdout: JSON.stringify(receipt), stderr: '', pid: inspectorPid }))).rejects.toThrow('not platform-qualified')
 })
 
 test('CIM-only, empty, malformed, unknown-version and unknown-state evidence cannot authorize migration', () => {
@@ -206,12 +229,14 @@ test('the fixed bounded PowerShell transport sends shell metacharacters and root
   expect(result.pid).toBe(inspectorPid)
 })
 
-const nativeWindowsX64 = process.arch === 'x64' && !process.env.PROCESSOR_ARCHITEW6432 && Boolean(Bun.which('powershell.exe'))
-test.skipIf(!nativeWindowsX64)('native transport preserves non-ASCII root paths on redirected stdin', async () => {
+const nativeWindows64 = (process.arch === 'x64' || process.arch === 'arm64') && !process.env.PROCESSOR_ARCHITEW6432 && Boolean(Bun.which('powershell.exe'))
+test.skipIf(!nativeWindows64)('native transport identifies its architecture and preserves non-ASCII root paths on redirected stdin', async () => {
   // The invalid path returns a root receipt before any process inspection.
   const root = 'C:\\?\\迁移-😀-é'
   const { stdout } = await createWindowsInventoryRunner()(JSON.stringify({ ...request, roots: [root] }))
-  expect(JSON.parse(stdout).roots?.[0]).toMatchObject({ requested: root, complete: false })
+  const receipt = JSON.parse(stdout)
+  expect(receipt.architecture).toBe(process.arch)
+  expect(receipt.roots?.[0]).toMatchObject({ requested: root, complete: false })
 }, 35_000)
 
 test('native transport errors never expose execFile command arguments, paths, or exception messages', async () => {

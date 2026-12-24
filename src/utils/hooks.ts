@@ -132,6 +132,8 @@ import {
 } from './permissions/permissionRuleParser.js'
 import { logError } from './log.js'
 import { createCombinedAbortSignal } from './combinedAbortSignal.js'
+import { awaitHookResult } from './hooks/hookCancellation.js'
+import { getGoalHookSignal } from '../goals/goalState.js'
 import type { PermissionResult } from './permissions/PermissionResult.js'
 import { registerPendingAsyncHook } from './hooks/AsyncHookRegistry.js'
 import { enqueuePendingNotification } from './messageQueueManager.js'
@@ -192,7 +194,7 @@ function executeInBackground({
   hookEvent,
   hookName,
   command,
-  asyncRewake,
+  rewakeSignal,
   pluginId,
 }: {
   processId: string
@@ -202,10 +204,10 @@ function executeInBackground({
   hookEvent: HookEvent | 'StatusLine' | 'FileSuggestion'
   hookName: string
   command: string
-  asyncRewake?: boolean
+  rewakeSignal?: AbortSignal
   pluginId?: string
 }): boolean {
-  if (asyncRewake) {
+  if (rewakeSignal) {
     // asyncRewake hooks bypass the registry entirely. On completion, if exit
     // code 2 (blocking error), enqueue as a task-notification so it wakes the
     // model via useQueueProcessor (idle) or gets injected mid-query via
@@ -218,6 +220,7 @@ function executeInBackground({
     // handler already no-ops on 'interrupt' reason (user submitted a new
     // message), so the hook survives new prompts. A hard cancel (Escape) WILL
     // kill the hook via the abort handler, which is the desired behavior.
+    const stopped = () => rewakeSignal.aborted && rewakeSignal.reason !== 'interrupt'
     void shellCommand.result.then(async result => {
       // result resolves on 'exit', but stdio 'data' events may still be
       // pending. Yield to I/O so the StreamWrapper data handlers drain into
@@ -225,18 +228,18 @@ function executeInBackground({
       await new Promise(resolve => setImmediate(resolve))
       const stdout = await shellCommand.taskOutput.getStdout()
       const stderr = shellCommand.taskOutput.getStderr()
-      shellCommand.cleanup()
+      const cancelled = stopped() || result.interrupted || shellCommand.status === 'killed'
       emitHookResponse({
         hookId,
         hookName,
         hookEvent,
-        output: stdout + stderr,
-        stdout,
-        stderr,
+        output: cancelled ? '' : stdout + stderr,
+        stdout: cancelled ? '' : stdout,
+        stderr: cancelled ? '' : stderr,
         exitCode: result.code,
-        outcome: result.code === 0 ? 'success' : 'error',
+        outcome: cancelled ? 'cancelled' : result.code === 0 ? 'success' : 'error',
       })
-      if (result.code === 2) {
+      if (!cancelled && !stopped() && result.code === 2) {
         enqueuePendingNotification({
           value: wrapInSystemReminder(
             `Stop hook blocking error from command "${hookName}": ${stderr || stdout}`,
@@ -244,6 +247,8 @@ function executeInBackground({
           mode: 'task-notification',
         })
       }
+    }).finally(() => shellCommand.cleanup()).catch(error => {
+      logForDebugging(`Hooks: failed to drain ${hookName}: ${error}`, { level: 'error' })
     })
     return true
   }
@@ -754,6 +759,7 @@ async function execCommandHook(
   jsonInput: string,
   signal: AbortSignal,
   hookId: string,
+  budgetMs: number,
   hookIndex?: number,
   pluginRoot?: string,
   pluginId?: string,
@@ -776,6 +782,10 @@ async function execCommandHook(
     hookEvent === 'Setup' ||
     hookEvent === 'SessionEnd'
   const diagStartMs = Date.now()
+  const hookTimeoutMs = hook.timeout ? Math.min(hook.timeout * 1000, budgetMs) : budgetMs
+  const deadline = diagStartMs + hookTimeoutMs
+  const cancelled = { stdout: '', stderr: 'Hook cancelled', output: '', status: 1, aborted: true }
+  if (signal.aborted || hookTimeoutMs <= 0) return cancelled
   let diagExitCode: number | undefined
   let diagAborted = false
 
@@ -888,10 +898,6 @@ async function execCommandHook(
       ? formatShellPrefixCommand(process.env.CLAUDE_CODE_SHELL_PREFIX, command)
       : command
 
-  const hookTimeoutMs = hook.timeout
-    ? hook.timeout * 1000
-    : TOOL_HOOK_EXECUTION_TIMEOUT_MS
-
   // Build env vars — all paths go through toHookPath for Windows POSIX conversion
   const envVars: NodeJS.ProcessEnv = {
     ...subprocessEnv(),
@@ -965,6 +971,7 @@ async function execCommandHook(
   // On Windows, default-shell hooks now degrade to PowerShell when Git Bash
   // is unavailable. Explicit bash hooks still surface an actionable error,
   // but they no longer hard-exit the entire process.
+  if (signal.aborted || Date.now() >= deadline) return cancelled
   let child: ChildProcessWithoutNullStreams
   if (shellType === 'powershell') {
     const pwshPath = await getCachedPowerShellPath()
@@ -975,6 +982,7 @@ async function execCommandHook(
           `PowerShell, or remove "shell": "powershell" to use bash.`,
       )
     }
+    if (signal.aborted || Date.now() >= deadline) return cancelled
     child = spawn(pwshPath, buildPowerShellArgs(finalCommand), {
       env: envVars,
       cwd: safeCwd,
@@ -1004,7 +1012,13 @@ async function execCommandHook(
   // Hooks use pipe mode — stdout must be streamed into JS so we can parse
   // the first response line to detect async hooks ({"async": true}).
   const hookTaskOutput = new TaskOutput(`hook_${child.pid}`, null)
-  const shellCommand = wrapSpawn(child, signal, hookTimeoutMs, hookTaskOutput)
+  // ShellCommand owns the sole foreground timer. Its background() clears that
+  // timer, so the registry takes only the unspent part of the deadline.
+  const rewakeSignal = hook.asyncRewake && !forceSyncExecution ? signal : undefined
+  // ShellCommand ignores soft interrupts for background work. Foreground
+  // hooks must still stop when a new turn interrupts their parent.
+  const foreground = rewakeSignal ? undefined : createCombinedAbortSignal(signal)
+  const shellCommand = wrapSpawn(child, foreground?.signal ?? signal, Math.max(1, deadline - Date.now()), hookTaskOutput)
   // Track whether shellCommand ownership was transferred (e.g., to async hook registry)
   let shellCommandTransferred = false
   // Track whether stdin has already been written (to avoid "write after end" errors)
@@ -1021,6 +1035,9 @@ async function execCommandHook(
     // bash `read -r line` returns exit 1 (EOF before delimiter) — the
     // variable IS populated but `if read -r line; then ...` skips the
     // branch. See gh-30509 / CC-161.
+    child.stdin.on('error', error => {
+      logForDebugging(`Hooks: async child closed stdin: ${error}`)
+    })
     child.stdin.write(jsonInput + '\n', 'utf8')
     child.stdin.end()
     stdinWritten = true
@@ -1029,14 +1046,15 @@ async function execCommandHook(
       processId,
       hookId,
       shellCommand,
-      asyncResponse: { async: true, asyncTimeout: hookTimeoutMs },
+      asyncResponse: { async: true, asyncTimeout: Math.max(1, deadline - Date.now()) },
       hookEvent,
       hookName,
       command: hook.command,
-      asyncRewake: hook.asyncRewake,
+      rewakeSignal,
       pluginId,
     })
     if (backgrounded) {
+      foreground?.cleanup()
       return {
         stdout: '',
         stderr: '',
@@ -1063,6 +1081,7 @@ async function execCommandHook(
         stderr: string
         output: string
         status: number
+        backgrounded: boolean
       }) => void)
     | null = null
   const childIsAsyncPromise = new Promise<{
@@ -1071,6 +1090,7 @@ async function execCommandHook(
     output: string
     status: number
     aborted?: boolean
+    backgrounded?: boolean
   }>(resolve => {
     asyncResolve = resolve
   })
@@ -1110,7 +1130,9 @@ async function execCommandHook(
             const reqPrompt = requestPrompt
             promptChain = promptChain.then(async () => {
               try {
+                if (signal.aborted || shellCommand.status !== 'running') return
                 const response = await reqPrompt(promptReq)
+                if (signal.aborted || shellCommand.status !== 'running' || child.stdin.destroyed) return
                 child.stdin.write(jsonStringify(response) + '\n', 'utf8')
               } catch (err) {
                 logForDebugging(`Hooks: Prompt request handling failed: ${err}`)
@@ -1152,7 +1174,10 @@ async function execCommandHook(
             processId,
             hookId,
             shellCommand,
-            asyncResponse: parsed,
+            asyncResponse: {
+              ...parsed,
+              asyncTimeout: Math.max(1, Math.min(parsed.asyncTimeout || 15000, deadline - Date.now())),
+            },
             hookEvent,
             hookName,
             command: hook.command,
@@ -1165,6 +1190,7 @@ async function execCommandHook(
               stderr,
               output,
               status: 0,
+              backgrounded: true,
             })
           }
         } else if (isAsyncHookJSONOutput(parsed) && forceSyncExecution) {
@@ -1271,7 +1297,7 @@ async function execCommandHook(
           stderr,
           output,
           status: exitCode!,
-          aborted: signal.aborted,
+          aborted: signal.aborted || shellCommand.status === 'killed',
         })
       })
     })
@@ -1287,14 +1313,15 @@ async function execCommandHook(
     }
     await Promise.race([stdinWritePromise, childErrorPromise])
 
-    // Wait for any pending prompt responses before resolving
+    // The child owns the deadline even when a prompt request is pending.
     const result = await Promise.race([
       childIsAsyncPromise,
       childClosePromise,
       childErrorPromise,
     ])
-    // Ensure all queued prompt responses have been sent
-    await promptChain
+    // A closed process can no longer receive prompt replies. Never keep the
+    // foreground hook alive for an unanswered prompt after exit or timeout.
+    if (result.aborted || signal.aborted) return cancelled
     diagExitCode = result.status
     diagAborted = result.aborted ?? false
     return result
@@ -1345,6 +1372,7 @@ async function execCommandHook(
       })
     }
     stopProgressInterval()
+    foreground?.cleanup()
     // Clean up stream resources unless ownership was transferred (e.g., to async hook registry)
     if (!shellCommandTransferred) {
       shellCommand.cleanup()
@@ -2162,21 +2190,24 @@ async function* executeHooks({
     { hook, pluginRoot, pluginId, skillRoot },
     hookIndex,
   ): AsyncGenerator<HookResult> {
+    if (signal?.aborted) return
     if (hook.type === 'callback') {
-      const callbackTimeoutMs = hook.timeout ? hook.timeout * 1000 : timeoutMs
+      const callbackTimeoutMs = hook.timeout ? Math.min(hook.timeout * 1000, timeoutMs) : timeoutMs
       const { signal: abortSignal, cleanup } = createCombinedAbortSignal(
         signal,
         { timeoutMs: callbackTimeoutMs },
       )
-      yield executeHookCallback({
-        toolUseID,
-        hook,
-        hookEvent,
-        hookInput,
-        signal: abortSignal,
-        hookIndex,
-        toolUseContext,
-      }).finally(cleanup)
+      try {
+        const result = await awaitHookResult(abortSignal, () => executeHookCallback({
+          toolUseID, hook, hookEvent, hookInput, signal: abortSignal, hookIndex, toolUseContext,
+        }))
+        yield result
+      } catch (error) {
+        if (!abortSignal.aborted) throw error
+        yield { outcome: 'cancelled', hook }
+      } finally {
+        cleanup()
+      }
       return
     }
 
@@ -2209,11 +2240,9 @@ async function* executeHooks({
       return
     }
 
-    // Command and prompt hooks need jsonInput
-    const commandTimeoutMs = hook.timeout ? hook.timeout * 1000 : timeoutMs
-    const { signal: abortSignal, cleanup } = createCombinedAbortSignal(signal, {
-      timeoutMs: commandTimeoutMs,
-    })
+    // Each executor owns its timer. Passing a timed signal here would race
+    // the evaluator's own timeout and turn an incomplete Goal into a stop.
+    const abortSignal = signal ?? new AbortController().signal
     const hookId = randomUUID()
     const hookStartMs = Date.now()
     const hookCommand = getHookDisplayText(hook)
@@ -2234,7 +2263,6 @@ async function* executeHooks({
           outcome: 'non_blocking_error',
           hook,
         }
-        cleanup()
         return
       }
       const jsonInput = jsonInputRes.value
@@ -2254,6 +2282,7 @@ async function* executeHooks({
           toolUseContext,
           messages,
           toolUseID,
+          timeoutMs,
         )
         // Inject timing fields for hook visibility
         if (promptResult.message?.type === 'attachment') {
@@ -2267,7 +2296,6 @@ async function* executeHooks({
           }
         }
         yield promptResult
-        cleanup?.()
         return
       }
 
@@ -2294,6 +2322,7 @@ async function* executeHooks({
           'agent_type' in hookInput
             ? (hookInput.agent_type as string)
             : undefined,
+          timeoutMs,
         )
         // Inject timing fields for hook visibility
         if (agentResult.message?.type === 'attachment') {
@@ -2307,7 +2336,6 @@ async function* executeHooks({
           }
         }
         yield agentResult
-        cleanup?.()
         return
       }
 
@@ -2322,8 +2350,8 @@ async function* executeHooks({
           hookEvent,
           jsonInput,
           signal,
+          timeoutMs,
         )
-        cleanup?.()
 
         if (httpResult.aborted) {
           emitHookResponse({
@@ -2470,6 +2498,7 @@ async function* executeHooks({
         jsonInput,
         abortSignal,
         hookId,
+        timeoutMs,
         hookIndex,
         pluginRoot,
         pluginId,
@@ -2477,7 +2506,6 @@ async function* executeHooks({
         forceSyncExecution,
         boundRequestPrompt,
       )
-      cleanup?.()
       const durationMs = Date.now() - hookStartMs
 
       if (result.backgrounded) {
@@ -2714,8 +2742,6 @@ async function* executeHooks({
       }
       return
     } catch (error) {
-      // Clean up on error
-      cleanup?.()
 
       const errorMessage =
         error instanceof Error ? error.message : String(error)
@@ -2760,6 +2786,9 @@ async function* executeHooks({
 
   // Run all hooks in parallel and wait for all to complete
   for await (const result of all(hookPromises)) {
+    if (signal?.aborted) break
+    const goalSignal = result.hook.type === 'prompt' ? getGoalHookSignal(result.hook) : undefined
+    if (goalSignal?.aborted) continue
     outcomes[result.outcome]++
 
     // Check for preventContinuation early
@@ -2775,7 +2804,7 @@ async function* executeHooks({
     }
 
     // Handle different result types
-    if (result.blockingError) {
+    if (result.blockingError && !result.preventContinuation) {
       yield {
         blockingError: result.blockingError,
       }
@@ -2935,7 +2964,7 @@ async function* executeHooks({
         result.hook,
       )
       // Invoke onHookSuccess only on success outcome
-      if (hookEntry?.onHookSuccess && result.outcome === 'success') {
+      if (hookEntry?.onHookSuccess && result.outcome === 'success' && !signal?.aborted && !goalSignal?.aborted) {
         try {
           hookEntry.onHookSuccess(result.hook, result as AggregatedHookResult)
         } catch (error) {
@@ -3104,7 +3133,7 @@ async function executeHooksOutsideREPL({
     async ({ hook, pluginRoot, pluginId }, hookIndex) => {
       // Handle callback hooks
       if (hook.type === 'callback') {
-        const callbackTimeoutMs = hook.timeout ? hook.timeout * 1000 : timeoutMs
+        const callbackTimeoutMs = hook.timeout ? Math.min(hook.timeout * 1000, timeoutMs) : timeoutMs
         const { signal: abortSignal, cleanup } = createCombinedAbortSignal(
           signal,
           { timeoutMs: callbackTimeoutMs },
@@ -3112,12 +3141,12 @@ async function executeHooksOutsideREPL({
 
         try {
           const toolUseID = randomUUID()
-          const json = await hook.callback(
+          const json = await awaitHookResult(abortSignal, () => hook.callback(
             hookInput,
             toolUseID,
             abortSignal,
             hookIndex,
-          )
+          ))
 
           cleanup?.()
 
@@ -3214,6 +3243,7 @@ async function executeHooksOutsideREPL({
             hookEvent,
             jsonInput,
             signal,
+            timeoutMs,
           )
 
           if (httpResult.aborted) {
@@ -3296,26 +3326,19 @@ async function executeHooksOutsideREPL({
       }
 
       // Handle command hooks
-      const commandTimeoutMs = hook.timeout ? hook.timeout * 1000 : timeoutMs
-      const { signal: abortSignal, cleanup } = createCombinedAbortSignal(
-        signal,
-        { timeoutMs: commandTimeoutMs },
-      )
       try {
         const result = await execCommandHook(
           hook,
           hookEvent,
           hookName,
           jsonInput,
-          abortSignal,
+          signal ?? new AbortController().signal,
           randomUUID(),
+          timeoutMs,
           hookIndex,
           pluginRoot,
           pluginId,
         )
-
-        // Clear timeout if hook completes
-        cleanup?.()
 
         if (result.aborted) {
           logForDebugging(`${hookName} [${hook.command}] cancelled`)
@@ -3376,9 +3399,6 @@ async function executeHooksOutsideREPL({
           systemMessage,
         }
       } catch (error) {
-        // Clean up on error
-        cleanup?.()
-
         const errorMessage =
           error instanceof Error ? error.message : String(error)
         logForDebugging(
@@ -4633,9 +4653,6 @@ export async function executeStatusLineCommand(
     return undefined
   }
 
-  // Use provided signal or create a default one
-  const abortSignal = signal || AbortSignal.timeout(timeoutMs)
-
   try {
     // Convert status input to JSON
     const jsonInput = jsonStringify(statusLineInput)
@@ -4645,8 +4662,9 @@ export async function executeStatusLineCommand(
       'StatusLine',
       'statusLine',
       jsonInput,
-      abortSignal,
+      signal ?? new AbortController().signal,
       randomUUID(),
+      timeoutMs,
     )
 
     if (result.aborted) {
@@ -4723,9 +4741,6 @@ export async function executeFileSuggestionCommand(
     return []
   }
 
-  // Use provided signal or create a default one
-  const abortSignal = signal || AbortSignal.timeout(timeoutMs)
-
   try {
     const jsonInput = jsonStringify(fileSuggestionInput)
 
@@ -4736,8 +4751,9 @@ export async function executeFileSuggestionCommand(
       'FileSuggestion',
       'FileSuggestion',
       jsonInput,
-      abortSignal,
+      signal ?? new AbortController().signal,
       randomUUID(),
+      timeoutMs,
     )
 
     if (result.aborted || result.status !== 0) {
@@ -4773,40 +4789,13 @@ async function executeFunctionHook({
   timeoutMs: number
   signal?: AbortSignal
 }): Promise<HookResult> {
-  const callbackTimeoutMs = hook.timeout ?? timeoutMs
+  const callbackTimeoutMs = Math.min(hook.timeout ?? timeoutMs, timeoutMs)
   const { signal: abortSignal, cleanup } = createCombinedAbortSignal(signal, {
     timeoutMs: callbackTimeoutMs,
   })
 
   try {
-    // Check if already aborted
-    if (abortSignal.aborted) {
-      cleanup()
-      return {
-        outcome: 'cancelled',
-        hook,
-      }
-    }
-
-    // Execute callback with abort signal
-    const passed = await new Promise<boolean>((resolve, reject) => {
-      // Handle abort signal
-      const onAbort = () => reject(new Error('Function hook cancelled'))
-      abortSignal.addEventListener('abort', onAbort)
-
-      // Execute callback
-      Promise.resolve(hook.callback(messages, abortSignal))
-        .then(result => {
-          abortSignal.removeEventListener('abort', onAbort)
-          resolve(result)
-        })
-        .catch(error => {
-          abortSignal.removeEventListener('abort', onAbort)
-          reject(error)
-        })
-    })
-
-    cleanup()
+    const passed = await awaitHookResult(abortSignal, () => hook.callback(messages, abortSignal))
 
     if (passed) {
       return {
@@ -4823,14 +4812,7 @@ async function executeFunctionHook({
       hook,
     }
   } catch (error) {
-    cleanup()
-
-    // Handle cancellation
-    if (
-      error instanceof Error &&
-      (error.message === 'Function hook cancelled' ||
-        error.name === 'AbortError')
-    ) {
+    if (abortSignal.aborted || (error instanceof Error && error.name === 'AbortError')) {
       return {
         outcome: 'cancelled',
         hook,
@@ -4853,6 +4835,8 @@ async function executeFunctionHook({
       outcome: 'non_blocking_error',
       hook,
     }
+  } finally {
+    cleanup()
   }
 }
 

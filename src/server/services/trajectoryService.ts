@@ -9,7 +9,7 @@
  */
 
 import { createHash } from 'node:crypto'
-import { open, type FileHandle } from 'node:fs/promises'
+import { constants, lstat, open, opendir, type FileHandle } from 'node:fs/promises'
 import * as path from 'node:path'
 import { ApiError } from '../middleware/errorHandler.js'
 import {
@@ -19,12 +19,13 @@ import {
   withHistoryReadBudget,
   type OversizedHistoryRecord,
 } from './boundedSessionHistory.js'
+import { normalizeTranscriptRole } from './sessionMetadataReader.js'
 import { sessionService } from './sessionService.js'
 import {
   isProjectionSkipped,
   isRealUserPrompt,
   oversizedProjectionEntry,
-  projectTrajectoryRows,
+  projectTrajectoryRecords,
   SESSION_MESSAGE_META_MARKER,
   START_TS_LOOKBACK,
   type ProjectionEntry,
@@ -59,7 +60,9 @@ const CACHE_FILES = 8
 const SNAPSHOT_ROWS_PER_SCOPE = 2000
 const SNAPSHOT_BLOB_RE = /^[0-9a-f]{16}$/
 const AGENT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
-const ROW_ID_RE = /^([ucmat]):(.{1,1024})$/s
+const ROW_ID_RE = /^([ucmatr]):(.{1,1024})$/s
+const AGENT_METADATA_FILES = 4096
+const AGENT_METADATA_BYTES = 64 * 1024
 
 /**
  * Prompt snapshot markers that represent the conversation's own requests.
@@ -73,7 +76,7 @@ const ROW_ID_RE = /^([ucmat]):(.{1,1024})$/s
 export function isConversationQuerySource(qs: unknown): boolean {
   if (qs === undefined || qs === null) return true
   if (typeof qs !== 'string') return false
-  return qs === 'sdk' || qs === 'repl_main_thread' || qs.startsWith('repl_main_thread:') || qs.startsWith('agent:')
+  return qs === 'sdk' || qs === 'repl_main_thread' || qs.startsWith('repl_main_thread:') || qs.startsWith('agent:') || qs === 'workflow_agent'
 }
 
 function aborted(signal?: AbortSignal) {
@@ -220,17 +223,22 @@ type TurnIndex = {
 }
 
 const turnIndexes = new Lru<TurnIndex>(CACHE_FILES)
-const USER_TYPE_MARKER = Buffer.from('"type":"user"')
+function parseTranscriptRecord(bytes: Buffer): Record<string, unknown> | null {
+  const entry = parseObject(bytes)
+  if (entry) normalizeTranscriptRole(entry)
+  return entry
+}
+
+const USER_TYPE_MARKER = Buffer.from('"user"')
 const META_MARKER = Buffer.from('"isMeta":true')
 const SESSION_MESSAGE_MARKER = Buffer.from(SESSION_MESSAGE_META_MARKER)
 
 function lineIsPrompt(bytes: Buffer | null, skipSidechain: boolean): boolean {
-  // Transcript lines are compact JSON.stringify output, so the prefilter can
-  // match exact key/value spellings before paying for a parse. Meta records
-  // are never prompts except a delivered session message.
+  // Legacy JSON may include whitespace around the separator. Check the
+  // candidate's type and role after parsing, including delivered messages.
   if (!bytes || !bytes.includes(USER_TYPE_MARKER) || (bytes.includes(META_MARKER) && !bytes.includes(SESSION_MESSAGE_MARKER))) return false
-  const entry = parseObject(bytes)
-  return Boolean(entry) && !isProjectionSkipped(entry!, skipSidechain) && isRealUserPrompt(entry!)
+  const entry = parseTranscriptRecord(bytes)
+  return entry !== null && !isProjectionSkipped(entry, skipSidechain) && isRealUserPrompt(entry)
 }
 
 async function countPrompts(handle: FileHandle, start: number, end: number, skipSidechain: boolean, signal?: AbortSignal): Promise<number> {
@@ -607,7 +615,7 @@ async function precedingTimestamps(filePath: string, offset: number, skipSidecha
         const newline = bytes.lastIndexOf(10, end - 1)
         // The first line in the window is cut unless the window reaches the file head.
         if (newline < 0 && start > 0) break
-        const entry = parseObject(bytes.subarray(newline + 1, end))
+        const entry = parseTranscriptRecord(bytes.subarray(newline + 1, end))
         end = newline
         if (!entry || isProjectionSkipped(entry, skipSidechain) || typeof entry.timestamp !== 'string' || !entry.timestamp) continue
         found.unshift(entry.timestamp)
@@ -615,6 +623,67 @@ async function precedingTimestamps(filePath: string, offset: number, skipSidecha
       return found
     } finally { await handle.close() }
   }, 'metadata')
+}
+
+// Running Agent/Task calls have no result to carry the child id. Read launch
+// metadata once per page, matching the parent as well as the tool id.
+async function attachAgentIds(source: Source, rows: TrajectoryRow[], signal?: AbortSignal): Promise<void> {
+  const pending = rows.filter(row => row.kind === 'tool' && !row.agentId && row.toolUseId &&
+    (row.toolName === 'Agent' || row.toolName === 'Task'))
+  if (!pending.length) return
+  const directory = path.join(path.dirname(source.sidecarPath), 'subagents')
+  const candidates = new Map<string, Array<{ id: string; owner?: string }>>()
+  for (const row of pending) candidates.set(row.toolUseId!, [])
+  let complete = true
+  await withHistoryReadBudget(signal, async () => {
+    try {
+      if (!(await lstat(directory)).isDirectory()) return
+      let count = 0
+      for await (const file of await opendir(directory)) {
+        aborted(signal)
+        // A truncated directory may contain another candidate for any owner.
+        if (++count > AGENT_METADATA_FILES) {
+          candidates.clear()
+          return
+        }
+        const id = /^agent-([A-Za-z0-9_-]{1,128})\.meta\.json$/.exec(file.name)?.[1]
+        if (!id) continue
+        if (!file.isFile()) { complete = false; continue }
+        let handle: FileHandle | undefined
+        try {
+          handle = await open(path.join(directory, file.name), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+          const stat = await handle.stat()
+          if (!stat.isFile() || stat.size > AGENT_METADATA_BYTES) { complete = false; continue }
+          const meta = parseObject(await readExact(handle, 0, stat.size, signal))
+          if (!meta) { complete = false; continue }
+          const toolId = str(meta.toolUseId)
+          if (!toolId) continue
+          const owner = str(meta.ownerAgentId)
+          if (meta.ownerAgentId != null && !owner) { complete = false; continue }
+          candidates.get(toolId)?.push({ id, owner: owner ? normalizeScope(owner) : undefined })
+        } catch {
+          aborted(signal)
+          complete = false
+        } finally {
+          await handle?.close()
+        }
+      }
+    } catch {
+      aborted(signal)
+      candidates.clear()
+    }
+  }, 'metadata')
+  const owner = source.skipSidechain ? undefined : source.scope
+  for (const row of pending) {
+    const matches = candidates.get(row.toolUseId!)
+    if (!matches?.length) continue
+    const exact = matches.filter(candidate => candidate.owner === owner)
+    if (exact.length === 1) row.agentId = exact[0]!.id
+    // Older launches omit the owner. An unreadable sibling makes a fallback ambiguous.
+    else if (owner && complete && matches.length === 1 && matches[0]!.owner === undefined) {
+      row.agentId = matches[0]!.id
+    }
+  }
 }
 
 export async function getTrajectoryPage(
@@ -655,8 +724,10 @@ export async function getTrajectoryPage(
   ])
   // A tool result shown as `resultOmittedBytes` is not missing from the ledger.
   const omitted = page.omittedOversizedEntries - represented
+  const projection = projectTrajectoryRecords(entries, { turnBase, skipSidechain: source.skipSidechain, precedingTimestamps: preceding })
+  await attachAgentIds(source, projection.rows, signal)
   return {
-    rows: projectTrajectoryRows(entries, { turnBase, skipSidechain: source.skipSidechain, precedingTimestamps: preceding }),
+    ...projection,
     ...(snapshots ? { snapshots } : {}),
     turnBase,
     olderCursor: page.nextCursor,
@@ -693,7 +764,7 @@ async function readAppend(source: Source, tokenValue: string, snapshots: Traject
           return
         }
         if (!bytes.length) return
-        const entry = parseObject(bytes)
+        const entry = parseTranscriptRecord(bytes)
         if (!entry) { omitted++; return }
         entries.push({ entry, byteStart, byteEnd })
       }, signal, HISTORY_SEMANTIC_RECORD_BYTES, HISTORY_OVERSIZED_HEAD_BYTES)
@@ -707,8 +778,10 @@ async function readAppend(source: Source, tokenValue: string, snapshots: Traject
     read.entries.length ? precedingTimestamps(source.filePath, token.offset, source.skipSidechain, signal) : [],
   ])
   const omitted = read.omitted - read.represented
+  const projection = projectTrajectoryRecords(read.entries, { turnBase, skipSidechain: source.skipSidechain, precedingTimestamps: preceding })
+  await attachAgentIds(source, projection.rows, signal)
   return {
-    rows: projectTrajectoryRows(read.entries, { turnBase, skipSidechain: source.skipSidechain, precedingTimestamps: preceding }),
+    ...projection,
     snapshots,
     turnBase,
     olderCursor: null,
@@ -745,7 +818,11 @@ function belongsToRow(rowKind: string, rowKey: string, entry: Record<string, unk
     case 'm':
       return entry.uuid === rowKey || (entry.uuid === undefined && rowKey === `@${start}`)
     case 'a':
-      return message?.id === rowKey || (message?.id === undefined && (entry.uuid === rowKey || (entry.uuid === undefined && rowKey === `@${start}`)))
+    case 'r': {
+      if (entry.type !== 'assistant') return false
+      const id = str(message?.id) ?? str(entry.uuid) ?? `@${start}`
+      return rowKind === 'a' ? rowKey === id : rowKey === JSON.stringify([id, str(entry.requestId)])
+    }
     case 't':
       return Array.isArray(message?.content) && message.content.some(block => block && typeof block === 'object' &&
         (((block as Record<string, unknown>).type === 'tool_use' && (block as Record<string, unknown>).id === rowKey) ||
@@ -822,7 +899,7 @@ export async function getTrajectoryRowDetail(
         const before = lead ? bytes[0] : 10
         const after = readEnd > end ? bytes[bytes.length - 1] : 10
         const trimmed = body[body.length - 1] === 10 ? body.subarray(0, body.length - 1) : body
-        const entry = before === 10 && (after === 10 || trimmed !== body) ? parseObject(trimmed) : null
+        const entry = before === 10 && (after === 10 || trimmed !== body) ? parseTranscriptRecord(trimmed) : null
         if (!entry || !belongsToRow(rowKind, rowKey, entry, start)) {
           throw new ApiError(409, 'Transcript record no longer matches this row; reload the trajectory', 'TRAJECTORY_ROW_MISMATCH')
         }

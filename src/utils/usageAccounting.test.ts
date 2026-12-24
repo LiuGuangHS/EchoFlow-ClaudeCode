@@ -1,9 +1,58 @@
 import { describe, expect, it } from 'bun:test'
 import {
+  createTranscriptTimingAccumulator,
   estimateCostUSD,
   isBillableUsageRecord,
   resolveModelCosts,
 } from './usageAccounting.js'
+
+describe('request timing from a session transcript', () => {
+  const reply = { type: 'assistant', requestId: 'call', message: { id: 'reused' } }
+
+  it('counts the measured parts of each request once across blocks and tool continuations', () => {
+    const timing = createTranscriptTimingAccumulator()
+    timing.add(reply)
+    timing.add({ ...reply, ttftMs: 15 })
+    const first = timing.snapshot()
+    timing.add({ ...reply, ttftMs: 15, durationMs: 95, decodeMs: 80 })
+    timing.add({ type: 'system', subtype: 'api_metrics', requestId: 'call', ttftMs: 15, durationMs: 95 })
+    timing.add({ ...reply, requestId: 'after-tool', ttftMs: 0, durationMs: 21, decodeMs: 21 })
+    timing.add({ ...reply, ttftMs: 15 })
+    expect(first).toEqual({
+      totalAPIDuration: 0, totalDecodeDuration: 0, totalTtftDuration: 15, totalTtftCount: 1, lastTtftDuration: 15,
+    })
+    expect(timing.snapshot()).toEqual({
+      totalAPIDuration: 116, totalDecodeDuration: 101, totalTtftDuration: 15, totalTtftCount: 2, lastTtftDuration: 0,
+    })
+  })
+
+  it('supports request metrics without usage, message ids without headers and independent legacy rows', () => {
+    const timing = createTranscriptTimingAccumulator()
+    timing.add({ type: 'system', subtype: 'api_metrics', requestId: 'r', ttftMs: 7, durationMs: 25 })
+    const legacy = { type: 'assistant', message: { id: 'm' }, ttftMs: 9 }
+    timing.add(legacy)
+    timing.add(legacy)
+    timing.add({ type: 'assistant', ttftMs: 4 })
+    timing.add({ type: 'assistant', ttftMs: 2 })
+    expect(timing.snapshot()).toEqual({
+      totalAPIDuration: 25, totalDecodeDuration: 0, totalTtftDuration: 22, totalTtftCount: 4, lastTtftDuration: 2,
+    })
+  })
+
+  it('excludes inherited, failed, unrelated and invalid samples without inferring latency from timestamps', () => {
+    const timing = createTranscriptTimingAccumulator()
+    for (const record of [
+      null, reply, { ...reply, otps: 42 }, { ...reply, ttftMs: NaN, decodeMs: -2, durationMs: Infinity },
+      { type: 'system', subtype: 'api_metrics', ttftMs: 9 }, { type: 'user', durationMs: 100 },
+      { ...reply, isSidechain: true, ttftMs: 1 }, { ...reply, isApiErrorMessage: true, ttftMs: 1 },
+      { ...reply, error: 'failed', durationMs: 1 },
+      { ...reply, ttftMs: 1, forkedFrom: { sessionId: 'original', messageUuid: 'previous' } },
+    ]) timing.add(record)
+    expect(timing.snapshot()).toEqual({
+      totalAPIDuration: 0, totalDecodeDuration: 0, totalTtftDuration: 0, totalTtftCount: 0, lastTtftDuration: null,
+    })
+  })
+})
 
 const ONE_MILLION = 1_000_000
 

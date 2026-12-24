@@ -36,6 +36,7 @@ import {
 import { LIGHTNING_BOLT } from '../../constants/figures.js'
 import { isModelAllowed } from './modelAllowlist.js'
 import { type ModelAlias, isModelAlias } from './aliases.js'
+import { getAntModelOverrideConfig, resolveAntModel } from './antModels.js'
 import {
   getOpenAIModelDisplayName,
   resolveOpenAICodexModel,
@@ -283,7 +284,11 @@ export function firstPartyNameToCanonical(name: ModelName): ModelShortName {
   // Order matters: check more specific versions first (4-5 before 4).
   // OpenRouter uses dotted 5.5 IDs; canonicalize only the internal identity,
   // leaving the namespaced outbound model ID untouched.
-  if (name.includes('claude-fable-5-1')) {
+  // A dated Fable 5 release also starts with "5-2".
+  if (/claude-fable-5[.-]2\b/.test(name)) {
+    return 'claude-fable-5-2'
+  }
+  if (/claude-fable-5[.-]1\b/.test(name)) {
     return 'claude-fable-5-1'
   }
   if (name.includes('claude-fable-5')) {
@@ -450,6 +455,9 @@ export function getPublicModelDisplayName(model: ModelName): string | null {
   const openAIModelName = getOpenAIModelDisplayName(model)
   if (openAIModelName) {
     return openAIModelName
+  }
+  if (firstPartyNameToCanonical(model) === 'claude-fable-5-2') {
+    return /\[1m\]$/i.test(model) ? 'Fable 5.2 (1M context)' : 'Fable 5.2'
   }
   switch (model) {
     case getModelStrings().fable51:
@@ -718,6 +726,9 @@ export function getMarketingNameForModel(modelId: string): string | undefined {
   const has1m = modelId.toLowerCase().includes('[1m]')
   const canonical = getCanonicalName(modelId)
 
+  if (canonical === 'claude-fable-5-2') {
+    return has1m ? 'Fable 5.2 (with 1M context)' : 'Fable 5.2'
+  }
   if (canonical.includes('claude-fable-5-1')) {
     return has1m ? 'Fable 5.1 (with 1M context)' : 'Fable 5.1'
   }

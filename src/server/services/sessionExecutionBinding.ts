@@ -3,8 +3,14 @@ import { realpath } from 'node:fs/promises'
 import { isAbsolute, win32 } from 'node:path'
 import { z } from 'zod/v4'
 import { ApiError } from '../middleware/errorHandler.js'
-import type { DriverId, EngineId, NewSessionInput, ResumeSessionInput, RuntimeInstallation, RuntimeSession } from '../runtime/contract.js'
-import type { SessionService } from './sessionService.js'
+import type { DriverId, EngineId, McpServerSpec, NewSessionInput, ResumeSessionInput, RuntimeInstallation, RuntimeSession } from '../runtime/contract.js'
+import type { RuntimeHost } from '../runtime/controlPlane.js'
+import type { BrowserSessions } from './browserSessions.js'
+import type { AntigravityLocalTools } from './antigravityLocalTools.js'
+import { getSideChat } from './sideChatRegistry.js'
+import { antigravityInstallation } from './antigravityLifecycle.js'
+import type { SessionLaunchInfo, SessionService } from './sessionService.js'
+import { verifyRuntimeWorkspace } from './repositoryLaunchService.js'
 import type { ClaudeCodeRuntimeId } from './claudeCodeRuntimeService.js'
 
 const engines = {
@@ -25,8 +31,10 @@ const bindingSchema = z.looseObject({
   installationId: identifier,
   nativeSessionId: identifier.optional(),
   modelId: identifier.optional(),
+  reasoningEffort: identifier.optional(),
   accountFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   installationFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  sharedCheckoutOwnerId: z.uuid().optional(),
   cwd: z.string().max(32768).refine(value => !value.includes('\0') && absoluteWorkspace(value)),
 }).refine(binding => engines[binding.driverId] === binding.engineId)
 
@@ -113,8 +121,101 @@ export function clearedExecutionBinding(binding?: SessionExecutionBinding): Sess
   return cleared
 }
 
+/** Children share the verified checkout, never the parent's native conversation or its write lease. */
+export function inheritAntigravityBinding(parentId: string, info: SessionLaunchInfo) {
+  const binding = info.executionBinding
+  if (binding?.driverId !== 'antigravity-acp' || !binding.accountFingerprint || !binding.installationFingerprint) {
+    throw ApiError.conflict('The bound runtime needs a verified account and installation')
+  }
+  const { nativeSessionId: _parent, ...child } = binding
+  if (info.repository?.worktree) child.sharedCheckoutOwnerId ??= parentId
+  return readExecutionBinding(parentId, info.workDir, undefined, child).executionBinding!
+}
+
+export type LocalRuntime = { host: RuntimeHost; browsers?: BrowserSessions; tools?: AntigravityLocalTools }
+
+export async function connectAntigravity(host: RuntimeHost, cwd: string) {
+  const executablePath = antigravityInstallation(host).executablePath
+  if (!executablePath || !isAbsolute(executablePath)) throw ApiError.conflict('Antigravity is unavailable')
+  const installationId = 'agy:' + createHash('sha256').update(cwd).digest('hex')
+  const connection = await host.connect({ cwd, installation: {
+    engineId: 'antigravity', driverId: 'antigravity-acp', installationId, executablePath,
+    distribution: 'system', location: { kind: 'local' }, version: null,
+  } })
+  return { installationId, ...connection }
+}
+
+export async function startAntigravitySession(
+  { host, browsers, tools }: LocalRuntime,
+  sessionId: string,
+  cwd: string,
+  binding?: SessionExecutionBinding,
+  modelId = binding?.modelId,
+  permissionMode?: string,
+  additionalDirectories?: string[],
+) {
+  const identity = antigravityInstallation(host)
+  if (identity.accountFingerprint && binding?.accountFingerprint && identity.accountFingerprint !== binding.accountFingerprint) {
+    throw ApiError.conflict('Restore the original account before resuming')
+  }
+  const { installationId, runId, connection } = await connectAntigravity(host, cwd)
+  const request: NewSessionInput & { installationId: string } = {
+    cwd, installationId, sessionId, model: modelId ? { provider: 'antigravity', model: modelId } : undefined,
+    additionalDirectories,
+    reasoningEffort: binding?.reasoningEffort,
+    // Local auto-approval requires an explicit choice in the current session.
+    permissionMode: permissionMode === 'bypassPermissions' ? 'default' : permissionMode,
+  }
+  try {
+    const themeOnly = getSideChat(sessionId)?.purpose === 'theme'
+    const current = (owner: RuntimeSession) => host.hasSession(sessionId) && host.getSession(sessionId) === owner
+    const open = (mcpServers?: McpServerSpec[], systemPromptAppend?: string) => {
+      if (themeOnly && !mcpServers?.some(server => server.name === 'echoflow-theme-diy')) {
+        throw ApiError.conflict('Theme design requires an HTTP MCP connection')
+      }
+      const input = { ...request, mcpServers, systemPromptAppend }
+      return binding?.nativeSessionId
+        ? host.resumeSession({ ...input, nativeSessionId: binding.nativeSessionId })
+        : host.openSession(input)
+    }
+    const mount = (browserSpecs: McpServerSpec[] = []) => tools
+      ? tools.openRuntime(sessionId, connection.capabilities,
+          (specs, append) => open([...browserSpecs, ...specs], append), current, themeOnly)
+      : open(browserSpecs)
+    return browsers && !themeOnly
+      ? await browsers.openRuntime(sessionId, connection.capabilities, mount, current)
+      : await mount()
+  } catch (error) {
+    await host.closeIdleConnection(installationId, runId)
+    throw error
+  }
+}
+
+export async function persistRuntimeConfiguration(
+  sessions: SessionService, sessionId: string, owner: RuntimeSession, currentOwner: () => boolean,
+) {
+  const info = await sessions.getSessionLaunchInfo(sessionId)
+  const binding = info?.executionBinding
+  if (!info || binding?.driverId !== 'antigravity-acp' || binding.nativeSessionId !== owner.nativeSessionId ||
+      binding.accountFingerprint !== owner.accountFingerprint || !currentOwner()) {
+    throw ApiError.conflict('Runtime no longer owns this session')
+  }
+  const configuration = owner.snapshot?.configuration
+  if (!configuration) return
+  const { permissionMode } = configuration
+  const reasoningEffort = configuration.effort?.current
+  if (binding.modelId === owner.modelId && binding.reasoningEffort === reasoningEffort &&
+      (!permissionMode || permissionMode === info.permissionMode)) return
+  await sessions.appendSessionMetadata(sessionId, {
+    workDir: info.workDir,
+    ...(permissionMode && { permissionMode }),
+    executionBinding: { ...binding, modelId: owner.modelId, reasoningEffort },
+  }, { ...info, currentOwner })
+}
+
 export async function prepareRuntimeBinding(
   sessions: SessionService, installation: RuntimeInstallation, request: NewSessionInput | ResumeSessionInput,
+  expectedAccount?: string,
 ) {
   if (installation.driverId !== 'antigravity-acp') return
   const { sessionId, cwd } = request
@@ -126,25 +227,31 @@ export async function prepareRuntimeBinding(
       binding?.nativeSessionId !== nativeSessionId) {
     throw ApiError.conflict('Session binding does not match this runtime request')
   }
+  await verifyRuntimeWorkspace(sessionId, info)
   const installationFingerprint = createHash('sha256').update(await realpath(installation.executablePath)).digest('hex')
   if ((nativeSessionId || binding?.installationFingerprint) && binding?.installationFingerprint !== installationFingerprint) {
     throw ApiError.conflict('Restore the original Antigravity installation before resuming')
   }
-  return async (session: RuntimeSession) => {
+  return async (session: RuntimeSession, openingCurrent?: () => boolean) => {
     const { accountFingerprint } = session
-    if (!accountFingerprint || ((nativeSessionId || binding?.accountFingerprint) && binding?.accountFingerprint !== accountFingerprint)) {
+    if (!accountFingerprint || (expectedAccount && accountFingerprint !== expectedAccount) ||
+        ((nativeSessionId || binding?.accountFingerprint) && binding?.accountFingerprint !== accountFingerprint)) {
       throw ApiError.conflict('Verify the original Antigravity account before continuing')
     }
     if (nativeSessionId && nativeSessionId !== session.nativeSessionId) throw ApiError.conflict('Runtime resumed a different session')
     if (binding?.modelId && binding.modelId !== session.modelId) throw ApiError.conflict('Runtime model changed during recovery')
+    await verifyRuntimeWorkspace(sessionId, info)
+    const configuration = session.snapshot?.configuration
     await sessions.appendSessionMetadata(sessionId, {
       workDir: cwd,
+      ...(configuration?.permissionMode && { permissionMode: configuration.permissionMode }),
       executionBinding: {
         ...binding, schemaVersion: 1, engineId: installation.engineId, driverId: installation.driverId,
         installationId: installation.installationId, cwd, nativeSessionId: session.nativeSessionId,
         accountFingerprint, installationFingerprint,
         ...(session.modelId ? { modelId: session.modelId } : {}),
+        ...(configuration?.effort && { reasoningEffort: configuration.effort.current }),
       },
-    }, info)
+    }, { ...info, openingCurrent })
   }
 }

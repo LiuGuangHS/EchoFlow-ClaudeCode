@@ -12,11 +12,21 @@ export type ClaudeModelCatalogEntry = {
   name: string
   description: string
   context: string
+  maxOutputTokens?: number
   defaultReasoningEffort?: string
   supportedReasoningEfforts?: string[]
 }
 
 export const CLAUDE_MODEL_CATALOG: ClaudeModelCatalogEntry[] = [
+  {
+    id: 'claude-fable-5-2',
+    name: 'Fable 5.2',
+    description: 'Highest capability for long-running tasks',
+    context: '1m',
+    maxOutputTokens: 128_000,
+    defaultReasoningEffort: 'medium',
+    supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
   {
     id: 'claude-fable-5-1',
     name: 'Fable 5.1',
@@ -118,8 +128,11 @@ function normalizeModel(value: unknown): ClaudeModelCatalogEntry | null {
       : supportedReasoningEfforts.includes('medium') ? 'medium' : supportedReasoningEfforts[0]
     : undefined
 
+  const maxOutputTokens = typeof entry.max_tokens === 'number' && Number.isSafeInteger(entry.max_tokens) && entry.max_tokens > 0
+    ? entry.max_tokens : fallback?.maxOutputTokens
   return {
     id,
+    ...(maxOutputTokens && { maxOutputTokens }),
     name: typeof entry.display_name === 'string' && entry.display_name.trim()
       ? entry.display_name.trim()
       : fallback?.name ?? id,

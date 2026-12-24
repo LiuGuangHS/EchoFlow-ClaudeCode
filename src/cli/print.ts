@@ -3,6 +3,7 @@ import { createSessionMessageInbox, isPendingSessionMessage, sessionMessageUuid 
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { feature } from 'bun:bundle'
 import { readFile, stat } from 'fs/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { dirname } from 'path'
 import {
   downloadUserSettings,
@@ -41,7 +42,7 @@ import {
   parseAgentsFromJson,
 } from 'src/tools/AgentTool/loadAgentsDir.js'
 import type { Message, NormalizedUserMessage } from 'src/types/message.js'
-import type { QueuedCommand } from 'src/types/textInputTypes.js'
+import type { PromptSegment, QueuedCommand } from 'src/types/textInputTypes.js'
 import {
   dequeue,
   dequeueAllMatching,
@@ -158,6 +159,7 @@ import {
   resolveAgentMessageToolUseContext,
 } from 'src/utils/queryContext.js'
 import { runSideQuestion } from 'src/utils/sideQuestion.js'
+import { createPromptOptimizeControl } from './promptOptimize.js'
 import {
   processSessionStartHooks,
   processSetupHooks,
@@ -661,6 +663,31 @@ export function joinPromptValues(values: PromptValue[]): PromptValue {
   return values.flatMap(toBlocks)
 }
 
+/** The last supplied UUID represents its run on disk. Keep runs in queue order. */
+export function partitionBatchSegments(batch: readonly QueuedCommand[]): PromptSegment[] {
+  const segments: PromptSegment[] = []
+  let start = 0
+  while (start < batch.length) {
+    const head = batch[start]!
+    let end = start + 1
+    while (end < batch.length &&
+      !!batch[end]!.isSynthetic === !!head.isSynthetic &&
+      isDeepStrictEqual(batch[end]!.origin, head.origin)
+    ) {
+      end++
+    }
+    const run = batch.slice(start, end)
+    segments.push({
+      prompt: joinPromptValues(run.map(item => item.value)),
+      uuid: run.findLast(item => item.uuid)?.uuid,
+      origin: head.origin,
+      ...(head.isSynthetic ? { isSynthetic: true } : {}),
+    })
+    start = end
+  }
+  return segments
+}
+
 /**
  * Whether `next` can be batched into the same ask() call as `head`. Only
  * prompt-mode commands batch, and only when the workload tag matches (so the
@@ -677,6 +704,7 @@ export function canBatchWith(
     next.mode === 'prompt' &&
     !isPendingSessionMessage(head.uuid) &&
     !isPendingSessionMessage(next.uuid) &&
+    !head.ultracode && !next.ultracode &&
     next.workload === head.workload &&
     next.isMeta === head.isMeta &&
     !requiresComputerUse(head) &&
@@ -1776,6 +1804,7 @@ function runHeadlessStreaming(
     tools: [],
     configs: {},
   }
+  let browserMcpState: DynamicMcpState = { clients: [], tools: [], configs: {} }
 
   const computerUseMcp = createComputerUseMcpRefresh({
     readConfiguration: () => readComputerUseRefreshConfiguration(options.computerUse === true),
@@ -1899,6 +1928,7 @@ function runHeadlessStreaming(
 
   function applyMcpServerChanges(
     servers: Record<string, McpServerConfigForProcessTransport>,
+    scope?: 'echoflow-browser',
   ): Promise<{
     response: SDKControlMcpSetServersResponse
     sdkServersChanged: boolean
@@ -1910,6 +1940,33 @@ function runHeadlessStreaming(
       sdkServersChanged: boolean
     }> => {
       const oldSdkClientNames = new Set(sdkClients.map(c => c.name))
+      if (scope === 'echoflow-browser') {
+        const target = servers[scope]
+        const conflict = getAppState().mcp.clients.some(client =>
+          client.name === scope && !browserMcpState.clients.includes(client))
+        if (conflict || Object.keys(servers).some(name => name !== scope) ||
+            (target && (target.type !== 'http' || !/^http:\/\/127\.0\.0\.1:\d+\/mcp$/.test(target.url)))) {
+          return {
+            response: { added: [], removed: [], errors: { [scope]: 'Browser MCP name or transport unavailable' } },
+            sdkServersChanged: false,
+          }
+        }
+        // Reuse policy filtering, tool publication and teardown, with a diff limited to this binding.
+        const result = await handleMcpSetServers(
+          servers, { configs: {}, clients: [], tools: [] }, browserMcpState, setAppState,
+        )
+        browserMcpState = result.newDynamicState
+        if (target && !browserMcpState.clients.some(client => client.type === 'connected')) {
+          result.response.errors[scope] = 'Cannot connect the browser bridge'
+        }
+        return { response: result.response, sdkServersChanged: false }
+      }
+      if (browserMcpState.clients.length && Object.hasOwn(servers, 'echoflow-browser')) {
+        return {
+          response: { added: [], removed: [], errors: { 'echoflow-browser': 'Browser MCP name already in use' } },
+          sdkServersChanged: false,
+        }
+      }
 
       const result = await handleMcpSetServers(
         servers,
@@ -2047,7 +2104,7 @@ function runHeadlessStreaming(
         serverInfo:
           connection.type === 'connected' ? connection.serverInfo : undefined,
         error: connection.type === 'failed' ? connection.error : undefined,
-        config,
+        config: browserMcpState.clients.includes(current) ? undefined : config,
         scope: connection.config.scope,
         tools: serverTools,
         capabilities,
@@ -2312,15 +2369,19 @@ function runHeadlessStreaming(
           // side effects or orphanedPermission state, so they process singly.
           // Prompt commands greedily collect followers with matching workload.
           const batch: QueuedCommand[] = [command]
+          let promptSegments: PromptSegment[] | undefined
           if (command.mode === 'prompt') {
             while (canBatchWith(command, peek(isMainThread))) {
               batch.push(dequeue(isMainThread)!)
             }
             if (batch.length > 1) {
+              const segments = partitionBatchSegments(batch)
+              if (segments.length > 1) promptSegments = segments
               command = {
                 ...command,
-                value: joinPromptValues(batch.map(c => c.value)),
+                value: joinPromptValues(segments.map(segment => segment.prompt)),
                 uuid: batch.findLast(c => c.uuid)?.uuid ?? command.uuid,
+                skipSlashCommands: batch.some(c => c.skipSlashCommands),
               }
             }
           }
@@ -2336,14 +2397,14 @@ function runHeadlessStreaming(
           // local slash commands that never reached the model.
           const cacheSafeParamsAtTurnStart = getLastCacheSafeParams()
 
-          // QueryEngine will emit a replay for command.uuid (the last uuid in
-          // the batch) via its messagesToAck path. Emit replays here for the
-          // rest so consumers that track per-uuid delivery (clank's
-          // asyncMessages footer, CCR) see an ack for every message they sent,
-          // not just the one that survived the merge.
+          // Keep the early per-UUID acknowledgements for absorbed prompts.
+          // A mixed batch also has a transcript record per run, so its earlier
+          // run IDs must not be acknowledged again by the engine.
+          const replayed = new Set<string>()
           if (options.replayUserMessages && batch.length > 1) {
             for (const c of batch) {
               if (c.uuid && c.uuid !== command.uuid) {
+                replayed.add(c.uuid)
                 output.enqueue({
                   type: 'user',
                   message: { role: 'user', content: c.value },
@@ -2351,6 +2412,7 @@ function runHeadlessStreaming(
                   parent_tool_use_id: null,
                   uuid: c.uuid,
                   isReplay: true,
+                  ...(c.isSynthetic ? { isSynthetic: true } : {}),
                 } satisfies SDKUserMessageReplay)
               }
             }
@@ -2470,7 +2532,7 @@ function runHeadlessStreaming(
           // const-capture: TS loses `while ((command = dequeue()))` narrowing
           // inside the closure.
           const cmd = command
-          const requiredComputerUse = requiresComputerUse(cmd) && !isPendingSessionMessage(cmd.uuid)
+          const requiredComputerUse = batch.length === 1 && requiresComputerUse(cmd) && !isPendingSessionMessage(cmd.uuid)
             ? { unavailableMessage: computerUseUnavailableMessage(computerUseMcp.unavailableReason()) }
             : undefined
           await runWithWorkload(cmd.workload ?? options.workload, async () => {
@@ -2482,6 +2544,9 @@ function runHeadlessStreaming(
               prompt: input,
               promptUuid: cmd.uuid,
               isMeta: cmd.isMeta,
+              isSynthetic: cmd.isSynthetic,
+              skipSlashCommands: cmd.skipSlashCommands,
+              promptSegments,
               // Same derivation as handlePromptSubmit: a task notification that
               // starts its own turn is not the user's input.
               origin: cmd.origin ?? (cmd.mode === 'task-notification' ? ({ kind: 'task-notification' } as const) : undefined),
@@ -2514,7 +2579,11 @@ function runHeadlessStreaming(
               },
               customSystemPrompt: options.systemPrompt,
               appendSystemPrompt: options.appendSystemPrompt,
-              getAppState,
+              // A per-query view keeps the original session preference intact
+              // across cancellation, tool continuations and the next input.
+              getAppState: cmd.ultracode && userStartedTurn
+                ? () => ({ ...getAppState(), ultracode: true, effortValue: 'xhigh' as const })
+                : getAppState,
               setAppState,
               abortController,
               replayUserMessages: options.replayUserMessages,
@@ -2578,6 +2647,18 @@ function runHeadlessStreaming(
                 // agent progress is streamed in real-time, not batched until result.
                 for (const event of drainSdkEvents()) {
                   output.enqueue(event)
+                }
+                if (message.type === 'user' && message.isReplay && message.uuid) {
+                  if (replayed.has(message.uuid)) continue
+                  // The final record can contain text already acknowledged for
+                  // earlier UUIDs. Replay just the original input for this ID.
+                  if (batch.length > 1 && batchUuids.length === batch.length && message.uuid === cmd.uuid) {
+                    output.enqueue({
+                      ...message,
+                      message: { ...message.message, content: batch.at(-1)!.value },
+                    })
+                    continue
+                  }
                 }
                 output.enqueue(message)
               }
@@ -3045,6 +3126,29 @@ function runHeadlessStreaming(
     cronScheduler.start()
   }
 
+  const buildControlContext = (messages: Message[]) => buildSideQuestionFallbackParams({
+    tools: buildAllTools(getAppState()),
+    commands: currentCommands,
+    mcpClients: [...getAppState().mcp.clients, ...sdkClients, ...dynamicMcpState.clients],
+    messages,
+    readFileState,
+    getAppState,
+    setAppState,
+    customSystemPrompt: options.systemPrompt,
+    appendSystemPrompt: options.appendSystemPrompt,
+    thinkingConfig: options.thinkingConfig,
+    agents: currentAgents,
+  })
+  const promptOptimizer = createPromptOptimizeControl(async () => {
+    const messages = mutableMessages.slice()
+    const saved = getLastCacheSafeParams()
+    // A model selection can change after the last completed main turn.
+    const current = saved && saved.toolUseContext.options.mainLoopModel === getMainLoopModel()
+      ? saved
+      : await buildControlContext(messages)
+    return { ...current, forkContextMessages: messages }
+  })
+
   const sendControlResponseSuccess = function (
     message: SDKControlRequest,
     response?: Record<string, unknown>,
@@ -3425,6 +3529,7 @@ function runHeadlessStreaming(
           }
           const { response, sdkServersChanged } = await applyMcpServerChanges(
             message.request.servers,
+            message.request.scope,
           )
           sendControlResponseSuccess(message, response)
 
@@ -4365,6 +4470,12 @@ function runHeadlessStreaming(
               sendControlResponseError(message, errorMessage(e))
             }
           })()
+        } else if (message.request.subtype === 'optimize_prompt' || message.request.subtype === 'cancel_optimize_prompt') {
+          // Do not block stdin: cancellation and the main turn need the same control channel.
+          void promptOptimizer.handle(message.request).then(
+            result => { if (!inputClosed) sendControlResponseSuccess(message, result) },
+            error => { if (!inputClosed) sendControlResponseError(message, errorMessage(error)) },
+          )
         } else if (message.request.subtype === 'cancel_side_question') {
           const controller = sideQuestionControllers.get(message.request.question_id)
           controller?.abort(new Error('Side question cancelled'))
@@ -4386,23 +4497,7 @@ function runHeadlessStreaming(
               const saved = getLastCacheSafeParams()
               const cacheSafeParams = saved
                 ? { ...saved, forkContextMessages: currentMessages }
-                : await buildSideQuestionFallbackParams({
-                    tools: buildAllTools(getAppState()),
-                    commands: currentCommands,
-                    mcpClients: [
-                      ...getAppState().mcp.clients,
-                      ...sdkClients,
-                      ...dynamicMcpState.clients,
-                    ],
-                    messages: currentMessages,
-                    readFileState,
-                    getAppState,
-                    setAppState,
-                    customSystemPrompt: options.systemPrompt,
-                    appendSystemPrompt: options.appendSystemPrompt,
-                    thinkingConfig: options.thinkingConfig,
-                    agents: currentAgents,
-                  })
+                : await buildControlContext(currentMessages)
               const result = await runSideQuestion({ question, history, cacheSafeParams, signal: controller.signal })
               sendControlResponseSuccess(message, { response: result.response })
             } catch (e) {
@@ -4622,6 +4717,7 @@ function runHeadlessStreaming(
               uuid: message.uuid,
               timestamp: message.timestamp,
               isReplay: true,
+              ...(message.isSynthetic ? { isSynthetic: true } : {}),
             } as SDKUserMessageReplay)
           }
           // Historical dup = transcript already has this turn's output, so it
@@ -4646,9 +4742,13 @@ function runHeadlessStreaming(
         // file_attachments rides the protobuf catchall from the web composer.
         // Same-ref no-op when absent (no 'file_attachments' key).
         value: await resolveAndPrepend(message, message.message.content),
-        uuid: message.uuid,
+        // A host notice may be consumed by an active tool turn before the
+        // next queue drain. Give it a stable source ID even if the host didn't.
+        uuid: message.uuid ?? (message.isSynthetic ? randomUUID() : undefined),
         priority: message.priority,
         ...(message.isSynthetic ? { isSynthetic: true } : {}),
+        ...(process.env.CC_HAHA_SESSION_ID && !message.isSynthetic && message.ultracode === true
+          ? { ultracode: true } : {}),
       })
       // Increment prompt count for attribution tracking and save snapshot
       // The snapshot persists promptCount so it survives compaction
@@ -4665,6 +4765,7 @@ function runHeadlessStreaming(
       void run()
     }
     inputClosed = true
+    promptOptimizer.close()
     cronScheduler?.stop()
     if (!running && !outputClosing && mailboxPolls === 0) {
       outputClosing = true

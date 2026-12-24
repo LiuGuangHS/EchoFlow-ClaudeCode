@@ -98,7 +98,7 @@ describe('provider request compatibility configuration', () => {
   })
 
   test('keeps a known hard limit separate from the default budget and ignores invalid persisted budgets', () => {
-    const provider = { ...fixture, id: 'fixture', requestCompatibility: { outputTokenLimit: 128_000 } }
+    const provider = { ...fixture, id: 'fixture', runtimeKind: 'anthropic_compatible' as const, requestCompatibility: { outputTokenLimit: 128_000 } }
     expect(buildProviderManagedEnv(provider)[budgetEnvKey]).toBeUndefined()
     expect(buildProviderManagedEnv({ ...provider, requestCompatibility: {} })[budgetEnvKey]).toBeUndefined()
     for (const invalid of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {

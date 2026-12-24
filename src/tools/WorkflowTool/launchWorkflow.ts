@@ -12,6 +12,7 @@ import {
   completeWorkflowTask,
   enqueueWorkflowNotification,
   failWorkflowTask,
+  isLocalWorkflowTask,
   registerWorkflowTask,
   updateWorkflowProgressBatch,
   type LocalWorkflowTaskState,
@@ -87,24 +88,7 @@ export function launchWorkflow(params: LaunchWorkflowParams): LaunchedWorkflow {
   const scriptPath =
     params.scriptPath ?? getWorkflowScriptPath(workflowRunId, meta.name)
 
-  // A resumed run replaces the settled task for the same run id, so the
-  // progress view shows one entry instead of a stack of dead ones.
-  if (isResume) {
-    const tasks = toolUseContext.getAppState().tasks
-    for (const [id, task] of Object.entries(tasks)) {
-      if (
-        task.type === 'local_workflow' &&
-        task.workflowRunId === workflowRunId &&
-        task.status !== 'running'
-      ) {
-        setAppState(prev => {
-          const { [id]: _removed, ...rest } = prev.tasks
-          return { ...prev, tasks: rest }
-        })
-      }
-    }
-  }
-
+  toolUseContext.abortController?.signal.throwIfAborted()
   const task = registerWorkflowTask({
     taskId,
     script,
@@ -119,7 +103,22 @@ export function launchWorkflow(params: LaunchWorkflowParams): LaunchedWorkflow {
     ownerAgentId: toolUseContext.agentId,
     toolUseId,
   })
-  registerTask(task, setAppState)
+  // The registration and replacement must see the same task store, including
+  // when a nested tool has its own getAppState but writes through to the root.
+  registerTask(task, register => setAppState(prev => {
+    if (prev.tasks[taskId]) throw new Error('Workflow task id is already in use')
+    if (!isResume) return register(prev)
+    const tasks = { ...prev.tasks }
+    for (const [id, previous] of Object.entries(tasks)) {
+      if (!isLocalWorkflowTask(previous) || previous.workflowRunId !== workflowRunId) continue
+      if (previous.ownerAgentId !== task.ownerAgentId) throw new Error('Workflow owner does not match')
+      if (previous.status === 'running' || previous.status === 'pending' || !previous.notified) {
+        throw new Error('Workflow is already running or completing')
+      }
+      delete tasks[id]
+    }
+    return register({ ...prev, tasks })
+  }))
 
   if (!callerSuppliedPath) void persistScript(scriptPath, script)
 
@@ -130,22 +129,30 @@ export function launchWorkflow(params: LaunchWorkflowParams): LaunchedWorkflow {
     getTurnSpent: () => getTurnOutputTokens() - spentBeforeRun,
   }
 
+  const getTask = (): LocalWorkflowTaskState | undefined => {
+    let active: LocalWorkflowTaskState | undefined
+    updateTaskState<LocalWorkflowTaskState>(taskId, setAppState, current => {
+      if (current.type === 'local_workflow' && current.abortController === task.abortController) active = current
+      return current
+    })
+    return active
+  }
   const batcher = createProgressBatcher({
     taskId,
     toolUseId,
     setAppState,
-    getTask: () =>
-      toolUseContext.getAppState().tasks[taskId] as
-        | LocalWorkflowTaskState
-        | undefined,
+    getTask,
     fallbackDescription: task.description,
     startTime: task.startTime,
     summary: meta.description,
   })
 
+  const signal = task.abortController!.signal
+  signal.addEventListener('abort', batcher.cancel, { once: true })
   void (async () => {
     const journal = createRunJournal(workflowRunId)
     const journalSnapshot = isResume ? await journal.load() : undefined
+    if (signal.aborted) return
     const shared = createWorkflowSharedCounters()
     const nestedContext = {
       ...toolUseContext,
@@ -156,7 +163,7 @@ export function launchWorkflow(params: LaunchWorkflowParams): LaunchedWorkflow {
       controller: AbortController | undefined,
     ) => {
       updateTaskState<LocalWorkflowTaskState>(taskId, setAppState, current => {
-        if (!current.agentControllers) return current
+        if (current.abortController !== task.abortController || !current.agentControllers) return current
         if (controller) current.agentControllers.set(agentKey, controller)
         else current.agentControllers.delete(agentKey)
         return current
@@ -191,16 +198,11 @@ export function launchWorkflow(params: LaunchWorkflowParams): LaunchedWorkflow {
         }),
     })
 
+    if (signal.aborted) return
     batcher.flush()
-
-    const settled = toolUseContext.getAppState().tasks[taskId] as
-      | LocalWorkflowTaskState
-      | undefined
-    // A run the user stopped is already terminal; do not overwrite that.
-    if (settled && settled.status !== 'running') return
-
-    const totalTokens = settled?.totalTokens ?? 0
-    const totalToolCalls = settled?.totalToolCalls ?? 0
+    const settled = getTask()
+    if (!settled || settled.status !== 'running') return
+    const { totalTokens, totalToolCalls } = settled
     const status = outcome.error ? 'failed' : 'completed'
 
     if (outcome.error) {
@@ -240,7 +242,7 @@ export function launchWorkflow(params: LaunchWorkflowParams): LaunchedWorkflow {
       setAppState,
     })
   })().catch(async error => {
-    batcher.cancel()
+    if (signal.aborted || getTask()?.status !== 'running') return
     const message = error instanceof Error ? error.message : String(error)
     logForDebugging(`Workflow ${workflowRunId} crashed: ${message}`)
     await failWorkflowTask(taskId, message, 0, [], setAppState)
@@ -260,6 +262,9 @@ export function launchWorkflow(params: LaunchWorkflowParams): LaunchedWorkflow {
       args,
       setAppState,
     })
+  }).finally(() => {
+    signal.removeEventListener('abort', batcher.cancel)
+    batcher.cancel()
   })
 
   return { task, transcriptDir, scriptPath }
@@ -284,21 +289,24 @@ function createProgressBatcher(params: {
   let pending: WorkflowProgressEvent[] = []
   let timer: ReturnType<typeof setTimeout> | undefined
   let lastPanelEmit = 0
+  let cancelled = false
 
   const drain = (): void => {
     timer = undefined
-    if (pending.length === 0) return
+    if (cancelled || pending.length === 0) return
+    const before = params.getTask()
+    if (before?.status !== 'running') return
     const batch = pending
     pending = []
     updateWorkflowProgressBatch(params.taskId, batch, params.setAppState)
-    emitPanelProgress(batch)
+    const current = params.getTask()
+    if (current && current.progressVersion !== before.progressVersion) emitPanelProgress(batch, current)
   }
 
-  const emitPanelProgress = (batch: WorkflowProgressEvent[]): void => {
+  const emitPanelProgress = (batch: WorkflowProgressEvent[], task: LocalWorkflowTaskState): void => {
     const durable = batch.filter(isDurableWorkflowEvent)
     if (durable.length === 0) return
-    const task = params.getTask()
-    if (task?.type !== 'local_workflow' || task.status !== 'running') return
+    if (task.status !== 'running') return
 
     const lastAgent = [...durable]
       .reverse()
@@ -337,6 +345,7 @@ function createProgressBatcher(params: {
 
   return {
     push(event: WorkflowProgressEvent): void {
+      if (cancelled) return
       pending.push(event)
       if (!timer) {
         timer = setTimeout(drain, WORKFLOW_PROGRESS_BATCH_MS)
@@ -348,6 +357,7 @@ function createProgressBatcher(params: {
       drain()
     },
     cancel(): void {
+      cancelled = true
       if (timer) clearTimeout(timer)
       timer = undefined
       pending = []

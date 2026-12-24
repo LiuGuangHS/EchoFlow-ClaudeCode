@@ -80,7 +80,10 @@ export type ProjectConfig = {
   lastAPIDuration?: number
   lastAPIDurationWithoutRetries?: number
   lastDecodeDuration?: number
+  // This legacy field holds the previous session's sum, not its final request.
   lastTtftDuration?: number
+  lastTtftCount?: number
+  lastRequestTtftDuration?: number | null
   lastToolDuration?: number
   lastCost?: number
   lastDuration?: number

@@ -106,6 +106,15 @@ function fileSize(path: string): number {
   }
 }
 
+// Bun 1.4.3 exposes this cache at runtime but omits it from the SQLite
+// declarations. Strict close still checks for outstanding owned statements.
+export function closeIndexConnection(database: Database): void {
+  if ('clearQueryCache' in database && typeof database.clearQueryCache === 'function') {
+    database.clearQueryCache()
+  }
+  database.close(true)
+}
+
 export function openLocalIndexDatabase(options?: {
   path?: string
   scope?: string
@@ -123,8 +132,7 @@ export function openLocalIndexDatabase(options?: {
     configureConnection(database)
     migrateLocalIndexDatabase(database)
   } catch (error) {
-    database.clearQueryCache()
-    database.close(true)
+    closeIndexConnection(database)
     throw error
   }
 
@@ -252,8 +260,7 @@ export function openLocalIndexDatabase(options?: {
         statement.finalize?.()
       }
       statementCache.clear()
-      database.clearQueryCache()
-      database.close(true)
+      closeIndexConnection(database)
       closed = true
     },
   }

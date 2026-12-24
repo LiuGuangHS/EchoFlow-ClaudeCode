@@ -37,6 +37,12 @@ export function isValidPermissionMode(mode: unknown): mode is PermissionMode {
 }
 
 export class SettingsService {
+  private static suggestions = new AbortController()
+
+  get promptSuggestionSignal() {
+    return SettingsService.suggestions.signal
+  }
+
   private static writeLocks = new Map<string, Promise<void>>()
   private projectRoot?: string
 
@@ -244,6 +250,11 @@ export class SettingsService {
         )
       }
       await this.writeJsonFile(filePath, merged)
+      if (Object.hasOwn(settings, 'nextPromptSuggestionsEnabled') && merged.nextPromptSuggestionsEnabled !== true) {
+        const pending = SettingsService.suggestions
+        SettingsService.suggestions = new AbortController()
+        pending.abort()
+      }
     })
   }
 

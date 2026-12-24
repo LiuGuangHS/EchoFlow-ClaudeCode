@@ -11,14 +11,25 @@ import * as fs from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import * as path from 'node:path'
-import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
+import { getErrnoCode } from '../../utils/errors.js'
 import { parseFrontmatter } from '../../utils/frontmatterParser.js'
 import { findCanonicalGitRoot } from '../../utils/git.js'
 import { sanitizePath } from '../../utils/path.js'
-import { extractJsonStringField } from '../../utils/sessionStoragePortable.js'
+import { extractJsonStringField, getProjectsDir } from '../../utils/sessionStoragePortable.js'
 import { getCwd } from '../../utils/cwd.js'
 import { parseMemoryType } from '../../memdir/memoryTypes.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
+import {
+  collectMemoryFiles,
+  isMissingMemoryPath,
+  isValidProjectId,
+  MAX_MEMORY_FILE_BYTES,
+  memoryRevision,
+  readMemoryFile,
+  resolveMemoryDirectory,
+  resolveMemoryFilePath,
+  resolveMemoryProjectsDir,
+} from '../services/memoryFiles.js'
 
 type MemoryProject = {
   id: string
@@ -40,9 +51,6 @@ type MemoryFile = {
   isIndex: boolean
 }
 
-const MAX_MEMORY_FILE_BYTES = 512 * 1024
-const MAX_MEMORY_FILES = 500
-const MAX_MEMORY_PROJECT_ID_BYTES = 1024
 const MAX_MEMORY_PATH_BYTES = 4096
 const MAX_MEMORY_PATH_SEGMENT_BYTES = 255
 const PROJECT_LABEL_SESSION_SCAN_LIMIT = 10
@@ -79,12 +87,14 @@ export async function handleMemoryApi(
         throw ApiError.notFound(`Unknown memory endpoint: ${sub}`)
     }
   } catch (error) {
+    if (req.method === 'GET' && segments[2] === 'file' && isMissingMemoryPath(error)) {
+      return errorResponse(ApiError.notFound('Memory file not found'))
+    }
     return errorResponse(error)
   }
 }
 
 async function listMemoryProjects(cwd?: string): Promise<MemoryProject[]> {
-  const projectsDir = getProjectsDir()
   const currentCwd = cwd || getCwd()
   const currentProjectId = getProjectIdForCwd(currentCwd)
   const projects = new Map<string, MemoryProject>()
@@ -92,28 +102,38 @@ async function listMemoryProjects(cwd?: string): Promise<MemoryProject[]> {
   addProject(projects, currentProjectId, true)
 
   let entries: import('node:fs').Dirent[]
+  let projectsDir: string
   try {
+    projectsDir = await resolveMemoryProjectsDir()
     entries = await fs.readdir(projectsDir, { withFileTypes: true })
   } catch {
-    entries = []
+    return []
   }
 
   for (const entry of entries) {
-    if (!entry.isDirectory()) continue
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
     addProject(projects, entry.name, entry.name === currentProjectId)
   }
 
   const resolved = await Promise.all(
     Array.from(projects.values()).map(async project => {
-      const [fileCount, label] = await Promise.all([
-        countMarkdownFiles(project.memoryDir),
+      let memoryDir: string
+      try {
+        memoryDir = await resolveMemoryDirectory(project.id, false, projectsDir)
+        if (!(await directoryExists(memoryDir))) return project
+      } catch {
+        // An inaccessible or invalid project must not hide its siblings.
+        return project
+      }
+      const [files, label] = await Promise.all([
+        collectMemoryFiles(memoryDir),
         resolveProjectLabel(project.id, currentCwd),
       ])
       return {
         ...project,
         label,
-        exists: fileCount > 0 || (await directoryExists(project.memoryDir)),
-        fileCount,
+        exists: true,
+        fileCount: files.length,
       }
     }),
   )
@@ -145,69 +165,48 @@ function addProject(projects: Map<string, MemoryProject>, id: string, isCurrent:
 }
 
 async function listMemoryFiles(projectId: string): Promise<MemoryFile[]> {
-  const memoryDir = await ensureMemoryDirBoundary(projectId, { mustExist: false })
-  if (!(await directoryExists(memoryDir))) return []
+  let memoryDir: string
+  try {
+    memoryDir = await resolveMemoryDirectory(projectId)
+  } catch (error) {
+    if (isMissingMemoryPath(error)) return []
+    throw error
+  }
 
   const files: MemoryFile[] = []
-
-  async function walk(dir: string, prefix = ''): Promise<void> {
-    if (files.length >= MAX_MEMORY_FILES) return
-
-    let entries: import('node:fs').Dirent[]
+  for (const { relativePath, fullPath } of await collectMemoryFiles(memoryDir)) {
+    const name = path.basename(relativePath)
+    let stat: import('node:fs').Stats
     try {
-      entries = await fs.readdir(dir, { withFileTypes: true })
+      stat = await fs.lstat(fullPath)
     } catch {
-      return
+      continue
     }
-
-    entries.sort((a, b) => {
-      if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
-      return a.name.localeCompare(b.name)
-    })
-
-    for (const entry of entries) {
-      if (files.length >= MAX_MEMORY_FILES) break
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue
-
-      const relativePath = prefix ? `${prefix}/${entry.name}` : entry.name
-      const fullPath = path.join(dir, entry.name)
-      if (entry.isDirectory()) {
-        await walk(fullPath, relativePath)
-        continue
-      }
-      if (!entry.isFile() || !entry.name.endsWith('.md')) continue
-
-      const stat = await fs.stat(fullPath)
-      let type: string | undefined
-      let description: string | undefined
+    if (!stat.isFile()) continue
+    let type: string | undefined
+    let description: string | undefined
+    if (stat.size <= MAX_MEMORY_FILE_BYTES) {
       try {
-        if (stat.size <= MAX_MEMORY_FILE_BYTES) {
-          const raw = await fs.readFile(fullPath, 'utf-8')
-          const parsed = parseFrontmatter(raw, fullPath)
-          type = parseMemoryType(parsed.frontmatter.type) ?? undefined
-          description =
-            typeof parsed.frontmatter.description === 'string'
-              ? parsed.frontmatter.description
-              : undefined
-        }
+        const { content } = await readMemoryFile(fullPath, relativePath)
+        const { frontmatter } = parseFrontmatter(content, fullPath)
+        type = parseMemoryType(frontmatter.type) ?? undefined
+        description = typeof frontmatter.description === 'string' ? frontmatter.description : undefined
       } catch {
         // Metadata is best-effort. The file remains editable from the UI.
       }
-
-      files.push({
-        path: relativePath,
-        name: entry.name,
-        bytes: stat.size,
-        updatedAt: stat.mtime.toISOString(),
-        type,
-        description,
-        title: relativePath === 'MEMORY.md' ? 'MEMORY.md' : entry.name.replace(/\.md$/, ''),
-        isIndex: relativePath === 'MEMORY.md',
-      })
     }
+    files.push({
+      path: relativePath,
+      name,
+      bytes: stat.size,
+      updatedAt: stat.mtime.toISOString(),
+      type,
+      description,
+      title: relativePath === 'MEMORY.md' ? 'MEMORY.md' : name.replace(/\.md$/, ''),
+      isIndex: relativePath === 'MEMORY.md',
+    })
   }
 
-  await walk(memoryDir)
   return files.sort((a, b) => {
     if (a.isIndex !== b.isIndex) return a.isIndex ? -1 : 1
     return a.path.localeCompare(b.path)
@@ -218,35 +217,8 @@ async function handleMemoryFile(req: Request, url: URL): Promise<Response> {
   if (req.method === 'GET') {
     const projectId = requireProjectId(url)
     const relativePath = requireMemoryPath(url.searchParams.get('path'))
-    const fullPath = await resolveMemoryFilePath(projectId, relativePath, {
-      mustExist: true,
-    })
-    const fileHandle = await fs.open(fullPath, 'r')
-    try {
-      const before = await fileHandle.stat()
-      if (before.size > MAX_MEMORY_FILE_BYTES) {
-        throw ApiError.badRequest(`Memory file is too large to edit: ${relativePath}`)
-      }
-      const content = await fileHandle.readFile({ encoding: 'utf-8' })
-      const after = await fileHandle.stat()
-      if (
-        before.size !== after.size ||
-        before.mtimeMs !== after.mtimeMs ||
-        Buffer.byteLength(content, 'utf-8') > MAX_MEMORY_FILE_BYTES
-      ) {
-        throw ApiError.conflict(`Memory file changed while it was being read: ${relativePath}`)
-      }
-      return Response.json({
-        file: {
-          path: relativePath,
-          content,
-          updatedAt: after.mtime.toISOString(),
-          bytes: after.size,
-        },
-      })
-    } finally {
-      await fileHandle.close()
-    }
+    const fullPath = await resolveMemoryFilePath(projectId, relativePath)
+    return Response.json({ file: await readMemoryFile(fullPath, relativePath) })
   }
 
   if (req.method === 'PUT') {
@@ -277,42 +249,59 @@ async function handleMemoryFile(req: Request, url: URL): Promise<Response> {
       )
     }
 
-    const fullPath = await resolveMemoryFilePath(projectId, relativePath, {
-      mustExist: false,
-    })
-    const memoryDir = await ensureMemoryDirBoundary(projectId, { mustExist: false })
-    await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 })
-    await assertWithinDirectory(path.dirname(fullPath), memoryDir, true)
-    if (await fileExists(fullPath)) {
-      await assertWithinDirectory(fullPath, memoryDir, true)
+    const { expectedRevision, createOnly = false } = body
+    if (
+      (expectedRevision !== undefined && (
+        typeof expectedRevision !== 'string' || !/^[a-f0-9]{64}$/.test(expectedRevision) ||
+        expectedUpdatedAt === undefined
+      )) ||
+      typeof createOnly !== 'boolean' ||
+      (createOnly && expectedUpdatedAt !== undefined)
+    ) {
+      throw ApiError.badRequest('Invalid memory save precondition')
     }
-    const stat = await enqueueMemoryFileWrite(fullPath, async () => {
-      if (expectedUpdatedAt !== undefined && expectedBytes !== undefined) {
-        let current: import('node:fs').Stats
-        try {
-          current = await fs.stat(fullPath)
-        } catch {
-          throw ApiError.conflict(`Memory file changed before it could be saved: ${relativePath}`)
-        }
-        if (
-          current.mtime.toISOString() !== expectedUpdatedAt ||
-          current.size !== expectedBytes
-        ) {
-          throw ApiError.conflict(`Memory file changed before it could be saved: ${relativePath}`)
-        }
-      }
 
-      await writeFileAtomically(fullPath, content)
-      return fs.stat(fullPath)
-    })
-    return Response.json({
-      ok: true,
-      file: {
-        path: relativePath,
-        updatedAt: stat.mtime.toISOString(),
-        bytes: stat.size,
-      },
-    })
+    const canCreate = expectedUpdatedAt === undefined
+    const conflict = () => ApiError.conflict(`Memory file changed before it could be saved: ${relativePath}`)
+    try {
+      const fullPath = await resolveMemoryFilePath(projectId, relativePath, canCreate)
+      const stat = await enqueueMemoryFileWrite(fullPath, async () => {
+        if (canCreate) await fs.mkdir(path.dirname(fullPath), { recursive: true, mode: 0o700 })
+        return writeFileAtomically(fullPath, content, createOnly, async () => {
+          // Recheck after queueing and syncing the temporary file. A changed
+          // link must not redirect an accepted write to a different target.
+          if (await resolveMemoryFilePath(projectId, relativePath, canCreate) !== fullPath) {
+            throw conflict()
+          }
+          if (canCreate) return
+          const current = await fs.lstat(fullPath)
+          if (!current.isFile() || current.mtime.toISOString() !== expectedUpdatedAt || current.size !== expectedBytes) {
+            throw conflict()
+          }
+          if (expectedRevision !== undefined) {
+            const latest = await readMemoryFile(fullPath, relativePath)
+            if (latest.revision !== expectedRevision) throw conflict()
+          }
+        })
+      })
+      return Response.json({
+        ok: true,
+        file: {
+          path: relativePath,
+          updatedAt: stat.mtime.toISOString(),
+          bytes: stat.size,
+          revision: memoryRevision(stat, content),
+        },
+      })
+    } catch (error) {
+      if ((!canCreate && isMissingMemoryPath(error)) || (createOnly && getErrnoCode(error) === 'EEXIST')) {
+        throw conflict()
+      }
+      if (getErrnoCode(error) === 'ENOTDIR' || getErrnoCode(error) === 'EISDIR') {
+        throw ApiError.badRequest('Invalid memory file path')
+      }
+      throw error
+    }
   }
 
   throw methodNotAllowed(req.method)
@@ -347,85 +336,6 @@ function requireMemoryPath(value: string | null | undefined): string {
     throw ApiError.badRequest('Memory path must be a relative .md file path')
   }
   return normalized
-}
-
-async function resolveMemoryFilePath(
-  projectId: string,
-  relativePath: string,
-  opts: { mustExist: boolean },
-): Promise<string> {
-  const memoryDir = await ensureMemoryDirBoundary(projectId, {
-    mustExist: opts.mustExist,
-  })
-  const candidate = path.resolve(memoryDir, relativePath)
-  await assertWithinDirectory(candidate, memoryDir, opts.mustExist)
-  return candidate
-}
-
-async function ensureMemoryDirBoundary(
-  projectId: string,
-  opts: { mustExist: boolean },
-): Promise<string> {
-  if (!isValidProjectId(projectId)) {
-    throw ApiError.badRequest('Invalid projectId')
-  }
-  const projectsDir = path.resolve(getProjectsDir())
-  const projectDir = path.resolve(projectsDir, projectId)
-  await assertWithinDirectory(projectDir, projectsDir, false)
-  const memoryDir = path.resolve(projectDir, 'memory')
-  if (await directoryExists(projectDir)) {
-    await assertWithinDirectory(projectDir, projectsDir, true)
-  }
-  if (await directoryExists(memoryDir)) {
-    await assertWithinDirectory(memoryDir, projectDir, true)
-  }
-  if (opts.mustExist && !(await directoryExists(memoryDir))) {
-    throw ApiError.notFound(`Memory project not found: ${projectId}`)
-  }
-  return memoryDir
-}
-
-async function assertWithinDirectory(
-  candidate: string,
-  directory: string,
-  mustExist: boolean,
-): Promise<void> {
-  const resolvedDirectory = mustExist
-    ? await safeRealpath(directory)
-    : path.resolve(directory)
-  const resolvedCandidate = mustExist
-    ? await safeRealpath(candidate)
-    : path.resolve(candidate)
-  const boundary = resolvedDirectory.endsWith(path.sep)
-    ? resolvedDirectory
-    : `${resolvedDirectory}${path.sep}`
-  if (resolvedCandidate !== resolvedDirectory && !resolvedCandidate.startsWith(boundary)) {
-    throw ApiError.badRequest('Path escapes memory directory')
-  }
-}
-
-async function safeRealpath(targetPath: string): Promise<string> {
-  try {
-    return await fs.realpath(targetPath)
-  } catch {
-    return path.resolve(targetPath)
-  }
-}
-
-function isValidProjectId(projectId: string): boolean {
-  return (
-    projectId.length > 0 &&
-    Buffer.byteLength(projectId, 'utf-8') <= MAX_MEMORY_PROJECT_ID_BYTES &&
-    !/[\0-\x1f\x7f]/.test(projectId) &&
-    !projectId.includes('/') &&
-    !projectId.includes('\\') &&
-    projectId !== '.' &&
-    projectId !== '..'
-  )
-}
-
-function getProjectsDir(): string {
-  return path.join(getClaudeConfigHomeDir(), 'projects')
 }
 
 function getProjectIdForCwd(cwd: string): string {
@@ -565,40 +475,6 @@ async function directoryExists(dir: string): Promise<boolean> {
   }
 }
 
-async function fileExists(filePath: string): Promise<boolean> {
-  try {
-    const stat = await fs.stat(filePath)
-    return stat.isFile()
-  } catch {
-    return false
-  }
-}
-
-async function countMarkdownFiles(dir: string): Promise<number> {
-  let count = 0
-  async function walk(current: string): Promise<void> {
-    if (count >= MAX_MEMORY_FILES) return
-    let entries: import('node:fs').Dirent[]
-    try {
-      entries = await fs.readdir(current, { withFileTypes: true })
-    } catch {
-      return
-    }
-    for (const entry of entries) {
-      if (count >= MAX_MEMORY_FILES) break
-      if (entry.name.startsWith('.')) continue
-      const fullPath = path.join(current, entry.name)
-      if (entry.isDirectory()) {
-        await walk(fullPath)
-      } else if (entry.isFile() && entry.name.endsWith('.md')) {
-        count++
-      }
-    }
-  }
-  await walk(dir)
-  return count
-}
-
 async function parseJsonBody(req: Request): Promise<Record<string, unknown>> {
   try {
     const body = await req.json()
@@ -611,6 +487,8 @@ async function parseJsonBody(req: Request): Promise<Record<string, unknown>> {
       'content',
       'expectedUpdatedAt',
       'expectedBytes',
+      'expectedRevision',
+      'createOnly',
     ])
     if (Object.keys(body).some(key => !allowedFields.has(key))) {
       throw ApiError.badRequest('JSON body contains unsupported fields')
@@ -638,21 +516,31 @@ async function enqueueMemoryFileWrite<T>(
   }
 }
 
-async function writeFileAtomically(filePath: string, content: string): Promise<void> {
+async function writeFileAtomically(
+  filePath: string,
+  content: string,
+  createOnly: boolean,
+  beforeCommit: () => Promise<void>,
+): Promise<import('node:fs').Stats> {
   const tempPath = path.join(
     path.dirname(filePath),
-    `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`,
+    `.memory.${process.pid}.${randomUUID()}.tmp`,
   )
-  let handle: fs.FileHandle | undefined
+  const handle = await fs.open(tempPath, 'wx', 0o600)
   try {
-    handle = await fs.open(tempPath, 'wx', 0o600)
-    await handle.writeFile(content, { encoding: 'utf-8' })
-    await handle.sync()
-    await handle.close()
-    handle = undefined
-    await fs.rename(tempPath, filePath)
+    let stat: import('node:fs').Stats
+    try {
+      await handle.writeFile(content, { encoding: 'utf-8' })
+      await handle.sync()
+      stat = await handle.stat()
+    } finally {
+      await handle.close()
+    }
+    await beforeCommit()
+    if (createOnly) await fs.link(tempPath, filePath)
+    else await fs.rename(tempPath, filePath)
+    return stat
   } finally {
-    await handle?.close().catch(() => undefined)
     await fs.unlink(tempPath).catch(() => undefined)
   }
 }

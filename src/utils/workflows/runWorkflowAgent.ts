@@ -119,6 +119,7 @@ export async function runWorkflowAgent(
     onProgress,
   } = params
 
+  abortController.signal.throwIfAborted()
   const agentDefinition = resolveAgentDefinition(toolUseContext, opts)
   const schemaTool = buildSchemaTool(opts?.schema)
   if (schemaTool && 'error' in schemaTool) {
@@ -144,6 +145,7 @@ export async function runWorkflowAgent(
 
   const agentId = createAgentId()
   onAgentId(agentId)
+  abortController.signal.throwIfAborted()
 
   const promptText = schemaTool
     ? `${prompt}${workflowStructuredOutputNote(SYNTHETIC_OUTPUT_TOOL_NAME)}`
@@ -172,6 +174,7 @@ export async function runWorkflowAgent(
     worktree ? runWithCwdOverride(worktree.worktreePath, fn) : fn()
 
   try {
+    abortController.signal.throwIfAborted()
     const iterator = runInCwd(() =>
       runAgent({
         agentDefinition,
@@ -208,6 +211,7 @@ export async function runWorkflowAgent(
     )
 
     for await (const message of iterator) {
+      abortController.signal.throwIfAborted()
       messages.push(message)
       if (
         message.type === 'attachment' &&
@@ -239,6 +243,7 @@ export async function runWorkflowAgent(
     }
   }
 
+  abortController.signal.throwIfAborted()
   const value = schemaTool
     ? structuredOutput
     : extractFinalText(messages)
@@ -335,12 +340,13 @@ export function createWorkflowAgentController(
   parent: AbortSignal | undefined,
 ): AbortController {
   const controller = createAbortController()
-  if (parent) {
-    if (parent.aborted) controller.abort(parent.reason)
-    else
-      parent.addEventListener('abort', () => controller.abort(parent.reason), {
-        once: true,
-      })
+  if (parent?.aborted) controller.abort(parent.reason)
+  else if (parent) {
+    const onAbort = () => controller.abort(parent.reason)
+    parent.addEventListener('abort', onAbort, { once: true })
+    controller.signal.addEventListener('abort', () => {
+      parent.removeEventListener('abort', onAbort)
+    }, { once: true })
   }
   return controller
 }

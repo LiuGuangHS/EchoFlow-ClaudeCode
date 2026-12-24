@@ -36,9 +36,16 @@ function clearConfigPathCaches() {
   _setGlobalConfigCacheForTesting(null)
 }
 
+// Temporary roots can themselves be inside a repository. Give each distinct
+// project its own identity so a parent repository cannot merge their scopes.
+async function createProject(directory: string) {
+  await fs.mkdir(path.join(directory, '.git'), { recursive: true })
+}
+
 async function setup() {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'claude-mcp-test-'))
   projectRoot = path.join(tmpDir, 'project')
+  await createProject(projectRoot)
   await fs.mkdir(path.join(projectRoot, '.claude'), { recursive: true })
 
   originalConfigDir = process.env.CLAUDE_CONFIG_DIR
@@ -119,6 +126,91 @@ describe('MCP API', () => {
     await teardown()
   })
 
+  async function importServers(action: 'preview' | 'apply', mcpServers: Record<string, unknown>, cwd = projectRoot, scope = 'project') {
+    const { req, url, segments } = makeRequest('POST', '/api/mcp/import/' + action, {
+      cwd, scope, config: { mcpServers },
+    })
+    return handleMcpApi(req, url, segments)
+  }
+
+  it('previews each MCP entry without writing, connecting, leaking secrets or dropping invalid fields', async () => {
+    const file = path.join(projectRoot, '.mcp.json')
+    const original = JSON.stringify({ future: 1, mcpServers: { taken: { command: 'old' } } })
+    await fs.writeFile(file, original)
+    const response = await importServers('preview', {
+      good: { command: 'node', env: { KEY: 'private-value' } },
+      taken: { type: 'http', url: 'https://example.invalid' },
+      invalid: { command: 'node', args: [1] },
+      malformed: { type: 'sse', url: 'file:///tmp/x' },
+      ambiguous: { command: 'node', disabled: true },
+      remote: { type: 'http', url: 'https://example.invalid', headers: { Authorization: 'private-value' } },
+      constructor: { command: 'node' },
+    })
+    expect(response.status).toBe(200)
+    const text = await response.text()
+    expect(text).not.toContain('private-value')
+    expect(JSON.parse(text).items.map(({ name, status }: { name: string; status: string }) => [name, status])).toEqual([
+      ['good', 'add'], ['taken', 'conflict'], ['invalid', 'invalid'], ['malformed', 'invalid'],
+      ['ambiguous', 'invalid'], ['remote', 'add'], ['constructor', 'invalid'],
+    ])
+    expect(await fs.readFile(file, 'utf8')).toBe(original)
+    expect(connectSpy).not.toHaveBeenCalled()
+  })
+
+  it('rechecks import conflicts, keeps unknown values, and reads back accepted registrations', async () => {
+    const file = path.join(projectRoot, '.mcp.json')
+    const entry = { type: 'http', url: 'https://example.invalid/mcp', oauth: { clientId: 'client', xaa: true } }
+    const existing = { command: 'old', future: { mode: 2 } }
+    expect((await importServers('preview', { taken: entry })).status).toBe(200)
+    await fs.writeFile(file, JSON.stringify({ future: true, mcpServers: { taken: existing } }))
+    for (const [name, status] of [['taken', 'conflict'], ['fresh', 'added'], ['fresh', 'conflict']] as const) {
+      const response = await importServers('apply', { [name]: entry })
+      expect(await response.json()).toMatchObject({ items: [{ name, status }] })
+    }
+    expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
+      future: true, mcpServers: { taken: existing, fresh: entry },
+    })
+    expect(connectSpy).not.toHaveBeenCalled()
+  })
+
+  it('reconciles an MCP import that persisted before the project registry returned an error', async () => {
+    const entry = { type: 'http', url: 'https://fixture.invalid' }
+    const file = path.join(projectRoot, '.mcp.json')
+    const write = spyOn(mcpConfig, 'addMcpConfig').mockImplementationOnce(async (name, config) => {
+      await fs.writeFile(file, JSON.stringify({ mcpServers: { [name]: config } }))
+      throw new Error('project registry unavailable')
+    })
+    try {
+      const response = await importServers('apply', { confirmed: entry })
+      expect(await response.json()).toMatchObject({ items: [{ name: 'confirmed', status: 'added' }] })
+      const repeat = await importServers('apply', { confirmed: entry })
+      expect(await repeat.json()).toMatchObject({ items: [{ name: 'confirmed', status: 'conflict' }] })
+      expect(write).toHaveBeenCalledTimes(1)
+    } finally { write.mockRestore() }
+  })
+
+  it('requires the exact MCP import route and method before any mutation', async () => {
+    const input = { scope: 'project', cwd: projectRoot, config: { mcpServers: { example: { command: 'node' } } } }
+    for (const [method, endpoint, status] of [
+      ['POST', '/api/mcp/import/apply/extra', 404],
+      ['PUT', '/api/mcp/import/preview', 405],
+    ] as const) {
+      const { req, url, segments } = makeRequest(method, endpoint, input)
+      const response = await handleMcpApi(req, url, segments)
+      expect(response.status).toBe(status)
+      expect(await fs.readdir(projectRoot)).not.toContain('.mcp.json')
+    }
+  })
+
+  it('rejects ambiguous targets and multi-entry writes without touching the project file', async () => {
+    const entry = { command: 'node' }
+    expect((await importServers('apply', { a: entry, b: entry })).status).toBe(400)
+    expect((await importServers('apply', { a: entry }, '')).status).toBe(400)
+    expect((await importServers('apply', { a: entry }, projectRoot, 'managed')).status).toBe(400)
+    expect((await importServers('preview', {})).status).toBe(400)
+    expect(await fs.readdir(projectRoot)).not.toContain('.mcp.json')
+  })
+
   it('writes local MCP config and disabled state to the requested cwd project', async () => {
     const previousNodeEnv = process.env.NODE_ENV
     const previousOriginalCwd = getOriginalCwd()
@@ -126,8 +218,8 @@ describe('MCP API', () => {
     const projectB = path.join(tmpDir, 'project-b')
     const projectAKey = normalizePathForConfigKey(projectA)
     const projectBKey = normalizePathForConfigKey(projectB)
-    await fs.mkdir(projectA, { recursive: true })
-    await fs.mkdir(projectB, { recursive: true })
+    await createProject(projectA)
+    await createProject(projectB)
 
     process.env.NODE_ENV = 'development'
     clearConfigPathCaches()
@@ -259,7 +351,7 @@ describe('MCP API', () => {
   it('lists project paths that contain user-private MCP servers', async () => {
     const previousNodeEnv = process.env.NODE_ENV
     const projectB = path.join(tmpDir, 'project-b')
-    await fs.mkdir(projectB, { recursive: true })
+    await createProject(projectB)
     process.env.NODE_ENV = 'development'
     clearConfigPathCaches()
 
@@ -298,7 +390,7 @@ describe('MCP API', () => {
     const previousNodeEnv = process.env.NODE_ENV
     // A directory that never hosted a session — the shape of the bug report.
     const freshProject = path.join(tmpDir, 'fresh-project')
-    await fs.mkdir(freshProject, { recursive: true })
+    await createProject(freshProject)
     process.env.NODE_ENV = 'development'
     clearConfigPathCaches()
 
@@ -341,7 +433,7 @@ describe('MCP API', () => {
     // Simulates a target project configured by a build without target
     // registration (or a hand-written .mcp.json): file exists, no registry entry.
     const legacyProject = path.join(tmpDir, 'legacy-project')
-    await fs.mkdir(legacyProject, { recursive: true })
+    await createProject(legacyProject)
     await fs.writeFile(
       path.join(legacyProject, '.mcp.json'),
       JSON.stringify({ mcpServers: { 'legacy-tools': { type: 'stdio', command: 'npx', args: ['x'] } } }),
@@ -379,8 +471,8 @@ describe('MCP API', () => {
     const previousNodeEnv = process.env.NODE_ENV
     const projectA = path.join(tmpDir, 'move-src')
     const projectB = path.join(tmpDir, 'move-dst')
-    await fs.mkdir(projectA, { recursive: true })
-    await fs.mkdir(projectB, { recursive: true })
+    await createProject(projectA)
+    await createProject(projectB)
     process.env.NODE_ENV = 'development'
     clearConfigPathCaches()
 
@@ -433,8 +525,8 @@ describe('MCP API', () => {
   it('updates project MCP servers from their previous cwd into the selected target cwd', async () => {
     const projectA = path.join(tmpDir, 'project-a')
     const projectB = path.join(tmpDir, 'project-b')
-    await fs.mkdir(projectA, { recursive: true })
-    await fs.mkdir(projectB, { recursive: true })
+    await createProject(projectA)
+    await createProject(projectB)
 
     const create = makeRequest('POST', '/api/mcp', {
       cwd: projectA,
@@ -1059,7 +1151,7 @@ describe('MCP API', () => {
 
   it('does not sync a project-specific toggle into a session from another project', async () => {
     const otherProject = path.join(tmpDir, 'other-project')
-    await fs.mkdir(otherProject, { recursive: true })
+    await createProject(otherProject)
     const create = makeRequest('POST', '/api/mcp', {
       cwd: projectRoot,
       name: 'project-only',

@@ -1,4 +1,5 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
+import { getEventListeners } from 'node:events'
 import type { ToolUseContext } from '../../Tool.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import { executeWorkflowScript, prepareWorkflowScript } from './runtime.js'
@@ -7,6 +8,7 @@ import type {
   WorkflowAgentRunResult,
 } from './runWorkflowAgent.js'
 import type { WorkflowProgressEvent } from './types.js'
+import type { WorkflowJournal } from './journal.js'
 
 /**
  * Drive a whole script through the real VM sandbox with a scripted stand-in
@@ -19,6 +21,8 @@ async function run(
     agent?: (params: WorkflowAgentRunParams) => Promise<unknown>
     args?: unknown
     abortController?: AbortController
+    journal?: WorkflowJournal
+    onController?: (key: string, controller?: AbortController) => void
     ownerAgentId?: ToolUseContext['agentId']
   } = {},
 ) {
@@ -42,7 +46,8 @@ async function run(
     args: options.args,
     seedPhaseTitles: prepared.meta.phases?.map(phase => phase.title),
     onProgress: event => events.push(event),
-    onAgentController: () => {},
+    journal: options.journal,
+    onAgentController: options.onController ?? (() => {}),
     runAgentImpl: async (
       params: WorkflowAgentRunParams,
     ): Promise<WorkflowAgentRunResult> => {
@@ -63,6 +68,71 @@ async function run(
 const META = "export const meta = { name: 'demo', description: 'A demo' }\n"
 
 describe('executeWorkflowScript', () => {
+  test('an already cancelled script produces no phase, console output or agent calls', async () => {
+    const abortController = new AbortController()
+    abortController.abort()
+    const { events, outcome } = await run(META + "phase('late'); console.log('late'); return 'late'", { abortController })
+    expect(outcome.error).toBe('Workflow aborted')
+    expect(events).toEqual([])
+    expect(outcome.logs).toEqual([])
+    expect(getEventListeners(abortController.signal, 'abort')).toHaveLength(0)
+  })
+
+  test('successful agents and the VM detach from a reusable parent without cancelling it', async () => {
+    const abortController = new AbortController()
+    await run(META + "await agent('a'); await agent('b')", { abortController })
+    expect(abortController.signal.aborted).toBe(false)
+    expect(getEventListeners(abortController.signal, 'abort')).toHaveLength(0)
+  })
+
+  for (const stop of ['abort', 'return']) {
+    test('a script ' + stop + ' releases a pending worker and rejects late progress and journal writes', async () => {
+      const abortController = new AbortController()
+      const ready = Promise.withResolvers<WorkflowAgentRunParams>()
+      const late = Promise.withResolvers<void>()
+      const journalRows: unknown[] = []
+      const active = new Set<string>()
+      const intervals = spyOn(globalThis, 'setInterval')
+      const cleared = spyOn(globalThis, 'clearInterval')
+      try {
+        const body = stop === 'abort' ? "await agent('first'); await agent('second')" : "void agent('first'); return 'done'"
+        const running = run(META + body, {
+          abortController,
+          journal: {
+            append: async (row: unknown) => { journalRows.push(row) },
+            flush: async () => {},
+          } as unknown as WorkflowJournal,
+          agent: async params => { ready.resolve(params); await late.promise; return 'late' },
+          onController: (key, controller) => {
+            if (controller) active.add(key)
+            else active.delete(key)
+          },
+        })
+        const worker = await ready.promise
+        if (stop === 'abort') abortController.abort()
+        const { outcome, events } = await running
+        const before = [...events]
+        const registered = active.size
+        const timer = intervals.mock.results[0]?.value
+        const released = cleared.mock.calls.some(args => args[0] === timer)
+        worker.onProgress({ tokens: 90, toolCalls: 2 })
+        worker.onAgentId('too-late')
+        late.resolve()
+        await Bun.sleep(5)
+        expect(outcome.error).toBe(stop === 'abort' ? 'Workflow aborted' : undefined)
+        expect(events).toEqual(before)
+        expect(journalRows).toEqual([])
+        expect(worker.abortController.signal.aborted).toBe(true)
+        expect(registered).toBe(0)
+        expect(released).toBe(true)
+      } finally {
+        late.resolve()
+        intervals.mockRestore()
+        cleared.mockRestore()
+      }
+    })
+  }
+
   test('returns the script result and counts the agents it spawned', async () => {
     const { outcome } = await run(
       `${META}

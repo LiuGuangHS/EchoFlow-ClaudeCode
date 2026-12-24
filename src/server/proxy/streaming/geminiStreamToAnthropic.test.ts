@@ -29,6 +29,19 @@ const noContinuation = async (): Promise<never> => {
 }
 
 describe('geminiStreamToAnthropic', () => {
+  test('keeps standalone thought signatures through Code Assist SSE envelopes and DONE', async () => {
+    const chunks = [
+      { response: { candidates: [{ content: { parts: [{ thought: true, thoughtSignature: 'standalone' }] } }] } },
+      { response: { candidates: [{ content: { parts: [{ functionCall: { name: 'Fetch', args: {} } }] }, finishReason: 'STOP' }] } },
+    ]
+    const stream = new Response(chunks.map(chunk => 'data: ' + JSON.stringify(chunk) + '\n\n').join('') + 'data: [DONE]\n\n').body!
+    const output = await events(geminiStreamToAnthropic(stream, MODEL, noContinuation))
+    const blocks = output.filter(event => event.content_block).map(event => event.content_block)
+    expect(decodeGeminiThoughtSignature(blocks[0]?.data)).toBe('standalone')
+    expect(blocks[1]?.name).toBe('Fetch')
+    expect(output.at(-1)?.type).toBe('message_stop')
+  })
+
   test('streams thought summaries, text and usage as one Anthropic message', async () => {
     const output = await events(geminiStreamToAnthropic(sse(
       { responseId: 'r1', candidates: [{ content: { role: 'model', parts: [{ text: 'Considering', thought: true }] } }] },

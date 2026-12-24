@@ -26,6 +26,12 @@ describe('ultracode keyword matcher', () => {
     ['hyphenated', 'the ultracode-runner package'],
     ['as a question', 'what is ultracode?'],
     ['as a substring', 'superultracoded is a different word'],
+    ['inside a block quote', '> ultracode: forwarded'],
+    ['inside an unfinished fence', '```ts\nultracode'],
+    ['inside a quoted citation', '原文“ultracode”'],
+    ['in a variable assignment', 'ultracode = false'],
+    ['as a code property', 'config.ultracode = true'],
+    ['inside an indented code block', '    ultracode'],
   ])('does not fire %s', (_label, text) => {
     expect(hasWorkflowKeyword(text)).toBe(false)
   })

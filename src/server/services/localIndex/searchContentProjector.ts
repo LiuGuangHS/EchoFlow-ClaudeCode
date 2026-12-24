@@ -2,6 +2,7 @@ import { open, rm, type FileHandle } from 'node:fs/promises'
 import { Database } from 'bun:sqlite'
 import { join } from 'node:path'
 import { createPrivateStorageTempDirectory } from '../../../utils/cachePaths.js'
+import type { normalizeTranscriptRole } from '../sessionMetadataReader.js'
 import { commitSearchContentSpool, withSearchProjectionBudget } from './searchContentCommitWorker.js'
 import {
   getCommandMetadataDisplayText,
@@ -26,7 +27,8 @@ import {
   type SourceFingerprint,
 } from './sourceFingerprint.js'
 
-export const SEARCH_CONTENT_PARSER_VERSION = 1
+// v2 removes synthetic notices that were previously indexed as user prompts.
+export const SEARCH_CONTENT_PARSER_VERSION = 2
 export const SEARCH_CONTENT_MAX_JSONL_LINE_BYTES = 16 * 1024 * 1024
 export const SEARCH_CONTENT_LINE_TOO_LARGE =
   'SEARCH_CONTENT_JSONL_LINE_TOO_LARGE' as const
@@ -74,6 +76,9 @@ export interface SearchContentProjector {
 export type SearchContentProjectorOptions = {
   database: SearchContentDatabase
   index: SearchContentIndex
+  // The server supplies its history reader. The standalone SQLite worker
+  // needs only the envelope type to derive a visible segment's role.
+  normalizeTranscriptRole?: typeof normalizeTranscriptRole
   parserVersion?: number
   now?: () => number
   signal?: AbortSignal
@@ -110,6 +115,7 @@ export function extractSearchableSegments(
   entry: SearchableTranscriptEntry,
 ): SearchableSegment[] {
   if (entry.type !== 'user' && entry.type !== 'assistant') return []
+  if (entry.type === 'user' && entry.isSynthetic === true) return []
 
   const content = entry.message?.content
   const commandDisplayText = getCommandMetadataDisplayText(content)
@@ -189,6 +195,7 @@ function parseCompleteLine(options: {
   bytes: Buffer
   byteStart: number
   jsonlLine: number
+  normalizeTranscriptRole?: typeof normalizeTranscriptRole
 }): SearchContentDocumentWrite[] {
   let end = options.bytes.length - 1
   if (end > 0 && options.bytes[end - 1] === 13) end -= 1
@@ -200,6 +207,7 @@ function parseCompleteLine(options: {
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
   const entry = parsed as SearchableTranscriptEntry
+  options.normalizeTranscriptRole?.(entry)
   const messageId = typeof entry.uuid === 'string' ? entry.uuid : null
   const timestamp = typeof entry.timestamp === 'string' ? entry.timestamp : null
   return extractSearchableSegments(entry).map((segment, segmentIndex) => ({
@@ -217,6 +225,7 @@ function parseCompleteLine(options: {
 
 async function readCompleteLines(options: {
   handle: FileHandle
+  normalizeTranscriptRole?: typeof normalizeTranscriptRole
   start: number
   end: number
   startingLine: number
@@ -289,7 +298,9 @@ async function readCompleteLines(options: {
         ? Buffer.concat([...pendingParts, tail], pendingBytes + tail.length)
         : tail
       jsonlLine += 1
-      for (const document of parseCompleteLine({ bytes: lineBytes, byteStart: lineStart, jsonlLine })) {
+      for (const document of parseCompleteLine({
+        bytes: lineBytes, byteStart: lineStart, jsonlLine, normalizeTranscriptRole: options.normalizeTranscriptRole,
+      })) {
         const bytes = Buffer.byteLength(document.body) + Buffer.byteLength(document.normalizedBody)
         if (documents.length && (batchBytes + bytes > SEARCH_CONTENT_BATCH_BYTES || documents.length >= SEARCH_CONTENT_BATCH_DOCUMENTS)) await flush()
         documents.push(document)
@@ -407,6 +418,7 @@ export function createSearchContentProjector(
           const activeSpool = spool
           const reduced = await readCompleteLines({
             handle,
+            normalizeTranscriptRole: options.normalizeTranscriptRole,
             start,
             end: readSnapshot.size,
             startingLine,

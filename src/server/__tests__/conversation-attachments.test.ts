@@ -72,6 +72,14 @@ describe('ConversationService attachment materialization', () => {
     expect(blocks.some((block: any) => block.type === 'text' && block.text.includes(path.join(tmpDir, 'uploads/current-session')))).toBe(true)
   })
 
+  test('rejects unsupported ACP images before staging uploads or starting a turn', async () => {
+    const svc = new ConversationService()
+    const image = { type: 'image' as const, mimeType: 'image/png', name: 'note.png', data: 'aW1hZ2U=' }
+    await expect(svc.prepareRuntimeAttachments('session-no-images', [image], false)).rejects.toThrow(/image/i)
+    expect(getImageProcessorMock).not.toHaveBeenCalled()
+    expect(await fs.readdir(tmpDir)).not.toContain('uploads')
+  })
+
   test('inlines image data attachments without resizing when already within API limits', async () => {
     const svc = new ConversationService()
     const sent: unknown[] = []

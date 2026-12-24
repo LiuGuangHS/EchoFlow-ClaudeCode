@@ -75,8 +75,7 @@ function cutLoops(schema: unknown, target: string, safe: boolean): unknown {
   })
 }
 
-/** Project an Anthropic tool `input_schema` onto what Gemini accepts. */
-export function toGeminiParametersSchema(schema: unknown): JsonObject {
+export function toGeminiResponseSchema(schema: unknown): JsonObject {
   const normalized = normalizeNode(isRecord(schema) ? schema : {})
   if (!isRecord(normalized)) return { type: 'object' }
   // The draft marker is metadata for validators, not part of the tool contract.
@@ -89,7 +88,12 @@ export function toGeminiParametersSchema(schema: unknown): JsonObject {
     '#',
     false,
   )
-  if (!isRecord(result)) return { type: 'object' }
+  return isRecord(result) ? result : {}
+}
+
+/** Only tool arguments require an object root. Output schemas can describe any JSON value. */
+export function toGeminiParametersSchema(schema: unknown): JsonObject {
+  const result = toGeminiResponseSchema(schema)
   // Tool arguments are always an object; a root without a type is read as one.
   return result.type === undefined ? { type: 'object', ...result } : result
 }

@@ -146,6 +146,22 @@ describe('Skills API', () => {
     await fs.writeFile(path.join(tmpHome, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'draw@test-market': false } }))
     await fs.writeFile(path.join(projectA, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'draw@test-market': true } }))
     await fs.writeFile(path.join(projectB, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'draw@test-market': false } }))
+    const fetchSkills = async (cwd: string, endpoint = '') => {
+      const { req, url, segments } = makeRequest('/api/skills' + endpoint)
+      url.searchParams.set('cwd', cwd)
+      return handleSkillsApi(req, url, segments)
+    }
+    const listed = async (cwd: string) => {
+      const body = await (await fetchSkills(cwd)).json()
+      return body.skills.filter((entry: { source: string }) => entry.source === 'plugin').map((entry: { name: string }) => entry.name)
+    }
+    // The first open precedes mentions, session creation and any manual reload.
+    expect(await Promise.all([listed(projectA), listed(projectB)])).toEqual([['draw:render'], []])
+    const detail = '/detail?source=plugin&name=draw%3Arender'
+    expect((await fetchSkills(projectA, detail)).status).toBe(200)
+    expect((await fetchSkills(projectB, detail)).status).toBe(404)
+    const commands = await (await fetchSkills(projectA, '/commands')).json()
+    expect(commands.commands).toContainEqual(expect.objectContaining({ name: 'draw:render' }))
     const mentions = async (cwd: string) => {
       const { req, url, segments } = makeRequest(`/api/skills/mentions?cwd=${encodeURIComponent(cwd)}`)
       const response = await handleSkillsApi(req, url, segments)
@@ -166,6 +182,15 @@ describe('Skills API', () => {
     const [scopedA, scopedB] = await Promise.all([mentions(projectA), mentions(projectB)])
     expect(scopedA.plugins.map((entry: { id: string }) => entry.id)).toEqual(['draw@test-market'])
     expect(scopedB.plugins).toEqual([])
+    expect(await Promise.all([listed(projectB), listed(projectA)])).toEqual([[], ['draw:render']])
+    const child = path.join(projectA, 'packages', 'ui')
+    await fs.mkdir(path.join(child, '.claude'), { recursive: true })
+    expect(await listed(child)).toEqual(['draw:render'])
+    expect((await mentions(child)).plugins).toContainEqual(expect.objectContaining({ id: 'draw@test-market' }))
+    expect((await fetchSkills(child, detail)).status).toBe(200)
+    await fs.writeFile(path.join(child, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'draw@test-market': false } }))
+    expect(await listed(child)).toEqual([])
+    expect(await listed(projectA)).toEqual(['draw:render'])
     expect(getCwdState()).toBe(tmpHome)
   })
 
@@ -843,14 +868,14 @@ describe('Skills API', () => {
     }
 
     it('lists bundled skills even with no skill directory on disk', async () => {
-      const names = (await listSkillSlashCommands(await emptyRepo())).map(
-        (c) => c.name,
-      )
+      const commands = await listSkillSlashCommands(await emptyRepo())
+      const names = commands.map(c => c.name)
 
       // Two unconditional bundled skills — neither is behind a feature flag or
       // a user setting, so their absence means the whole category is missing.
       expect(names).toContain('simplify')
       expect(names).toContain('batch')
+      expect(commands.find(command => command.name === 'simplify')?.kind).toBe('skill')
     })
 
     it('lists built-in commands the headless CLI can run', async () => {
@@ -859,12 +884,12 @@ describe('Skills API', () => {
       const originalKey = process.env.ANTHROPIC_API_KEY
       process.env.ANTHROPIC_API_KEY = 'sk-ant-test-not-a-real-key'
       try {
-        const names = (await listSkillSlashCommands(await emptyRepo())).map(
-          (c) => c.name,
-        )
+        const commands = await listSkillSlashCommands(await emptyRepo())
+        const names = commands.map(c => c.name)
 
         expect(names).toContain('compact')
         expect(names).toContain('context')
+        expect(commands.find(command => command.name === 'compact')?.kind).toBe('command')
       } finally {
         if (originalKey === undefined) delete process.env.ANTHROPIC_API_KEY
         else process.env.ANTHROPIC_API_KEY = originalKey
@@ -892,7 +917,7 @@ describe('Skills API', () => {
         ].join('\n'),
       )
 
-      const env = { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome }
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome }
       delete env.ANTHROPIC_API_KEY
       delete env.CLAUDE_CODE_OAUTH_TOKEN
       const proc = Bun.spawn(['bun', 'run', scriptPath], {

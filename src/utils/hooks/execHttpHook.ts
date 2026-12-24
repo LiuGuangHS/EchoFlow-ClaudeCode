@@ -8,6 +8,7 @@ import { getProxyUrl, shouldBypassProxy } from '../proxy.js'
 import * as settingsModule from '../settings/settings.js'
 import type { HttpHook } from '../settings/types.js'
 import { ssrfGuardedLookup } from './ssrfGuard.js'
+import { awaitHookResult } from './hookCancellation.js'
 
 const DEFAULT_HTTP_HOOK_TIMEOUT_MS = 10 * 60 * 1000 // 10 minutes (matches TOOL_HOOK_EXECUTION_TIMEOUT_MS)
 
@@ -125,6 +126,7 @@ export async function execHttpHook(
   _hookEvent: HookEvent,
   jsonInput: string,
   signal?: AbortSignal,
+  budgetMs = Infinity,
 ): Promise<{
   ok: boolean
   statusCode?: number
@@ -150,7 +152,7 @@ export async function execHttpHook(
 
   const { signal: combinedSignal, cleanup } = createCombinedAbortSignal(
     signal,
-    { timeoutMs },
+    { timeoutMs: Math.min(timeoutMs, budgetMs) },
   )
 
   try {
@@ -173,7 +175,7 @@ export async function execHttpHook(
 
     // Route through sandbox network proxy when available. The proxy enforces
     // the domain allowlist and returns 403 for blocked domains.
-    const sandboxProxy = await getSandboxProxyConfig()
+    const sandboxProxy = await awaitHookResult(combinedSignal, getSandboxProxyConfig)
 
     // Detect env var proxy (HTTP_PROXY / HTTPS_PROXY, respecting NO_PROXY).
     // When set, configureGlobalAgents() has already installed a request
@@ -198,7 +200,7 @@ export async function execHttpHook(
       logForDebugging(`Hooks: HTTP hook POST to ${hook.url}`)
     }
 
-    const response = await axios.post<string>(hook.url, jsonInput, {
+    const response = await awaitHookResult(combinedSignal, () => axios.post<string>(hook.url, jsonInput, {
       headers,
       signal: combinedSignal,
       responseType: 'text',
@@ -214,9 +216,8 @@ export async function execHttpHook(
       // guard would instead validate the proxy's own IP, breaking
       // connections to corporate proxies on private networks.
       lookup: sandboxProxy || envProxyActive ? undefined : ssrfGuardedLookup,
-    })
-
-    cleanup()
+    }))
+    combinedSignal.throwIfAborted()
 
     const body = response.data ?? ''
     logForDebugging(
@@ -229,8 +230,6 @@ export async function execHttpHook(
       body,
     }
   } catch (error) {
-    cleanup()
-
     if (combinedSignal.aborted) {
       return { ok: false, body: '', aborted: true }
     }
@@ -238,5 +237,7 @@ export async function execHttpHook(
     const errorMsg = errorMessage(error)
     logForDebugging(`Hooks: HTTP hook error: ${errorMsg}`, { level: 'error' })
     return { ok: false, body: '', error: errorMsg }
+  } finally {
+    cleanup()
   }
 }

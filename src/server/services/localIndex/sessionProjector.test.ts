@@ -88,6 +88,137 @@ async function sourceHash(path: string): Promise<string> {
 }
 
 describe('session projector', () => {
+  it('rebuilds parser 16 roleless summaries and locators, including streamed tool records', async () => {
+    const root = await createTempDir('missing-role')
+    const database = openLocalIndexDatabase({ path: join(root, 'index.sqlite') })
+    const index = createSessionIndex(database)
+    const timestamp = '2026-01-01T00:00:19Z'
+    const tool = { type: 'tool_use', name: 'Write', id: 't1', input: { content: 'x'.repeat(MAX_PROJECTION_RECORD_BYTES) } }
+    const candidate = await createCandidate({
+      root, projectPath: '-tmp-project', sessionId: 'old',
+      content: line({ type: 'session-meta', claudeFastMode: true, ultracode: true }) +
+        line({ type: 'user', message: { content: '恢复标题' }, timestamp: '2026-01-01T00:00:01Z' }) +
+        line({ type: 'assistant', uuid: 'a', message: { content: [tool] }, timestamp }),
+    })
+    const original = await sourceHash(candidate.path)
+    try {
+      await createSessionProjector({ database, index, scope: root, parserVersion: 16 }).projectSource(candidate)
+      database.transaction(db => {
+        db.run("UPDATE sessions SET message_count = 0, title = 'stale' WHERE transcript_path = ?", candidate.path)
+        db.run('UPDATE session_entries SET role = NULL WHERE transcript_path = ?', candidate.path)
+      })
+      const projector = createSessionProjector({ database, index, scope: root })
+      expect(await projector.projectSource(candidate)).toMatchObject({
+        kind: 'indexed', action: 'rebuild',
+        projection: { summary: { title: '恢复标题', messageCount: 2, modifiedAt: timestamp, claudeFastMode: true, ultracode: true } },
+      })
+      expect(SESSION_SUMMARY_PARSER_VERSION).toBeGreaterThan(16)
+      expect(index.getSessionEntryLocators(candidate.path)!.entries.map(row => row.role)).toEqual([null, 'user', 'assistant'])
+      expect(await projector.projectSource(candidate)).toMatchObject({ kind: 'indexed', action: 'unchanged' })
+      expect(await sourceHash(candidate.path)).toBe(original)
+    } finally {
+      database.close()
+    }
+  })
+
+  it('repairs only a missing or malformed SQLite summary even with a warm reducer', async () => {
+    const root = await createTempDir('summary-repair')
+    const database = openLocalIndexDatabase({ path: join(root, 'index.sqlite') })
+    const index = createSessionIndex(database)
+    const reads: string[] = []
+    const projector = createSessionProjector({
+      database, index, scope: root,
+      sourceMetadataStat: async path => {
+        reads.push(path)
+        return stat(path)
+      },
+    })
+    const repo = { name: 'fixture', checkoutRoot: '/test', extension: { keep: true } }
+    const content = line({ type: 'session-meta', repository: repo, claudeFastMode: true, ultracode: true })
+      + line(user('Original', '2026-01-01T00:00:00Z'))
+    const target = await createCandidate({ root, projectPath: 'p', sessionId: 'repair', content })
+    const healthy = await createCandidate({ root, projectPath: 'p', sessionId: 'healthy', content })
+    try {
+      await projector.projectSource(target)
+      await projector.projectSource(healthy)
+      const untouched = index.getSource(healthy.path)
+      for (const damage of [
+        "UPDATE sessions SET repository_json = '{' WHERE transcript_path = ?",
+        "UPDATE sessions SET worktree_session_json = '[]' WHERE transcript_path = ?",
+        'UPDATE sessions SET message_count = -1 WHERE transcript_path = ?',
+        'DELETE FROM sessions WHERE transcript_path = ?',
+      ]) {
+        database.transaction(writer => writer.run(damage, target.path))
+        reads.length = 0
+        expect(await projector.projectSource(target)).toMatchObject({ kind: 'indexed', action: 'rebuild' })
+        expect(await projector.projectSource(healthy)).toMatchObject({ kind: 'indexed', action: 'unchanged' })
+        expect(reads).toEqual([target.path])
+        expect(index.getSession(target.sessionId)).toMatchObject({
+          title: 'Original', messageCount: 1, repository: repo, claudeFastMode: true, ultracode: true,
+        })
+        expect(index.getSource(healthy.path)).toEqual(untouched)
+      }
+      expect(await readFile(target.path, 'utf8')).toBe(content)
+    } finally { database.close() }
+  })
+
+  it('advances past bad records once and completes a split UTF-8 tail at the original byte offset', async () => {
+    const root = await createTempDir('projector-invalid-tail')
+    const database = openLocalIndexDatabase({ path: join(root, 'index.sqlite') })
+    const index = createSessionIndex(database)
+    const projector = createSessionProjector({ database, index, scope: root })
+    const target = await createCandidate({ root, projectPath: 'p', sessionId: 'bad', content: '' })
+    const first = line(user('Original', '2026-01-01T00:00:00Z'))
+    const bad = 'null\n{malformed}\r\n[]\n'
+    const prefix = first + bad
+    const reply = Buffer.from(line({ ...assistant('2026-01-01T00:01:00Z'), uuid: '回复' }))
+    const split = reply.indexOf('回') + 1
+    try {
+      await projector.projectSource(target)
+      await appendFile(target.path, first)
+      await projector.projectSource(target)
+      await appendFile(target.path, Buffer.concat([Buffer.from(bad), reply.subarray(0, split)]))
+      expect(await projector.projectSource(target)).toMatchObject({
+        kind: 'indexed', action: 'append',
+        projection: { indexedBytes: Buffer.byteLength(prefix), pendingTailBytes: split, summary: { messageCount: 1 } },
+      })
+      await appendFile(target.path, reply.subarray(split))
+      expect(await projector.projectSource(target)).toMatchObject({
+        kind: 'indexed', action: 'append',
+        projection: { pendingTailBytes: 0, summary: { messageCount: 2, legacyArchived: null } },
+      })
+      const entries = index.getSessionEntryLocators(target.path)!.entries
+      expect(entries).toHaveLength(2)
+      expect(entries[1]).toMatchObject({
+        messageId: '回复', byteStart: Buffer.byteLength(prefix), byteLength: reply.length,
+        jsonlLine: entries[0]!.jsonlLine + 4,
+      })
+      await writeFile(target.path, '')
+      expect(await projector.projectSource(target)).toMatchObject({ action: 'rebuild', projection: { indexedBytes: 0 } })
+      expect(index.getSessionEntryLocators(target.path)?.entries).toEqual([])
+      await appendFile(target.path, first)
+      await projector.projectSource(target)
+      await writeFile(target.path, first.replace('Original', 'Replaced'))
+      expect(await projector.projectSource(target)).toMatchObject({ action: 'rebuild', projection: { summary: { title: 'Replaced' } } })
+    } finally { database.close() }
+  })
+
+  it('keeps a synthetic notice out of the title on both buffered and streamed input', async () => {
+    const root = await createTempDir('projector-notice')
+    const database = openLocalIndexDatabase({ path: join(root, 'index.sqlite') })
+    const index = createSessionIndex(database)
+    try {
+      const projector = createSessionProjector({ database, index, scope: root, recordStreamingThresholdBytes: 512 })
+      for (const size of [10, 2048]) {
+        const timestamp = '2026-01-01T00:00:00Z'
+        const content = line({ ...user('hidden'.repeat(size), timestamp), isSynthetic: true })
+          + line({ type: 'user', timestamp, message: { role: 'user', content: [null, { type: 'text', text: 'Human' }] } })
+        const candidate = await createCandidate({ root, projectPath: 'p', sessionId: 'notice-' + size, content })
+        expect(await projector.projectSource(candidate)).toMatchObject({ kind: 'indexed', projection: { summary: { title: 'Human' } } })
+      }
+    } finally { database.close() }
+  })
+
   it.each(['session-meta', 'session-archive'] as const)('projects a deep oversized %s archive record, then applies a later restore in file order', async type => {
     const root = await createTempDir('projector-deep-archive')
     const padding = line({ type: 'progress', ignored: 'x'.repeat(8192) }).repeat(128)
@@ -181,6 +312,34 @@ describe('session projector', () => {
       expect(index.listSessions().sessions[0]).toMatchObject({ runtimeProviderId: 'new-provider', runtimeModelId: 'new-model' })
       expect(index.listSessions().sessions[0]?.effortLevel).toBeUndefined()
       expect(await readFile(candidate.path, 'utf8')).toBe(original)
+    } finally {
+      database.close()
+    }
+  })
+
+  it('preserves Claude modes in index seeds, appends, and rebuilds without editing the transcript', async () => {
+    const root = await createTempDir('projector-claude-modes')
+    const database = openLocalIndexDatabase({ path: join(root, 'index.sqlite') })
+    const index = createSessionIndex(database)
+    const selection = { runtimeProviderId: null, runtimeModelId: 'claude-opus-4-8', claudeFastMode: true, ultracode: true }
+    const initial = line({ type: 'session-meta', ...selection, extension: { untouched: 42 } })
+      + line(user('Existing conversation', '2026-01-01T00:00:00Z'))
+    const candidate = await createCandidate({ root, projectPath: '-repo', sessionId: 'claude-modes', content: initial })
+    try {
+      const projector = createSessionProjector({ database, index, scope: root })
+      await projector.projectSource(candidate)
+      expect(index.getSession(candidate.sessionId)).toMatchObject(selection)
+      expect(index.getProjectionSeed(candidate.path)?.summary).toMatchObject(selection)
+      const patch = line({ type: 'session-meta', ultracode: false })
+      await appendFile(candidate.path, patch)
+      await projector.projectSource(candidate)
+      expect(index.listSessions().sessions[0]).toMatchObject({ ...selection, ultracode: false })
+      const replacement = line({ type: 'session-meta', runtimeProviderId: 'other', runtimeModelId: 'other-model' })
+      await appendFile(candidate.path, replacement)
+      await createSessionProjector({ database, index, scope: root }).projectSource(candidate)
+      expect(index.listSessions().sessions[0]?.claudeFastMode).toBeUndefined()
+      expect(index.listSessions().sessions[0]?.ultracode).toBeUndefined()
+      expect(await readFile(candidate.path, 'utf8')).toBe(initial + patch + replacement)
     } finally {
       database.close()
     }

@@ -38,9 +38,11 @@ export type NestedWorkflowDeps = {
  */
 export function createNestedWorkflowRunner(
   deps: NestedWorkflowDeps,
-): (nameOrRef: unknown, args: unknown) => Promise<unknown> {
-  return async (nameOrRef, args) => {
+): (nameOrRef: unknown, args: unknown, parent?: AbortController) => Promise<unknown> {
+  return async (nameOrRef, args, parent = deps.toolUseContext.abortController) => {
+    parent?.signal.throwIfAborted()
     const script = await resolveNestedScript(nameOrRef)
+    parent?.signal.throwIfAborted()
     const prepared = prepareWorkflowScript(script)
     if (!prepared.ok) {
       throw new Error(`workflow(): ${prepared.error}`)
@@ -53,7 +55,8 @@ export function createNestedWorkflowRunner(
 
     const outcome = await executeWorkflowScript({
       vmScript: prepared.vmScript,
-      toolUseContext: deps.toolUseContext,
+      toolUseContext: { ...deps.toolUseContext, abortController: parent },
+      workflowName: prepared.meta.name,
       canUseTool: deps.canUseTool,
       runId: deps.runId,
       args,

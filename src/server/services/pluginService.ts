@@ -1,5 +1,5 @@
-import { basename, join, sep } from 'node:path'
-import { getBuiltinPluginDefinition } from '../../plugins/builtinPlugins.js'
+import { basename, join, resolve } from 'node:path'
+import { getBuiltinPluginDefinition, getBuiltinPlugins } from '../../plugins/builtinPlugins.js'
 import type { McpServerConfig } from '../../services/mcp/types.js'
 import {
   disablePluginOp,
@@ -16,7 +16,7 @@ import {
   getMarketplaceSourceDisplay,
   isSourceAllowedByPolicy,
 } from '../../utils/plugins/marketplaceHelpers.js'
-import { loadInstalledPluginsV2 } from '../../utils/plugins/installedPluginsManager.js'
+import { loadInstalledPluginsFromDisk } from '../../utils/plugins/installedPluginsManager.js'
 import {
   getDeclaredMarketplaces,
   getMarketplaceCacheOnly,
@@ -26,19 +26,20 @@ import {
   createMarketplacePresetRegistry,
   DEFAULT_MARKETPLACE_PRESETS,
 } from '../../utils/plugins/marketplacePresets.js'
-import type { PluginMarketplace } from '../../utils/plugins/schemas.js'
 import { loadPluginLspServers } from '../../utils/plugins/lspPluginIntegration.js'
 import { loadPluginMcpServers } from '../../utils/plugins/mcpPluginIntegration.js'
 import { parsePluginIdentifier } from '../../utils/plugins/pluginIdentifier.js'
-import { loadAllPluginsCacheOnly } from '../../utils/plugins/pluginLoader.js'
+import { loadAllPluginsCacheOnly, loadInstalledPluginsForProject, pickProjectInstallation } from '../../utils/plugins/pluginLoader.js'
 import { loadPluginHooks } from '../../utils/plugins/loadPluginHooks.js'
-import { getPluginSkills } from '../../utils/plugins/loadPluginCommands.js'
+import { getPluginSkills, loadPluginSkillsFromEnabledPlugins } from '../../utils/plugins/loadPluginCommands.js'
 import { clearPluginCacheExclusions } from '../../utils/plugins/orphanedPluginFilter.js'
 import { parseFrontmatter } from '../../utils/frontmatterParser.js'
 import { extractDescriptionFromMarkdown } from '../../utils/markdownConfigLoader.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
+import { getSettingsForSource } from '../../utils/settings/settings.js'
 import {
   isMarketplaceAutoUpdate,
+  type InstalledPluginsFileV2,
   type PluginInstallationEntry,
   type PluginScope,
 } from '../../utils/plugins/schemas.js'
@@ -157,25 +158,44 @@ type HydratedPluginState = {
   errors: PluginError[]
 }
 
+function declaredMarketplaces(cwd?: string) {
+  if (!cwd) return getDeclaredMarketplaces()
+  return {
+    ...getSettingsForSource('userSettings', cwd)?.extraKnownMarketplaces,
+    ...getSettingsForSource('projectSettings', cwd)?.extraKnownMarketplaces,
+    ...getSettingsForSource('localSettings', cwd)?.extraKnownMarketplaces,
+    ...getSettingsForSource('policySettings', cwd)?.extraKnownMarketplaces,
+  }
+}
+
 export class PluginService {
   listMarketplacePresets() {
     return [...createMarketplacePresetRegistry(DEFAULT_MARKETPLACE_PRESETS).values()]
   }
 
-  async listRegisteredMarketplaces() {
+  async listRegisteredMarketplaces(cwd?: string) {
     const config = await loadKnownMarketplacesConfig()
+    const declared = declaredMarketplaces(cwd)
+    const counts = new Map<string, number>()
+    for (const [id, entries] of Object.entries(loadInstalledPluginsFromDisk().plugins)) {
+      const { marketplace } = parsePluginIdentifier(id)
+      if (marketplace && pickProjectInstallation(entries, cwd)) {
+        counts.set(marketplace, (counts.get(marketplace) ?? 0) + 1)
+      }
+    }
     return Object.entries(config).map(([name, entry]) => ({
       name,
       source: getMarketplaceSourceDisplay(entry.source),
       lastUpdated: entry.lastUpdated,
-      autoUpdate: getDeclaredMarketplaces()[name]?.autoUpdate ?? isMarketplaceAutoUpdate(name, entry),
+      installedCount: counts.get(name) ?? 0,
+      autoUpdate: declared[name]?.autoUpdate ?? isMarketplaceAutoUpdate(name, entry),
       allowedByPolicy: isSourceAllowedByPolicy(entry.source),
     })).sort((a, b) => a.name.localeCompare(b.name))
   }
 
-  async discoverMarketplacePlugins(marketplaceName: string) {
+  async discoverMarketplacePlugins(marketplaceName: string, cwd?: string) {
     const config = await loadKnownMarketplacesConfig()
-    if (!config[marketplaceName]) {
+    if (!Object.hasOwn(config, marketplaceName)) {
       throw ApiError.notFound(`Marketplace not found: ${marketplaceName}`)
     }
     if (!isSourceAllowedByPolicy(config[marketplaceName].source)) {
@@ -185,26 +205,29 @@ export class PluginService {
     if (!marketplace) {
       throw ApiError.notFound(`Marketplace cache not found: ${marketplaceName}`)
     }
-    return this.serializeMarketplaceDiscovery(marketplace)
-  }
-
-  async getMarketplacePluginDetail(marketplaceName: string, pluginName: string) {
-    const discovery = await this.discoverMarketplacePlugins(marketplaceName)
-    const plugin = discovery.plugins.find(entry => entry.name === pluginName)
-    if (!plugin) throw ApiError.notFound(`Plugin not found: ${pluginName}@${marketplaceName}`)
-    return plugin
-  }
-
-  private serializeMarketplaceDiscovery(marketplace: PluginMarketplace) {
+    const installed = loadInstalledPluginsFromDisk().plugins
+    // Older desktop builds used the manifest name in IDs. A registered
+    // source with that exact name always takes precedence over an alias.
+    const legacyName = !Object.hasOwn(config, marketplace.name) ? marketplace.name : undefined
     return {
-      name: marketplace.name,
+      name: marketplaceName,
+      legacyName,
       owner: marketplace.owner,
       description: marketplace.metadata?.description,
-      plugins: marketplace.plugins.map(plugin => ({
-        ...plugin,
-        id: `${plugin.name}@${marketplace.name}`,
-      })),
+      plugins: marketplace.plugins.map(plugin => {
+        const id = `${plugin.name}@${marketplaceName}`
+        const installation = pickProjectInstallation(installed[id] ?? [], cwd)
+        return { ...plugin, id, installed: !!installation, scope: installation?.scope }
+      }),
     }
+  }
+
+  async getMarketplacePluginDetail(marketplaceName: string, pluginName: string, cwd?: string) {
+    const discovery = await this.discoverMarketplacePlugins(marketplaceName, cwd)
+    const plugin = discovery.plugins.find(entry => entry.name === pluginName || entry.id === pluginName
+      || (discovery.legacyName && pluginName === `${entry.name}@${discovery.legacyName}`))
+    if (!plugin) throw ApiError.notFound(`Plugin not found: ${pluginName}@${marketplaceName}`)
+    return plugin
   }
 
   async listPlugins(cwd?: string): Promise<ApiPluginListResponse> {
@@ -225,8 +248,13 @@ export class PluginService {
     pluginId: string,
     cwd?: string,
   ): Promise<ApiPluginDetail> {
-    const { plugins, detailById } = await this.collectPluginState(cwd)
-    const detail = detailById.get(pluginId)
+    const { detailById } = await this.collectPluginState(cwd)
+    let detail = detailById.get(pluginId)
+    if (!detail && !pluginId.includes('@')) {
+      const candidates = [...detailById.values()].filter(entry => parsePluginIdentifier(entry.id).name === pluginId)
+      if (candidates.length > 1) throw ApiError.conflict('Specify a marketplace for this plugin')
+      detail = candidates[0]
+    }
 
     if (!detail) {
       throw ApiError.notFound(`Plugin not found: ${pluginId}`)
@@ -240,8 +268,8 @@ export class PluginService {
     scope?: InstallableScope,
     projectRoot?: string,
   ): Promise<ApiPluginActionResponse> {
-    this.requireProjectRoot(scope, projectRoot)
-    const result = await enablePluginOp(pluginId, scope, projectRoot)
+    const target = this.actionTarget(pluginId, scope, projectRoot)
+    const result = await enablePluginOp(target.id, scope, target.root)
     if (!result.success) {
       throw ApiError.badRequest(result.message)
     }
@@ -253,8 +281,8 @@ export class PluginService {
     scope?: InstallableScope,
     projectRoot?: string,
   ): Promise<ApiPluginActionResponse> {
-    this.requireProjectRoot(scope, projectRoot)
-    const result = await disablePluginOp(pluginId, scope, projectRoot)
+    const target = this.actionTarget(pluginId, scope, projectRoot)
+    const result = await disablePluginOp(target.id, scope, target.root)
     if (!result.success) {
       throw ApiError.badRequest(result.message)
     }
@@ -271,12 +299,12 @@ export class PluginService {
       throw ApiError.badRequest('Plugin uninstall requires a scope')
     }
 
-    this.requireProjectRoot(scope, projectRoot)
+    const target = this.actionTarget(pluginId, scope, projectRoot)
     const result = await uninstallPluginOp(
-      pluginId,
+      target.id,
       scope,
       !keepData,
-      projectRoot,
+      target.root,
     )
     if (!result.success) {
       throw ApiError.badRequest(result.message)
@@ -293,8 +321,8 @@ export class PluginService {
       throw ApiError.badRequest('Plugin update requires a scope')
     }
 
-    this.requireProjectRoot(scope, projectRoot)
-    const result = await updatePluginOp(pluginId, scope, projectRoot)
+    const target = this.actionTarget(pluginId, scope, projectRoot)
+    const result = await updatePluginOp(target.id, scope, target.root)
     if (!result.success) {
       throw ApiError.badRequest(result.message)
     }
@@ -306,11 +334,11 @@ export class PluginService {
     clearAllCaches()
     clearPluginCacheExclusions()
 
-    const pluginState = await this.loadPluginState()
+    const pluginState = await this.loadPluginState(cwd)
     const { enabled, disabled, errors } = pluginState
 
     const [skills, agentDefinitions] = await Promise.all([
-      getPluginSkills(),
+      cwd ? loadPluginSkillsFromEnabledPlugins(enabled) : getPluginSkills(),
       getAgentDefinitionsWithOverrides(cwd),
     ])
 
@@ -348,9 +376,9 @@ export class PluginService {
     detailById: Map<string, ApiPluginDetail>
     marketplaces: ApiPluginMarketplaceSummary[]
   }> {
-    const [pluginState, installedData, marketplaceConfig] = await Promise.all([
-      this.loadPluginState(),
-      Promise.resolve(loadInstalledPluginsV2()),
+    const installedData = loadInstalledPluginsFromDisk()
+    const [pluginState, marketplaceConfig] = await Promise.all([
+      this.loadPluginState(cwd, installedData),
       loadKnownMarketplacesConfig(),
     ])
 
@@ -371,11 +399,12 @@ export class PluginService {
     const detailById = new Map<string, ApiPluginDetail>()
 
     for (const pluginId of [...pluginIds].sort()) {
-      const installation = this.pickInstallation(
+      const installation = pickProjectInstallation(
         installedData.plugins[pluginId] ?? [],
         cwd,
       )
       const loaded = loadedById.get(pluginId)
+      if (!installation && installedData.plugins[pluginId] && !loaded?.isBuiltin) continue
       const detail = await this.serializePluginDetail(
         pluginId,
         installation,
@@ -392,13 +421,13 @@ export class PluginService {
     // known_marketplaces.json is the flat record validated by
     // KnownMarketplacesFileSchema (marketplace name → entry); it has no
     // nested `marketplaces` key, so reading one always produced an empty list.
-    const declaredMarketplaces = getDeclaredMarketplaces()
+    const declared = declaredMarketplaces(cwd)
     const marketplaces = Object.entries(marketplaceConfig)
       .map(([name, entry]) => ({
         name,
         source: getMarketplaceSourceDisplay(entry.source),
         lastUpdated: entry.lastUpdated,
-        autoUpdate: declaredMarketplaces[name]?.autoUpdate ?? isMarketplaceAutoUpdate(name, entry),
+        autoUpdate: declared[name]?.autoUpdate ?? isMarketplaceAutoUpdate(name, entry),
         installedCount: plugins.filter((plugin) => plugin.marketplace === name).length,
       }))
       .sort((a, b) => a.name.localeCompare(b.name))
@@ -406,8 +435,13 @@ export class PluginService {
     return { plugins, detailById, marketplaces }
   }
 
-  private async loadPluginState(): Promise<HydratedPluginState> {
-    const result = await loadAllPluginsCacheOnly()
+  private async loadPluginState(cwd?: string, installed?: InstalledPluginsFileV2): Promise<HydratedPluginState> {
+    const result = cwd ? await loadInstalledPluginsForProject(cwd, installed) : await loadAllPluginsCacheOnly()
+    if (cwd) {
+      const builtins = getBuiltinPlugins()
+      result.enabled.push(...builtins.enabled)
+      result.disabled.push(...builtins.disabled)
+    }
     await Promise.all(
       result.enabled.map(async (plugin) => {
         plugin.mcpServers = plugin.mcpServers || await loadPluginMcpServers(plugin, result.errors)
@@ -757,7 +791,8 @@ export class PluginService {
   }
 
   private describeHookAction(hook: HookCommand): string {
-    switch (hook.type) {
+    const type = hook.type
+    switch (type) {
       case 'command':
         return hook.command
       case 'prompt':
@@ -767,7 +802,7 @@ export class PluginService {
       case 'http':
         return hook.url
       default:
-        return hook.type
+        return type
     }
   }
 
@@ -799,38 +834,10 @@ export class PluginService {
     return errors
       .filter((error) => {
         if (error.source === pluginId) return true
-        if ('plugin' in error && error.plugin === pluginName) return true
-        return error.source.startsWith(`${pluginName}@`)
+        if (error.source.includes('@')) return false
+        return 'plugin' in error && error.plugin === pluginName
       })
       .map(getPluginErrorMessage)
-  }
-
-  private pickInstallation(
-    installations: PluginInstallationEntry[],
-    cwd?: string,
-  ): PluginInstallationEntry | null {
-    if (!installations.length) return null
-
-    const relevantForCwd = cwd
-      ? installations.filter((entry) =>
-          entry.projectPath ? this.isPathWithinProject(cwd, entry.projectPath) : false,
-        )
-      : []
-
-    const localMatch = relevantForCwd.find((entry) => entry.scope === 'local')
-    if (localMatch) return localMatch
-
-    const projectMatch = relevantForCwd.find((entry) => entry.scope === 'project')
-    if (projectMatch) return projectMatch
-
-    const userMatch = installations.find((entry) => entry.scope === 'user')
-    if (userMatch) return userMatch
-
-    return installations[0] ?? null
-  }
-
-  private isPathWithinProject(cwd: string, projectPath: string): boolean {
-    return cwd === projectPath || cwd.startsWith(`${projectPath}${sep}`)
   }
 
   private emptyCapabilities(): ApiPluginCapabilitySet {
@@ -891,14 +898,24 @@ export class PluginService {
     }, 0)
   }
 
-  private requireProjectRoot(
+  private actionTarget(
+    id: string,
     scope: PluginScope | undefined,
-    projectRoot: string | undefined,
-  ): void {
-    if ((scope === 'project' || scope === 'local') && !projectRoot) {
-      throw ApiError.badRequest(
-        `Plugin ${scope} scope requires the active project directory`,
-      )
+    cwd: string | undefined,
+  ) {
+    const scoped = scope === 'project' || scope === 'local'
+    if (scoped && !cwd) throw ApiError.badRequest(`Plugin ${scope} scope requires the active project directory`)
+    if (!scoped && id.includes('@')) return { id, root: cwd }
+    const { plugins } = loadInstalledPluginsFromDisk()
+    if (!id.includes('@')) {
+      const matches = Object.keys(plugins).filter(key =>
+        parsePluginIdentifier(key).name === id && pickProjectInstallation(plugins[key]!, cwd))
+      if (matches.length > 1) throw ApiError.conflict('Specify a marketplace for this plugin')
+      id = matches[0] ?? id
     }
+    const installation = pickProjectInstallation(plugins[id] ?? [], cwd)
+    const root = scoped && installation?.scope === scope && installation.projectPath
+      ? resolve(installation.projectPath) : cwd
+    return { id, root }
   }
 }

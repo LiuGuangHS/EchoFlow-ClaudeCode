@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import type { SavedProvider } from '../types/provider.js'
 import { ProviderService } from './providerService.js'
+import { hahaGrokOAuthService } from './hahaGrokOAuthService.js'
 import { hahaOpenAIOAuthService } from './hahaOpenAIOAuthService.js'
 import {
   classifyProviderStatus,
@@ -258,6 +259,111 @@ describe('providerTextCompletion', () => {
     // Only a rejected request (400/422) earns the retry without thinking.
     expect(server.bodies).toHaveLength(1)
     expect(classifyProviderStatus(status)).toBe(reason)
+  })
+
+  test('allows ambient Bedrock credentials and sends a native auxiliary request', async () => {
+    const saved = await new ProviderService().addProvider({
+      baseUrl: 'https://bedrock-runtime.us-east-1.amazonaws.com', apiFormat: 'bedrock_converse', apiKey: '',
+      models: provider('').models, name: 'Bedrock', presetId: 'custom',
+    })
+    const previous = process.env.AWS_BEARER_TOKEN_BEDROCK
+    process.env.AWS_BEARER_TOKEN_BEDROCK = 'fixture-aws-token'
+    try {
+      globalThis.fetch = (async (url, init) => {
+        expect(String(url)).toEndWith('/model/fast-model/converse')
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fixture-aws-token')
+        return Response.json({ output: { message: { content: [{ text: 'native' }] } }, stopReason: 'end_turn' })
+      }) as typeof fetch
+      expect(await request(saved)).toEqual({ ok: true, text: 'native' })
+    } finally {
+      if (previous === undefined) delete process.env.AWS_BEARER_TOKEN_BEDROCK
+      else process.env.AWS_BEARER_TOKEN_BEDROCK = previous
+    }
+  })
+
+  test('concurrent auxiliary calls isolate identities, pin a retry to the first credential and never forward the owning session', async () => {
+    const service = new ProviderService()
+    const saved = await service.addProvider({
+      baseUrl: 'https://first.invalid/v1', presetId: 'opencode-go', apiFormat: 'openai_chat',
+      models: provider('').models, name: 'Gateway', apiKey: 'fake-key',
+    })
+    const calls: Array<{ id: string | null; url: string; key: string | null }> = []
+    globalThis.fetch = (async (url, init) => {
+      const headers = new Headers(init?.headers)
+      calls.push({ id: headers.get('x-opencode-session'), url: String(url), key: headers.get('authorization') })
+      if (calls.length === 1) {
+        await service.updateProvider(saved.id, { baseUrl: 'https://second.invalid/v1', apiKey: 'new-key' })
+        return Response.json({ error: { message: 'thinking unsupported' } }, { status: 422 })
+      }
+      return Response.json({ model: 'glm-5.3', choices: [{ message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] })
+    }) as typeof fetch
+    const ask = () => request(saved, { sessionId: 'owning-session', modelId: 'glm-5.3' })
+    expect(await ask()).toMatchObject({ ok: true, text: 'ok' })
+    expect(calls[0]?.id).toBeTruthy()
+    expect(calls[0]?.id).not.toBe('owning-session')
+    expect(calls[1]).toEqual(calls[0])
+    const pair = await Promise.all([ask(), ask()])
+    expect(pair.every(item => item.ok)).toBe(true)
+    expect(calls[2]?.url).toContain('second.invalid')
+    expect(new Set(calls.map(call => call.id)).size).toBe(3)
+  })
+
+  test('direct message retries keep their own outbound session id', async () => {
+    const identities: Array<string | null> = []
+    globalThis.fetch = (async (_url, init) => {
+      identities.push(new Headers(init?.headers).get('x-claude-code-session-id'))
+      return identities.length === 1 ? new Response('shape', { status: 400 }) : reply('ok')
+    }) as typeof fetch
+    const target = provider('https://direct.invalid')
+    for (let i = 0; i < 2; i++) expect(await request(target, { sessionId: 'parent' })).toMatchObject({ ok: true })
+    expect(identities[0]).toBeTruthy()
+    expect(identities[0]).not.toBe('parent')
+    expect(identities[1]).toBe(identities[0])
+    expect(identities[2]).not.toBe(identities[0])
+  })
+
+  test.each(['grok-official', 'openai-official'])('%s sends a fresh cache identity with its own account headers', async id => {
+    const grok = spyOn(hahaGrokOAuthService, 'ensureFreshTokens').mockResolvedValue({
+      accessToken: 'grok-token', refreshToken: null, expiresAt: null, email: null,
+    })
+    const openai = spyOn(hahaOpenAIOAuthService, 'ensureFreshTokens').mockResolvedValue({
+      accessToken: 'openai-token', refreshToken: null, expiresAt: null, email: null, accountId: 'fixture-account',
+    })
+    const calls: string[] = []
+    try {
+      const saved = await new ProviderService().getProvider(id)
+      globalThis.fetch = (async (_url, init) => {
+        const headers = new Headers(init?.headers)
+        const body = JSON.parse(String(init?.body))
+        expect(init?.redirect).toBe('error')
+        expect(body.prompt_cache_key).toBeTruthy()
+        expect(body.prompt_cache_key).not.toBe('parent')
+        calls.push(body.prompt_cache_key)
+        if (id === 'grok-official') {
+          expect(headers.get('x-grok-model-override')).toBe('grok-4')
+          expect(headers.get('authorization')).toBe('Bearer grok-token')
+          expect(headers.get('x-grok-conv-id')).toBe(body.prompt_cache_key)
+        } else {
+          expect(headers.get('session-id')).toBe(body.prompt_cache_key)
+          expect(headers.get('thread-id')).toBe(body.prompt_cache_key)
+          expect(headers.get('chatgpt-account-id')).toBe('fixture-account')
+        }
+        const response = { id: 'r', status: 'completed', output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }] }
+        const events = [
+          { type: 'response.created', response: { id: 'r' } },
+          { type: 'response.output_text.delta', output_index: 0, content_index: 0, delta: 'ok' },
+          { type: 'response.completed', response },
+        ]
+        return new Response(events.map(item => 'data: ' + JSON.stringify(item) + '\n\n').join(''), { headers: { 'content-type': 'text/event-stream' } })
+      }) as typeof fetch
+      const ask = () => request(saved, { sessionId: 'parent', modelId: id === 'grok-official' ? 'grok-4' : 'gpt-6-sol' })
+      expect(await ask()).toMatchObject({ ok: true, text: 'ok' })
+      expect(await ask()).toMatchObject({ ok: true, text: 'ok' })
+      expect(new Set(calls).size).toBe(2)
+    } finally {
+      grok.mockRestore()
+      openai.mockRestore()
+    }
   })
 
   test('reports a missing key as auth without sending anything', async () => {

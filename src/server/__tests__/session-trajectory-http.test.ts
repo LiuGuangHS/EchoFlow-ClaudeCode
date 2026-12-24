@@ -124,6 +124,30 @@ describe('GET /api/sessions/:id/trajectory', () => {
     expect(older.snapshots).toBeUndefined()
   })
 
+  it('keeps legacy turns with absent roles consistent across tail, append and detail', async () => {
+    const endpoint = `/api/sessions/${SESSION_ID}/trajectory`
+    const first = prompt('legacy', '', { message: { content: 'first' } })
+    const progress = { type: 'progress', message: { content: 'ignore' } }
+    await writeJsonl(transcriptPath(), [first, progress])
+    const tail = await json<TrajectoryPage>(endpoint)
+    expect(tail.rows).toMatchObject([{ id: 'u:legacy', turn: 1 }])
+    const assistant = toolCall('call', 'legacy-msg', 'tool-1')
+    const addition = [
+      prompt('next', '', { message: { role: '  ', content: 'second' } }),
+      { ...assistant, message: { ...assistant.message, role: 3 } },
+    ]
+    await fs.appendFile(transcriptPath(), lines(addition))
+    const appended = await json<TrajectoryPage>(endpoint + '?after=' + tail.tailToken)
+    expect(appended.turnBase).toBe(1)
+    expect(appended.rows.map(row => [row.id, row.turn])).toEqual([
+      ['u:next', 2], ['a:legacy-msg', 2], ['t:tool-1', 2],
+    ])
+    const loc = appended.rows[1]!.loc.map(([start, end]) => `${start}-${end}`).join(',')
+    const detail = await json<TrajectoryRowDetail>(endpoint + '/rows/a%3Alegacy-msg?loc=' + loc)
+    expect(detail.entries).toMatchObject([{ message: { role: 'assistant' } }])
+    expect(await fs.readFile(transcriptPath(), 'utf8')).toBe(lines([first, progress, ...addition]))
+  })
+
   it('returns only appended rows after the tail token and rejects a rewritten transcript', async () => {
     await writeJsonl(transcriptPath(), baseTranscript())
     const tail = await json<TrajectoryPage>(`/api/sessions/${SESSION_ID}/trajectory`)
@@ -181,6 +205,84 @@ describe('GET /api/sessions/:id/trajectory', () => {
       expect((await json<{ error: string }>(`/api/sessions/${SESSION_ID}/trajectory?agentId=${bad}`, 400)).error).toBe('BAD_REQUEST')
     }
     expect((await json<{ error: string }>(`/api/sessions/00000000-0000-0000-0000-000000000000/trajectory`, 404)).error).toBe('NOT_FOUND')
+  })
+
+  it('joins agent calls to their owner across nested, running and appended requests', async () => {
+    const dir = path.join(sessionDir(), 'subagents')
+    await fs.mkdir(dir, { recursive: true })
+    const meta = (id: string, toolUseId: string, ownerAgentId?: string, description?: string) =>
+      fs.writeFile(path.join(dir, `agent-${id}.meta.json`), JSON.stringify({ toolUseId, ownerAgentId, description }))
+    await writeJsonl(transcriptPath(), [
+      prompt('u', 'inspect'), toolCall('tool', 'm1', 'shared', 'Agent'), toolResult('done', 'shared', 'complete'),
+      toolCall('wait', 'm2', 'running', 'Task'),
+    ])
+    await meta('parent', 'shared')
+    await meta('plan', 'running')
+    await meta('nested', 'shared', 'agent-parent')
+    await meta('ambiguous', 'old')
+    await meta('large', 'old', undefined, 'x'.repeat(70 * 1024))
+    await writeJsonl(path.join(dir, 'agent-parent.jsonl'), [
+      toolCall('inner', 'a', 'shared', 'Agent', { isSidechain: true }),
+      toolCall('legacy', 'b', 'old', 'Agent', { isSidechain: true }),
+    ])
+    await writeJsonl(sidecarPath(), [
+      { t: 'req', scope: 'agent-parent', qs: 'workflow_agent', sys: 'aaaa1111aaaa1111', ts: '2026-10-04T01:00:00Z' },
+    ])
+    const endpoint = `/api/sessions/${SESSION_ID}/trajectory`
+    const main = await json<TrajectoryPage>(endpoint)
+    expect(main.rows.filter(row => row.kind === 'tool').map(row => row.agentId)).toEqual(['parent', 'plan'])
+    const nested = await json<TrajectoryPage>(endpoint + '?agentId=agent-parent')
+    expect(nested.rows.filter(row => row.kind === 'tool').map(row => row.agentId)).toEqual(['nested', undefined])
+    expect(nested.snapshots?.[0]?.snapshot).toMatchObject({ scope: 'parent', querySource: 'workflow_agent' })
+    await meta('followup', 'next')
+    await fs.appendFile(transcriptPath(), lines([toolCall('more', 'm3', 'next', 'Agent')]))
+    const live = await json<TrajectoryPage>(endpoint + '?after=' + main.tailToken)
+    expect(live.rows.find(row => row.id === 't:next')?.agentId).toBe('followup')
+  })
+
+  it('keeps tool continuations with reused message ids separate and binds metrics only to their request', async () => {
+    await writeJsonl(transcriptPath(), [
+      prompt('u', 'inspect'),
+      toolCall('a', 'reused', 't1', 'Read', { requestId: 'one', ttftMs: 0, durationMs: 850 }),
+      toolResult('r', 't1', 'done'),
+      prompt('notice', 'status', { isSynthetic: true }),
+      toolCall('b', 'reused', 't2', 'Read', { requestId: 'two' }),
+      reply('c', 'reused', 'continued', { requestId: 'two' }),
+      { type: 'system', subtype: 'api_metrics', requestId: 'two', ttftMs: 500, durationMs: 1500, otps: 7 },
+      { type: 'system', subtype: 'api_metrics', ttftMs: 8800, otps: 99 },
+      reply('error', 'failed', 'unavailable', { requestId: 'bad', isApiErrorMessage: true, ttftMs: 100, otps: 5 }),
+    ])
+    const endpoint = `/api/sessions/${SESSION_ID}/trajectory`
+    const { rows } = await json<TrajectoryPage>(endpoint)
+    const replies = rows.filter(row => row.kind === 'assistant')
+    expect(replies.map(row => [row.requestId, row.turn])).toEqual([['one', 1], ['two', 1], ['bad', 1]])
+    expect(replies[0]).toMatchObject({ ttftMs: 0, durationMs: 850, toolOnly: true })
+    expect(replies[1]).toMatchObject({ ttftMs: 500, durationMs: 1500, tokensPerSecond: 7, preview: 'continued' })
+    expect(replies[2]?.isError).toBe(true)
+    expect(replies[2]?.ttftMs).toBeUndefined()
+    expect(replies[2]?.tokensPerSecond).toBeUndefined()
+    expect(replies[1]!.id).not.toBe(replies[0]!.id)
+    expect(rows.find(row => row.id === 't:t2')?.parentId).toBe(replies[1]!.id)
+    const loc = replies[1]!.loc.map(range => range.join('-')).join(',')
+    const detail = await json<TrajectoryRowDetail>(endpoint + '/rows/' + encodeURIComponent(replies[1]!.id) + '?loc=' + loc)
+    expect(detail.entries.map(entry => entry.uuid)).toEqual(['b', 'c'])
+    const wrongLoc = replies[0]!.loc[0]!.join('-')
+    await json(endpoint + '/rows/' + encodeURIComponent(replies[1]!.id) + '?loc=' + wrongLoc, 409)
+    expect(await turnsBefore(transcriptPath(), (await fs.stat(transcriptPath())).size)).toBe(1)
+  })
+
+  it('carries a late keyed metric across the live cursor without inserting an extra row', async () => {
+    await writeJsonl(transcriptPath(), [reply('r', 'msg', 'hi', { requestId: 'second' })])
+    const endpoint = `/api/sessions/${SESSION_ID}/trajectory`
+    const main = await json<TrajectoryPage>(endpoint)
+    await fs.appendFile(transcriptPath(), lines([
+      { type: 'system', subtype: 'api_metrics', requestId: 'second', ttftMs: 12, durationMs: 401, otps: 7 },
+      { type: 'system', subtype: 'api_metrics', requestId: 'invalid', ttftMs: -5, otps: '41' },
+      { type: 'system', subtype: 'api_metrics', ttftMs: 650 },
+    ]))
+    const live = await json<TrajectoryPage>(endpoint + '?after=' + main.tailToken)
+    expect(live.rows).toEqual([])
+    expect(live.requestMetrics).toEqual([{ requestId: 'second', ttftMs: 12, durationMs: 401, tokensPerSecond: 7 }])
   })
 
   it('builds snapshot rows from the sidecar, filtering side queries and per scope', async () => {

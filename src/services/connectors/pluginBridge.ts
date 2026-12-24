@@ -11,11 +11,11 @@ import { isPluginBlockedByPolicy } from '../../utils/plugins/pluginPolicy.js'
 import { loadInstalledPluginsFromDisk } from '../../utils/plugins/installedPluginsManager.js'
 import { CONNECTOR_MARKETPLACE, LEGACY_CONNECTOR_MARKETPLACE, connectorPluginName as pluginName } from './pluginIdentity.js'
 import { uninstallPluginOp } from '../plugins/pluginOperations.js'
-import { getRemoteRecipe } from './remoteCatalog.js'
+import { remoteRecipeFor } from './remoteCatalog.js'
 import { buildRemotePlugin } from './remoteConnector.js'
 import { getSkillRecipe } from './skillCatalog.js'
 import { readSkillBundleFiles } from './skillAdapter.js'
-import type { ConnectorDefinition, ConnectorInstallation } from './types.js'
+import type { ConnectorActionOptions, ConnectorDefinition, ConnectorInstallation } from './types.js'
 
 import { nativeConnectorRecipes as recipes, renderNativeConnectorSkill } from './nativeConnectorSkill.js'
 
@@ -56,7 +56,7 @@ Installing this plugin installs instructions and supporting files only, not Node
 Source: https://github.com/${bundle.repository}/tree/${bundle.commit}
 License: ${bundle.license}
 `
-  const remote = getRemoteRecipe(definition.id)
+  const remote = remoteRecipeFor(definition)
   if (remote) return `---
 name: ${pluginName(definition)}
 description: Use ${definition.displayName ?? definition.id} when the user requests its connected services.
@@ -71,7 +71,7 @@ ${definition.requirements ?? ''}
 
 Use read-only discovery first. Business writes (messages, documents, transactions) require authorization from the user's task. Connection or tools/list success does not prove every permission or a business operation succeeded. Report missing scopes, limits, and service errors accurately. If authentication fails, direct the user to this connector's settings. Never print tokens.
 
-Official documentation: ${definition.homepage}
+${definition.custom ? 'MCP service' : 'Official documentation'}: ${definition.homepage}
 `
   return renderNativeConnectorSkill(definition, installation)
 }
@@ -134,6 +134,11 @@ export async function resolveConnectorPluginDefinition(definition: ConnectorDefi
   return (await connectorState(definition)).definition
 }
 
+export async function isConnectorPluginInstalled(definition: ConnectorDefinition): Promise<boolean> {
+  const { userIds } = await connectorState(definition)
+  return userIds.includes(definition.pluginId)
+}
+
 function writeEnabled(definition: ConnectorDefinition, enabled: boolean, managedIds: string[]) {
   if (enabled && isPluginBlockedByPolicy(definition.pluginId)) {
     throw new Error('This connector plugin is disabled by organization policy')
@@ -155,7 +160,7 @@ export function installConnectorPlugin(definition: ConnectorDefinition, installa
     const bundle = getSkillRecipe(definition.id, definition.version)
     const bundleFiles = bundle ? await readSkillBundleFiles(bundle, installation.directory) : []
     if (isPluginBlockedByPolicy(definition.pluginId)) throw new Error('This connector plugin is disabled by organization policy')
-    const remoteRecipe = getRemoteRecipe(definition.id)
+    const remoteRecipe = remoteRecipeFor(definition)
     const remote = remoteRecipe ? buildRemotePlugin({ ...remoteRecipe, pluginId: definition.pluginId }) : undefined
     const skill = renderConnectorSkill(definition, installation)
     const pluginRoot = join(root, 'plugins', name)
@@ -168,7 +173,9 @@ export function installConnectorPlugin(definition: ConnectorDefinition, installa
       await mkdir(dirname(path), { recursive: true })
       await writeAtomic(path, Buffer.from(file.bytes))
     }
-    const version = `${definition.version}-connector.1`
+    const version = definition.custom
+      ? `${definition.version}-connector.1.${definition.authMode}`
+      : `${definition.version}-connector.1`
     const manifest = { ...remote?.manifest, name, version, description: `${definition.displayName ?? recipes[definition.id]?.name ?? name} desktop connector`, skills: './skills', ...(remote ? { mcpServers: './.mcp.json' } : {}) }
     if (remote) await writeAtomic(join(pluginRoot, '.mcp.json'), JSON.stringify(remote.mcpConfig, null, 2))
     await writeAtomic(join(pluginRoot, '.claude-plugin', 'plugin.json'), JSON.stringify(manifest, null, 2))
@@ -235,7 +242,11 @@ export function removeConnectorPlugin(definition: ConnectorDefinition): Promise<
   })
 }
 
-export async function reloadConnectorSessions(sessionId?: string, requiredConnector?: ConnectorDefinition): Promise<void> {
+export async function reloadConnectorSessions(
+  sessionId?: string,
+  requiredConnector?: ConnectorDefinition,
+  selection?: { allDisabled?: boolean; tool?: ConnectorActionOptions['tool'] },
+): Promise<void> {
   const name = requiredConnector ? pluginName(requiredConnector) : undefined
   const requiredPlugin = requiredConnector ? { pluginId: requiredConnector.pluginId, skillName: `${name}:${name}` } : undefined
   const requiredMcpServer = requiredConnector?.transport === 'mcp' ? `plugin:${name}:service` : undefined
@@ -243,7 +254,25 @@ export async function reloadConnectorSessions(sessionId?: string, requiredConnec
   const { reloadSessionComponents } = await import('../../server/services/sessionComponentReloadService.js')
   const sessions = new Set(conversationService.getActiveSessions())
   if (sessionId && conversationService.hasSession(sessionId)) sessions.add(sessionId)
-  const results = await Promise.all([...sessions].map(id => reloadSessionComponents(id, requiredMcpServer, requiredPlugin)))
+  const results = await Promise.all([...sessions].map(async id => {
+    const verifyTools = !selection?.allDisabled && !selection?.tool
+    const result = await reloadSessionComponents(id, verifyTools ? requiredMcpServer : undefined, requiredPlugin)
+    if (!result.applied || !selection?.tool || !requiredMcpServer) return result
+    // reload_plugins keeps connections with identical parameters. Reconnect
+    // just this server so the running chat also gets its new filtered list.
+    const { sessionService } = await import('../../server/services/sessionService.js')
+    if ((await sessionService.getSessionLaunchInfo(id).catch(() => null))?.agentProfile === 'lean') return result
+    try {
+      await conversationService.requestControl(id, { subtype: 'mcp_reconnect', serverName: requiredMcpServer }, 120_000)
+      const { mcpServers } = await conversationService.requestControl(id, { subtype: 'mcp_status' }, 30_000)
+      const server = Array.isArray(mcpServers) && mcpServers.find(item => item?.name === requiredMcpServer)
+      if (server?.status === 'connected' && Array.isArray(server.tools)
+        && server.tools.some((item: { name?: string }) => item?.name === selection.tool?.name) === selection.tool.enabled) {
+        return result
+      }
+    } catch { /* Aggregate failures after every session has settled. */ }
+    return { reason: 'failed' }
+  }))
   // error_count covers ALL plugins in the session, including unrelated ones
   // with stale settings entries. The connector itself is verified by
   // requiredPlugin/requiredMcpServer inside reloadSessionComponents and by

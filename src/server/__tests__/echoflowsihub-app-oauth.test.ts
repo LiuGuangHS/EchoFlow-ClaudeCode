@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import axios from 'axios'
 import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -39,8 +39,11 @@ let credentials: string
 let me: Record<string, unknown>
 let models: typeof catalog
 let profileStatus: number
+let catalogStatus: number
+let waitForCatalog: (() => Promise<void>) | undefined
 let profileError: string | undefined
 let tokenError: string | undefined
+let issuedRefreshToken: string | undefined
 let inferenceStatus: number
 let waitForToken: (() => Promise<void>) | undefined
 const grants: { form: URLSearchParams; authorization: string | null }[] = []
@@ -64,8 +67,10 @@ beforeEach(async () => {
   me = { ...profile }
   models = catalog
   tokenError = undefined
+  issuedRefreshToken = undefined
   profileError = undefined
-  profileStatus = inferenceStatus = 200
+  profileStatus = inferenceStatus = catalogStatus = 200
+  waitForCatalog = undefined
   waitForToken = undefined
   grants.length = inference.length = resources.length = revocations.length = 0
   axios.defaults.adapter = async config => {
@@ -73,9 +78,10 @@ beforeEach(async () => {
     if (url.origin !== issuer || config.maxRedirects !== 0) throw new Error('Unexpected OAuth destination')
     resources.push({ path: url.pathname, bearer: config.headers.get('authorization') })
     const isProfile = url.pathname === '/api/v1/app-oauth/me'
+    if (!isProfile) await waitForCatalog?.()
     const profileResponse = profileError ? { code: profileStatus, reason: profileError } : { code: 0, data: me }
     const data = isProfile ? profileResponse : { object: 'list', data: models }
-    return { config, status: isProfile ? profileStatus : 200, statusText: '', data, headers: {} }
+    return { config, status: isProfile ? profileStatus : catalogStatus, statusText: '', data, headers: {} }
   }
   globalThis.fetch = (async (input, init) => {
     const url = String(input)
@@ -102,7 +108,7 @@ beforeEach(async () => {
       if (tokenError) return Response.json({ error: tokenError }, { status: 400 })
       return Response.json({
         token_type: 'Bearer', access_token: 'aat.fake-' + grants.length,
-        refresh_token: 'art_fake-' + grants.length, expires_in: 900, scope,
+        refresh_token: issuedRefreshToken ?? 'art_fake-' + grants.length, expires_in: 900, scope,
       })
     }
     inference.push({ url, authorization })
@@ -116,7 +122,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
-  echoFlowSiHubOAuthService.cancel()
+  await echoFlowSiHubOAuthService.cancel()
   globalThis.fetch = originalFetch
   axios.defaults.adapter = originalAdapter
   for (const [key, value] of Object.entries(previous)) {
@@ -146,6 +152,30 @@ async function start() {
   return { ...result, callback: result.redirectUri + '?code=fixture-code&state=' + result.state }
 }
 
+async function browserLogin() {
+  const { state, redirectUri } = await (await api(route + '/browser-start')).json() as { state: string; redirectUri: string }
+  let callback = redirectUri + '?code=fixture-code&state=' + state
+  const claim = (value = callback) => api(route + '/callback', 'POST', { callback: value })
+  const receive = async (params = 'code=fixture-code&state=' + state) => {
+    const response = await onRequest({ request: new Request(redirectUri + '?' + params), env: siteEnv, clientIp: root })
+    expect(response.status).toBe(200)
+    const html = await response.text()
+    const marker = 'href="echoflowcode://oauth/callback'
+    const markerIndex = html.indexOf(marker)
+    const hrefStart = markerIndex + 'href="'.length
+    const hrefEnd = html.indexOf('"', hrefStart)
+    const href = markerIndex >= 0 && hrefEnd >= 0 ? html.slice(hrefStart, hrefEnd) : undefined
+    expect(href).toBeTruthy()
+    const deepLink = new URL(href!.replaceAll('&amp;', '&'))
+    expect(deepLink.protocol).toBe('echoflowcode:')
+    expect(deepLink.host).toBe('oauth')
+    expect(deepLink.pathname).toBe('/callback')
+    callback = redirectUri + deepLink.search
+    return callback
+  }
+  return { state, claim, receive }
+}
+
 const complete = (callback: string) => api(route + '/callback', 'POST', { callback })
 async function login() {
   const response = await complete((await start()).callback)
@@ -165,6 +195,215 @@ function send(model: string, id?: string) {
 }
 
 describe('echoflowsihub app OAuth', () => {
+  test('edits only a verified binding, preserves the model on reauthorization and rejects protocol conflicts', async () => {
+    const previous = await login()
+    const selected = { subject: profile.sub, bindingId: profile.binding.id, model: 'fixture-extra' }
+    const save = (body: unknown) => api(route + '/models', 'POST', body, false, false)
+    expect((await save({ ...selected, bindingId: 'other' })).ok).toBe(false)
+    expect((await save({ ...selected, model: 'Fixture-extra' })).ok).toBe(false)
+    expect((await save(selected)).ok).toBe(true)
+    expect(await providers.getProvider(previous.id)).toMatchObject({ apiFormat: 'openai_responses', models: { main: 'fixture-extra' } })
+    expect(await login()).toMatchObject({ id: previous.id, models: { main: 'fixture-extra' } })
+    models = [...catalog, { id: 'fixture-extra', protocol: 'anthropic_messages' }]
+    expect((await save(selected)).ok).toBe(false)
+    expect((await providers.listProviders()).providers).toHaveLength(1)
+  })
+
+  test('browser callback returns the authorization code to the initiating desktop for one exchange', async () => {
+    const { state, claim, receive } = await browserLogin()
+    const callback = await receive()
+    const invalid = new URL(callback)
+    invalid.searchParams.set('state', 'x'.repeat(43))
+    expect((await claim(invalid.href)).status).toBe(400)
+    const results = await Promise.all([claim(callback), claim(callback)])
+    expect(results.map(r => r.status).sort()).toEqual([200, 400])
+    expect(grants).toHaveLength(1)
+    expect((await providers.listProviders()).providers[0]?.credentialSource?.kind).toBe('echoflowsihub-app-oauth')
+  })
+
+  test('retries only the catalog after a browser exchange and commits the grant once', async () => {
+    const { claim, receive } = await browserLogin()
+    const callback = await receive()
+    catalogStatus = 503
+    const failed = await claim(callback)
+    expect(failed.status).toBe(200)
+    expect(await failed.json()).toEqual({ pending: true, syncFailed: true })
+    expect(await Bun.file(credentials).exists()).toBe(false)
+    expect((await providers.listProviders()).providers).toEqual([])
+    expect(await (await api(route, 'GET')).json()).toEqual({ loggedIn: false })
+    const invalid = new URL(callback)
+    invalid.searchParams.set('state', 'x'.repeat(43))
+    expect((await claim(invalid.href)).status).toBe(400)
+    waitForCatalog = async () => { throw new Error('connection reset') }
+    expect(await (await claim(callback)).json()).toEqual({ pending: true, syncFailed: true })
+    waitForCatalog = undefined
+    catalogStatus = 200
+    const results = await Promise.all([claim(callback), claim(callback)])
+    expect(results.map(r => r.status).sort()).toEqual([200, 400])
+    expect(await results.find(r => r.ok)!.json()).toEqual({ ok: true })
+    expect((await claim(callback)).status).toBe(400)
+    expect(resources.map(item => item.path)).toEqual(['/api/v1/app-oauth/me', '/v1/models', '/v1/models', '/v1/models'])
+    expect(grants).toHaveLength(1)
+    expect(revocations).toEqual([])
+    expect((await providers.listProviders()).providers).toHaveLength(1)
+    expect(JSON.parse(await readFile(credentials, 'utf8')).accessToken).toBe('aat.fake-1')
+  })
+
+  test.each(['cancel', 'expire', 'replace', 'invalid'] as const)('cleans up a pending browser grant on %s and preserves the signed-in account', async action => {
+    await login()
+    const previous = await readFile(credentials, 'utf8')
+    const index = await readFile(join(directory, 'providers.json'), 'utf8')
+    const { state, claim, receive } = await browserLogin()
+    const callback = await receive()
+    catalogStatus = 503
+    expect(await (await claim(callback)).json()).toEqual({ pending: true, syncFailed: true })
+    expect(revocations).toEqual([])
+    expect(await readFile(credentials, 'utf8')).toBe(previous)
+    if (action === 'cancel') {
+      await api(route + '/cancel', 'POST', { state })
+    } else if (action === 'expire') {
+      const later = Date.now() + 301_000
+      const now = spyOn(Date, 'now').mockReturnValue(later)
+      try {
+        expect((await claim(callback)).status).toBe(400)
+      } finally {
+        now.mockRestore()
+      }
+    } else if (action === 'replace') {
+      await start()
+    } else {
+      catalogStatus = 200
+      models = []
+      expect(await (await claim(callback)).json()).toEqual({ error: 'invalid_catalog' })
+    }
+    expect((await claim(callback)).status).toBe(400)
+    expect(revocations).toEqual(['art_fake-2'])
+    expect(grants).toHaveLength(2)
+    expect(await readFile(credentials, 'utf8')).toBe(previous)
+    expect(await readFile(join(directory, 'providers.json'), 'utf8')).toBe(index)
+  })
+
+  test('cancelling a catalog retry rejects a late success and revokes once', async () => {
+    const { state, claim, receive } = await browserLogin()
+    const callback = await receive()
+    catalogStatus = 503
+    expect(await (await claim(callback)).json()).toEqual({ pending: true, syncFailed: true })
+    catalogStatus = 200
+    const started = Promise.withResolvers<void>()
+    const gate = Promise.withResolvers<void>()
+    waitForCatalog = () => { started.resolve(); return gate.promise }
+    const retry = claim(callback)
+    await started.promise
+    try {
+      await api(route + '/cancel', 'POST', { state })
+    } finally {
+      gate.resolve()
+    }
+    expect(await (await retry).json()).toEqual({ error: 'cancelled' })
+    expect(revocations).toEqual(['art_fake-1'])
+    expect(await Bun.file(credentials).exists()).toBe(false)
+    expect((await providers.listProviders()).providers).toEqual([])
+  })
+
+  test('cancelling a pending grant never revokes the refresh token of the active account', async () => {
+    await login()
+    issuedRefreshToken = 'art_fake-1'
+    const { state, claim, receive } = await browserLogin()
+    const callback = await receive()
+    catalogStatus = 503
+    expect(await (await claim(callback)).json()).toEqual({ pending: true, syncFailed: true })
+    await api(route + '/cancel', 'POST', { state })
+    expect(revocations).toEqual([])
+    expect(await (await api(route, 'GET')).json()).toMatchObject({ loggedIn: true })
+    expect(JSON.parse(await readFile(credentials, 'utf8')).accessToken).toBe('aat.fake-1')
+  })
+
+  test('logout cancels the pending browser grant and revokes both distinct refresh tokens', async () => {
+    await login()
+    const { claim, receive } = await browserLogin()
+    const callback = await receive()
+    catalogStatus = 503
+    expect(await (await claim(callback)).json()).toEqual({ pending: true, syncFailed: true })
+    expect(await (await api(route, 'DELETE')).json()).toEqual({ revoked: true })
+    expect(revocations.sort()).toEqual(['art_fake-1', 'art_fake-2'])
+    expect((await claim(callback)).status).toBe(400)
+    expect(await Bun.file(credentials).exists()).toBe(false)
+  })
+
+  test.each(['profile', 'denied', 'legacy'] as const)('does not retry a %s failure via browser claim', async kind => {
+    if (kind === 'profile') profileStatus = 503
+    else catalogStatus = kind === 'denied' ? 403 : 503
+    if (kind === 'legacy') {
+      const session = await start()
+      expect((await complete(session.callback)).status).toBe(503)
+      expect((await complete(session.callback)).status).toBe(400)
+    } else {
+      const { claim, receive } = await browserLogin()
+      const callback = await receive()
+      expect((await claim(callback)).ok).toBe(false)
+      expect((await claim(callback)).status).toBe(400)
+    }
+    expect(grants).toHaveLength(1)
+    expect(revocations).toEqual(['art_fake-1'])
+    expect(await Bun.file(credentials).exists()).toBe(false)
+  })
+
+  test('sync refreshes the verified catalog and protocol without changing the selected model or default channel', async () => {
+    const saved = await login()
+    const binding = { subject: profile.sub, bindingId: profile.binding.id }
+    const post = (body: unknown) => api(route + '/models', 'POST', body, false, false)
+    const sync = { ...binding, sync: true }
+    expect((await post({ ...sync, model: 'fixture-extra' })).status).toBe(400)
+    expect((await post({ ...sync, bindingId: 'other' })).status).toBe(400)
+    expect((await post({ ...binding, model: 'fixture-extra' })).status).toBe(200)
+    models = [{ id: 'fixture-extra', protocol: 'anthropic_messages' }, { id: 'new', protocol: 'openai_responses' }]
+    const result = await post(sync)
+    expect(result.status).toBe(200)
+    expect(await result.json()).toEqual({ models })
+    expect(await providers.getProvider(saved.id)).toMatchObject({
+      apiFormat: 'anthropic', models: { main: 'fixture-extra' }, credentialSource: { models },
+    })
+    expect((await providers.listProviders()).activeId).toBeNull()
+    const file = join(directory, 'providers.json')
+    const before = await readFile(file, 'utf8')
+    for (const unavailable of [[{ id: 'Fixture-extra', protocol: 'openai_responses' }], []]) {
+      models = unavailable
+      const missing = await post(sync)
+      expect(missing.status).toBe(409)
+      expect(await missing.json()).toEqual({ error: 'model_unavailable' })
+      expect(await readFile(file, 'utf8')).toBe(before)
+    }
+    models = catalog
+    await providers.deleteProvider(saved.id)
+    expect((await post(sync)).status).toBe(409)
+    expect((await providers.listProviders()).providers).toEqual([])
+  })
+
+  test('logout prevents an already validated sync from committing a late catalog', async () => {
+    const saved = await login()
+    models = [...catalog, { id: 'later', protocol: 'openai_responses' }]
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const original = providers.listProviders.bind(providers)
+    const listing = spyOn(ProviderService.prototype, 'listProviders').mockImplementation(async () => {
+      started.resolve()
+      await release.promise
+      return original()
+    })
+    const sync = api(route + '/models', 'POST', { subject: profile.sub, bindingId: profile.binding.id, sync: true })
+    try {
+      await started.promise
+      const logout = echoFlowSiHubOAuthService.logout()
+      release.resolve()
+      await logout
+      expect((await sync).ok).toBe(false)
+      expect(await providers.getProvider(saved.id)).toEqual(saved)
+    } finally {
+      release.resolve()
+      listing.mockRestore()
+    }
+  })
+
   test('keeps start and callback on the host bridge and fails before login when configuration is missing', async () => {
     expect((await api(route + '/start', 'POST', undefined, true)).status).toBe(403)
     expect((await api(route + '/start', 'POST', undefined, false, false)).status).toBe(403)

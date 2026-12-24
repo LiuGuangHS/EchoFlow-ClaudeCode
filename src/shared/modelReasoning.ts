@@ -7,7 +7,7 @@ export const MODEL_REASONING_EFFORTS = [
 ] as const
 
 export type ModelReasoningEffort = (typeof MODEL_REASONING_EFFORTS)[number]
-export type ModelReasoningApiFormat = 'anthropic' | 'openai_chat' | 'openai_responses'
+export type ModelReasoningApiFormat = (typeof COMPATIBLE_REASONING_API_FORMATS)[number]
 export type ModelReasoningProviderKind =
   | 'zhipu_standard_api'
   | 'zhipu_coding_plan'
@@ -68,10 +68,13 @@ type ModelReasoningCapabilityEntry = Pick<
   matches: (modelId: string) => boolean
 }
 
+const CHAT_REASONING_API_FORMATS = ['anthropic', 'openai_chat', 'azure_openai'] as const
 const COMPATIBLE_REASONING_API_FORMATS = [
-  'anthropic',
-  'openai_chat',
+  ...CHAT_REASONING_API_FORMATS,
   'openai_responses',
+  'gemini',
+  'google_vertex',
+  'bedrock_converse',
 ] as const
 const GENERIC_REASONING_PROFILE: ModelReasoningProfile = {
   family: 'generic',
@@ -104,7 +107,7 @@ const GLM_53_STANDARD_API_PROFILE = {
 const MODEL_REASONING_CAPABILITY_REGISTRY: readonly ModelReasoningCapabilityEntry[] = [
   {
     family: 'deepseek-v4',
-    apiFormats: ['anthropic', 'openai_chat'],
+    apiFormats: CHAT_REASONING_API_FORMATS,
     claudeCodeCapabilities: 'thinking,effort,adaptive_thinking,xhigh_effort,max_effort',
     matches: modelId => (
       modelId.startsWith('deepseek-v4') ||
@@ -116,7 +119,7 @@ const MODEL_REASONING_CAPABILITY_REGISTRY: readonly ModelReasoningCapabilityEntr
   },
   {
     family: 'kimi-k3',
-    apiFormats: ['anthropic', 'openai_chat'],
+    apiFormats: CHAT_REASONING_API_FORMATS,
     claudeCodeCapabilities: 'thinking,required_thinking,effort,xhigh_effort,max_effort',
     matches: modelId => (
       modelId === 'k3' ||
@@ -127,16 +130,17 @@ const MODEL_REASONING_CAPABILITY_REGISTRY: readonly ModelReasoningCapabilityEntr
   },
   {
     family: 'kimi-coding',
-    apiFormats: ['anthropic', 'openai_chat'],
+    apiFormats: CHAT_REASONING_API_FORMATS,
     claudeCodeCapabilities: 'thinking,required_thinking,effort,xhigh_effort,max_effort',
     matches: modelId => (
-      modelId.startsWith('kimi-for-coding') ||
+      modelId === 'kimi-for-coding' ||
+      modelId.startsWith('kimi-for-coding-') ||
       modelId.startsWith('kimi-k2.')
     ),
   },
   {
     family: 'glm-5.3',
-    apiFormats: ['anthropic', 'openai_chat'],
+    apiFormats: CHAT_REASONING_API_FORMATS,
     ...GLM_53_CODING_PLAN_PROFILE,
     providerProfiles: {
       zhipu_standard_api: GLM_53_STANDARD_API_PROFILE,
@@ -146,13 +150,13 @@ const MODEL_REASONING_CAPABILITY_REGISTRY: readonly ModelReasoningCapabilityEntr
   },
   {
     family: 'glm-5.2',
-    apiFormats: ['anthropic', 'openai_chat'],
+    apiFormats: CHAT_REASONING_API_FORMATS,
     claudeCodeCapabilities: 'thinking,effort,xhigh_effort,max_effort',
     matches: modelId => modelId === 'glm-5.2' || modelId.startsWith('glm-5.2-'),
   },
   {
     family: 'glm-legacy',
-    apiFormats: ['anthropic', 'openai_chat'],
+    apiFormats: CHAT_REASONING_API_FORMATS,
     claudeCodeCapabilities: 'thinking,effort,xhigh_effort,max_effort',
     matches: modelId => (
       modelId.startsWith('glm-4.') ||
@@ -164,7 +168,7 @@ const MODEL_REASONING_CAPABILITY_REGISTRY: readonly ModelReasoningCapabilityEntr
   },
   {
     family: 'minimax',
-    apiFormats: ['anthropic', 'openai_chat'],
+    apiFormats: CHAT_REASONING_API_FORMATS,
     claudeCodeCapabilities: 'thinking,effort,adaptive_thinking,xhigh_effort,max_effort',
     matches: modelId => (
       modelId.startsWith('minimax-m2.7') ||

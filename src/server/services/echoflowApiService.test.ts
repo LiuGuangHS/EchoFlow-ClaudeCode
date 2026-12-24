@@ -29,9 +29,11 @@ function stubSite(quota = 1_000_000) {
     const url = String(input)
     calls.push({ url, headers: new Headers(init?.headers) })
     if (url.endsWith('/api/user/self')) {
+      const headers = new Headers(init?.headers)
+      const id = headers.has('authorization') ? headers.get('new-api-user') : 851842
       return Response.json({
         success: true,
-        data: { id: 851842, username: 'zhijun2003', quota, group: 'default' },
+        data: { id, username: 'zhijun2003', quota, group: 'default' },
       })
     }
     return Response.json({ success: true, data: { items: [] } })
@@ -762,7 +764,7 @@ describe('EchoFlowApiService site network bridge', () => {
         authorization: new Headers(init?.headers).get('x-echoflow-site-bridge'),
         payload: typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {},
       })
-      return Response.json(relay)
+      return url.endsWith('/fetch') ? Response.json(relay) : new Response(relay.body, { status: relay.status })
     }) as typeof fetch
     return calls
   }
@@ -827,7 +829,7 @@ describe('EchoFlowApiService site network bridge', () => {
   })
 
   test('leaves management-token credentials on the direct path', async () => {
-    const calls = stubBridge({ status: 200, body: '{"success":true,"data":{"id":1}}' })
+    const calls = stubBridge({ status: 200, body: '{"success":true,"data":{"items":[]}}' })
     const service = new EchoFlowApiService()
 
     await service.listTokens('851842', 'management-token')
@@ -1145,6 +1147,78 @@ describe('EchoFlowApiService list pagination', () => {
 })
 
 describe('EchoFlowApiService call token visibility', () => {
+  test('masks legacy ids and names independently and rejects stored placeholder keys', async () => {
+    const file = path.join(temporaryConfigDir, 'echoflow-code', 'echoflow-account.json')
+    await fs.mkdir(path.dirname(file))
+    const secret = 'sk-private-legacy-9876'
+    const tokens = [
+      { id: secret.slice(3), name: secret, key: secret },
+      { id: '7', name: 'sk-secret-name', key: 'secret-name' },
+      { id: 'sk-keyless-old', name: 'old' },
+      { id: '8', name: 'masked', key: 'sk-abcd****1234' },
+      { id: '9', name: 'empty', key: 'sk-' },
+    ]
+    await fs.writeFile(file, JSON.stringify({ userId: '1', managementToken: 'fixture', tokens }))
+    const service = new EchoFlowApiService()
+    const account = await service.getAccount()
+    for (const value of [secret.slice(3), 'secret-name', 'sk-keyless-old']) {
+      expect(JSON.stringify(account)).not.toContain(value)
+    }
+    const id = account!.tokens![0]!.id
+    expect(id).toMatch(/^local-/)
+    await expect(service.selectAccountToken('main', id, '1')).resolves.toMatchObject({ id, name: id, key: secret })
+    for (const token of account!.tokens!.slice(2)) {
+      expect(token.keyPreview).toBe('')
+      await expect(service.selectAccountToken('main', token.id)).rejects.toMatchObject({
+        code: 'token_invalid', detail: expect.stringContaining('no stored key'),
+      })
+    }
+    globalThis.fetch = (async url => Response.json({
+      success: true, data: String(url).endsWith('/self') ? { id: 1 } : [{ key: secret }],
+    })) as typeof fetch
+    expect((await service.refreshAccount()).tokens?.[0]?.id).toBe(id)
+  })
+
+  test('rejects a management credential for a different reported account before listing tokens', async () => {
+    const gateway = mock(async () => Response.json({ success: true, data: { id: 2, items: [] } }))
+    globalThis.fetch = Object.assign(gateway, { preconnect: originalFetch.preconnect })
+    const service = new EchoFlowApiService()
+    await expect(service.bindAccount('1', 'credential')).rejects.toMatchObject({ code: 'token_invalid' })
+    expect(gateway).toHaveBeenCalledTimes(1)
+    expect(await service.getAccount()).toBeNull()
+  })
+
+  test('invalidates rejected management credentials on list failure without losing stored call keys', async () => {
+    const service = new EchoFlowApiService()
+    let rejected = false
+    globalThis.fetch = (async url => {
+      if (String(url).endsWith('/self')) return Response.json({ success: true, data: { id: 1 } })
+      if (rejected) return Response.json({ success: false, message: 'expired token' })
+      return Response.json({ success: true, data: [{ id: 5, name: 'desk', key: 'sk-remember-me' }] })
+    }) as typeof fetch
+    await service.bindAccount('1', 'credential')
+    rejected = true
+    await expect(service.refreshAccount()).rejects.toMatchObject({ code: 'token_invalid' })
+    expect((await service.getAccount())?.live).toBe(false)
+    await expect(service.selectAccountToken('main', '5', '1')).rejects.toMatchObject({ code: 'token_invalid' })
+    await expect(service.createAccountToken()).rejects.toMatchObject({ code: 'token_invalid' })
+    expect(await readAccountFile()).toContain('sk-remember-me')
+    rejected = false
+    expect((await service.bindAccount('1', 'renewed')).live).toBe(true)
+  })
+
+  test('preserves the last good token list when a refreshed response has no list', async () => {
+    const service = new EchoFlowApiService()
+    let listing: unknown = [{ id: 5, key: 'sk-remember-me' }]
+    globalThis.fetch = (async url => Response.json({
+      success: true, data: String(url).endsWith('/self') ? { id: 1 } : listing,
+    })) as typeof fetch
+    await service.bindAccount('1', 'credential')
+    listing = { missing: true }
+    await expect(service.refreshAccount()).rejects.toMatchObject({ code: 'invalid_response' })
+    await expect(service.selectAccountToken('main', '5', '1')).resolves.toMatchObject({ key: 'sk-remember-me' })
+  })
+
   // The gateway hands the key out once, at create time. Its token list carries
   // the name and id but no key, so a list entry has to survive without one —
   // dropping it made every list look empty and the account read "no tokens".
@@ -1223,6 +1297,89 @@ describe('EchoFlowApiService token key lifecycle', () => {
       return Response.json({ success: true, data: { items: listed() } })
     }) as typeof fetch
   }
+
+  test('reports missing create keys and never attaches a known new id to an older namesake', async () => {
+    const service = new EchoFlowApiService()
+    let data: unknown = { id: 11, key: 'sk-***' }
+    globalThis.fetch = (async (url, init) => {
+      if (String(url).endsWith('/self')) return Response.json({ success: true, data: { id: 7 } })
+      return Response.json({ success: true, data: init?.method === 'POST' ? data : [{ id: 11, name: 'desk' }] })
+    }) as typeof fetch
+    await service.setCredential('main', credential)
+    await expect(service.createAccountToken('main', 'desk')).rejects.toMatchObject({
+      code: 'invalid_response', detail: expect.stringContaining('key'),
+    })
+    data = { id: 12, key: 'sk-once' }
+    await service.createAccountToken('main', 'desk')
+    await expect(service.selectAccountToken('main', '11')).rejects.toMatchObject({ code: 'token_invalid' })
+    await expect(service.selectAccountToken('main', '12')).resolves.toMatchObject({ key: 'sk-once' })
+  })
+
+  test('a refresh started before create cannot erase the new one-time key', async () => {
+    const service = new EchoFlowApiService()
+    tokenGateway(() => [], () => 'sk-once')
+    await service.setCredential('main', credential)
+    const started = Promise.withResolvers<void>()
+    const delayed = Promise.withResolvers<Response>()
+    let created = false
+    globalThis.fetch = (async (url, init) => {
+      if (String(url).endsWith('/self')) return Response.json({ success: true, data: { id: 7 } })
+      if (init?.method === 'POST') {
+        created = true
+        return Response.json({ success: true, data: { id: 9, key: 'sk-once' } })
+      }
+      if (created) return Response.json({ success: true, data: [{ id: 9, name: 'desk' }] })
+      started.resolve()
+      return delayed.promise
+    }) as typeof fetch
+    const refreshing = service.refreshAccount()
+    await started.promise
+    try {
+      await service.createAccountToken('main', 'desk')
+    } finally {
+      delayed.resolve(Response.json({ success: true, data: [] }))
+    }
+    expect((await refreshing).tokens?.[0]?.id).toBe('9')
+    await expect(service.selectAccountToken('main', '9')).resolves.toMatchObject({ key: 'sk-once' })
+  })
+
+  test('a later refresh can still disable a token when the earlier refresh finishes first', async () => {
+    tokenGateway(() => [], () => 'sk-unused')
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', credential)
+    const first = Promise.withResolvers<Response>()
+    const second = Promise.withResolvers<Response>()
+    const ready = Promise.withResolvers<void>()
+    let lists = 0
+    globalThis.fetch = (async url => {
+      if (String(url).endsWith('/self')) return Response.json({ success: true, data: { id: 7 } })
+      if (++lists === 1) return first.promise
+      ready.resolve()
+      return second.promise
+    }) as typeof fetch
+    const earlier = service.refreshAccount()
+    const later = service.refreshAccount()
+    await ready.promise
+    first.resolve(Response.json({ success: true, data: [{ id: 9, key: 'sk-fixture', status: 1 }] }))
+    await earlier
+    second.resolve(Response.json({ success: true, data: [{ id: 9, status: 2 }] }))
+    expect((await later).tokens?.[0]?.status).toBe('2')
+    await expect(service.selectAccountToken('main', '9')).rejects.toMatchObject({ code: 'token_invalid' })
+  })
+
+  test('preserves the one-time key but marks the account offline on a rejected post-create list', async () => {
+    const service = new EchoFlowApiService()
+    tokenGateway(() => [], () => 'sk-once')
+    await service.setCredential('main', credential)
+    globalThis.fetch = (async (_url, init) => init?.method === 'POST'
+      ? Response.json({ success: true, data: { id: 9, key: 'sk-once' } })
+      : Response.json({ message: 'expired token' }, { status: 401 })) as typeof fetch
+    const created = await service.createAccountToken('main', 'desk')
+    expect(created.live).toBe(false)
+    expect((await service.getAccount())?.live).toBe(false)
+    expect(await readAccountFile()).toContain('sk-once')
+    expect(JSON.stringify(created)).not.toContain('sk-once')
+  })
 
   test('refuses a listed token the gateway never keyed instead of sending sk-', async () => {
     tokenGateway(() => [{ id: 11, name: 'echoflow-code' }], () => 'sk-unused')

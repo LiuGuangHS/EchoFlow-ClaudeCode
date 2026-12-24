@@ -42,6 +42,9 @@ async function invoke(tool: Awaited<ReturnType<typeof fetchToolsForClient>>[numb
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'qa005-stdio-'))
+  // An enclosing checkout (including the sandbox's /tmp/.git) would otherwise
+  // collapse both simulated projects into the same disabled-server registry.
+  await mkdir(join(root, '.git'))
   previousConfigDir = process.env.CLAUDE_CONFIG_DIR
   process.env.CLAUDE_CONFIG_DIR = root
   getGlobalClaudeFile.cache.clear?.()
@@ -80,6 +83,21 @@ afterEach(async () => {
 })
 
 describe('disabled MCP execution boundary', () => {
+  test('reloading scope reuses and closes the same stdio process', async () => {
+    const first = await connected()
+    const reloaded = { ...config, scope: 'dynamic' as const }
+    try {
+      const second = await inProject(() => connectToServer(name, reloaded))
+      expect(second === first).toBe(true)
+      const pids = await instances()
+      expect(pids).toHaveLength(1)
+      await inProject(() => clearServerCache(name, reloaded))
+      expect(() => process.kill(Number(pids[0]), 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+    } finally {
+      await inProject(() => clearServerCache(name, reloaded))
+    }
+  })
+
   test('old tool closure cannot spawn after disable; re-enable starts a fresh instance', async () => {
     const old = await connected()
     const [tool] = await fetchToolsForClient(old)
@@ -109,7 +127,7 @@ describe('disabled MCP execution boundary', () => {
     const [tool] = await fetchToolsForClient(old)
     inProject(() => setMcpServerEnabled(name, false))
     const otherProject = join(root, 'other')
-    await mkdir(otherProject)
+    await mkdir(join(otherProject, '.git'), { recursive: true })
     await expect(runWithCwdOverride(otherProject, () => ensureConnectedClient(old))).rejects.toThrow('disabled')
     await expect(invoke(tool!)).rejects.toThrow('disabled')
     expect(await instances()).toHaveLength(1)
@@ -119,7 +137,7 @@ describe('disabled MCP execution boundary', () => {
     const first = await connected()
     const firstTools = await fetchToolsForClient(first)
     const otherProject = join(root, 'other')
-    await mkdir(otherProject)
+    await mkdir(join(otherProject, '.git'), { recursive: true })
     try {
       const second = await runWithCwdOverride(otherProject, () => connectToServer(name, config))
       expect(second.type).toBe('connected')

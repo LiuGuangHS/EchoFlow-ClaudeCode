@@ -1,21 +1,23 @@
-import type { SubscriptionType } from '../../services/oauth/types.js'
 import type { ModelMapping } from '../types/provider.js'
-import { hahaOAuthService } from './hahaOAuthService.js'
+import { hahaOAuthService, type StoredOAuthTokens } from './hahaOAuthService.js'
 
+export const CLAUDE_OFFICIAL_FABLE_MODEL_ID = 'claude-fable-5-2'
 export const CLAUDE_OFFICIAL_OPUS_MODEL_ID = 'claude-opus-5-5'
 export const CLAUDE_OFFICIAL_SONNET_MODEL_ID = 'claude-sonnet-5-5'
 export const CLAUDE_OFFICIAL_HAIKU_MODEL_ID = 'claude-haiku-5-5'
 
 export const CLAUDE_OFFICIAL_DEFAULT_MODELS: ModelMapping = {
   main: CLAUDE_OFFICIAL_OPUS_MODEL_ID,
-  fable: 'claude-fable-5-1',
+  fable: CLAUDE_OFFICIAL_FABLE_MODEL_ID,
   haiku: CLAUDE_OFFICIAL_HAIKU_MODEL_ID,
   sonnet: CLAUDE_OFFICIAL_SONNET_MODEL_ID,
   opus: CLAUDE_OFFICIAL_OPUS_MODEL_ID,
 }
 
 const CURRENT_MODEL_ALIASES = new Map<string, string>([
-  ['fable', 'claude-fable-5'],
+  ['fable', CLAUDE_OFFICIAL_FABLE_MODEL_ID],
+  [CLAUDE_OFFICIAL_FABLE_MODEL_ID, CLAUDE_OFFICIAL_FABLE_MODEL_ID],
+  ['claude-fable-5-1', 'claude-fable-5-1'],
   ['opus', CLAUDE_OFFICIAL_OPUS_MODEL_ID],
   ['sonnet', CLAUDE_OFFICIAL_SONNET_MODEL_ID],
   ['haiku', CLAUDE_OFFICIAL_HAIKU_MODEL_ID],
@@ -31,7 +33,7 @@ export function isLegacyClaudeOfficialDefaultModelId(modelId: string): boolean {
 }
 
 export function getClaudeOfficialDefaultModelId(
-  subscriptionType: SubscriptionType | null,
+  subscriptionType: StoredOAuthTokens['subscriptionType'],
 ): string {
   return subscriptionType === 'max'
     ? CLAUDE_OFFICIAL_OPUS_MODEL_ID

@@ -4,7 +4,6 @@ import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs
 import { randomUUID } from 'crypto'
 import last from 'lodash-es/last.js'
 import {
-  addToTotalGenerationDuration,
   getSessionId,
   getMainThreadAgentType,
   isSessionPersistenceDisabled,
@@ -52,15 +51,18 @@ import type { AgentDefinition } from './tools/AgentTool/loadAgentsDir.js'
 import { ASK_USER_QUESTION_TOOL_NAME } from './tools/AskUserQuestionTool/prompt.js'
 import { SYNTHETIC_OUTPUT_TOOL_NAME } from './tools/SyntheticOutputTool/SyntheticOutputTool.js'
 import type { Message, MessageOrigin } from './types/message.js'
-import type { OrphanedPermission } from './types/textInputTypes.js'
+import type { OrphanedPermission, PromptSegment } from './types/textInputTypes.js'
 import { createAbortController } from './utils/abortController.js'
 import type { AttributionState } from './utils/commitAttribution.js'
 import { isComputerUseMCPServer, isComputerUseRuntimeTool } from './utils/computerUse/common.js'
 import { getGlobalConfig } from './utils/config.js'
+import { getCommandQueueSnapshot } from './utils/messageQueueManager.js'
 import { createAssistantMessage, createUserMessage, formatCommandInputTags } from './utils/messages.js'
 import { parseSlashCommand } from './utils/slashCommandParsing.js'
+import { createTranscriptTimingAccumulator } from './utils/usageAccounting.js'
 import { getCwd } from './utils/cwd.js'
 import { isBareMode, isEnvTruthy } from './utils/envUtils.js'
+import { canEnableUltracode, describeUltracodeRefusal } from './utils/workflows/ultracode.js'
 import { getFastModeState } from './utils/fastMode.js'
 import {
   type FileHistoryState,
@@ -204,17 +206,71 @@ type WorkerPresetState = { runtime?: Awaited<ReturnType<typeof import('./utils/s
 // ask() creates an engine per turn; SDK state accessors live for the worker session.
 const workerPresetSessions = new WeakMap<QueryEngineConfig['getAppState'], WorkerPresetState>()
 
+type PromptOptions = {
+  uuid?: string
+  isMeta?: boolean
+  isSynthetic?: boolean
+  skipSlashCommands?: boolean
+  origin?: MessageOrigin
+  promptSegments?: readonly PromptSegment[]
+}
+
+// Process hooks and normalize images once for the entire turn. Only split the
+// actual prompt, leaving hook output and image metadata in their own records.
+function promptRecords(user: ReturnType<typeof createUserMessage>, options?: PromptOptions) {
+  const segments = options?.promptSegments
+  if (!segments?.length) {
+    // isMeta is the existing visibility flag used by history and checkpoints.
+    // isSynthetic preserves the original SDK source independently of visibility.
+    if (options?.isSynthetic) {
+      user.isSynthetic = true
+      user.isMeta = true
+    }
+    return [user]
+  }
+
+  const normalized = user.message.content
+  let offset = 0
+  return segments.map(segment => {
+    const prompt = segment.prompt
+    const blockCount = typeof prompt === 'string' ? 1 : prompt.length
+    const content = typeof prompt !== 'string' && Array.isArray(normalized)
+      ? normalized.slice(offset, offset + blockCount)
+      : prompt
+    offset += blockCount
+    const record = createUserMessage({
+      content,
+      uuid: segment.uuid,
+      timestamp: user.timestamp,
+      permissionMode: user.permissionMode,
+      origin: segment.origin,
+      isMeta: segment.isSynthetic || user.isMeta || undefined,
+    })
+    if (segment.isSynthetic) record.isSynthetic = true
+    return record
+  })
+}
+
+function replayPrompt(user: ReturnType<typeof createUserMessage>): SDKUserMessageReplay {
+  return {
+    type: 'user',
+    message: user.message,
+    uuid: user.uuid,
+    timestamp: user.timestamp,
+    session_id: getSessionId(),
+    parent_tool_use_id: null,
+    isReplay: true,
+    ...(user.scheduledTask ? { scheduledTask: user.scheduledTask } : {}),
+    ...(user.isSynthetic ? { isSynthetic: true } : {}),
+  }
+}
+
 export class QueryEngine {
   private config: QueryEngineConfig
   private mutableMessages: Message[]
   private abortController: AbortController
   private permissionDenials: SDKPermissionDenial[]
   private totalUsage: NonNullableUsage
-  // Generation timing for this turn, summed over every API request it made. `decodeMs`
-  // excludes prefill and tool execution, so it is the denominator a tokens/sec reading
-  // needs; `ttftMs` is kept for the request-to-first-token wait it deliberately omits.
-  private totalDecodeMs = 0
-  private totalTtftMs = 0
   private hasHandledOrphanedPermission = false
   private readFileState: FileStateCache
   // Turn-scoped skill discovery tracking (feeds was_discovered on
@@ -236,7 +292,7 @@ export class QueryEngine {
 
   async *submitMessage(
     prompt: string | ContentBlockParam[],
-    options?: { uuid?: string; isMeta?: boolean; origin?: MessageOrigin },
+    options?: PromptOptions,
   ): AsyncGenerator<SDKMessage, void, unknown> {
     const {
       cwd,
@@ -296,34 +352,52 @@ export class QueryEngine {
     this.discoveredSkillNames.clear()
     const persistSession = !isSessionPersistenceDisabled()
     const startTime = Date.now()
+    const initialAPIDuration = getTotalAPIDuration()
+    const turnTiming = createTranscriptTimingAccumulator()
+    const resultTiming = () => {
+      const timing = turnTiming.snapshot()
+      return {
+        duration_ms: Date.now() - startTime,
+        duration_api_ms: Math.max(0, getTotalAPIDuration() - initialAPIDuration),
+        ttft_ms: timing.totalTtftDuration,
+        ttft_count: timing.totalTtftCount,
+        last_ttft_ms: timing.lastTtftDuration,
+        decode_ms: timing.totalDecodeDuration,
+      }
+    }
 
-    // A reset-only tool is not a usable desktop action. Stop before hooks,
-    // skill expansion or model sampling when the requested method is absent.
-    if (requiredComputerUse && !tools.some(tool => isComputerUseRuntimeTool(tool) && !tool.name.endsWith('__js_reset'))) {
-      const user = createUserMessage({ content: prompt, uuid: options?.uuid, permissionMode: getAppState().toolPermissionContext.mode })
-      const assistant = createAssistantMessage({ content: requiredComputerUse.unavailableMessage })
-      this.mutableMessages.push(user, assistant)
+    const initialAppState = getAppState()
+    const initialMainLoopModel = userSpecifiedModel
+      ? parseUserSpecifiedModel(userSpecifiedModel)
+      : getMainLoopModel()
+    // Check the effective model again after an SDK model or policy change.
+    const ultra = initialAppState.ultracode ? canEnableUltracode(initialMainLoopModel) : undefined
+    const missingDesktopTool = requiredComputerUse && !tools.some(tool => isComputerUseRuntimeTool(tool) && !tool.name.endsWith('__js_reset'))
+    const unavailableMessage = ultra?.ok === false
+      ? describeUltracodeRefusal(ultra.reason, initialMainLoopModel)
+      : missingDesktopTool ? requiredComputerUse.unavailableMessage : undefined
+    if (unavailableMessage) {
+      const users = promptRecords(createUserMessage({
+        content: prompt,
+        uuid: options?.uuid,
+        permissionMode: initialAppState.toolPermissionContext.mode,
+        origin: options?.origin,
+        isMeta: options?.isMeta || undefined,
+      }), options)
+      const assistant = createAssistantMessage({ content: unavailableMessage })
+      this.mutableMessages.push(...users, assistant)
       if (persistSession) {
         await recordTranscript(this.mutableMessages)
         await flushSessionStorage()
       }
       if (replayUserMessages) {
-        yield {
-          type: 'user',
-          message: user.message,
-          uuid: user.uuid,
-          timestamp: user.timestamp,
-          session_id: getSessionId(),
-          parent_tool_use_id: null,
-          isReplay: true,
-        }
+        for (const user of users) yield replayPrompt(user)
       }
       yield {
         type: 'result',
         subtype: 'error_during_execution',
         is_error: true,
-        duration_ms: Date.now() - startTime,
-        duration_api_ms: 0,
+        ...resultTiming(),
         num_turns: 0,
         stop_reason: null,
         session_id: getSessionId(),
@@ -331,7 +405,7 @@ export class QueryEngine {
         usage: EMPTY_USAGE,
         modelUsage: {},
         permission_denials: [],
-        errors: [requiredComputerUse.unavailableMessage],
+        errors: [unavailableMessage],
         uuid: randomUUID(),
       }
       return
@@ -366,11 +440,6 @@ export class QueryEngine {
 
       return result
     }
-
-    const initialAppState = getAppState()
-    const initialMainLoopModel = userSpecifiedModel
-      ? parseUserSpecifiedModel(userSpecifiedModel)
-      : getMainLoopModel()
 
     const initialThinkingConfig: ThinkingConfig = thinkingConfig
       ? thinkingConfig
@@ -524,8 +593,15 @@ export class QueryEngine {
     const commandInput = typeof prompt === 'string'
       ? prompt
       : lastInputBlock?.type === 'text' ? lastInputBlock.text : null
-    const parsedCommand = commandInput?.startsWith('/') ? parseSlashCommand(commandInput) : null
-    const localCommand = parsedCommand && !isPendingSessionMessage(options?.uuid)
+    // Mixed sources cannot safely supply a command name or its arguments.
+    const isSessionMessage = isPendingSessionMessage(options?.uuid)
+    const skipSlashCommands = isSessionMessage || Boolean(
+      options?.skipSlashCommands || options?.isSynthetic || options?.promptSegments?.length,
+    )
+    const parsedCommand = !skipSlashCommands && commandInput?.startsWith('/')
+      ? parseSlashCommand(commandInput)
+      : null
+    const localCommand = parsedCommand
       ? findCommand(parsedCommand.commandName, commands)
       : undefined
     if (parsedCommand && localCommand?.type === 'local' && !localCommand.isSensitive) {
@@ -555,12 +631,11 @@ export class QueryEngine {
       messages: this.mutableMessages,
       uuid: options?.uuid,
       isMeta: options?.isMeta,
-      skipSlashCommands: isPendingSessionMessage(options?.uuid),
-      skipAttachments: isPendingSessionMessage(options?.uuid),
+      skipSlashCommands,
+      skipAttachments: isSessionMessage,
       querySource: 'sdk',
     })
 
-    const isSessionMessage = isPendingSessionMessage(options?.uuid)
     const scheduledTask = getPendingScheduledTask(options?.uuid)
     // A prompt that is not the human's own input (a task notification starting
     // its own turn, a channel message) keeps its origin on the messages it
@@ -570,7 +645,7 @@ export class QueryEngine {
     const origin: MessageOrigin | undefined = isSessionMessage
       ? { kind: 'channel', server: scheduledTask ? 'scheduled-task' : 'session-collaboration' }
       : options?.origin
-    if (origin) {
+    if (origin && !options?.promptSegments?.length) {
       for (const message of messagesFromUserInput) {
         if (message.type === 'user') {
           message.origin = origin
@@ -582,11 +657,27 @@ export class QueryEngine {
       }
     }
 
+    const first = messagesFromUserInput[0]
+    if (first?.type === 'user' && (options?.isSynthetic || options?.promptSegments?.length)) {
+      messagesFromUserInput.splice(0, 1, ...promptRecords(first, options))
+    }
+
     // Push new messages, including user input and any attachments
     this.mutableMessages.push(...messagesFromUserInput)
 
     // Update params to reflect updates from processing /slash commands
     const messages = [...this.mutableMessages]
+
+    // A streamed block can still be resolving its transcript destination when
+    // the last token arrives. Track the writes without delaying the next block.
+    const pendingWrites = new Set<Promise<unknown>>()
+    function trackWrite(write: ReturnType<typeof recordTranscript>) {
+      const pending = write.catch(logError)
+      pendingWrites.add(pending)
+      void pending.then(() => pendingWrites.delete(pending))
+    }
+    const eagerFlush = () => isEnvTruthy(process.env.CLAUDE_CODE_EAGER_FLUSH) ||
+      isEnvTruthy(process.env.CLAUDE_CODE_IS_COWORK)
 
     // Persist the user's message(s) to transcript BEFORE entering the query
     // loop. The for-await below only calls recordTranscript when ask() yields
@@ -605,14 +696,10 @@ export class QueryEngine {
     if (persistSession && messagesFromUserInput.length > 0) {
       const transcriptPromise = recordTranscript(messages)
       if (isBareMode() && !isSessionMessage) {
-        void transcriptPromise
+        trackWrite(transcriptPromise)
       } else {
         await transcriptPromise
-        if (
-          isSessionMessage ||
-          isEnvTruthy(process.env.CLAUDE_CODE_EAGER_FLUSH) ||
-          isEnvTruthy(process.env.CLAUDE_CODE_IS_COWORK)
-        ) {
+        if (isSessionMessage || eagerFlush()) {
           await flushSessionStorage()
         }
       }
@@ -621,14 +708,13 @@ export class QueryEngine {
     if (isSessionMessage && options?.uuid) consumeSessionMessage(options.uuid)
 
     // Filter messages that should be acknowledged after transcript
-    const replayableMessages = messagesFromUserInput.filter(
-      msg =>
-        (msg.type === 'user' &&
-          !msg.isMeta && // Skip synthetic caveat messages
-          !msg.toolUseResult && // Skip tool results (they'll be acked from query)
-          (msg.scheduledTask || messageSelector().selectableUserMessagesFilter(msg))) || // Skip non-user-authored messages (task notifications, etc.)
-        (msg.type === 'system' && msg.subtype === 'compact_boundary'), // Always ack compact boundaries
-    )
+    const replayableMessages = messagesFromUserInput.filter(msg => {
+      if (msg.type === 'system') return msg.subtype === 'compact_boundary'
+      if (msg.type !== 'user' || msg.toolUseResult) return false
+      // Host notices need a delivery receipt even though history hides them.
+      if (msg.isSynthetic) return true
+      return !msg.isMeta && (msg.scheduledTask || messageSelector().selectableUserMessagesFilter(msg))
+    })
     const messagesToAck = replayUserMessages ? replayableMessages : []
 
     // Update the ToolPermissionContext based on user input processing (as necessary)
@@ -784,25 +870,15 @@ export class QueryEngine {
 
       if (persistSession) {
         await recordTranscript(messages)
-        if (
-          isEnvTruthy(process.env.CLAUDE_CODE_EAGER_FLUSH) ||
-          isEnvTruthy(process.env.CLAUDE_CODE_IS_COWORK)
-        ) {
-          await flushSessionStorage()
-        }
+        await Promise.all(pendingWrites)
+        if (eagerFlush()) await flushSessionStorage()
       }
 
       yield {
         type: 'result',
         subtype: 'success',
         is_error: false,
-        duration_ms: Date.now() - startTime,
-        duration_api_ms: getTotalAPIDuration(),
-        // Generation-only timings for this turn. `duration_api_ms` covers the whole request
-        // including prefill, so a tokens/sec reading built from it understates fast models on
-        // long contexts; decode_ms is the span tokens were actually being emitted over.
-        ttft_ms: this.totalTtftMs,
-        decode_ms: this.totalDecodeMs,
+        ...resultTiming(),
         num_turns: messages.length - 1,
         result: resultText ?? '',
         stop_reason: null,
@@ -834,15 +910,15 @@ export class QueryEngine {
       const checkpointMessage = checkpointMessages.at(-1)
       if (persistSession && checkpointMessage) {
         await fileHistoryCompleteSnapshot(updater => setAppState(prev => ({ ...prev, fileHistory: updater(prev.fileHistory) })), checkpointMessage.uuid).catch(logError)
-        await flushSessionStorage()
       }
+      // The host may close the process on result, including on limits or a
+      // notice-only turn with no selectable file-history checkpoint.
+      await Promise.all(pendingWrites)
+      if (persistSession && (checkpointMessage || eagerFlush())) await flushSessionStorage()
     }
 
     // Track current message usage (reset on each message_start)
     let currentMessageUsage: NonNullableUsage = EMPTY_USAGE
-    // Same scope as currentMessageUsage: an attempt that dies before message_stop must
-    // discard its timings too, otherwise a retried request bills prefill time twice.
-    let currentMessageTtftMs = 0
     let turnCount = 1
     let hasAcknowledgedInitialMessages = false
     // Track structured output from StructuredOutput tool calls
@@ -912,7 +988,7 @@ export class QueryEngine {
           // useLogMessages.ts fire-and-forgets. enqueueWrite is
           // order-preserving so fire-and-forget here is safe.
           if (message.type === 'assistant') {
-            void recordTranscript(messages)
+            trackWrite(recordTranscript(messages))
           } else {
             await recordTranscript(messages)
           }
@@ -922,18 +998,7 @@ export class QueryEngine {
         if (!hasAcknowledgedInitialMessages && messagesToAck.length > 0) {
           hasAcknowledgedInitialMessages = true
           for (const msgToAck of messagesToAck) {
-            if (msgToAck.type === 'user') {
-              yield {
-                type: 'user',
-                message: msgToAck.message,
-                session_id: getSessionId(),
-                parent_tool_use_id: null,
-                uuid: msgToAck.uuid,
-                timestamp: msgToAck.timestamp,
-                ...(msgToAck.scheduledTask ? { scheduledTask: msgToAck.scheduledTask } : {}),
-                isReplay: true,
-              } as SDKUserMessageReplay
-            }
+            if (msgToAck.type === 'user') yield replayPrompt(msgToAck)
           }
         }
       }
@@ -947,6 +1012,9 @@ export class QueryEngine {
           // Tombstone messages are control signals for removing messages, skip them
           break
         case 'assistant':
+          // Only validated responses carry a timing sample. A raw message_stop
+          // can precede a stream failure or a discarded retry.
+          turnTiming.add(message)
           // Capture stop_reason if already set (synthetic messages). For
           // streamed responses, this is null at content_block_stop time;
           // the real value arrives via message_delta (handled below).
@@ -965,7 +1033,7 @@ export class QueryEngine {
           // forking the chain and orphaning the conversation on resume.
           if (persistSession) {
             messages.push(message)
-            void recordTranscript(messages)
+            trackWrite(recordTranscript(messages))
           }
           yield* normalizeMessage(message)
           break
@@ -981,7 +1049,6 @@ export class QueryEngine {
               currentMessageUsage,
               message.event.message.usage,
             )
-            currentMessageTtftMs = message.ttftMs ?? 0
           }
           if (message.event.type === 'message_delta') {
             currentMessageUsage = updateUsage(
@@ -1002,14 +1069,6 @@ export class QueryEngine {
               this.totalUsage,
               currentMessageUsage,
             )
-            this.totalDecodeMs += message.decodeMs ?? 0
-            this.totalTtftMs += currentMessageTtftMs
-            // Session-scoped twin of the turn totals above: survives across turns so the
-            // usage snapshot can report generation speed for the whole conversation.
-            addToTotalGenerationDuration(
-              message.decodeMs ?? 0,
-              currentMessageTtftMs,
-            )
           }
 
           if (includePartialMessages) {
@@ -1023,26 +1082,48 @@ export class QueryEngine {
           }
 
           break
-        case 'attachment':
-          if (message.attachment.type === 'queued_command' && isPendingSessionMessage(message.attachment.source_uuid)) {
+        case 'attachment': {
+          const queued = message.attachment.type === 'queued_command' ? message.attachment : undefined
+          const sourceUuid = queued?.source_uuid
+          const peerDelivery = sourceUuid && isPendingSessionMessage(sourceUuid)
+          if (peerDelivery) {
             // Keep the stable delivery ID in the transcript index even when
             // compaction removes this attachment from resumed context.
-            message.uuid = message.attachment.source_uuid!
+            message.uuid = sourceUuid
           }
-          this.mutableMessages.push(message)
-          // Record inline (same reason as progress above).
-          if (persistSession) {
-            messages.push(message)
-            if (message.attachment.type === 'queued_command' && isPendingSessionMessage(message.attachment.source_uuid)) {
-              await recordTranscript(messages)
-              await flushSessionStorage()
-            } else {
-              void recordTranscript(messages)
+          // query() removes the queued input after yielding its attachment.
+          // Attachments are normally omitted from the external transcript, so
+          // retain a notice as the same hidden user record as an idle delivery.
+          const notice = sourceUuid && !peerDelivery && getCommandQueueSnapshot().some(
+            item => item.uuid === sourceUuid && item.isSynthetic,
+          )
+          let historyMessage: Message = message
+          if (queued && notice) {
+            queued.isMeta = true
+            historyMessage = {
+              ...createUserMessage({
+                content: queued.prompt,
+                uuid: sourceUuid,
+                timestamp: message.timestamp,
+                origin: queued.origin,
+                isMeta: true,
+              }),
+              isSynthetic: true,
             }
           }
-          if (message.attachment.type === 'queued_command' && message.attachment.source_uuid) {
-            consumeSessionMessage(message.attachment.source_uuid)
+          this.mutableMessages.push(historyMessage)
+          // Record inline (same reason as progress above).
+          if (persistSession) {
+            messages.push(historyMessage)
+            if (peerDelivery) {
+              await recordTranscript(messages)
+              await Promise.all(pendingWrites)
+              await flushSessionStorage()
+            } else {
+              trackWrite(recordTranscript(messages))
+            }
           }
+          if (sourceUuid) consumeSessionMessage(sourceUuid)
 
           // Extract structured output from StructuredOutput tool calls
           if (message.attachment.type === 'structured_output') {
@@ -1050,20 +1131,11 @@ export class QueryEngine {
           }
           // Handle max turns reached signal from query.ts
           else if (message.attachment.type === 'max_turns_reached') {
-            if (persistSession) {
-              if (
-                isEnvTruthy(process.env.CLAUDE_CODE_EAGER_FLUSH) ||
-                isEnvTruthy(process.env.CLAUDE_CODE_IS_COWORK)
-              ) {
-                await flushSessionStorage()
-              }
-            }
             await completeCheckpoint()
             yield {
               type: 'result',
               subtype: 'error_max_turns',
-              duration_ms: Date.now() - startTime,
-              duration_api_ms: getTotalAPIDuration(),
+              ...resultTiming(),
               is_error: true,
               num_turns: message.attachment.turnCount,
               stop_reason: lastStopReason,
@@ -1099,9 +1171,11 @@ export class QueryEngine {
               uuid: message.attachment.source_uuid || message.uuid,
               timestamp: message.timestamp,
               isReplay: true,
+              ...(notice ? { isSynthetic: true } : {}),
             } as SDKUserMessageReplay
           }
           break
+        }
         case 'stream_request_start':
           // Don't yield stream request start messages
           break
@@ -1201,20 +1275,11 @@ export class QueryEngine {
 
       // Check if USD budget has been exceeded
       if (maxBudgetUsd !== undefined && getTotalCost() >= maxBudgetUsd) {
-        if (persistSession) {
-          if (
-            isEnvTruthy(process.env.CLAUDE_CODE_EAGER_FLUSH) ||
-            isEnvTruthy(process.env.CLAUDE_CODE_IS_COWORK)
-          ) {
-            await flushSessionStorage()
-          }
-        }
         await completeCheckpoint()
         yield {
           type: 'result',
           subtype: 'error_max_budget_usd',
-          duration_ms: Date.now() - startTime,
-          duration_api_ms: getTotalAPIDuration(),
+          ...resultTiming(),
           is_error: true,
           num_turns: turnCount,
           stop_reason: lastStopReason,
@@ -1245,20 +1310,11 @@ export class QueryEngine {
           10,
         )
         if (callsThisQuery >= maxRetries) {
-          if (persistSession) {
-            if (
-              isEnvTruthy(process.env.CLAUDE_CODE_EAGER_FLUSH) ||
-              isEnvTruthy(process.env.CLAUDE_CODE_IS_COWORK)
-            ) {
-              await flushSessionStorage()
-            }
-          }
           await completeCheckpoint()
           yield {
             type: 'result',
             subtype: 'error_max_structured_output_retries',
-            duration_ms: Date.now() - startTime,
-            duration_api_ms: getTotalAPIDuration(),
+            ...resultTiming(),
             is_error: true,
             num_turns: turnCount,
             stop_reason: lastStopReason,
@@ -1303,25 +1359,11 @@ export class QueryEngine {
     // Capture partial edits on stopped/error turns too, before their result.
     await completeCheckpoint()
 
-    // Flush buffered transcript writes before yielding result.
-    // The desktop app kills the CLI process immediately after receiving the
-    // result message, so any unflushed writes would be lost.
-    if (persistSession) {
-      if (
-        isEnvTruthy(process.env.CLAUDE_CODE_EAGER_FLUSH) ||
-        isEnvTruthy(process.env.CLAUDE_CODE_IS_COWORK)
-      ) {
-        await flushSessionStorage()
-      }
-    }
-
     if (!isResultSuccessful(result, lastStopReason)) {
-      await completeCheckpoint()
       yield {
         type: 'result',
         subtype: 'error_during_execution',
-        duration_ms: Date.now() - startTime,
-        duration_api_ms: getTotalAPIDuration(),
+        ...resultTiming(),
         is_error: true,
         num_turns: turnCount,
         stop_reason: lastStopReason,
@@ -1369,14 +1411,11 @@ export class QueryEngine {
       isApiError = Boolean(result.isApiErrorMessage)
     }
 
-    await completeCheckpoint()
-
     yield {
       type: 'result',
       subtype: 'success',
       is_error: isApiError,
-      duration_ms: Date.now() - startTime,
-      duration_api_ms: getTotalAPIDuration(),
+      ...resultTiming(),
       num_turns: turnCount,
       result: textResult,
       stop_reason: lastStopReason,
@@ -1467,6 +1506,9 @@ export async function* ask({
   prompt,
   promptUuid,
   isMeta,
+  isSynthetic,
+  skipSlashCommands,
+  promptSegments,
   origin,
   cwd,
   tools,
@@ -1495,12 +1537,10 @@ export async function* ask({
   setSDKStatus,
   orphanedPermission,
   requiredComputerUse,
-}: {
+}: Omit<PromptOptions, 'uuid'> & {
   commands: Command[]
   prompt: string | Array<ContentBlockParam>
   promptUuid?: string
-  isMeta?: boolean
-  origin?: MessageOrigin
   cwd: string
   tools: Tools
   verbose?: boolean
@@ -1572,6 +1612,9 @@ export async function* ask({
     yield* engine.submitMessage(prompt, {
       uuid: promptUuid,
       isMeta,
+      isSynthetic,
+      skipSlashCommands,
+      promptSegments,
       origin,
     })
   } finally {

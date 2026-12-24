@@ -3,6 +3,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import os from 'node:os'
 import path from 'node:path'
 import { createResumableSocketHandler } from './ws/resumableStreams.js'
+import type { ApiRequestContext } from './remoteBrowserPolicy.js'
+import { REMOTE_HOST_HEADER, REMOTE_PROTOCOL_HEADER } from './services/remoteHostProtocol.js'
 import { PublicAccessServer, isPublicBusinessPathAllowed, migratePublicAccessStore } from './publicAccess.js'
 import { handleVoiceApi } from './api/voice.js'
 import { fakeProviderRecord, fakeTargets } from './services/voice/__tests__/fakeCorrection.js'
@@ -16,7 +18,7 @@ const cleanups: Array<() => void> = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
 
 function fixture(
-  handleApiRequest: (request: Request, url: URL) => Promise<Response> =
+  handleApiRequest: (request: Request, url: URL, context?: ApiRequestContext) => Promise<Response> =
     async () => Response.json({ ok: true, env: { API_KEY: 'fake-provider-secret' }, language: 'en' }),
   origin = 'https://fixture.trycloudflare.com',
   connectivity: { resolveProxy?: () => Promise<{ proxyUrl: string | null }>, verifyGateway?: (origin: string, gatewayId: string) => Promise<boolean> } = {},
@@ -70,6 +72,46 @@ function fixture(
   })
   return { service, storePath, base, control, remote, pair, pairNative, native, messages, advance: (ms: number) => { clock += ms } }
 }
+
+test('remote desktop grants belong to the paired native device and end with its connection', async () => {
+  const { handleApiRequest } = await import('./router.js')
+  const { createRemoteHostApi } = await import('./api/remoteHost.js')
+  const remoteHostApi = createRemoteHostApi({
+    identity: () => 'host-a',
+    diagnostics: async () => ({ systemBrowser: false, headless: true, chineseFonts: 'missing' }),
+    im: async () => ({ running: ['wechat'] }),
+  })
+  const route = (req: Request, url: URL, context?: ApiRequestContext) =>
+    handleApiRequest(req, url, { ...context, remoteHostApi })
+  const f = fixture(route)
+  f.advance(Date.now())
+  const { claim } = await f.pairNative()
+  const { cookie } = await f.pair()
+  const local = (body?: object) => {
+    const url = new URL('http://127.0.0.1/api/remote-host/grants')
+    return route(new Request(url, {
+      method: body ? 'PUT' : 'GET', body: body && JSON.stringify(body),
+      headers: { Authorization: 'Bearer fixture-process-credential' },
+    }), url)
+  }
+  const headers = { [REMOTE_HOST_HEADER]: 'host-a', [REMOTE_PROTOCOL_HEADER]: '1' }
+  const get = (path: string) => f.native('/api/remote-host' + path, claim.token, { headers })
+  expect((await f.remote('/api/remote-host', undefined, cookie)).status).toBe(403)
+  expect((await get('/grants')).status).toBe(403)
+  expect((await get('/sync/export')).status).toBe(403)
+  expect((await get('?path=im')).status).toBe(403)
+  expect((await get('')).status).toBe(200)
+  expect((await get('/im')).status).toBe(403)
+  expect((await local({ deviceId: claim.deviceId, grant: 'im', enabled: true })).status).toBe(200)
+  expect(await (await get('/im')).json()).toEqual({ running: ['wechat'] })
+  const isolated = createRemoteHostApi()
+  const url = new URL('http://127.0.0.1/api/remote-host/grants')
+  const other = await handleApiRequest(new Request(url, { headers: { Authorization: 'Bearer fixture-process-credential' } }), url, { remoteHostApi: isolated })
+  expect(await other.json()).toEqual({ devices: [] })
+  await f.control('revoke', { id: claim.deviceId })
+  expect(await (await local()).json()).toEqual({ devices: [] })
+  expect((await get('/im')).status).toBe(401)
+}, 20_000)
 
 describe('pairing outlives the listener', () => {
   test('a stopped listener makes a device inactive but still paired; revoking or expiry ends the pairing', async () => {

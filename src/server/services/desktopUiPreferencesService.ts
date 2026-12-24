@@ -35,6 +35,7 @@ const AVATAR_CONTENT_TYPES = {
 export type SidebarProjectPreferences = {
   projectOrder: string[]
   pinnedProjects: string[]
+  pinnedSessions?: string[]
   hiddenProjects: string[]
   projectOrganization: 'project' | 'recentProject' | 'time'
   projectSortBy: 'createdAt' | 'updatedAt'
@@ -140,6 +141,10 @@ function normalizeStringArray(value: unknown): string[] {
   return normalized
 }
 
+function isSessionPinId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9_-][a-z0-9_.:-]{0,199}$/i.test(value)
+}
+
 function isValidProjectDisplayNameKey(value: unknown): value is string {
   return typeof value === 'string' &&
     value.length > 0 &&
@@ -225,6 +230,9 @@ export function normalizeSidebarProjectPreferences(value: unknown): SidebarProje
     ...record,
     projectOrder: normalizeStringArray(record.projectOrder),
     pinnedProjects: normalizeStringArray(record.pinnedProjects),
+    ...(Object.hasOwn(record, 'pinnedSessions')
+      ? { pinnedSessions: normalizeStringArray(record.pinnedSessions).filter(isSessionPinId) }
+      : {}),
     hiddenProjects: normalizeStringArray(record.hiddenProjects),
     projectOrganization: normalizeProjectOrganization(record.projectOrganization),
     projectSortBy: normalizeProjectSortBy(record.projectSortBy),
@@ -458,13 +466,37 @@ export class DesktopUiPreferencesService {
     }
   }
 
+  async setSessionPinned(input: unknown): Promise<string[]> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw ApiError.badRequest('Expected a pin request')
+    const { sessionId, pinned } = input as Record<string, unknown>
+    if (!isSessionPinId(sessionId)) throw ApiError.badRequest('Invalid sessionId')
+    if (typeof pinned !== 'boolean') throw ApiError.badRequest('pinned must be a boolean')
+
+    return this.withWriteLock(this.getPreferencesPath(), async () => {
+      const { preferences } = await this.readPreferences()
+      if (preferences.schemaVersion > CURRENT_DESKTOP_UI_PREFERENCES_SCHEMA_VERSION) {
+        throw ApiError.conflict('Newer desktop UI preferences cannot be modified')
+      }
+      const current = preferences.sidebar.pinnedSessions ?? []
+      if (current.includes(sessionId) === pinned) return current
+      if (pinned && current.length >= MAX_PROJECT_PREFERENCE_ENTRIES) {
+        throw ApiError.conflict('Too many pinned sessions')
+      }
+      const pinnedSessions = pinned ? [sessionId, ...current] : current.filter(id => id !== sessionId)
+      await this.writePreferences({ ...preferences, sidebar: { ...preferences.sidebar, pinnedSessions } })
+      return pinnedSessions
+    })
+  }
+
   async updateSidebarPreferences(sidebar: unknown): Promise<DesktopUiPreferences> {
     const filePath = this.getPreferencesPath()
     return this.withWriteLock(filePath, async () => {
       const { preferences } = await this.readPreferences()
       const sidebarPatch = sidebar && typeof sidebar === 'object' && !Array.isArray(sidebar)
-        ? sidebar as Record<string, unknown>
+        ? { ...sidebar } as Record<string, unknown>
         : {}
+      // A project layout snapshot may predate a pin operation in another window.
+      delete sidebarPatch.pinnedSessions
       const nextPreferences: DesktopUiPreferences = {
         ...preferences,
         schemaVersion: preferences.schemaVersion,

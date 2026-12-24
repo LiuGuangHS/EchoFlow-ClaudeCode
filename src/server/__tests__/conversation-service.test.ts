@@ -1461,6 +1461,35 @@ describe('ConversationService', () => {
     expect(metas[0]).not.toHaveProperty('effortLevel')
   })
 
+  test('delivers Claude Fast and Ultracode as independent process flags without changing the selected effort', async () => {
+    const service = new ConversationService() as any
+    const model = 'claude-opus-4-8'
+    for (const claudeFastMode of [true, false]) {
+      for (const ultracode of [true, false]) {
+        const options = { providerId: null, model, effort: 'medium', claudeFastMode, ultracode }
+        const args: string[] = service.getRuntimeArgs(options)
+        expect(args[args.indexOf('--effort') + 1]).toBe(ultracode ? 'ultracode' : 'medium')
+        expect(JSON.parse(args[args.indexOf('--settings') + 1]!)).toMatchObject({ fastMode: claudeFastMode })
+        expect(options.effort).toBe('medium')
+        expect(service.getRuntimeArgs({ ...options, providerId: 'openai-official' })).toEqual(['--model', model])
+      }
+    }
+  })
+
+  test('restores both Claude modes after partial metadata, placeholder recreation and a cold read', async () => {
+    const requested = path.join(tmpDir, 'runtime-mode-fixture')
+    await fs.mkdir(requested, { recursive: true })
+    const { sessionId, workDir } = await sessionService.createSession(requested)
+    const selection = { runtimeProviderId: null, runtimeModelId: 'claude-opus-4-8', effortLevel: 'medium', claudeFastMode: true, ultracode: true }
+    await sessionService.appendSessionMetadata(sessionId, { workDir, ...selection })
+    await sessionService.appendSessionMetadata(sessionId, { workDir, permissionMode: 'plan' })
+    expect(await sessionService.getSessionLaunchInfo(sessionId)).toMatchObject(selection)
+    await sessionService.clearSessionTranscript(sessionId, workDir)
+    expect(await sessionService.getSessionLaunchInfo(sessionId)).toMatchObject(selection)
+    await sessionService.appendSessionMetadata(sessionId, { workDir, ...selection, claudeFastMode: false, ultracode: false })
+    expect(await sessionService.getSessionLaunchInfo(sessionId)).toMatchObject({ claudeFastMode: false, ultracode: false })
+  })
+
   test('Fast mode is isolated to explicit ChatGPT OAuth launches and cannot leak from parent env', async () => {
     const original = process.env.CC_HAHA_OPENAI_FAST_MODE
     process.env.CC_HAHA_OPENAI_FAST_MODE = '1'

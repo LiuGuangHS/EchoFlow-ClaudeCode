@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -27,9 +27,12 @@ import {
 import { prepareWorkflowScript } from '../../utils/workflows/runtime.js'
 import {
   killWorkflowTask,
+  pauseWorkflowTask,
   type LocalWorkflowTaskState,
 } from '../../tasks/LocalWorkflowTask/LocalWorkflowTask.js'
 import { launchWorkflow } from './launchWorkflow.js'
+import { WorkflowTool } from './WorkflowTool.js'
+import { WORKFLOW_PROGRESS_BATCH_MS } from '../../utils/workflows/constants.js'
 
 const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
 
@@ -67,8 +70,10 @@ describe('launchWorkflow lifecycle ownership', () => {
     taskId: string
     scriptBody: string
     ownerAgentId?: string
+    isolatedTaskView?: boolean
   }): {
     published: Promise<LocalWorkflowTaskState>
+    context: ToolUseContext
     setAppState: (updater: (state: AppState) => AppState) => void
   } {
     launchedTaskIds.add(options.taskId)
@@ -108,7 +113,8 @@ describe('launchWorkflow lifecycle ownership', () => {
       toolUseId: 'workflow-leaf-tool',
       abortController: new AbortController(),
       setAppState,
-      getAppState: () => state,
+      getAppState: () => options.isolatedTaskView ? { ...state, tasks: {} } : state,
+      setAppStateForTasks: options.isolatedTaskView ? setAppState : undefined,
       options: { mainLoopModel: 'test-model', tools: [] },
     } as unknown as ToolUseContext
 
@@ -126,9 +132,67 @@ describe('launchWorkflow lifecycle ownership', () => {
     })
     return {
       published,
+      context,
       setAppState,
     }
   }
+
+  test('the tool rejects concurrent and foreign resumes, then replaces its own paused attempt once', async () => {
+    const owner = 'parent'
+    const run = launch({ taskId: 'w-resume', ownerAgentId: owner, scriptBody: 'await new Promise(() => {})' })
+    const resume = async (agentId: string) => {
+      const reply = await WorkflowTool.call({
+        script: "export const meta = { name: 'again', description: 'Again' }\nreturn 'resumed'",
+        resumeFromRunId: 'wf_w-resume-owner',
+      }, { ...run.context, agentId: agentId as ToolUseContext['agentId'] }, (() => {}) as never, {} as never)
+      const taskId = reply.data.taskId!
+      launchedTaskIds.add(taskId)
+      return taskId
+    }
+    await expect(resume(owner)).rejects.toThrow(/running/i)
+    expect(pauseWorkflowTask('w-resume', run.setAppState)).toBe(true)
+    await expect(resume('other')).rejects.toThrow(/owner/i)
+    expect(run.context.getAppState().tasks['w-resume']?.status).toBe('paused')
+    const resumedId = await resume(owner)
+    const deadline = Date.now() + 2000
+    while (!run.context.getAppState().tasks[resumedId]?.notified && Date.now() < deadline) await Bun.sleep(5)
+    expect(Object.keys(run.context.getAppState().tasks)).toEqual([resumedId])
+    expect(run.context.getAppState().tasks[resumedId]?.status).toBe('completed')
+    expect(drainSdkEvents().filter(e => e.subtype === 'task_notification')).toMatchObject([
+      { task_id: resumedId, owner_agent_id: owner, workflow_run_id: 'wf_w-resume-owner' },
+    ])
+  })
+
+  test('a hard stop synchronously cancels the pending panel batch and any VM timers', async () => {
+    const timers = spyOn(globalThis, 'setTimeout')
+    const cleared = spyOn(globalThis, 'clearTimeout')
+    try {
+      const run = launch({
+        taskId: 'w-timer', ownerAgentId: 'parent',
+        scriptBody: "phase('first')\nawait new Promise(resolve => setTimeout(resolve, 4501))\nphase('late')",
+      })
+      const scheduled = timers.mock.calls.flatMap((args, i) =>
+        args[1] === 4501 || args[1] === WORKFLOW_PROGRESS_BATCH_MS ? [timers.mock.results[i]?.value] : [])
+      expect(scheduled).toHaveLength(2)
+      expect(killWorkflowTask('w-timer', run.setAppState)).toBe(true)
+      for (const timer of scheduled) expect(cleared.mock.calls.some(args => args[0] === timer)).toBe(true)
+      await run.published
+      await Bun.sleep(WORKFLOW_PROGRESS_BATCH_MS * 2)
+      expect(drainSdkEvents().map(e => e.subtype)).toEqual(['task_started', 'task_notification'])
+      expect(getCommandQueue()).toHaveLength(1)
+    } finally {
+      timers.mockRestore()
+      cleared.mockRestore()
+    }
+  })
+
+  test('settles through the task writer even when a nested context has an isolated view', async () => {
+    const run = launch({ taskId: 'w-isolated', ownerAgentId: 'worker', isolatedTaskView: true,
+      scriptBody: "phase('started')\nreturn 'done'" })
+    const task = await Promise.race([run.published, Bun.sleep(500).then(() => undefined)])
+    expect(task?.status).toBe('completed')
+    expect(drainSdkEvents().map(e => e.subtype)).toEqual(['task_started', 'task_progress', 'task_notification'])
+  })
 
   test('keeps a nested workflow owned from start through progress and completion', async () => {
     const run = launch({
@@ -149,6 +213,7 @@ describe('launchWorkflow lifecycle ownership', () => {
     expect(lifecycle.every(event => (
       'owner_agent_id' in event && event.owner_agent_id === 'parent-agent'
     ))).toBe(true)
+    expect(lifecycle.at(-1)).toMatchObject({ workflow_run_id: 'wf_w-owned-complete-owner' })
     expect(getCommandQueue()[0]?.agentId).toBe('parent-agent')
   })
 

@@ -82,6 +82,7 @@ export function anthropicToOpenaiChat(
     result.stream_options = { include_usage: true }
   }
 
+  if (compatibility.serviceTier) result.service_tier = compatibility.serviceTier
   const { outputBudget } = compatibility
   if (outputBudget.field === 'max_tokens' || outputBudget.field === 'max_completion_tokens') {
     result[outputBudget.field] = outputBudget.effective

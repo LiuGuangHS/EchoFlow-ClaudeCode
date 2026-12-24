@@ -1,5 +1,6 @@
+import type { FastModeStatus, RuntimeConfig } from '../../shared/runtimeModes.js'
 import type { ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
-import type { ApprovalRequest, RuntimeEvent, RuntimeEventEnvelope } from '../runtime/contract.js'
+import type { ApprovalRequest, RuntimeEvent, RuntimeEventEnvelope, RuntimeSnapshot } from '../runtime/contract.js'
 /**
  * WebSocket event type definitions
  *
@@ -21,7 +22,7 @@ export type PermissionMode =
 export type ClientMessage =
   | { type: 'prewarm_session' }
   | { type: 'sync_state' }
-  | { type: 'user_message'; content: string; attachments?: AttachmentRef[]; sessionReferences?: { sessionId: string }[]; powerActivityLeaseId?: string; replyAnchor?: string | null }
+  | { type: 'user_message'; content: string; guideId?: string; ultracode?: boolean; attachments?: AttachmentRef[]; sessionReferences?: { sessionId: string }[]; powerActivityLeaseId?: string; replyAnchor?: string | null }
   | {
       type: 'permission_response'
       requestId: string
@@ -35,7 +36,7 @@ export type ClientMessage =
       // applied in-process via the SDK set_model control request before the
       // allow response; cross-provider switches approve → interrupt → restart
       // the CLI with the new env → auto-continue execution.
-      runtimeOverride?: { providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean }
+      runtimeOverride?: RuntimeConfig
     }
   | {
       type: 'computer_use_permission_response'
@@ -43,9 +44,10 @@ export type ClientMessage =
       response: ComputerUsePermissionResponse
     }
   | { type: 'set_permission_mode'; mode: PermissionMode }
-  | { type: 'set_runtime_config'; providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean }
+  | ({ type: 'set_runtime_config' } & RuntimeConfig)
   | { type: 'set_cli_runtime'; cliRuntimeId: 'bundled' | 'installed' }
-  | { type: 'open_antigravity'; modelId?: string }
+  | { type: 'set_antigravity_config'; key: 'model' | 'effort'; value: string; revision: string }
+  | { type: 'open_antigravity'; modelId?: string; repository?: { branch?: string; worktree: boolean } }
   | { type: 'stop_generation' }
   | { type: 'ask_user_question_activity'; requestId: string }
   | { type: 'stop_background_task'; taskId: string }
@@ -74,9 +76,23 @@ export type RuntimeTurnMessage = {
     origin: 'user' | 'engine'
     kind: RuntimeEvent['kind']
     text?: string
+    commands?: RuntimeSnapshot['commands']
+    plan?: RuntimeSnapshot['plan']
+    planId?: string
+    removed?: boolean
+    title?: string
     state?: string
     reason?: string
     toolCallId?: string
+    toolUseId?: string
+    toolName?: string
+    resultSummary?: string
+    isError?: boolean
+    incomplete?: boolean
+    contextUsed?: number
+    contextSize?: number
+    cost?: { amount: number; currency: string }
+    sessionUsage?: { inputTokens: number; outputTokens: number }
     requestId?: string
     optionId?: string | null
     approval?: Pick<ApprovalRequest, 'title' | 'kind' | 'options'>
@@ -86,7 +102,7 @@ export type RuntimeTurnMessage = {
 export type ServerMessage =
   | RuntimeTurnMessage
   | { type: 'connected'; sessionId: string }
-  | { type: 'antigravity_session'; state: 'available' | 'active' | 'resume' | 'failed'; modelId?: string }
+  | { type: 'antigravity_session'; state: 'available' | 'active' | 'resume' | 'failed'; modelId?: string; repositoryLaunch?: boolean; workDir?: string; image?: boolean; snapshot?: RuntimeSnapshot; canConfigure?: boolean; configStatus?: 'applied' | 'deferred' | 'failed' }
   | {
       type: 'session_state'
       turnState: 'running' | 'idle'
@@ -100,7 +116,7 @@ export type ServerMessage =
       targetAgentScopeId?: string
       event: AgentRunStreamMessage
     }
-  | { type: 'content_start'; blockType: 'text' | 'tool_use'; toolName?: string; toolUseId?: string; originalToolUseId?: string; parentToolUseId?: string }
+  | { type: 'content_start'; blockType: 'text' | 'tool_use'; messageUuid?: string; toolName?: string; toolUseId?: string; originalToolUseId?: string; parentToolUseId?: string }
   | { type: 'content_delta'; text?: string; toolInput?: string }
   | { type: 'tool_use_complete'; toolName: string; toolUseId: string; originalToolUseId?: string; input: unknown; parentToolUseId?: string }
   | { type: 'tool_result'; toolUseId: string; originalToolUseId?: string; content: unknown; isError: boolean; parentToolUseId?: string }
@@ -109,6 +125,8 @@ export type ServerMessage =
       requestId: string
       toolName: string
       toolUseId?: string
+      parentToolUseId?: string
+      allowAlwaysLabel?: string | null
       input: unknown
       description?: string
       displayName?: string
@@ -135,8 +153,9 @@ export type ServerMessage =
   | { type: 'input_committed'; messageUuid: string; replyAnchor: string | null }
   | { type: 'input_turn_start'; messageUuids: string[] }
   | { type: 'input_turn_snapshot'; messageUuids: string[] }
-  | { type: 'user_message_replay'; messageUuid?: string; content: string; sessionReferences?: { sessionId: string }[]; scheduledTask?: ScheduledTaskMetadata; collaboration?: { sourceSessionId: string; messageId?: string } }
-  | { type: 'message_complete'; usage: TokenUsage; timing?: TurnTiming; scheduledTask?: ScheduledTaskMetadata }
+  | { type: 'browser_activity'; sessionId: string; activities: import('../services/browserUseService.js').BrowserSummary[] }
+  | { type: 'user_message_replay'; messageUuid?: string; guideId?: string; content: string; sessionReferences?: { sessionId: string }[]; scheduledTask?: ScheduledTaskMetadata; collaboration?: { sourceSessionId: string; messageId?: string } }
+  | { type: 'message_complete'; usage: TokenUsage; usageScope?: 'turn' | 'unavailable'; timing?: TurnTiming; scheduledTask?: ScheduledTaskMetadata; fastModeStatus?: FastModeStatus }
   /**
    * `text` is a fragment when the CLI streams `thinking_delta`, and a whole block when
    * it hands over a finished `thinking` block. The client has to concatenate the first
@@ -145,14 +164,11 @@ export type ServerMessage =
    */
   | { type: 'thinking'; text: string; complete?: boolean }
   | { type: 'status'; state: ChatState; verb?: string; attemptStart?: boolean; compactProgress?: { outputChars: number } }
-  | {
+  | (RuntimeConfig & {
       type: typeof RUNTIME_CONFIG_APPLIED_EVENT
-      requestedConfig?: { providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean }
-      providerId: string | null
-      modelId: string
-      effortLevel?: string
-      openAIFastMode?: boolean
-    }
+      requestedConfig?: RuntimeConfig
+      configVersion?: number
+    })
   | { type: typeof CLI_RUNTIME_APPLIED_EVENT; cliRuntimeId: 'bundled' | 'installed' }
   // CLI 是权限模式的唯一真相来源。当 CLI 内部 mode 变化（如 ExitPlanMode 后
   // 恢复到进入 plan 前的模式、Shift+Tab 切换）时，把新模式回传给前端，让桌面端
@@ -172,7 +188,7 @@ export type ServerMessage =
   // 期间没有任何增量输出，前端据此显示"慢速模式"轻提示而不是裸转圈。
   | { type: 'streaming_fallback'; cause: StreamingFallbackCause }
   // Only a definite rejection makes a submitted decision safe to retry.
-  | { type: 'error'; message: string; code: string; replyAnchor?: string | null; retryable?: boolean; businessErrorCode?: string; requestId?: string; permissionType?: 'tool' | 'computer_use'; approvalOutcome?: 'rejected' | 'uncertain' }
+  | { type: 'error'; message: string; code: string; guideId?: string; replyAnchor?: string | null; retryable?: boolean; businessErrorCode?: string; requestId?: string; permissionType?: 'tool' | 'computer_use'; approvalOutcome?: 'rejected' | 'uncertain' }
   | { type: 'background_task_stop_failed'; taskId: string; message: string }
   | { type: 'system_notification'; subtype: string; message?: string; data?: unknown }
   | { type: 'pong' }
@@ -185,6 +201,7 @@ export type ServerMessage =
   | { type: 'session_title_updated'; sessionId: string; title: string }
   /** Predicted next user prompt for the composer; sent after a turn ends. */
   | { type: 'prompt_suggestion'; suggestion: string }
+  | { type: 'theme_preview'; draft: import('../services/themeSchema.js').ThemeManifest | null }
 
 export type AgentRunStreamMessage =
   | { type: 'content_start'; blockType: 'text' | 'tool_use'; toolName?: string; toolUseId?: string; originalToolUseId?: string; parentToolUseId?: string }

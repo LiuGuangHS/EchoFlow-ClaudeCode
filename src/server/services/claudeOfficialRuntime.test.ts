@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
-import { getClaudeOfficialDefaultModelId, resolveClaudeOfficialRuntimeModel } from './claudeOfficialRuntime.js'
+import { CLAUDE_OFFICIAL_DEFAULT_MODELS, getClaudeOfficialDefaultModelId, resolveClaudeOfficialRuntimeModel } from './claudeOfficialRuntime.js'
 import { hahaOAuthService } from './hahaOAuthService.js'
 
 describe('Claude official runtime model selection', () => {
@@ -56,6 +56,15 @@ describe('Claude official runtime model selection', () => {
     useMaxSubscription()
     for (const model of [undefined, 'opus', 'opus[1m]', 'OPUS:1m', 'claude-opus-5-5[1m]']) {
       expect(await resolveClaudeOfficialRuntimeModel(model)).toBe('claude-opus-5-5')
+    }
+  })
+
+  test('uses Fable 5.2 for the alias and honors explicit Fable 5 and 5.1 selections', async () => {
+    useMaxSubscription()
+    expect(CLAUDE_OFFICIAL_DEFAULT_MODELS.fable).toBe('claude-fable-5-2')
+    expect(await resolveClaudeOfficialRuntimeModel('Fable[1m]')).toBe('claude-fable-5-2')
+    for (const id of ['claude-fable-5', 'claude-fable-5-1', 'claude-fable-5-2']) {
+      expect(await resolveClaudeOfficialRuntimeModel(id + ':1m')).toBe(id)
     }
   })
 

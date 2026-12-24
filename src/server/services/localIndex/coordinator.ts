@@ -1,6 +1,6 @@
-import { lstat, readdir, stat } from 'node:fs/promises'
+import { lstat, readdir, realpath, stat } from 'node:fs/promises'
 import { migrationMaintenance } from '../../migrationMaintenance.js'
-import { basename, join, relative, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
 import { readSessionArchiveSnapshot } from '../../../utils/sessionArchiveStore.js'
 import {
@@ -14,6 +14,7 @@ import {
 } from './database.js'
 import {
   createSessionIndex,
+  type ActivityStatsResult,
   type LocalIndexGateway,
   type IndexedSessionRow,
   type IndexedSessionSearchCandidate,
@@ -45,9 +46,12 @@ import {
   type ReconciliationWatcherOptions,
 } from './reconciliationWatcher.js'
 import type { LocalIndexMode, LocalIndexStatus } from './types.js'
-import type { ClaudeCodeStats, StatsDateRange } from '../../../utils/stats.js'
+import type { StatsDateRange } from '../../../utils/stats.js'
 import {
+  InvalidActivityClaimsError,
   markActivityBackfillBuilding,
+  needsActivityClaimsRepair,
+  type ActivitySourceRecord,
   writeActivityBackfillState,
 } from './activityIndex.js'
 
@@ -59,7 +63,7 @@ export type LocalIndexSchedulingMetrics = {
 export interface LocalIndexCoordinator extends LocalIndexGateway {
   getSchedulingMetrics(): LocalIndexSchedulingMetrics
   isActivityScopeReady(): boolean
-  getActivityStats(range: StatsDateRange, now?: Date): ClaudeCodeStats | null
+  getActivityStats(range: StatsDateRange, now?: Date): ActivityStatsResult
 }
 
 export type SourceDiscoveryResult = {
@@ -125,11 +129,12 @@ export const LOCAL_INDEX_STORAGE_LIMIT_BYTES = 512 * 1024 * 1024
  * read just these transcripts from disk. Anything else (storage, SQLite,
  * discovery, watcher) leaves the whole snapshot suspect.
  */
-const SOURCE_SCOPED_FAILURE_CODES = new Set([
-  LOCAL_INDEX_SOURCE_LIMIT,
-  'LOCAL_INDEX_SOURCE_CHANGED',
-  'LOCAL_INDEX_TRANSIENT_IO',
-])
+function isSourceScopedFailure(code: string): boolean {
+  return code === LOCAL_INDEX_SOURCE_LIMIT ||
+    code === 'LOCAL_INDEX_SOURCE_CHANGED' ||
+    code === 'LOCAL_INDEX_TRANSIENT_IO'
+}
+
 // Past this many the overlay would approach the cost of a full scan.
 export const MAX_SOURCE_SCOPED_FAILURES = 32
 
@@ -656,31 +661,45 @@ export function createLocalIndexCoordinator(
     return task
   }
 
-  const candidateFromWatchedPath = async (
+  const candidateFromTranscriptPath = async (
     activeScope: string,
     path: string,
+    activity?: ActivitySourceRecord,
   ): Promise<SessionSourceCandidate | null> => {
     const projectsRoot = resolve(activeScope, 'projects')
     const normalizedPath = resolve(path)
     const child = relative(projectsRoot, normalizedPath)
     const parts = child.split(sep)
+    const filename = basename(normalizedPath)
     if (
       !child ||
+      isAbsolute(child) ||
       child === '..' ||
       child.startsWith(`..${sep}`) ||
-      parts.length !== 2 ||
       !parts[0] ||
       !parts[1] ||
-      !parts[1].endsWith('.jsonl') ||
-      basename(normalizedPath) !== parts[1]
+      !filename.endsWith('.jsonl')
     ) {
       return null
+    }
+    if (activity?.isSubagent) {
+      if (
+        parts.length < 4 || parts.length > 3 + SUBAGENT_SCAN_MAX_DEPTH ||
+        parts[2] !== 'subagents' || !filename.startsWith('agent-')
+      ) return null
+    } else if (parts.length !== 2) return null
+    const sessionId = activity?.isSubagent ? parts[1] : filename.slice(0, -'.jsonl'.length)
+    if (activity) {
+      // A damaged index must not be able to redirect a repair to another tree.
+      if (activity.projectPath !== parts[0] || activity.parentSessionId !== sessionId) return null
+      const [root, transcript] = await Promise.all([realpath(projectsRoot), realpath(normalizedPath)])
+      if (relative(root, transcript) !== child) return null
     }
     const snapshot = await lstat(normalizedPath)
     if (!snapshot.isFile()) return null
     return {
       path: normalizedPath,
-      sessionId: parts[1].slice(0, -'.jsonl'.length),
+      sessionId,
       projectPath: parts[0],
       fallbackCreatedAt: snapshot.birthtime.toISOString(),
       fallbackModifiedAt: snapshot.mtime.toISOString(),
@@ -688,6 +707,39 @@ export function createLocalIndexCoordinator(
       modifiedAtMs: snapshot.mtimeMs,
     }
   }
+
+  const reprojectActivitySource = async (
+    activeScope: string,
+    activeProjector: SessionProjector,
+    source: ActivitySourceRecord,
+  ) => {
+    let candidate
+    try {
+      candidate = await candidateFromTranscriptPath(activeScope, source.path, source)
+    } catch (error) {
+      if (!isMissing(error)) throw error
+      return activeProjector.deleteActivitySource(source.path)
+    }
+    if (!candidate) throw new Error('Invalid activity transcript path')
+    return activeProjector.projectActivitySource(candidate, { forceRebuild: true })
+  }
+
+  const repairActivityClaims = (expectedGeneration: number, paths: string[]): Promise<void> =>
+    enqueueWriter(expectedGeneration, async () => {
+      for (const path of paths) {
+        if (generation !== expectedGeneration || !database || !scope || !index || !projector) return
+        // Concurrent queries and queued watcher events can already have fixed this row.
+        if (!database.read(operation => needsActivityClaimsRepair(operation, path))) continue
+        const source = index.getActivitySource(path)
+        if (!source) continue
+        let result = await reprojectActivitySource(scope, projector, source)
+        // A writer may have appended or removed the source during fingerprint verification.
+        if (result.kind === 'retry' && generation === expectedGeneration) {
+          result = await reprojectActivitySource(scope, projector, source)
+        }
+        if (result.kind === 'retry') throw new Error(`Activity repair failed: ${result.reason}`)
+      }
+    })
 
   const runActivityDiscoveryGeneration = async (
     signal: AbortSignal,
@@ -1140,7 +1192,7 @@ export function createLocalIndexCoordinator(
       try {
         let candidate: SessionSourceCandidate | null
         try {
-          candidate = await candidateFromWatchedPath(activeScope, path)
+          candidate = await candidateFromTranscriptPath(activeScope, path)
         } catch (error) {
           if (!isMissing(error)) throw error
           candidate = null
@@ -1601,7 +1653,7 @@ export function createLocalIndexCoordinator(
       if (sweep) for (const [path, code] of sweep.paths) paths.set(path, code)
       if (paths.size > MAX_SOURCE_SCOPED_FAILURES) return null
       for (const code of paths.values()) {
-        if (!SOURCE_SCOPED_FAILURE_CODES.has(code)) return null
+        if (!isSourceScopedFailure(code)) return null
       }
       return [...paths.keys()]
     },
@@ -1630,8 +1682,8 @@ export function createLocalIndexCoordinator(
 
     getActivityStats(
       range: StatsDateRange,
-      queryNow?: Date,
-    ): ClaudeCodeStats | null {
+      queryNow = new Date(),
+    ): ActivityStatsResult {
       if (
         !indexReadAllowed() ||
         !index ||
@@ -1639,8 +1691,16 @@ export function createLocalIndexCoordinator(
       ) return null
       try {
         return index.aggregateActivity(range, queryNow)
-      } catch {
-        return null
+      } catch (error) {
+        if (!(error instanceof InvalidActivityClaimsError)) return null
+        const activeIndex = index
+        const expectedGeneration = generation
+        return repairActivityClaims(expectedGeneration, error.paths).then(() => {
+          if (generation !== expectedGeneration || !coordinator.isActivityScopeReady()) {
+            throw new Error('Activity index changed during repair')
+          }
+          return activeIndex.aggregateActivity(range, queryNow)
+        })
       }
     },
 

@@ -56,6 +56,8 @@ type State = {
   // response, and the prefill wait that precedes it. See QueryEngine's per-turn accumulators.
   totalDecodeDuration: number
   totalTtftDuration: number
+  totalTtftCount: number
+  lastTtftDuration: number | null
   turnHookDurationMs: number
   turnToolDurationMs: number
   turnClassifierDurationMs: number
@@ -291,6 +293,8 @@ function getInitialState(): State {
     totalToolDuration: 0,
     totalDecodeDuration: 0,
     totalTtftDuration: 0,
+    totalTtftCount: 0,
+    lastTtftDuration: null,
     turnHookDurationMs: 0,
     turnToolDurationMs: 0,
     turnClassifierDurationMs: 0,
@@ -554,12 +558,22 @@ export function addToTotalDurationState(
   STATE.totalAPIDurationWithoutRetries += durationWithoutRetries
 }
 
+function validDuration(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
 export function addToTotalGenerationDuration(
   decodeDuration: number,
   ttftDuration: number,
 ): void {
-  STATE.totalDecodeDuration += decodeDuration
+  if (validDuration(decodeDuration)) STATE.totalDecodeDuration += decodeDuration
+  if (!validDuration(ttftDuration)) return
+  // Older snapshots only stored a sum. Start a new sample set when we first
+  // have a denominator, without discarding the old sum on a read-only resume.
+  if (STATE.totalTtftCount === 0) STATE.totalTtftDuration = 0
   STATE.totalTtftDuration += ttftDuration
+  STATE.totalTtftCount++
+  STATE.lastTtftDuration = ttftDuration
 }
 
 export function getTotalDecodeDuration(): number {
@@ -570,12 +584,26 @@ export function getTotalTtftDuration(): number {
   return STATE.totalTtftDuration
 }
 
+export function getTotalTtftCount(): number {
+  return STATE.totalTtftCount
+}
+
+export function getLastTtftDuration(): number | null {
+  return STATE.lastTtftDuration
+}
+
+function resetGenerationTiming(): void {
+  STATE.totalDecodeDuration = 0
+  STATE.totalTtftDuration = 0
+  STATE.totalTtftCount = 0
+  STATE.lastTtftDuration = null
+}
+
 export function resetTotalDurationStateAndCost_FOR_TESTS_ONLY(): void {
   STATE.totalAPIDuration = 0
   STATE.totalAPIDurationWithoutRetries = 0
   STATE.totalCostUSD = 0
-  STATE.totalDecodeDuration = 0
-  STATE.totalTtftDuration = 0
+  resetGenerationTiming()
 }
 
 export function addToTotalCostState(
@@ -890,8 +918,7 @@ export function resetCostState(): void {
   STATE.totalAPIDuration = 0
   STATE.totalAPIDurationWithoutRetries = 0
   STATE.totalToolDuration = 0
-  STATE.totalDecodeDuration = 0
-  STATE.totalTtftDuration = 0
+  resetGenerationTiming()
   STATE.startTime = Date.now()
   STATE.totalLinesAdded = 0
   STATE.totalLinesRemoved = 0
@@ -910,6 +937,8 @@ export function setCostStateForRestore({
   totalAPIDurationWithoutRetries,
   totalDecodeDuration,
   totalTtftDuration,
+  totalTtftCount,
+  lastTtftDuration,
   totalToolDuration,
   totalLinesAdded,
   totalLinesRemoved,
@@ -921,6 +950,8 @@ export function setCostStateForRestore({
   totalAPIDurationWithoutRetries: number
   totalDecodeDuration: number
   totalTtftDuration: number
+  totalTtftCount?: number
+  lastTtftDuration?: number | null
   totalToolDuration: number
   totalLinesAdded: number
   totalLinesRemoved: number
@@ -930,8 +961,12 @@ export function setCostStateForRestore({
   STATE.totalCostUSD = totalCostUSD
   STATE.totalAPIDuration = totalAPIDuration
   STATE.totalAPIDurationWithoutRetries = totalAPIDurationWithoutRetries
-  STATE.totalDecodeDuration = totalDecodeDuration
-  STATE.totalTtftDuration = totalTtftDuration
+  STATE.totalDecodeDuration = validDuration(totalDecodeDuration) ? totalDecodeDuration : 0
+  STATE.totalTtftDuration = validDuration(totalTtftDuration) ? totalTtftDuration : 0
+  STATE.totalTtftCount = validDuration(totalTtftDuration) && validDuration(totalTtftCount) ? totalTtftCount : 0
+  STATE.lastTtftDuration = STATE.totalTtftCount > 0 && validDuration(lastTtftDuration) && lastTtftDuration <= STATE.totalTtftDuration
+    ? lastTtftDuration
+    : null
   STATE.totalToolDuration = totalToolDuration
   STATE.totalLinesAdded = totalLinesAdded
   STATE.totalLinesRemoved = totalLinesRemoved

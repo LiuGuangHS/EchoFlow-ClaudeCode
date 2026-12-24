@@ -9,12 +9,14 @@ export type RequestCompatibilityOptions = {
   passSamplingParams?: boolean
 }
 
+type WireProtocol = 'openai_chat' | 'openai_responses' | 'gemini' | 'google_vertex' | 'bedrock_converse' | 'azure_openai'
+
 export type ResolvedOutputBudget = {
   source: OutputBudgetSource
   requested?: number
   configured?: number
   effective?: number
-  field: 'max_tokens' | 'max_completion_tokens' | 'max_output_tokens' | 'omit'
+  field: 'max_tokens' | 'max_completion_tokens' | 'max_output_tokens' | 'maxOutputTokens' | 'maxTokens' | 'omit'
   reason: 'explicit_request' | 'provider_default' | 'upstream_default' | 'hard_limit' | 'responses_minimum' | 'provider_omit' | 'oauth_omit'
   hardLimit?: number
 }
@@ -35,9 +37,10 @@ export type StructuredOutputFormat = {
 /** Resolve wire policy once for both saved-provider probes and production. */
 export function resolveRequestCompatibility(
   body: AnthropicRequest,
-  options: RequestCompatibilityOptions & { protocol: 'openai_chat' | 'openai_responses' },
+  options: RequestCompatibilityOptions & { protocol: WireProtocol },
 ): {
   outputBudget: ResolvedOutputBudget
+  serviceTier?: 'default' | 'flex' | 'priority'
   passSamplingParams: boolean
   passReasoning: boolean
   parallelToolCalls?: boolean
@@ -72,7 +75,11 @@ export function resolveRequestCompatibility(
       effective = hardLimit
       outputBudget.reason = 'hard_limit'
     }
-    if (options.protocol === 'openai_responses') {
+    if (options.protocol === 'bedrock_converse') {
+      outputBudget.field = 'maxTokens'
+    } else if (options.protocol === 'gemini' || options.protocol === 'google_vertex') {
+      outputBudget.field = 'maxOutputTokens'
+    } else if (options.protocol === 'openai_responses') {
       if (hardLimit !== undefined && hardLimit < 16) {
         throw new RequestCompatibilityError('The Responses output budget minimum is 16, above this endpoint output limit')
       }
@@ -131,8 +138,10 @@ export function resolveRequestCompatibility(
     }
   }
 
+  const tier = compatibility.serviceTier
   return {
     outputBudget,
+    ...((tier === 'default' || tier === 'flex' || tier === 'priority') && { serviceTier: tier }),
     passSamplingParams: compatibility.sampling === 'supported'
       || (compatibility.sampling !== 'unsupported' && options.passSamplingParams === true),
     passReasoning: compatibility.reasoning !== 'unsupported',

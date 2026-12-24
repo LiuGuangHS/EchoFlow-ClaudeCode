@@ -5,7 +5,7 @@
  * This is the transport session titles have always used, shared so other short
  * server-side model calls (voice correction, vocabulary picking) reach a
  * provider exactly the same way:
- * - ChatGPT Official OAuth goes to the Codex Responses endpoint with its tokens.
+ * - ChatGPT and Grok use their respective desktop grants and Responses endpoints.
  * - DeepSeek Account authenticates with the account grant, not an API key.
  * - Providers whose wire format needs local handling go through the in-process
  *   proxy, which owns the per-model protocol choice and the preset's headers.
@@ -13,13 +13,17 @@
  * Thinking is disabled first; a rejected request (400/422) is retried once without it.
  */
 
-import type { SavedProvider, ProviderAuthStrategy } from '../types/provider.js'
+import { supportsEnvironmentAuth, type SavedProvider, type ProviderAuthStrategy } from '../types/provider.js'
+import { ProviderService, type ProviderProcessBinding } from './providerService.js'
 import { normalizeAnthropicBaseUrl } from '../../services/api/anthropicBaseUrl.js'
 import { readLocalRedactionState } from '../../services/localRedactionGuard.js'
 import { normalizeModelStringForAPI } from '../../utils/model/model.js'
 import { findModelMaxOutputTokens } from '../../utils/model/modelContextWindows.js'
 import {
   getPresetAuthStrategy,
+  getPresetDefaultEnv,
+  resolveProviderApiFormat,
+  resolveProviderApiKey,
   savedProviderNeedsProxy,
 } from './providerRuntimeEnv.js'
 import { handleProxyRequest } from '../proxy/handler.js'
@@ -34,9 +38,13 @@ import {
   isDeepSeekAccountProviderId,
   resolveDeepSeekAccountRequestHeaders,
 } from './deepseekAccountProvider.js'
-import { OPENAI_CODEX_API_ENDPOINT } from '../../services/openaiAuth/client.js'
+import { OPENAI_CODEX_API_ENDPOINT, OPENAI_CODEX_ORIGINATOR, OPENAI_CODEX_TOKEN_USER_AGENT } from '../../services/openaiAuth/client.js'
+import { hahaGrokOAuthService } from './hahaGrokOAuthService.js'
+import { isGrokOfficialProviderId } from './grokOfficialProvider.js'
+import { GROK_CLI_API_ENDPOINT, buildGrokIdentityHeaders } from '../../services/grokAuth/fetch.js'
+import { getGrokRuntimeModelCatalog, resolveGrokModel, resolveGrokReasoningEffort } from '../../services/grokAuth/models.js'
 import { deepSeekAccountFetchInit } from '../../services/deepseekAuth/client.js'
-import { resolveOpenAICodexModel } from '../../services/openaiAuth/models.js'
+import { isOpenAIReasoningEffort, resolveOpenAICodexModel } from '../../services/openaiAuth/models.js'
 import { anthropicToOpenaiResponses } from '../proxy/transform/anthropicToOpenaiResponses.js'
 import { openaiResponsesStreamToAnthropicResponse } from '../proxy/streaming/openaiResponsesStreamToAnthropicResponse.js'
 
@@ -77,7 +85,7 @@ export type ProviderTextCompletionRequest = {
   timeoutMs?: number
   /** Overrides the per-attempt limit on direct and OpenAI calls. */
   attemptTimeoutMs?: number
-  /** Forwarded on the proxy path so gateways can route by conversation. */
+  /** Local trace owner. Auxiliary requests use an independent outbound session. */
   sessionId?: string
   /** Loaded from the user's settings when omitted. */
   networkSettings?: NetworkSettings
@@ -261,19 +269,22 @@ export async function providerTextCompletion(
     return failure('upstream', describeError(error))
   }
 
+  const capture: { binding?: ProviderProcessBinding } = {}
   try {
     if (overall?.aborted) throw new CompletionAbort()
     // Check before the settings loader can quarantine malformed JSON and fall back to defaults.
     const redactionState = readLocalRedactionState()
     const { provider } = request
-    const usesLocalProxy = !isOpenAIOfficialProviderId(provider.id) && savedProviderNeedsProxy(provider)
+    const officialResponses = isOpenAIOfficialProviderId(provider.id) || isGrokOfficialProviderId(provider.id)
+    const usesLocalProxy = !officialResponses && savedProviderNeedsProxy(provider)
+    const outboundId = crypto.randomUUID()
     if (redactionState.enabled && !usesLocalProxy) {
       return failure('upstream', 'Local redaction is enabled; direct provider transport is unavailable')
     }
     const networkSettings = request.networkSettings ?? await loadNetworkSettings()
 
-    if (isOpenAIOfficialProviderId(provider.id)) {
-      return await completeWithOpenAIOfficial(request, networkSettings, overall, attemptTimeoutMs)
+    if (officialResponses) {
+      return await completeWithOfficialResponses(request, networkSettings, outboundId, overall, attemptTimeoutMs)
     }
 
     // The account route authenticates with its grant, not an API key.
@@ -281,7 +292,9 @@ export async function providerTextCompletion(
       ? await resolveDeepSeekAccountRequestHeaders()
       : null
     if (!provider.baseUrl) return failure('upstream', 'The provider has no base URL')
-    if (!provider.apiKey && !accountHeaders && provider.credentialSource?.kind !== 'echoflowsihub-app-oauth') {
+    const apiKey = resolveProviderApiKey(provider, getPresetDefaultEnv(provider.presetId))
+    if (!apiKey && !accountHeaders && !supportsEnvironmentAuth(resolveProviderApiFormat(provider)) &&
+        provider.credentialSource?.kind !== 'echoflowsihub-app-oauth') {
       return failure('auth', 'The provider has no credentials')
     }
 
@@ -302,13 +315,13 @@ export async function providerTextCompletion(
       ...(usesLocalProxy && request.reasoningEffort ? { output_config: { effort: request.reasoningEffort } } : {}),
     }
     const { response, firstAttemptRejected } = usesLocalProxy
-      ? await sendThroughProxy(provider.id, request.sessionId, requestBody, firstAttempt, overall)
+      ? await sendThroughProxy(provider.id, request.sessionId, outboundId, capture, requestBody, firstAttempt, overall)
       : await sendAnthropicDirect(
         `${normalizeAnthropicBaseUrl(provider.baseUrl.replace(/\/+$/, ''))}/v1/messages`,
-        accountHeaders ?? buildAnthropicRequestHeaders(
-          provider.apiKey,
-          provider.authStrategy ?? getPresetAuthStrategy(provider.presetId),
-        ),
+        {
+          ...(accountHeaders ?? buildAnthropicRequestHeaders(apiKey, provider.authStrategy ?? getPresetAuthStrategy(provider.presetId))),
+          'x-claude-code-session-id': outboundId,
+        },
         requestBody,
         firstAttempt,
         networkSettings,
@@ -327,19 +340,24 @@ export async function providerTextCompletion(
     return { ok: true, text: stripThinkBlocks(text), ...(firstAttemptRejected ? { firstAttemptRejected } : {}) }
   } catch (error) {
     return classifyThrown(error)
+  } finally {
+    capture.binding?.controller.abort()
   }
 }
 
-async function completeWithOpenAIOfficial(
+async function completeWithOfficialResponses(
   request: ProviderTextCompletionRequest,
   networkSettings: NetworkSettings,
+  outboundId: string,
   overall: AbortSignal | undefined,
   attemptTimeoutMs: number,
 ): Promise<ProviderTextCompletionResult> {
-  const tokens = await hahaOpenAIOAuthService.ensureFreshTokens()
-  if (!tokens?.accessToken) return failure('auth', 'ChatGPT is not signed in')
+  const grok = isGrokOfficialProviderId(request.provider.id)
+  const tokens = await (grok ? hahaGrokOAuthService : hahaOpenAIOAuthService).ensureFreshTokens()
+  if (!tokens?.accessToken) return failure('auth', grok ? 'Grok is not signed in' : 'ChatGPT is not signed in')
 
-  const mappedModel = resolveOpenAICodexModel(request.modelId)
+  const model = normalizeModelStringForAPI(request.modelId)
+  const mappedModel = grok ? resolveGrokModel(model) : resolveOpenAICodexModel(model)
   const requestBody = anthropicToOpenaiResponses({
     model: mappedModel,
     max_tokens: outputBudget(request),
@@ -348,23 +366,38 @@ async function completeWithOpenAIOfficial(
     stream: true,
     thinking: { type: 'disabled' },
     ...(request.reasoningEffort ? { output_config: { effort: request.reasoningEffort } } : {}),
-  })
+  }, { cacheKey: outboundId })
   requestBody.stream = true
   requestBody.max_output_tokens = outputBudget(request)
 
-  const headers = new Headers()
-  headers.set('Content-Type', 'application/json')
-  headers.set('Authorization', `Bearer ${tokens.accessToken}`)
-  if (tokens.accountId) {
-    headers.set('ChatGPT-Account-Id', tokens.accountId)
+  const headers = grok ? buildGrokIdentityHeaders(tokens.accessToken) : new Headers()
+  if (grok) {
+    headers.set('x-grok-conv-id', outboundId)
+    headers.set('x-grok-model-override', mappedModel)
+    const effort = resolveGrokReasoningEffort(mappedModel, requestBody.reasoning?.effort, getGrokRuntimeModelCatalog())
+    if (isOpenAIReasoningEffort(effort)) requestBody.reasoning = { effort }
+    else delete requestBody.reasoning
+  } else {
+    headers.set('Content-Type', 'application/json')
+    headers.set('Accept', 'text/event-stream')
+    headers.set('Authorization', `Bearer ${tokens.accessToken}`)
+    headers.set('originator', OPENAI_CODEX_ORIGINATOR)
+    headers.set('User-Agent', OPENAI_CODEX_TOKEN_USER_AGENT)
+    headers.set('session-id', outboundId)
+    headers.set('thread-id', outboundId)
+    if ('accountId' in tokens && typeof tokens.accountId === 'string' && tokens.accountId) {
+      headers.set('ChatGPT-Account-Id', tokens.accountId)
+    }
   }
 
-  const response = await fetch(OPENAI_CODEX_API_ENDPOINT, {
+  const url = grok ? GROK_CLI_API_ENDPOINT : OPENAI_CODEX_API_ENDPOINT
+  const response = await fetch(url, {
     method: 'POST',
+    redirect: 'error',
     headers,
     body: JSON.stringify(requestBody),
     signal: combineSignals([AbortSignal.timeout(attemptTimeoutMs), overall]),
-    ...getNetworkProxyFetchOptions(networkSettings, OPENAI_CODEX_API_ENDPOINT),
+    ...getNetworkProxyFetchOptions(networkSettings, url),
   })
 
   if (!response.ok) {
@@ -386,21 +419,28 @@ async function completeWithOpenAIOfficial(
 async function sendThroughProxy(
   providerId: string,
   sessionId: string | undefined,
+  outboundId: string,
+  capture: { binding?: ProviderProcessBinding },
   requestBody: Record<string, unknown>,
   firstAttempt: Record<string, unknown>,
   overall: AbortSignal | undefined,
 ): Promise<SentRequest> {
-  const url = `http://127.0.0.1/proxy/providers/${encodeURIComponent(providerId)}/v1/messages`
+  // A shape retry must keep the same endpoint, credential and model rules.
+  const { env } = await new ProviderService().resolveProcessProvider(providerId, capture)
+  if (!capture.binding) throw new Error('The provider proxy binding is unavailable')
+  const url = env.ANTHROPIC_BASE_URL + '/v1/messages'
   const send = (body: Record<string, unknown>) => raceAbort(handleProxyRequest(
     new Request(url, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        ...(sessionId ? { 'x-claude-code-session-id': sessionId } : {}),
+        'x-claude-code-session-id': outboundId,
       },
       body: JSON.stringify(body),
+      signal: overall,
     }),
     new URL(url),
+    sessionId ?? null,
   ), overall)
 
   return sendWithThinkingRetry(send, requestBody, firstAttempt, overall)

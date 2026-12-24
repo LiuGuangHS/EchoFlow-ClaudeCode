@@ -54,6 +54,21 @@ async function invoke(ownerAgentId?: string): Promise<void> {
 }
 
 describe('runWorkflowAgent ownership', () => {
+  test('does not dispatch an agent after the caller stops during id registration', async () => {
+    const abortController = new AbortController()
+    runAgentMock.mockClear()
+    await expect(runWorkflowAgent({
+      prompt: 'already stopped',
+      toolUseContext: context(),
+      canUseTool: (() => {}) as unknown as CanUseToolFn,
+      runId: 'wf_stop000-abc',
+      abortController,
+      onAgentId: () => abortController.abort(),
+      onProgress: () => {},
+    })).rejects.toThrow()
+    expect(runAgentMock).not.toHaveBeenCalled()
+  })
+
   test('persists nested ownership without adding an owner to root workers', async () => {
     capturedOwners.length = 0
     capturedSources.length = 0

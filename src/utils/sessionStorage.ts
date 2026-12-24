@@ -743,7 +743,7 @@ class Project {
     }
   }
 
-  private async trackWrite<T>(fn: () => Promise<T>): Promise<T> {
+  async trackWrite<T>(fn: () => Promise<T>): Promise<T> {
     this.incrementPendingWrites()
     try {
       return await fn()
@@ -1714,6 +1714,20 @@ export async function recordTranscript(
   )
   if (cleanedMessages.length === 0) return null
   const sessionId = getSessionId() as UUID
+  // Streaming callers can flush immediately without awaiting this write.
+  // Register before the first async lookup, while the queue is still empty.
+  return project.trackWrite(() =>
+    appendTranscript(project, sessionId, cleanedMessages, teamInfo, startingParentUuidHint),
+  )
+}
+
+async function appendTranscript(
+  project: Project,
+  sessionId: UUID,
+  cleanedMessages: Transcript,
+  teamInfo?: TeamInfo,
+  startingParentUuidHint?: UUID,
+): Promise<UUID | null> {
   const messageSet = await getSessionMessages(sessionId)
   await project.discardDeletedTranscriptHistory(messageSet, sessionId)
   const newMessages: typeof cleanedMessages = []
@@ -1735,7 +1749,7 @@ export async function recordTranscript(
     }
   }
   if (newMessages.length > 0) {
-    await getProject().insertMessageChain(
+    await project.insertMessageChain(
       newMessages,
       false,
       undefined,

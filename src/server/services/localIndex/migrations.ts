@@ -5,7 +5,7 @@ type Database = {
   transaction(operation: () => void): { (): unknown; immediate?(): unknown }
 }
 
-export const LOCAL_INDEX_SCHEMA_VERSION = 10
+export const LOCAL_INDEX_SCHEMA_VERSION = 12
 export const SESSION_READ_REVISION_KEY = 'session-read-revision'
 export const LOCAL_INDEX_SCHEMA_UNSUPPORTED =
   'LOCAL_INDEX_SCHEMA_UNSUPPORTED' as const
@@ -242,6 +242,11 @@ const MIGRATIONS = [
   { version: 8, sql: SCHEMA_V8 },
   { version: 9, sql: SCHEMA_V9 },
   { version: 10, sql: SCHEMA_V10 },
+  { version: 11, sql: 'ALTER TABLE activity_sessions ADD COLUMN usage_claims TEXT;' },
+  { version: 12, sql: `
+    ALTER TABLE sessions ADD COLUMN claude_fast_mode INTEGER CHECK (claude_fast_mode IN (0, 1));
+    ALTER TABLE sessions ADD COLUMN ultracode INTEGER CHECK (ultracode IN (0, 1));
+  ` },
 ] as const
 
 export class UnsupportedLocalIndexSchemaError extends Error {

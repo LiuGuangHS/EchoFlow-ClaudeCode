@@ -1,7 +1,10 @@
+import { readRuntimeModes, supportsClaudeFast, type RuntimeModes } from '../../shared/runtimeModes.js'
 import { sanitizeRetryDiagnosticText } from '../../services/api/errorUtils.js'
 import { closeSideChatsForParent, getSideChat, isSideChatId, SIDE_CHAT_BOUNDARY } from './sideChatRegistry.js'
 import { migrationMaintenance, waitForMigrationExit } from '../migrationMaintenance.js'
+import type { BrowserSessions } from './browserSessions.js'
 import { powerActivityClock } from './powerActivityClock.js'
+import { PROMPT_OPTIMIZE_TIMEOUT_MS } from '../../utils/promptOptimize.js'
 import { SDKPromptSuggestionActivityMessageSchema } from '../../entrypoints/sdk/coreSchemas.js'
 /**
  * ConversationService — CLI subprocess manager
@@ -13,7 +16,10 @@ import { SDKPromptSuggestionActivityMessageSchema } from '../../entrypoints/sdk/
 
 import * as fs from 'node:fs'
 import * as path from 'node:path'
-import { ProviderService } from './providerService.js'
+import { pathToFileURL } from 'node:url'
+import type { RuntimeAttachment, RuntimeReference } from '../runtime/contract.js'
+import { ApiError } from '../middleware/errorHandler.js'
+import { ProviderService, type ProviderProcessBinding } from './providerService.js'
 import { SettingsService } from './settingsService.js'
 import type { SessionRuntimeSelection } from '../../shared/sessionDelegation.js'
 import {
@@ -185,6 +191,8 @@ type AttachmentRef = {
 type UserContentBlock = Record<string, unknown>
 
 type SendMessageOptions = {
+  browserSessions?: BrowserSessions
+  ultracode?: boolean
   canSend?: () => boolean
   messageUuid?: string
   onCommitted?: () => void
@@ -201,12 +209,16 @@ type HandleSdkPayloadOptions = {
 }
 
 type MaterializedAttachments = {
-  pathPrefix: string
-  imageBlocks: UserContentBlock[]
+  paths: string[]
+  imageBlocks: Array<{ type: 'image'; source: { type: 'base64'; media_type: string; data: string } }>
   imageMetadataTexts: string[]
 }
 
 type SessionOutputCallback = (msg: any) => void
+
+// SDK correlation IDs are strings. This namespace keeps even late errors and
+// cancel acknowledgements out of the replay buffer and conversation listeners.
+const PROMPT_CONTROL_PREFIX = 'prompt-optimize:'
 
 type TrackedPermissionRequest = {
   toolName: string
@@ -295,6 +307,11 @@ function networkRoutingFingerprint(
 type ResolvedCliRuntime = { cliRuntimeId?: ClaudeCodeRuntimeId; command: string[] }
 
 type SessionProcess = {
+  browser?: { sessions: BrowserSessions; lifetime: AbortController }
+  lean?: boolean
+  providerBinding?: ProviderProcessBinding
+  providerTurnPending?: boolean
+  providerRunActive?: boolean
   cliRuntime: ResolvedCliRuntime
   runtimeSelection?: SessionRuntimeSelection
   proc: ReturnType<typeof Bun.spawn>
@@ -335,6 +352,7 @@ type SessionProcess = {
   permissionResponseRequestIds?: Set<string>
   autoResolvedRequestIds?: Set<string>
   pendingControlRequests: Map<string, (reason: Error) => void>
+  promptControl?: { id: string; receive: SessionOutputCallback; interrupt: (reason: Error) => void }
   /** Last value sent with `set_prompt_suggestions`; the CLI starts disabled. */
   promptSuggestionsEnabled?: boolean
   promptSuggestionGenerations?: Set<string>
@@ -379,12 +397,11 @@ export type TeamRuntimeListener = {
   sessionStarted?: (sessionId: string, info: { isTeamWorker: boolean }) => void
 }
 
-export type SessionStartOptions = {
+export type SessionStartOptions = RuntimeModes & {
   teamWorker?: TeamWorkerStart
   permissionMode?: string
   model?: string
   effort?: string
-  openAIFastMode?: boolean
   thinking?: 'enabled' | 'adaptive' | 'disabled'
   providerId?: string | null
   cliRuntimeId?: ClaudeCodeRuntimeId
@@ -433,6 +450,8 @@ export type ConversationServiceProcessDeps = {
 
 export class ConversationService {
   private sessions = new Map<string, SessionProcess>()
+  // Keep the exit barrier through prewarms and failed starts until fresh user input.
+  private revokedProviderSessions = new Map<string, { pid: number | null; drained: Promise<void> }>()
   private teamStopOperations = new Map<string, Promise<void>>()
   private teamRuntimeListeners = new Set<TeamRuntimeListener>()
   private deletedSessions = new Set<string>()
@@ -725,6 +744,10 @@ export class ConversationService {
     options?: SessionStartOptions,
     resolvedRuntime?: ResolvedCliRuntime,
   ): Promise<void> {
+    const revoked = this.revokedProviderSessions.get(sessionId)
+    if (revoked && !await waitForMigrationExit(revoked.drained)) {
+      throw new ConversationStartupError('The previous provider process has not exited.', 'CLI_SESSION_CONFLICT')
+    }
     migrationMaintenance.assertAvailable()
     if (this.deletedSessions.has(sessionId)) {
       throw new ConversationStartupError(
@@ -811,7 +834,7 @@ export class ConversationService {
             runtimeProviderId: launchInfo.runtimeProviderId,
             runtimeModelId: launchInfo.runtimeModelId,
             ...(launchInfo.effortLevel ? { effortLevel: launchInfo.effortLevel } : {}),
-            ...(launchInfo.openAIFastMode !== undefined ? { openAIFastMode: launchInfo.openAIFastMode } : {}),
+            ...readRuntimeModes(launchInfo),
           } : {}),
         })
       }
@@ -886,15 +909,30 @@ export class ConversationService {
       streamMaxDurationDerived: false,
       toolInputDurationDerived: false,
     }
-    const providerCapture: { fingerprint?: string } = {}
-    const childEnv = await this.buildChildEnv(
-      cliCwd,
-      sdkUrl,
-      options,
-      networkSettings,
-      networkRuntimeMetadata,
-      providerCapture,
-    )
+    const providerCapture: { fingerprint?: string; binding?: ProviderProcessBinding } = {}
+    let childEnv: Record<string, string>
+    try {
+      childEnv = await this.buildChildEnv(
+        cliCwd, sdkUrl, options, networkSettings, networkRuntimeMetadata, providerCapture,
+      )
+      // A delete or provider revocation can land during any startup await.
+      if (side?.closed) throw new ConversationStartupError('This temporary side chat has expired. Open a new side chat.', 'SESSION_DELETED')
+      if (this.deletedSessions.has(sessionId)) {
+        throw new ConversationStartupError(
+          `Session was deleted before startup completed: ${sessionId}`,
+          'SESSION_DELETED',
+        )
+      }
+      providerCapture.binding?.controller.signal.throwIfAborted()
+      if (this.revokedProviderSessions.get(sessionId) !== revoked) {
+        throw new ConversationStartupError('Provider changed during startup.', 'CLI_START_FAILED')
+      }
+      if (revoked) delete childEnv.CLAUDE_CODE_RESUME_INTERRUPTED_TURN
+      migrationMaintenance.assertAvailable()
+    } catch (error) {
+      providerCapture.binding?.controller.abort()
+      throw error
+    }
     if (options?.teamWorker) {
       delete childEnv.CLAUDE_CODE_SUBAGENT_MODEL
       delete childEnv.CLAUDE_CODE_EFFORT_LEVEL
@@ -910,20 +948,9 @@ export class ConversationService {
       delete childEnv.CC_HAHA_TRACE_API_CALLS
       delete childEnv.CLAUDE_CODE_DIAGNOSTICS_FILE
     }
-    if (side?.closed) throw new ConversationStartupError('This temporary side chat has expired. Open a new side chat.', 'SESSION_DELETED')
-    // A delete can land during any await above (transcript reset, workspace,
-    // network settings, child env); spawning now would start a CLI for a
-    // session that no longer exists.
-    if (this.deletedSessions.has(sessionId)) {
-      throw new ConversationStartupError(
-        `Session was deleted before startup completed: ${sessionId}`,
-        'SESSION_DELETED',
-      )
-    }
     const usesOfficialOAuth = this.shouldMarkManagedOAuth(options?.providerId)
 
     let proc: ReturnType<typeof Bun.spawn>
-    migrationMaintenance.assertAvailable()
     // Another start registered a CLI for this session while this one was
     // awaiting. Overwriting the entry would leave that process running with
     // no owner, so retire it the way a runtime restart does (approved team
@@ -939,6 +966,7 @@ export class ConversationService {
       proc = Bun.spawn(args, buildConversationCliSpawnOptions(cliCwd, childEnv))
       if (side) side.started = true
     } catch (spawnErr) {
+      providerCapture.binding?.controller.abort()
       void diagnosticsService.recordEvent({
         type: 'cli_spawn_failed',
         severity: 'error',
@@ -975,9 +1003,10 @@ export class ConversationService {
       runtimeSelection: options?.model ? {
         providerId: options.providerId ?? null, modelId: options.model,
         ...(options.effort ? { effortLevel: options.effort } : {}),
-        ...(options.openAIFastMode !== undefined ? { openAIFastMode: options.openAIFastMode } : {}),
+        ...readRuntimeModes(options),
       } : undefined,
       providerConfigFingerprint: providerCapture.fingerprint,
+      providerBinding: providerCapture.binding,
       ...(typeof options?.providerId === 'string' && {
         providerAuth: {
           baseUrl: childEnv.ANTHROPIC_BASE_URL ?? '',
@@ -1008,8 +1037,12 @@ export class ConversationService {
       pendingPermissionRequests: new Map(),
       autoResolvedRequestIds: new Set(),
       pendingControlRequests: new Map(),
+      lean: launchInfo?.agentProfile === 'lean',
     }
     this.sessions.set(sessionId, session)
+    if (session.providerBinding) {
+      session.providerBinding.onRevoke = () => this.retireRevokedProvider(sessionId, session)
+    }
     this.syncPromptSuggestions(sessionId)
 
     session.outputDrain = Promise.all([
@@ -1018,6 +1051,8 @@ export class ConversationService {
     ]).then(() => undefined)
 
     proc.exited.then((code) => {
+      session.browser?.lifetime.abort()
+      session.providerBinding?.controller.abort()
       void this.handleProcessExit(sessionId, proc, code)
     })
 
@@ -1033,6 +1068,9 @@ export class ConversationService {
     if (startupGraceTimer) clearTimeout(startupGraceTimer)
 
     const currentSession = this.sessions.get(sessionId)
+    if (!currentSession && this.revokedProviderSessions.get(sessionId) !== revoked) {
+      throw new ConversationStartupError('Provider binding expired during startup.', 'CLI_START_FAILED')
+    }
     if (currentSession && currentSession !== session) {
       // A newer start retired this process while it was still starting and
       // now owns the session. Its exit is not a startup failure: tearing down,
@@ -1044,6 +1082,7 @@ export class ConversationService {
     const startupExitCode = earlyExitCode ?? session.startupExitCode
     if (startupExitCode !== null) {
       await this.waitForProcessOutputDrain(session)
+      if (this.sessions.get(sessionId) !== session) return
       const startupError = this.buildStartupError(sessionId, startupExitCode)
       this.clearSessionAutoAnswerWaits(session)
       this.sessions.delete(sessionId)
@@ -1101,6 +1140,7 @@ export class ConversationService {
           : {}),
         ...(options?.model ? { runtimeModelId: options.model } : {}),
         ...(options?.effort ? { effortLevel: options.effort } : {}),
+        ...readRuntimeModes(options ?? {}),
         ...(options?.persistCliRuntimeId && options.cliRuntimeId
           ? { cliRuntimeId: resolvedRuntime.cliRuntimeId }
           : {}),
@@ -1164,25 +1204,49 @@ export class ConversationService {
     attachments?: AttachmentRef[],
     options?: SendMessageOptions,
   ): Promise<boolean> {
-    if (migrationMaintenance.isActive) return false
+    const session = this.sessions.get(sessionId)
+    if (!session || migrationMaintenance.isActive) return false
     const userContent = await this.buildUserContent(content, sessionId, attachments)
-    let session = this.sessions.get(sessionId)
-    if (session && !await this.refreshNetworkEnvironmentBeforeTurn(sessionId, session)) {
+    // A migration or process replacement can start while attachments are written.
+    if (migrationMaintenance.isActive || this.sessions.get(sessionId) !== session) return false
+    if (!await this.refreshNetworkEnvironmentBeforeTurn(sessionId, session)) return false
+    let applyKeyRefresh: (() => void) | undefined
+    if (session.providerBinding) {
+      if (!options?.synthetic && !session.providerTurnPending && !session.providerRunActive) {
+        applyKeyRefresh = await session.providerBinding.prepareKeyRefresh()
+      }
+    } else if (!await this.refreshProviderCredentialsBeforeTurn(sessionId, session)) {
       return false
     }
-    session = this.sessions.get(sessionId)
-    if (session && !await this.refreshProviderCredentialsBeforeTurn(sessionId, session)) {
-      return false
-    }
-    session = this.sessions.get(sessionId)
-    if (session) {
-      await this.refreshOfficialOAuthTokenBeforeTurn(sessionId, session)
+    await this.refreshOfficialOAuthTokenBeforeTurn(sessionId, session)
+    if (options?.browserSessions && options.messageUuid && !options.synthetic &&
+        !session.lean && !session.teamWorker && session.cliRuntime?.cliRuntimeId === 'bundled') {
+      const sessions = options.browserSessions
+      if (session.browser && session.browser.sessions !== sessions) return false
+      session.browser ??= { sessions, lifetime: new AbortController() }
+      const owner = session.browser.lifetime.signal
+      await sessions.prepareClaude(sessionId, owner, async spec => {
+        const response = await this.requestControl(sessionId, {
+          subtype: 'mcp_set_servers', scope: 'echoflow-browser',
+          servers: spec ? { [spec.name]: { type: 'http', url: spec.url, headers: spec.headers } } : {},
+        }, 10_000, owner, () => this.sessions.get(sessionId) === session && (options.canSend?.() ?? true))
+        if (!response.errors || Object.keys(response.errors).length > 0) {
+          throw new Error('Browser MCP registration failed')
+        }
+      })
     }
     // Building attachments and refreshing network settings or credentials
     // can all suspend this call. Stop may revoke the owning desktop turn while
     // one of those awaits is pending, so check ownership at the last possible
     // point before writing the user message to the SDK socket.
+    if (this.sessions.get(sessionId) !== session || session.providerBinding?.controller.signal.aborted) return false
     if (migrationMaintenance.isActive || (options?.canSend && !options.canSend())) return false
+    if (session.providerBinding) {
+      // A queued input can join an existing run. Commit the key only at an idle
+      // boundary, and assume consumption even if the socket throws after writing.
+      if (!session.providerTurnPending && !session.providerRunActive) applyKeyRefresh?.()
+      session.providerTurnPending = true
+    }
     const sent = this.sendSdkMessage(sessionId, {
       type: 'user',
       ...(options?.messageUuid ? { uuid: options.messageUuid } : {}),
@@ -1193,7 +1257,14 @@ export class ConversationService {
       parent_tool_use_id: null,
       session_id: '',
       ...(options?.synthetic ? { isSynthetic: true } : {}),
+      ...(options?.ultracode === true && !options.synthetic ? { ultracode: true } : {}),
     })
+    if (sent && !options?.synthetic && this.sessions.get(sessionId) === session) {
+      if (session.browser && options?.messageUuid && options.browserSessions === session.browser.sessions) {
+        session.browser.sessions.submitted(sessionId, session.browser.lifetime.signal, options.messageUuid)
+      }
+      this.revokedProviderSessions.delete(sessionId)
+    }
     if (sent) options?.onCommitted?.()
     return sent
   }
@@ -1230,9 +1301,9 @@ export class ConversationService {
   ): Promise<boolean> {
     // The session may pin a provider whose proxy override diverges from the
     // global network settings; the hot update must keep honoring it.
-    const sessionProvider = session.providerId
+    const sessionProvider = session.providerBinding ?? (session.providerId
       ? await this.providerService.getProvider(session.providerId).catch(() => null)
-      : null
+      : null)
     const settings = resolveProviderNetworkSettings(
       await loadNetworkSettings(),
       sessionProvider?.proxy,
@@ -1580,6 +1651,57 @@ export class ConversationService {
     throw new Error('Timed out waiting for CLI control channel to become ready')
   }
 
+  async requestPromptOptimization(sessionId: string, prompt: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted()
+    const owner = this.sessions.get(sessionId)
+    const socket = owner?.sdkSocket
+    if (!owner || !socket || owner.startupPending || owner.proc?.exitCode != null) {
+      throw new ApiError(409, 'CLI control channel is not ready', 'PROMPT_OPTIMIZE_NOT_READY')
+    }
+    const id = crypto.randomUUID()
+    const ownsChannel = () => this.sessions.get(sessionId) === owner && owner.sdkSocket === socket
+    let sent = false
+    const cancel = () => {
+      if (!sent || !ownsChannel()) return
+      sent = false
+      // Cancellation is specific to this fork. Never enqueue it on a replacement socket.
+      try {
+        this.sendSdkMessage(sessionId, {
+          type: 'control_request', request_id: PROMPT_CONTROL_PREFIX + crypto.randomUUID(),
+          request: { subtype: 'cancel_optimize_prompt', request_id: id },
+        })
+      } catch { /* A disconnected owner can no longer confirm cancellation. */ }
+    }
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const result = await this.requestControl(sessionId, {
+        subtype: 'optimize_prompt', request_id: id, prompt,
+      }, PROMPT_OPTIMIZE_TIMEOUT_MS, signal, () => {
+        sent = ownsChannel() && !signal.aborted
+        return sent
+      })
+      signal.throwIfAborted()
+      if (!ownsChannel()) throw ApiError.conflict('CLI session changed during draft optimization')
+      if (typeof result.optimizedPrompt !== 'string') throw new Error('Invalid draft control response')
+      return result.optimizedPrompt
+    } catch (error) {
+      if (error instanceof ControlRequestOutcomeUnknownError) cancel()
+      throw error
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  }
+
+  /** Resolve the same trusted executable and managed login as chat without creating a session. */
+  async preparePromptOptimizeCli(runtime?: ClaudeCodeRuntimeId) {
+    const command = this.resolveCliArgs([], resolveClaudeCodeRuntimeId(runtime) ?? 'bundled')
+    const auth = await this.buildOfficialOAuthEnv()
+    if (!auth.CLAUDE_CODE_OAUTH_TOKEN) {
+      throw new ApiError(401, 'Sign in to Claude to optimize a draft', 'PROMPT_OPTIMIZE_AUTH')
+    }
+    return { command, env: { ...auth, ...buildNetworkEnvironment(await loadNetworkSettings()) } }
+  }
+
   async requestControl(
     sessionId: string,
     request: Record<string, unknown>,
@@ -1622,7 +1744,11 @@ export class ConversationService {
         ? 'Session message changed before delivery' : 'Scheduled task changed before delivery')
     }
     const responseTimeoutMs = Math.max(1, timeoutMs - (Date.now() - startedAt))
-    const requestId = crypto.randomUUID()
+    const isDraft = request.subtype === 'optimize_prompt'
+    if (isDraft && session.promptControl) throw ApiError.conflict('Draft optimization is already in progress')
+    const requestId = (isDraft ? PROMPT_CONTROL_PREFIX : '') + crypto.randomUUID()
+    const delivery = request.subtype === 'enqueue_session_message' || request.subtype === 'enqueue_scheduled_task'
+      ? request.subtype : undefined
     return new Promise((resolve, reject) => {
       let settled = false
       let sentToRuntime = false
@@ -1633,14 +1759,19 @@ export class ConversationService {
         settled = true
         clearTimeout(timeout)
         signal?.removeEventListener('abort', handleAbort)
-        session.outputCallbacks = session.outputCallbacks.filter((entry) => entry !== handleOutput)
+        if (isDraft) delete session.promptControl
+        else session.outputCallbacks = session.outputCallbacks.filter((entry) => entry !== handleOutput)
         session.pendingControlRequests?.delete(requestId)
         fn()
       }
 
       const interrupted = (reason: Error) => {
-        finish(() => reject(sentToRuntime && request.subtype === 'enqueue_session_message'
-          ? new ControlRequestOutcomeUnknownError(request.subtype, reason)
+        if (sentToRuntime && isDraft && !signal?.aborted) {
+          finish(() => reject(new ControlRequestOutcomeUnknownError('optimize_prompt', reason)))
+          return
+        }
+        finish(() => reject(sentToRuntime && delivery
+          ? new ControlRequestOutcomeUnknownError(delivery, reason)
           : reason))
       }
       const handleAbort = () => interrupted(controlRequestAbortReason(signal!))
@@ -1657,13 +1788,20 @@ export class ConversationService {
           finish(() => reject(new Error(String(msg.response.error || 'Control request failed'))))
           return
         }
+        if (isDraft && msg.response.subtype !== 'success') {
+          finish(() => reject(new Error('Invalid draft control response')))
+          return
+        }
 
         const result = msg.response.response
-        if (request.subtype === 'enqueue_session_message' && (
+        // Older CLIs can acknowledge the queue by request ID alone. Consumption
+        // must identify the durable message, even when the control ID matches.
+        if (delivery && (
           (result?.status !== 'queued' && result?.status !== 'consumed') ||
+          (result.status === 'consumed' && !result.message_id) ||
           (result.message_id !== undefined && result.message_id !== request.message_id)
         )) {
-          finish(() => reject(new ControlRequestOutcomeUnknownError('enqueue_session_message')))
+          finish(() => reject(new ControlRequestOutcomeUnknownError(delivery)))
           return
         }
         finish(() => resolve(result && typeof result === 'object' ? result : {}))
@@ -1674,7 +1812,8 @@ export class ConversationService {
         const error = new Error('Timed out waiting for ' + subtype + ' response')
         finish(() => reject(sentToRuntime ? new ControlRequestOutcomeUnknownError(subtype, error) : error))
       }, responseTimeoutMs)
-      session.outputCallbacks.push(handleOutput)
+      if (isDraft) session.promptControl = { id: requestId, receive: handleOutput, interrupt: interrupted }
+      else session.outputCallbacks.push(handleOutput)
       const pendingControlRequests = session.pendingControlRequests ?? new Map<string, (reason: Error) => void>()
       session.pendingControlRequests = pendingControlRequests
       pendingControlRequests.set(requestId, interrupted)
@@ -1753,6 +1892,7 @@ export class ConversationService {
     const session = this.sessions.get(sessionId)
     if (!session) return false
 
+    if (session.sdkSocket !== socket) session.promptControl?.interrupt(new Error('CLI control channel changed'))
     session.sdkSocket = socket
     session.resolveSdkAttached?.()
     session.resolveSdkAttached = null
@@ -1772,6 +1912,7 @@ export class ConversationService {
     const session = this.sessions.get(sessionId)
     if (session?.sdkSocket === socket) {
       session.sdkSocket = null
+      session.promptControl?.interrupt(new Error('CLI control channel disconnected'))
     }
   }
 
@@ -1821,6 +1962,24 @@ export class ConversationService {
       try {
         const msg = JSON.parse(line)
         if (this.isReplayedSdkMessage(session, msg)) continue
+        if (session.browser) {
+          const { sessions, lifetime } = session.browser
+          if (msg?.type === 'system' && msg.subtype === 'input_turn_start' && Array.isArray(msg.message_uuids)) {
+            sessions.onClaudeInput(sessionId, lifetime.signal, msg.message_uuids)
+          } else if (msg?.type === 'result' || (msg?.type === 'system' && msg.subtype === 'session_state_changed' && msg.state === 'idle')) {
+            sessions.end(sessionId, lifetime.signal)
+          }
+        }
+        if (session.providerBinding) {
+          // An idle frame can precede consumption of a submitted input. Conversely,
+          // a result can arrive while the CLI is still running background work.
+          if (msg?.type === 'system' && msg.subtype === 'session_state_changed') {
+            if (msg.state === 'running') session.providerRunActive = true
+            if (msg.state === 'idle') session.providerRunActive = false
+          }
+          if (msg?.type === 'system' && msg.subtype === 'input_turn_start') session.providerTurnPending = true
+          if (msg?.type === 'result') session.providerTurnPending = false
+        }
         if (msg?.type === 'system' && msg.subtype === 'prompt_suggestion_activity') {
           const activity = SDKPromptSuggestionActivityMessageSchema().safeParse(msg)
           if (activity.success) {
@@ -1852,6 +2011,14 @@ export class ConversationService {
           // persisted as pending nor replayed to a reconnecting renderer.
           this.respondToPermission(sessionId, msg.request_id, false)
           continue
+        }
+        if (msg?.type === 'control_response') {
+          const id = msg.response?.request_id
+          if (typeof id === 'string' && id.startsWith(PROMPT_CONTROL_PREFIX)) {
+            if (session.promptControl?.id === id) session.promptControl.receive(msg)
+            continue
+          }
+          if (typeof msg.response?.response?.optimizedPrompt === 'string') continue
         }
         this.retainSdkMessage(session, msg, Buffer.byteLength(line, 'utf-8'))
         const sdkError = this.extractSdkErrorEvent(msg)
@@ -2102,6 +2269,35 @@ export class ConversationService {
     pending.clear()
   }
 
+  private retireRevokedProvider(sessionId: string, session: SessionProcess): void {
+    if (this.sessions.get(sessionId) !== session) return
+    // Revocation ends input ownership immediately. The detached writer still
+    // belongs to the migration inventory until its process and output settle.
+    const retired = {
+      pid: session.proc.pid as number | null,
+      drained: Promise.all([session.proc.exited, session.outputDrain]).then(() => {}),
+    }
+    this.revokedProviderSessions.set(sessionId, retired)
+    void retired.drained.then(() => {
+      retired.pid = null
+      if (this.deletedSessions.has(sessionId) && this.revokedProviderSessions.get(sessionId) === retired) {
+        this.revokedProviderSessions.delete(sessionId)
+      }
+    }, () => {
+      // A rejected exit cannot prove quiescence. Keep the barrier for migration and restart.
+    })
+    // Detach synchronously so the next admission starts a fresh CLI. Only this
+    // owner's observers may receive the terminal event, before any replacement.
+    void this.stopSessionAndWait(sessionId, undefined, { keepTeamWorkers: true })
+    if (session.providerTurnPending || session.providerRunActive) {
+      this.notifyOutputCallbacks(sessionId, session.outputCallbacks, {
+        type: 'result', subtype: 'error', is_error: true, session_id: sessionId,
+        result: 'Provider binding expired. Check the session before sending again.',
+        usage: { input_tokens: 0, output_tokens: 0 },
+      })
+    }
+  }
+
   /**
    * `keepTeamWorkers` is for restarting a lead's process (runtime or
    * permission change): approved team members are independent processes and
@@ -2116,6 +2312,7 @@ export class ConversationService {
     const session = this.sessions.get(sessionId)
     if (!session) return
 
+    session.providerBinding?.controller.abort()
     this.cancelPendingControlRequests(session)
     this.clearSessionAutoAnswerWaits(session)
     this.sessions.delete(sessionId)
@@ -2135,6 +2332,7 @@ export class ConversationService {
     const session = this.sessions.get(sessionId)
     if (!session) return
 
+    session.providerBinding?.controller.abort()
     this.cancelPendingControlRequests(session)
     this.clearSessionAutoAnswerWaits(session)
     if (!options?.requireExit) this.sessions.delete(sessionId)
@@ -2152,17 +2350,17 @@ export class ConversationService {
     timeoutMs = DESKTOP_CLI_GRACEFUL_SHUTDOWN_TIMEOUT_MS,
   ): Promise<void> {
     const activeSessions = Array.from(this.sessions.entries())
-    if (activeSessions.length === 0) return
-
     for (const [, session] of activeSessions) {
+      session.providerBinding?.controller.abort()
       this.cancelPendingControlRequests(session)
     }
     this.sessions.clear()
-    await Promise.all(
-      activeSessions.map(([sessionId, session]) =>
+    await Promise.all([
+      ...Array.from(this.revokedProviderSessions.values(), retired => waitForMigrationExit(retired.drained, timeoutMs)),
+      ...activeSessions.map(([sessionId, session]) =>
         this.stopProcessAndWait(sessionId, session, timeoutMs),
       ),
-    )
+    ])
   }
 
   private async stopProcessAndWait(
@@ -2234,6 +2432,7 @@ export class ConversationService {
   markSessionDeleted(sessionId: string): void {
     for (const childId of closeSideChatsForParent(sessionId)) this.stopSession(childId)
     this.deletedSessions.add(sessionId)
+    if (this.revokedProviderSessions.get(sessionId)?.pid === null) this.revokedProviderSessions.delete(sessionId)
     this.stopSession(sessionId)
   }
 
@@ -2260,11 +2459,16 @@ export class ConversationService {
   hasPendingTeamStops(): boolean { return this.teamStopOperations.size > 0 }
 
   getProcessIds(): number[] {
-    return [...this.sessions.values()].map(session => session.proc.pid).filter(pid => pid > 0)
+    const ids = [...this.sessions.values()].map(session => session.proc.pid)
+    for (const { pid } of this.revokedProviderSessions.values()) {
+      if (pid !== null) ids.push(pid)
+    }
+    return ids.filter(pid => pid > 0)
   }
 
   async stopForMigration(): Promise<void> {
     const sessions = [...this.sessions.entries()]
+    const revoked = [...this.revokedProviderSessions.entries()]
     await Promise.all(sessions.map(async ([sessionId, session]) => {
       if (session.proc.exitCode == null) {
         await this.requestControl(sessionId, { subtype: 'end_session', reason: 'data_migration' }, 10_000)
@@ -2272,7 +2476,12 @@ export class ConversationService {
       const exited = await waitForMigrationExit(session.proc.exited)
       if (!exited) throw new Error(`CLI process did not exit: ${sessionId}`)
       await session.outputDrain
-      this.sessions.delete(sessionId)
+      if (this.sessions.get(sessionId) === session) this.sessions.delete(sessionId)
+    }))
+    await Promise.all(revoked.map(async ([sessionId, retired]) => {
+      if (!await waitForMigrationExit(retired.drained)) {
+        throw new Error(`Revoked provider process did not exit: ${sessionId}`)
+      }
     }))
     await Promise.all([...this.teamStopOperations.values()])
   }
@@ -2284,6 +2493,7 @@ export class ConversationService {
   ): Promise<void> {
     if (!stream) return
 
+    const session = this.sessions.get(sessionId)
     const reader = stream.getReader()
     const decoder = new TextDecoder()
 
@@ -2295,7 +2505,6 @@ export class ConversationService {
         const text = decoder.decode(value, { stream: true })
         if (!text.trim()) continue
 
-        const session = this.sessions.get(sessionId)
         if (session) {
           for (const line of text
             .split('\n')
@@ -2374,6 +2583,7 @@ export class ConversationService {
         return
       }
       await this.waitForProcessOutputDrain(activeSession)
+      if (this.sessions.get(sessionId) !== activeSession) return
       const exitError = this.buildRuntimeExitMessage(sessionId, code)
       // A caller waiting on the process (a team member's startup) has to say
       // why it is gone, not only that it is.
@@ -2436,8 +2646,14 @@ export class ConversationService {
       args.push('--model', options.model)
     }
 
-    if (options?.effort && !isOpenAIOfficialProviderId(options.providerId)) {
-      args.push('--effort', options.effort)
+    if (options?.providerId === null && typeof options.claudeFastMode === 'boolean') {
+      const fastMode = options.claudeFastMode && supportsClaudeFast(options.model ?? '')
+      args.push('--settings', JSON.stringify({ fastMode, fastModePerSessionOptIn: false }))
+    }
+
+    const effort = options?.ultracode && options.providerId === null ? 'ultracode' : options?.effort
+    if (effort && !isOpenAIOfficialProviderId(options?.providerId)) {
+      args.push('--effort', effort)
     }
 
     if (options?.thinking && !isOpenAIOfficialProviderId(options.providerId)) {
@@ -2457,7 +2673,7 @@ export class ConversationService {
       streamMaxDurationDerived: boolean
       toolInputDurationDerived: boolean
     },
-    providerCapture?: { fingerprint?: string },
+    providerCapture?: { fingerprint?: string; binding?: ProviderProcessBinding },
   ): Promise<Record<string, string>> {
     // Provider isolation: when Desktop has its own provider config/index,
     // strip inherited provider env vars so the child CLI reads fresh values
@@ -2544,16 +2760,14 @@ export class ConversationService {
     await this.providerService.refreshMagpieProvider(
       typeof options?.providerId === 'string' ? options.providerId : null,
     )
-    const explicitProvider =
-      typeof options?.providerId === 'string'
-        ? await this.providerService.getProvider(options.providerId)
-        : null
+    const resolved = typeof options?.providerId === 'string'
+      ? await this.providerService.resolveProcessProvider(options.providerId, providerCapture)
+      : null
+    const explicitProvider = resolved?.provider
     if (explicitProvider && providerCapture) {
       providerCapture.fingerprint = JSON.stringify(explicitProvider)
     }
-    const explicitProviderEnv = explicitProvider
-      ? await this.providerService.getProviderRuntimeEnv(explicitProvider.id)
-      : null
+    const explicitProviderEnv = resolved?.env
     if (explicitProviderEnv) delete explicitProviderEnv.CC_HAHA_OPENAI_FAST_MODE
     const networkEnv = buildNetworkEnvironment(
       resolveProviderNetworkSettings(
@@ -3226,9 +3440,39 @@ export class ConversationService {
     attachments?: AttachmentRef[],
   ): Promise<UserContentBlock[]> {
     const materialized = await this.materializeAttachments(sessionId, attachments)
+    return this.attachmentContent(content, materialized)
+  }
+
+  async prepareRuntimeAttachments(sessionId: string, attachments: AttachmentRef[], supportsImages: boolean) {
+    if (!Array.isArray(attachments) || attachments.some(item =>
+      !item || (item.type !== 'image' && item.type !== 'file') ||
+      (item.path !== undefined && (typeof item.path !== 'string' || !path.isAbsolute(item.path))) ||
+      (item.data !== undefined && typeof item.data !== 'string') ||
+      (!item.path && !item.data)
+    )) throw ApiError.badRequest('Invalid runtime attachment')
+    const images = attachments.filter(item => this.shouldInlineImageAttachment(item))
+    if (images.length && !supportsImages) throw ApiError.conflict('The selected runtime does not support image attachments')
+    const prepared = await this.materializeAttachments(sessionId, attachments)
+    if (prepared.imageBlocks.length !== images.length || prepared.paths.length + images.length !== attachments.length) {
+      throw ApiError.badRequest('Could not prepare every runtime attachment')
+    }
+    const media = prepared.imageBlocks.map(({ source }): RuntimeAttachment => {
+      const mimeType = source.media_type
+      if (mimeType !== 'image/png' && mimeType !== 'image/jpeg' && mimeType !== 'image/webp' && mimeType !== 'image/gif') {
+        throw ApiError.badRequest('Unsupported image format')
+      }
+      return { kind: 'image', mimeType, dataBase64: source.data }
+    })
+    const files = prepared.paths.map((file): RuntimeReference => ({
+      kind: 'file', uri: pathToFileURL(file).href, label: path.basename(file),
+    }))
+    return { media, files, history: (text: string) => this.attachmentContent(text, prepared) }
+  }
+
+  private attachmentContent(content: string, materialized: MaterializedAttachments): UserContentBlock[] {
     const trimmed = content.trim()
-    const text = materialized.pathPrefix
-      ? `${materialized.pathPrefix}${trimmed || 'Please analyze the attached files.'}`.trim()
+    const text = materialized.paths.length
+      ? `${materialized.paths.map(file => `@"${file}"`).join(' ')} ${trimmed || 'Please analyze the attached files.'}`
       : trimmed
 
     const blocks: UserContentBlock[] = text
@@ -3250,7 +3494,7 @@ export class ConversationService {
     attachments?: AttachmentRef[],
   ): Promise<MaterializedAttachments> {
     const empty = (): MaterializedAttachments => ({
-      pathPrefix: '',
+      paths: [],
       imageBlocks: [],
       imageMetadataTexts: [],
     })
@@ -3266,7 +3510,7 @@ export class ConversationService {
     )
 
     const savedPaths: string[] = []
-    const imageBlocks: UserContentBlock[] = []
+    const imageBlocks: MaterializedAttachments['imageBlocks'] = []
     const imageMetadataTexts: string[] = []
     for (const originalAttachment of attachments) {
       const attachment = originalAttachment.path
@@ -3301,9 +3545,7 @@ export class ConversationService {
     }
 
     return {
-      pathPrefix: savedPaths.length > 0
-        ? savedPaths.map((filePath) => `@"${filePath}"`).join(' ') + ' '
-        : '',
+      paths: savedPaths,
       imageBlocks,
       imageMetadataTexts,
     }
@@ -3326,7 +3568,7 @@ export class ConversationService {
   private async materializeImageAttachment(
     attachment: AttachmentRef,
     uploadDir: string,
-  ): Promise<{ block: UserContentBlock; metadataText?: string } | null> {
+  ): Promise<{ block: MaterializedAttachments['imageBlocks'][number]; metadataText?: string } | null> {
     const source = this.readImageAttachmentPayload(attachment)
     if (!source) {
       return null

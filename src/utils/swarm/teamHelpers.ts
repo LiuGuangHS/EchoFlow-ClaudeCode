@@ -1,6 +1,5 @@
-import { randomUUID } from 'crypto'
 import { readFileSync } from 'fs'
-import { access, mkdir, readdir, readFile, rename, rm, writeFile } from 'fs/promises'
+import { access, mkdir, readdir, readFile, rm } from 'fs/promises'
 import { join } from 'path'
 import { z } from 'zod/v4'
 import { getSessionCreatedTeams } from '../../bootstrap/state.js'
@@ -13,8 +12,8 @@ import { lazySchema } from '../lazySchema.js'
 import * as lockfile from '../lockfile.js'
 import type { PermissionMode } from '../permissions/PermissionMode.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
-import { sleep } from '../sleep.js'
 import {
+  assertTaskListLifecycleActive,
   completeTaskListLifecycle,
   getCanonicalTeamTaskListId,
   getTasksDir,
@@ -227,55 +226,18 @@ export async function readTeamFileAsync(
   }
 }
 
-// Call only while holding the config lock. Readers need no lock: rename
-// exposes either the complete previous config or the complete replacement.
-async function replaceTeamFileAsync(
-  teamName: string,
-  content: string,
-): Promise<void> {
-  const targetPath = getTeamFilePath(teamName)
-  const temporaryPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
-  try {
-    await writeFile(temporaryPath, content, {
-      encoding: 'utf-8',
-      flag: 'wx',
-      mode: 0o600,
-    })
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await rename(temporaryPath, targetPath)
-        break
-      } catch (error) {
-        // Windows readers can briefly prevent replacement. Never unlink the
-        // live file: exhausted retries must leave its previous contents intact.
-        if (
-          process.platform !== 'win32' || attempt >= 5 ||
-          !['EPERM', 'EACCES', 'EBUSY'].includes(getErrnoCode(error) ?? '')
-        ) throw error
-        await sleep(10 * (attempt + 1))
-      }
-    }
-  } finally {
-    await rm(temporaryPath, { force: true })
-  }
-}
-
 async function withTeamFileLock<T>(
   teamName: string,
   action: () => Promise<T>,
 ): Promise<T> {
   const teamFilePath = getTeamFilePath(teamName)
-  const release = await lockfile.lock(teamFilePath, {
+  return lockfile.withLease(onCompromised => lockfile.lock(teamFilePath, {
     lockfilePath: `${teamFilePath}.lock`,
     // Initial creation must use the same lock before config.json exists.
     realpath: false,
     retries: { retries: 10, minTimeout: 5, maxTimeout: 100 },
-  })
-  try {
-    return await action()
-  } finally {
-    await release()
-  }
+    onCompromised,
+  }), action)
 }
 
 /**
@@ -287,9 +249,10 @@ export async function writeTeamFileAsync(
   teamFile: TeamFile,
 ): Promise<void> {
   const teamDir = getTeamDir(teamName)
+  await assertTaskListLifecycleActive(getCanonicalTeamTaskListId(teamName))
   await mkdir(teamDir, { recursive: true })
   await withTeamFileLock(teamName, () =>
-    replaceTeamFileAsync(teamName, jsonStringify(teamFile, null, 2)),
+    lockfile.replaceLockedFile(getTeamFilePath(teamName), jsonStringify(teamFile, null, 2)),
   )
 }
 
@@ -318,10 +281,11 @@ export async function mutateTeamFileAsync(
       }
 
       const previousContent = jsonStringify(current, null, 2)
-      const next = mutator(current) ?? current
+      await assertTaskListLifecycleActive(getCanonicalTeamTaskListId(teamName))
+      const next = mutator(current) || current
       const nextContent = jsonStringify(next, null, 2)
       if (nextContent !== previousContent) {
-        await replaceTeamFileAsync(teamName, nextContent)
+        await lockfile.replaceLockedFile(getTeamFilePath(teamName), nextContent)
       }
       return next
     })
@@ -665,6 +629,7 @@ async function destroyWorktree(worktreePath: string): Promise<void> {
 
   // Try to remove using git worktree remove command
   if (mainRepoPath) {
+    lockfile.assertHeld()
     const result = await execFileNoThrowWithCwd(
       gitExe(),
       ['worktree', 'remove', '--force', worktreePath],
@@ -692,6 +657,7 @@ async function destroyWorktree(worktreePath: string): Promise<void> {
   }
 
   // Fallback: manually remove the directory
+  lockfile.assertHeld()
   try {
     await rm(worktreePath, { recursive: true, force: true })
     logForDebugging(
@@ -814,6 +780,7 @@ async function killOrphanedTeammatePanes(teamName: string): Promise<void> {
       if (!m.tmuxPaneId || !m.backendType || !isPaneBackend(m.backendType)) {
         return
       }
+      lockfile.assertHeld()
       const ok = await getBackendByType(m.backendType).killPane(
         m.tmuxPaneId,
         useExternalSession,
@@ -833,6 +800,7 @@ async function removeTeamLifecycleDirectories(
   // leaves the public cleanup entry retryable instead of stranding an
   // invisible, lifecycle-fenced task directory.
   const tasksDir = getTasksDir(taskListId)
+  lockfile.assertHeld()
   try {
     await rm(tasksDir, { recursive: true, force: true })
     logForDebugging(`[TeammateTool] Cleaned up tasks directory: ${tasksDir}`)
@@ -847,6 +815,7 @@ async function removeTeamLifecycleDirectories(
   }
 
   const teamDir = getTeamDir(teamName)
+  lockfile.assertHeld()
   try {
     await rm(teamDir, { recursive: true, force: true })
     logForDebugging(`[TeammateTool] Cleaned up team directory: ${teamDir}`)
@@ -865,10 +834,12 @@ async function cleanupTeamRuntimeResources(
   members: TeamFile['members'],
   options: { killOrphanedPanes?: boolean },
 ): Promise<void> {
+  lockfile.assertHeld()
   if (options.killOrphanedPanes) {
     await killOrphanedTeammatePanes(teamName)
   }
   for (const member of members) {
+    lockfile.assertHeld()
     if (member.worktreePath) await destroyWorktree(member.worktreePath)
   }
 }

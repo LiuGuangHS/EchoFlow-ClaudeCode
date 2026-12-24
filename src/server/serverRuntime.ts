@@ -11,7 +11,19 @@ import { handleScheduledTaskToolsApi } from './api/scheduledTaskTools.js'
  */
 
 import { handleApiRequest } from './router.js'
-import { handleWebSocket, revokeSessionAdmissionsForMigration, drainSessionWritesForMigration, runtimePermissionMessage, runtimeRequestId, scheduleDisconnectedRuntimeApprovalCleanup, sendToSession, type SessionConnection, type WebSocketData } from './ws/handler.js'
+import { releaseRuntimeAssistant } from './services/runtimePromptAssist.js'
+import { antigravityInstallation, listenAntigravityRuntime } from './services/antigravityLifecycle.js'
+import { createRemoteHostApi } from './api/remoteHost.js'
+import { isMobileUpdateRoute } from './api/mobileUpdate.js'
+import { ThemeService } from './services/themeService.js'
+import { BrowserSessions } from './services/browserSessions.js'
+import { AntigravityLocalTools } from './services/antigravityLocalTools.js'
+import { createAntigravitySessionReferences } from './services/antigravitySessionReferences.js'
+import { closeSideChat, getSideChat, isSideChatId, runtimeSideChatsForParent } from './services/sideChatRegistry.js'
+import type { BrowserOptions } from './services/browserUseService.js'
+import { startBrowserHostChannel } from './services/browserHostChannel.js'
+import { browserWorkspacePath } from './api/sessionWorkspaceBrowser.js'
+import { consumeEngineTurn, handleWebSocket, observeRuntimeConfiguration, revokeSessionAdmissionsForMigration, drainSessionWritesForMigration, runtimePermissionMessage, runtimeRequestId, scheduleDisconnectedRuntimeApprovalCleanup, sendBrowserActivities, sendThemePreview, sendToSession, type SessionConnection, type WebSocketData } from './ws/handler.js'
 import { createRuntimeHost, type RuntimeHost } from './runtime/controlPlane.js'
 import { createAntigravityDriver } from './runtime/dshDriver.js'
 import { emitRuntimeTurnEvent } from './services/sessionTurnEvents.js'
@@ -152,10 +164,14 @@ export async function startBackgroundIndexesInPriorityOrder(
 
 const publicAccessServers = new Set<PublicAccessServer>()
 const h5ShutdownHandlers = new Set<() => void>()
-const runtimeHosts = new Set<RuntimeHost>()
+const runtimeHosts = new Map<RuntimeHost, { browsers: BrowserSessions; tools: AntigravityLocalTools }>()
+const runtimeControls = new WeakMap<RuntimeHost, () => void>()
 
 async function closeRuntimeHost(host: RuntimeHost) {
-  await host.close()
+  runtimeControls.get(host)?.()
+  runtimeControls.delete(host)
+  const resources = runtimeHosts.get(host)
+  await Promise.all([host.close(), resources?.browsers.close(), resources?.tools.close()])
   runtimeHosts.delete(host)
 }
 
@@ -258,7 +274,7 @@ function originFromUrl(value: string | null): string | null {
   }
 }
 
-export function startServer(port = PORT, host = HOST) {
+export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOptions['drivers']) {
   // Everything before this point is module loading. When a host reports that
   // the sidecar "never started listening", this line splits that time from
   // the work below that still runs before Bun.serve binds (#1746).
@@ -297,23 +313,55 @@ export function startServer(port = PORT, host = HOST) {
 
   // One stream registry for both listeners: a client reattaches on whichever
   // path it can reach, and the gateway can end a revoked device's streams.
+  const browserSessions = new BrowserSessions((id, activities) => {
+    sendBrowserActivities(browserSessions, id, activities)
+  }, browserDrivers)
+  const localTools: AntigravityLocalTools = new AntigravityLocalTools({
+    protectPort: port => browserSessions.protectPort(port),
+    references: createAntigravitySessionReferences(),
+    themeDiy: {
+      enabled(id) {
+        const side = getSideChat(id)
+        return side?.purpose === 'theme' && !side.closed
+      },
+      preview: (id, draft) => sendThemePreview(localTools, id, draft),
+    },
+  })
   let runtimeHost: RuntimeHost
+  const closeRuntimeChildren = async (id: string) => {
+    await Promise.all(runtimeSideChatsForParent(id).map(closeSideChat))
+  }
+  const retireSession = async (id: string) => {
+    browserSessions.forget(id)
+    await Promise.all([runtimeHost.closeSession(id, true), closeRuntimeChildren(id)])
+  }
   const sessionSockets = createResumableSocketHandler({
     ...handleWebSocket,
     open(ws: SessionConnection) {
-      if (ws.data.channel === 'client') ws.data.runtimeHost = runtimeHost
+      if (ws.data.channel === 'client') {
+        ws.data.runtimeHost = runtimeHost
+        if (ws.data.clientKind !== 'pet' && ws.data.localRuntimeControl) ws.data.localTools = localTools
+        if (ws.data.clientKind !== 'pet' && (ws.data.localRuntimeControl || ws.data.remoteDeviceId || ws.data.h5Authorization)) {
+          ws.data.browserSessions = browserSessions
+        }
+      }
       handleWebSocket.open(ws)
     },
   })
   // Phone ↔ desktop direct connections, signaled through the gateway and
   // carried by the desktop's WebRTC endpoint (see p2p/broker.ts).
   let p2pBroker: P2PBroker | undefined
+  const remoteHostApi = createRemoteHostApi()
   const publicAccess = new PublicAccessServer({
+    browserSessions,
     resolveProxy: resolveRemoteAccessProxy,
     verifyGateway: verifyRemoteAccessGateway,
     handleApiRequest: (request, url, context) => migrationMaintenance.isActive
       ? Promise.resolve(migrationUnavailableResponse())
-      : migrationMaintenance.track(handleApiRequest(request, url, context)),
+      : migrationMaintenance.track(handleApiRequest(request, url, {
+          ...context, retireSession, remoteHostApi,
+          ...(context?.deviceSignal && { promptAssist: { host: runtimeHost, signal: context.deviceSignal } }),
+        })),
     handleStatic: handleStaticH5Request,
     websocket: sessionSockets,
     terminateDeviceStreams: deviceId => {
@@ -331,7 +379,10 @@ export function startServer(port = PORT, host = HOST) {
   // The main port carries session sockets and, from the desktop itself, the
   // WebRTC endpoint's relay link. Nothing else ever sees the `p2p` channel.
   const activeMainSockets = new Set<ServerWebSocket<WebSocketData>>()
+  let h5Requests = new AbortController()
   const revokeH5Connections = (identity: string) => {
+    h5Requests.abort()
+    h5Requests = new AbortController()
     sessionSockets.terminateH5Identity(identity)
     for (const socket of activeMainSockets) {
       if (socket.data.h5Authorization !== identity) continue
@@ -731,10 +782,32 @@ export function startServer(port = PORT, host = HOST) {
           }
 
           try {
-            const response = await settleResponseOnRequestAbort(
-              req,
-              handleApiRequest(req, url, { remoteBrowser: classifyH5Request(req, url, h5RequestContext) === 'h5-browser' }),
-            )
+            const context: import('./remoteBrowserPolicy.js').ApiRequestContext = {
+              remoteBrowser: classifyH5Request(req, url, h5RequestContext) === 'h5-browser',
+              retireSession,
+            }
+            if (!petAccessAuthorized && isLocalAccessAuthorized(req, localTokenOverride)) {
+              context.localRuntime = { host: runtimeHost, browsers: browserSessions, tools: localTools }
+              context.remoteHostApi = remoteHostApi
+              context.promptAssist = { host: runtimeHost, signal: browserSessions.signal }
+            } else if (!petAccessAuthorized && authRequired && h5Revocations.isCurrent(h5AuthorizationIdentity)) {
+              context.promptAssist = { host: runtimeHost, signal: h5Requests.signal }
+            }
+            if (!petAccessAuthorized && (url.pathname === '/api/browser-use' || browserWorkspacePath.test(url.pathname))) {
+              if (isLocalAccessAuthorized(req, localTokenOverride)) {
+                context.browserAccess = { sessions: browserSessions, local: true, signal: browserSessions.signal }
+              } else if (authRequired && h5Revocations.isCurrent(h5AuthorizationIdentity)) {
+                context.browserAccess = { sessions: browserSessions, local: false, signal: h5Requests.signal }
+              }
+            }
+            if (isMobileUpdateRoute(url, req.method) && !petAccessAuthorized &&
+                (authRequired || (await validateH5RequestAuth(req)).valid)) {
+              context.mobileUpdateAccess = {
+                kind: 'lan', signal: h5Requests.signal,
+                isCurrent: () => h5Revocations.isCurrent(h5AuthorizationIdentity),
+              }
+            }
+            const response = await settleResponseOnRequestAbort(req, handleApiRequest(req, url, context))
             return withCors(response, cors)
           } catch (error) {
             void diagnosticsService.recordEvent({
@@ -801,21 +874,51 @@ export function startServer(port = PORT, host = HOST) {
     })
     const disposeCollaboration = configureSessionCollaborationHost(localConnectHost, server.port)
     const disposeScheduledTaskHost = configureScheduledTaskHost(localConnectHost, server.port)
+    browserSessions.protectPort(server.port)
+    const browserChannel = startBrowserHostChannel()
+    browserSessions.signal.addEventListener('abort', browserChannel.dispose, { once: true })
     runtimeHost = createRuntimeHost({
-      prepareSession: (installation, request) => prepareRuntimeBinding(sessionService, installation, request),
+      async onSessionReleased(id, session) {
+        const side = getSideChat(id)
+        let releaseWorkspace: (() => Promise<void>) | undefined
+        if (side?.runtime && side.launchInfo.executionBinding?.nativeSessionId === session.nativeSessionId) {
+          releaseWorkspace = side.runtime.releaseWorkspace
+          side.closed = true
+          side.runtime = undefined
+          browserSessions.forget(id)
+        }
+        try {
+          await Promise.all([
+            browserSessions.release(id, session), localTools.release(id, session),
+            closeRuntimeChildren(id), releaseRuntimeAssistant(runtimeHost, id, session),
+          ])
+        } finally {
+          await releaseWorkspace?.()
+        }
+      },
+      prepareSession: (installation, request) => prepareRuntimeBinding(sessionService, installation, request,
+        antigravityInstallation(runtimeHost).accountFingerprint),
       onApprovalRetired(sessionId, turnId, requestId) {
         sendToSession(sessionId, { type: 'permission_resolved', requestId: runtimeRequestId(turnId, requestId), permissionType: 'tool' })
       },
       assertAvailable: () => migrationMaintenance.assertAvailable(),
+      onEngineTurn: (sessionId, owner, events) =>
+        migrationMaintenance.track(consumeEngineTurn(runtimeHost, sessionId, owner, events)),
       onTurnEvent(event, turnId, origin) {
         const message = emitRuntimeTurnEvent(event, turnId, origin)
         sendToSession(event.sessionId, message)
         const permission = runtimePermissionMessage(event, turnId)
         if (permission) sendToSession(event.sessionId, permission)
+        if (event.kind === 'config.changed') observeRuntimeConfiguration(runtimeHost, event.sessionId)
         if (event.kind === 'approval.requested') scheduleDisconnectedRuntimeApprovalCleanup(event.sessionId, runtimeHost)
       },
     })
-    runtimeHost.registerDriver(createAntigravityDriver())
+    runtimeHost.registerDriver(createAntigravityDriver({ acpFlag: () => antigravityInstallation(runtimeHost).acpFlag }))
+    runtimeControls.set(runtimeHost, listenAntigravityRuntime(runtimeHost, id => {
+      if (!runtimeHost.hasSession(id) && !isSideChatId(id)) {
+        sendToSession(id, { type: 'antigravity_session', state: 'resume' })
+      }
+    }))
     const stop = server.stop.bind(server)
     server.stop = async (closeActiveConnections?: boolean) => {
       const closing = closeRuntimeHost(runtimeHost)
@@ -831,8 +934,10 @@ export function startServer(port = PORT, host = HOST) {
     serverPort = server.port
     ProviderService.setServerPort(serverPort)
     apiPerformanceMonitor.start()
-    runtimeHosts.add(runtimeHost)
+    runtimeHosts.set(runtimeHost, { browsers: browserSessions, tools: localTools })
   } catch (error) {
+    void localTools.close()
+    void browserSessions.close()
     disposeH5Connections()
     publicAccess.disable()
     publicAccessServers.delete(publicAccess)
@@ -879,7 +984,7 @@ export function quiesceServerRuntimeForMigration(ignoreExternalProcesses = false
   migrationMaintenance.begin()
   revokeSessionAdmissionsForMigration()
   const operation = (async () => {
-    await Promise.all([...runtimeHosts].map(closeRuntimeHost))
+    await Promise.all([...runtimeHosts.keys()].map(closeRuntimeHost))
     const inventory = await migrationRuntimePreview()
     if (!ignoreExternalProcesses && inventory.externalProcesses > 0) throw new Error('Close external CLI sessions before migrating data')
     for (const remote of publicAccessServers) remote.disable()
@@ -892,6 +997,7 @@ export function quiesceServerRuntimeForMigration(ignoreExternalProcesses = false
     await Promise.all([localIndexCoordinator.stop(), searchContentCoordinator.stop(), backgroundIndexStartup])
     await sessionService.drainForMigration()
     await ManagedSettingsService.drainForMigration()
+    await ThemeService.drainForMigration()
     await diagnosticsService.drainForMigration()
   })()
   migrationQuiescence = operation
@@ -916,7 +1022,7 @@ export async function stopServerRuntimeForShutdown(
   options: { waitForCli?: boolean } = {},
 ): Promise<void> {
   for (const dispose of [...h5ShutdownHandlers]) dispose()
-  await Promise.all([stopMobilePushServices(), ...[...runtimeHosts].map(closeRuntimeHost)])
+  await Promise.all([stopMobilePushServices(), ...[...runtimeHosts.keys()].map(closeRuntimeHost)])
   for (const remote of publicAccessServers) remote.disable()
   publicAccessServers.clear()
   teamWatcher.stop()

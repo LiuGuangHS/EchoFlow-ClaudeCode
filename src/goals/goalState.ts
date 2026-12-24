@@ -31,6 +31,13 @@ const GOAL_HOOK_MARKER = '<cc-haha-goal-hook>'
 const GOAL_HOOK_TIMEOUT_SECONDS = 45
 const RESERVED_GOAL_ARGS = new Set(['status', 'pause', 'resume', 'complete'])
 const goalsByThread = new Map<string, ThreadGoal>()
+// A hook object identifies one registration, even if its replacement has
+// exactly the same objective. Keep cancellation out of the persisted hook.
+const goalLifetimes = new WeakMap<PromptHook, AbortController>()
+
+export function getGoalHookSignal(hook: PromptHook): AbortSignal | undefined {
+  return goalLifetimes.get(hook)?.signal
+}
 // A running turn can still hold a transcript from before /goal clear.
 // Explicit session state must win over those stale transcript anchors.
 const clearedGoalThreads = new Set<string>()
@@ -68,6 +75,8 @@ export function setThreadGoalHook(
   clearedGoalThreads.delete(threadId)
 
   const hook = createGoalPromptHook(objective)
+  const lifetime = new AbortController()
+  goalLifetimes.set(hook, lifetime)
   const goal: ThreadGoal = {
     threadId,
     objective: objective.trim(),
@@ -82,11 +91,8 @@ export function setThreadGoalHook(
     '',
     hook,
     () => {
-      removeSessionHook(context.setAppState, threadId, 'Stop', hook)
-      const current = goalsByThread.get(threadId)
-      if (current?.hook === hook) {
-        goalsByThread.delete(threadId)
-      }
+      if (goalsByThread.get(threadId)?.hook !== hook) return
+      clearThreadGoalHook(context, threadId)
     },
   )
   goalsByThread.set(threadId, goal)
@@ -104,6 +110,7 @@ export function clearThreadGoalHook(
   clearedGoalThreads.add(threadId)
   const goal = goalsByThread.get(threadId) ?? null
   if (goal) {
+    goalLifetimes.get(goal.hook)?.abort()
     removeSessionHook(context.setAppState, threadId, 'Stop', goal.hook)
     goalsByThread.delete(threadId)
   }

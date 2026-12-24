@@ -1,6 +1,10 @@
+import { readRuntimeModes, type RuntimeModes } from '../../shared/runtimeModes.js'
+import type { RuntimeUsage } from '../runtime/contract.js'
+import { z } from 'zod'
 import { DesktopUiPreferencesService } from './desktopUiPreferencesService.js'
 import { normalizeAdditionalDirectories, validateProjectAdditionalDirectories } from './projectDirectories.js'
 import { getSideChat, isSideChatId, sideChatSummary } from './sideChatRegistry.js'
+import { readRuntimeHistory } from './runtimeHistory.js'
 import { splitSessionReferenceContext } from './sessionReferenceContext.js'
 import { parseSessionCollaborationEnvelope } from '../../utils/sessionCollaborationEnvelope.js'
 import { isShutdownTeamPrompt } from '../../utils/swarm/teamShutdownPrompt.js'
@@ -15,7 +19,7 @@ import { recoverBoundedSessionHistory, type SessionHistoryRecovery } from './ses
  */
 
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
-import { streamSessionMetadata } from './sessionMetadataReader.js'
+import { normalizeTranscriptRole, streamSessionMetadata } from './sessionMetadataReader.js'
 import {
   applyExecutionMetadata,
   clearedExecutionBinding,
@@ -61,6 +65,7 @@ import { getCanonicalName } from '../../utils/model/model.js'
 import { isFirstPartyAnthropicBaseUrl } from '../../utils/model/providers.js'
 import {
   resolveSessionWorkspaceLaunch,
+  verifyRuntimeWorkspace,
   type CreateSessionRepositoryOptions,
   type PreparedSessionWorkspace,
 } from './repositoryLaunchService.js'
@@ -80,6 +85,7 @@ import {
   extractGoalCreationTitle,
   extractTranscriptUserTitle,
   resolveSessionEffortLevel,
+  resolveSessionModes,
   reduceLegacyArchive,
 } from './localIndex/transcriptReducer.js'
 import type {
@@ -117,7 +123,27 @@ import {
 // Types
 // ============================================================================
 
-export type SessionListItem = {
+const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
+const runtimeUsageRecord = z.object({
+  nativeSessionId: z.string().min(1),
+  contextUsed: count.optional(),
+  contextSize: count.positive().optional(),
+  usageUpdatedAt: count.optional(),
+  cost: z.object({ amount: z.number().finite().nonnegative(), currency: z.string().regex(/^[A-Z]{3}$/) }).optional(),
+  sessionUsage: z.object({ inputTokens: count, outputTokens: count }).optional(),
+})
+
+export type RuntimeTranscriptBlock = {
+  uuid: string
+  parentToolUseId?: string
+} & (
+  | { type: 'guide'; content: string | Record<string, unknown>[] }
+  | { type: 'text'; text: string }
+  | { type: 'tool_use'; id: string; name: string; input: Record<string, unknown> }
+  | { type: 'tool_result'; tool_use_id: string; content: string; is_error: boolean }
+)
+
+export type SessionListItem = RuntimeModes & {
   id: string
   title: string
   createdAt: string
@@ -133,7 +159,6 @@ export type SessionListItem = {
   runtimeProviderId?: string | null
   runtimeModelId?: string
   effortLevel?: string
-  openAIFastMode?: boolean
   archived?: boolean
 }
 
@@ -214,7 +239,8 @@ export type SessionDetail = SessionListItem & {
   messages: MessageEntry[]
 }
 
-export type SessionLaunchInfo = {
+export type SessionLaunchInfo = RuntimeModes & {
+  runtimeTail?: { uuid: string; inherited: boolean }
   cliRuntimeId?: ClaudeCodeRuntimeId
   executionBinding?: SessionExecutionBinding
   additionalDirectories?: string[]
@@ -230,12 +256,12 @@ export type SessionLaunchInfo = {
   runtimeProviderId?: string | null
   runtimeModelId?: string
   effortLevel?: string
-  openAIFastMode?: boolean
 }
 
 type ProviderContextWindowHint = Pick<SessionLaunchInfo, 'runtimeProviderId' | 'runtimeModelId'>
 
 export type SessionInspectionTranscriptSnapshot = {
+  runtimeUsage?: RuntimeUsage
   launchInfo: SessionLaunchInfo
   metadata: TranscriptMetadataSnapshot
   usage: TranscriptUsageSnapshot | null
@@ -477,6 +503,7 @@ export type TranscriptContextEstimate = {
 
 /** Raw entry parsed from a single JSONL line */
 type RawEntry = {
+  isSynthetic?: boolean
   scheduledTask?: unknown
   type?: string
   subtype?: string
@@ -603,10 +630,11 @@ function accumulateTranscriptContext(
     entry.type === 'assistant' ||
     entry.type === 'attachment'
   ) {
-    const tokens = roughTokenCountEstimationForMessage(entry)
+    const message = { ...entry, type: entry.type }
+    const tokens = roughTokenCountEstimationForMessage(message)
     state.estimatedTokensFromMessages += tokens
     state.estimatedTokensAfterUsage += tokens
-    if (!state.transcriptHasMediaInput && hasMediaInput([entry])) {
+    if (!state.transcriptHasMediaInput && hasMediaInput([message])) {
       state.transcriptHasMediaInput = true
     }
   }
@@ -1236,7 +1264,7 @@ export class SessionService {
 
   private metadataMatchesLaunchInfo(
     launchInfo: SessionLaunchInfo | null,
-    metadata: {
+    metadata: RuntimeModes & {
       workDir: string
       cliRuntimeId?: ClaudeCodeRuntimeId
       repository?: PreparedSessionWorkspace['repository']
@@ -1245,7 +1273,6 @@ export class SessionService {
       runtimeProviderId?: string | null
       runtimeModelId?: string
       effortLevel?: string
-      openAIFastMode?: boolean
     },
   ): boolean {
     if (!launchInfo) return false
@@ -1279,10 +1306,10 @@ export class SessionService {
     if (launchInfo.effortLevel !== resolveSessionEffortLevel(metadata, launchInfo.effortLevel)) {
       return false
     }
-    if (typeof metadata.openAIFastMode === 'boolean' && launchInfo.openAIFastMode !== metadata.openAIFastMode) {
-      return false
-    }
-    return true
+    const modes = resolveSessionModes(metadata, launchInfo)
+    return modes.openAIFastMode === launchInfo.openAIFastMode &&
+      modes.claudeFastMode === launchInfo.claudeFastMode &&
+      modes.ultracode === launchInfo.ultracode
   }
 
   private async getCachedSessionListSummary(
@@ -1381,6 +1408,8 @@ export class SessionService {
         let entry: RawEntry
         try {
           entry = JSON.parse(trimmed) as RawEntry
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+          normalizeTranscriptRole(entry)
         } catch {
           parseComplete = false
           continue
@@ -1445,6 +1474,7 @@ export class SessionService {
       ) {
         return null
       }
+      for (const entry of result.entries) normalizeTranscriptRole(entry)
       return result.entries as RawEntry[]
     } catch {
       this.markIndexReadFailure()
@@ -1557,7 +1587,7 @@ export class SessionService {
         permissionMode: undefined as string | undefined,
         runtimeProviderId: undefined as string | null | undefined,
         runtimeModelId: undefined as string | undefined, effortLevel: undefined as string | undefined,
-        openAIFastMode: undefined as boolean | undefined,
+        modes: {} as RuntimeModes,
         customTitle: null as string | null, nonemptyCustomTitle: null as string | null,
         goalTitle: null as string | null, aiTitle: null as string | null, firstUserTitle: null as string | null,
         createdAt: null as string | null, modifiedAt: null as string | null,
@@ -1565,6 +1595,7 @@ export class SessionService {
       })
       const launch = makeState()
       const summary = makeState()
+      let runtimeTail: SessionLaunchInfo['runtimeTail']
       const transcriptMetadata: TranscriptMetadataSnapshot = {}
       const apply = (state: ReturnType<typeof makeState>, entry: RawEntry) => {
         if (!state.createdAt && entry.timestamp) state.createdAt = entry.timestamp
@@ -1585,7 +1616,7 @@ export class SessionService {
           if (record.runtimeProviderId === null || typeof record.runtimeProviderId === 'string') state.runtimeProviderId = record.runtimeProviderId as string | null
           if (typeof record.runtimeModelId === 'string') state.runtimeModelId = record.runtimeModelId
           state.effortLevel = resolveSessionEffortLevel(record, state.effortLevel)
-          if (typeof record.openAIFastMode === 'boolean') state.openAIFastMode = record.openAIFastMode
+          state.modes = resolveSessionModes(record, state.modes)
         }
         state.repository = this.resolveRepositoryFromEntries([entry]) ?? state.repository
         const worktree = this.resolveWorktreeSessionFromEntries([entry])
@@ -1596,7 +1627,7 @@ export class SessionService {
         }
         state.goalTitle ??= extractGoalCreationTitle(entry)
         if (entry.type === 'ai-title' && entry.aiTitle) state.aiTitle = cleanSessionTitleSource(String(entry.aiTitle)) || state.aiTitle
-        if (!state.firstUserTitle && entry.type === 'user' && !entry.isMeta && entry.message?.role === 'user') state.firstUserTitle = extractTranscriptUserTitle(entry.message.content)
+        if (!state.firstUserTitle && entry.type === 'user' && !entry.isMeta && !entry.isSynthetic && entry.message?.role === 'user') state.firstUserTitle = extractTranscriptUserTitle(entry.message.content)
         // Metadata has a separate fixed bound even when a file contains only
         // a handful of maliciously large scalar values or repository fields.
         if (Buffer.byteLength(JSON.stringify(state)) > 128 * 1024) throw new ApiError(413, 'Session metadata exceeds its resource budget', 'SESSION_METADATA_TOO_LARGE')
@@ -1606,6 +1637,10 @@ export class SessionService {
         if (completeLine) legacyArchived = reduceLegacyArchive(legacyArchived, entry)
         const record = entry as RawEntry
         apply(launch, record)
+        if ((record.type === 'user' || record.type === 'assistant') && record.uuid &&
+            !record.isMeta && !record.isSynthetic && !record.isSidechain) {
+          runtimeTail = { uuid: record.uuid, inherited: Boolean(record.forkedFrom) }
+        }
         if (completeLine) apply(summary, record)
         const model = record.message?.model
         if (typeof model === 'string' && model.length <= 512) transcriptMetadata.model = model
@@ -1618,7 +1653,7 @@ export class SessionService {
         ...(state.runtimeProviderId !== undefined ? { runtimeProviderId: state.runtimeProviderId } : {}),
         ...(state.runtimeModelId ? { runtimeModelId: state.runtimeModelId } : {}),
         ...(state.effortLevel ? { effortLevel: state.effortLevel } : {}),
-        ...(state.openAIFastMode !== undefined ? { openAIFastMode: state.openAIFastMode } : {}),
+        ...readRuntimeModes(state.modes),
         ...(state.repository ? { repository: state.repository } : {}),
         ...(state.worktreeSession !== undefined ? { worktreeSession: state.worktreeSession } : {}),
       })
@@ -1638,6 +1673,8 @@ export class SessionService {
           workDir: (launch.workDir !== undefined ? launch.workDir : launch.cwd ?? this.desanitizePath(projectDir)) || process.cwd(),
           customTitle: launch.customTitle,
           transcriptMessageCount: launch.launchCount,
+          ...(runtimeTail && (launch.rawExecutionBinding as { driverId?: string } | undefined)?.driverId === 'antigravity-acp'
+            ? { runtimeTail } : {}),
           ...(launch.cliRuntimeId ? { cliRuntimeId: launch.cliRuntimeId } : {}),
           ...shared(launch),
         },
@@ -1914,11 +1951,14 @@ export class SessionService {
 
   private async appendJsonlEntry(
     filePath: string,
-    entry: Record<string, unknown>,
+    input: Record<string, unknown> | Record<string, unknown>[],
     signal?: AbortSignal,
   ): Promise<void> {
     if (!this.shouldPersistSession()) return
-    const line = JSON.stringify(entry) + '\n'
+    const entries = Array.isArray(input) ? input : [input]
+    const entry = entries[0]
+    if (!entry) return
+    const line = entries.map(item => JSON.stringify(item)).join('\n') + '\n'
     // A delayed title/notification must not recreate a transcript removed by
     // retention cleanup after lookup. Metadata relocation opts into creation.
     let handle: fs.FileHandle
@@ -2477,6 +2517,7 @@ export class SessionService {
 
     if (role === 'user') {
       return (
+        entry.isSynthetic === true ||
         isShutdownTeamPrompt(content) ||
         isTeamLeadNotice(content) ||
         shouldHideCommandMetadataContent(content) ||
@@ -2895,7 +2936,7 @@ export class SessionService {
 
     // 4. Look for first non-meta user message as title
     for (const e of entries) {
-      if (e.type === 'user' && !e.isMeta && e.message?.role === 'user') {
+      if (e.type === 'user' && !e.isMeta && !e.isSynthetic && e.message?.role === 'user') {
         const title = extractTranscriptUserTitle(e.message.content)
         if (title) return title
       }
@@ -3552,10 +3593,11 @@ export class SessionService {
     let runtimeProviderId: string | null | undefined
     let runtimeModelId: string | undefined
     let effortLevel: string | undefined
-    let openAIFastMode: boolean | undefined
+    let modes: RuntimeModes = {}
     let customTitle: string | null = null
     let transcriptMessageCount = 0
     const metadata: TranscriptMetadataSnapshot = {}
+    let runtimeUsage: z.infer<typeof runtimeUsageRecord> | undefined
 
     const models = new Map<string, TranscriptUsageSnapshot['models'][number]>()
     const modelRuntimeHints = new Map<string, ProviderContextWindowHint>()
@@ -3573,6 +3615,15 @@ export class SessionService {
     const usageLedger: UsageLedger = new Map()
 
     await this.streamJsonlFile(found.filePath, (entry) => {
+      if (entry.runtimeUsage && entry.sessionId === sessionId) {
+        const parsed = runtimeUsageRecord.safeParse(entry.runtimeUsage)
+        if (parsed.success) {
+          // On resume some agents publish only a context window until the next billable turn.
+          runtimeUsage = runtimeUsage?.nativeSessionId === parsed.data.nativeSessionId
+            ? { ...runtimeUsage, ...parsed.data }
+            : parsed.data
+        }
+      }
       if (typeof entry.message?.model === 'string') {
         metadata.model = entry.message.model
       }
@@ -3605,7 +3656,7 @@ export class SessionService {
           runtimeModelId = record.runtimeModelId
         }
         effortLevel = resolveSessionEffortLevel(record, effortLevel)
-        if (typeof record.openAIFastMode === 'boolean') openAIFastMode = record.openAIFastMode
+        modes = resolveSessionModes(record, modes)
       }
 
       const candidateRepository = (entry as Record<string, unknown>)?.repository
@@ -3750,7 +3801,7 @@ export class SessionService {
       ...(runtimeProviderId !== undefined ? { runtimeProviderId } : {}),
       ...(runtimeModelId ? { runtimeModelId } : {}),
       ...(effortLevel ? { effortLevel } : {}),
-      ...(openAIFastMode !== undefined ? { openAIFastMode } : {}),
+      ...readRuntimeModes(modes),
     }
 
     for (const modelUsage of models.values()) {
@@ -3799,9 +3850,11 @@ export class SessionService {
         )
       : null
 
+    const { nativeSessionId, ...usageFields } = runtimeUsage ?? {}
     return {
       launchInfo,
       metadata,
+      ...(nativeSessionId && launchInfo.executionBinding?.nativeSessionId === nativeSessionId && { runtimeUsage: usageFields }),
       usage,
       contextEstimate,
     }
@@ -4308,7 +4361,7 @@ export class SessionService {
         : {}),
       ...(row.runtimeModelId ? { runtimeModelId: row.runtimeModelId } : {}),
       ...(row.effortLevel ? { effortLevel: row.effortLevel } : {}),
-      ...(row.openAIFastMode !== undefined ? { openAIFastMode: row.openAIFastMode } : {}),
+      ...readRuntimeModes(row),
     }
   }
 
@@ -4334,6 +4387,8 @@ export class SessionService {
       'runtimeModelId',
       'effortLevel',
       'openAIFastMode',
+      'claudeFastMode',
+      'ultracode',
     ]
     const hash = (value: unknown): string => createHash('sha256')
       .update(JSON.stringify(value) ?? 'undefined')
@@ -4514,7 +4569,7 @@ export class SessionService {
             : {}),
           ...(summary.runtimeModelId ? { runtimeModelId: summary.runtimeModelId } : {}),
           ...(summary.effortLevel ? { effortLevel: summary.effortLevel } : {}),
-          ...(summary.openAIFastMode !== undefined ? { openAIFastMode: summary.openAIFastMode } : {}),
+          ...readRuntimeModes(summary),
         })
       } catch {
         // Skip unreadable files
@@ -5553,20 +5608,21 @@ export class SessionService {
           agentProfile: 'standard' as 'standard' | 'lean',
           extra: {} as Record<string, unknown>,
           permissionMode: undefined as string | undefined,
-          runtime: {} as { cliRuntimeId?: ClaudeCodeRuntimeId, runtimeProviderId?: string | null, runtimeModelId?: string, effortLevel?: string, openAIFastMode?: boolean } }
+          runtime: {} as { cliRuntimeId?: ClaudeCodeRuntimeId, runtimeProviderId?: string | null, runtimeModelId?: string, effortLevel?: string } & RuntimeModes }
         await streamBoundedHistory(found.filePath, entry => {
           const record = entry as RawEntry
           if (record.type === 'session-meta') {
             // Unknown extension fields merge as patches. The runtime selection does
             // not: a complete selection without effortLevel means auto, so it is
             // reduced exactly like the launch metadata projection instead.
-            const { cliRuntimeId, executionBinding: _binding, runtimeProviderId, runtimeModelId, effortLevel: _effortLevel, openAIFastMode, ...extension } = entry
+            const { cliRuntimeId, executionBinding: _binding, runtimeProviderId, runtimeModelId, effortLevel: _effortLevel, openAIFastMode: _oauthFast, claudeFastMode: _fast, ultracode: _ultra, ...extension } = entry
             Object.assign(preserved.extra, extension)
             if (cliRuntimeId === 'bundled' || cliRuntimeId === 'installed') preserved.runtime.cliRuntimeId = cliRuntimeId
-            if (runtimeProviderId === null || typeof runtimeProviderId === 'string') preserved.runtime.runtimeProviderId = runtimeProviderId
+            if (runtimeProviderId === null) preserved.runtime.runtimeProviderId = null
+            else if (typeof runtimeProviderId === 'string') preserved.runtime.runtimeProviderId = runtimeProviderId
             if (typeof runtimeModelId === 'string') preserved.runtime.runtimeModelId = runtimeModelId
             preserved.runtime.effortLevel = resolveSessionEffortLevel(entry, preserved.runtime.effortLevel)
-            if (typeof openAIFastMode === 'boolean') preserved.runtime.openAIFastMode = openAIFastMode
+            Object.assign(preserved.runtime, resolveSessionModes(entry, preserved.runtime))
             if (record.agentProfile === 'standard' || record.agentProfile === 'lean') preserved.agentProfile = record.agentProfile
             if (typeof (record as Record<string, unknown>).workDir === 'string') preserved.workDir = (record as Record<string, unknown>).workDir as string
             if (typeof record.permissionMode === 'string' && VALID_SESSION_PERMISSION_MODES.has(record.permissionMode)) preserved.permissionMode = record.permissionMode
@@ -5615,7 +5671,7 @@ export class SessionService {
           ...(runtime.runtimeProviderId !== undefined ? { runtimeProviderId: runtime.runtimeProviderId } : {}),
           ...(runtime.runtimeModelId ? { runtimeModelId: runtime.runtimeModelId } : {}),
           ...(runtime.effortLevel ? { effortLevel: runtime.effortLevel } : {}),
-          ...(runtime.openAIFastMode !== undefined ? { openAIFastMode: runtime.openAIFastMode } : {}),
+          ...readRuntimeModes(runtime),
           timestamp: now,
         }
 
@@ -5663,30 +5719,82 @@ export class SessionService {
   async appendRuntimeMessage(
     sessionId: string,
     owner: { nativeSessionId: string; accountFingerprint?: string },
-    message: { text: string; uuid: string; parentUuid?: string },
-  ): Promise<void> {
+    message: { text: string; uuid: string; content?: Record<string, unknown>[] } |
+      { blocks: RuntimeTranscriptBlock[]; parentUuid?: string; usage?: RuntimeUsage; fileHistory?: FileHistorySnapshot },
+    current?: () => boolean,
+  ): Promise<string | undefined> {
     return this.withMetadataMutation(sessionId, async () => {
       const launch = await this.getSessionLaunchInfo(sessionId)
       const binding = launch?.executionBinding
-      if (!launch || binding?.driverId !== 'antigravity-acp' || !owner.accountFingerprint ||
+      if (!launch || binding?.driverId !== 'antigravity-acp' || !owner.accountFingerprint || (current && !current()) ||
           binding.accountFingerprint !== owner.accountFingerprint || binding.nativeSessionId !== owner.nativeSessionId) {
         throw ApiError.conflict('Runtime no longer owns this session')
       }
-      const role = message.parentUuid ? 'assistant' : 'user'
-      await this.appendJsonlEntry(launch.filePath, {
-        sessionId, cwd: launch.workDir, timestamp: new Date().toISOString(), isSidechain: false,
-        type: role, uuid: message.uuid, parentUuid: message.parentUuid ?? null,
-        message: role === 'user' ? { role, content: message.text } : {
-          role, type: 'message', id: message.uuid, content: [{ type: 'text', text: message.text }],
-        },
-      })
+      if (isSideChatId(sessionId)) {
+        const side = getSideChat(sessionId)
+        if (!side?.runtime || side.closed) throw ApiError.conflict('Side chat has closed')
+        if (!('text' in message)) return
+        await verifyRuntimeWorkspace(sessionId, launch)
+        if (!side.runtime || side.closed || (current && !current())) throw ApiError.conflict('Side chat has closed')
+        const context = side.runtime.context
+        side.runtime.context = undefined
+        side.started = true
+        return context
+      }
+      const base = { sessionId, cwd: launch.workDir, timestamp: new Date().toISOString(), isSidechain: false }
+      if ('text' in message) {
+        await verifyRuntimeWorkspace(sessionId, launch)
+        // The first non-inherited user record consumes the seed, even if the
+        // process subsequently exits or the turn is interrupted after output.
+        const tail = launch.runtimeTail
+        const seed = tail?.inherited ? await readRuntimeHistory(launch.filePath, sessionId, tail.uuid) : undefined
+        if (current && !current()) throw ApiError.conflict('Stopped before runtime admission')
+        if (seed && !this.shouldPersistSession()) throw ApiError.conflict('Cannot checkpoint inherited history')
+        await this.appendJsonlEntry(launch.filePath, {
+          ...base, type: 'user', uuid: message.uuid, parentUuid: tail?.uuid ?? null,
+          message: { role: 'user', content: message.content ?? message.text },
+        })
+        this.invalidateSessionListCache()
+        return seed?.text
+      } else {
+        let parentUuid = message.parentUuid ?? launch.runtimeTail?.uuid ?? null
+        const entries: RawEntry[] = message.blocks.map(({ uuid, parentToolUseId, ...block }) => {
+          if (block.type === 'guide') {
+            const entry = { ...base, type: 'user', uuid, parentUuid, message: { role: 'user', content: block.content } }
+            parentUuid = uuid
+            return entry
+          }
+          const role = block.type === 'tool_result' ? 'user' : 'assistant'
+          const entry = {
+            ...base, type: role, uuid, parentUuid,
+            ...(parentToolUseId && { parent_tool_use_id: parentToolUseId }),
+            message: role === 'user' ? { role, content: [block] } : { role, type: 'message', id: uuid, content: [block] },
+          }
+          parentUuid = uuid
+          return entry
+        })
+        if (message.usage) {
+          // Keep cumulative ACP totals out of message.usage, which is billed per request.
+          const usage = runtimeUsageRecord.parse({ ...message.usage, nativeSessionId: owner.nativeSessionId })
+          const last = entries.at(-1)
+          if (last) last.runtimeUsage = usage
+          else entries.push({ ...base, type: 'runtime-usage', runtimeUsage: usage })
+        }
+        const records: Record<string, unknown>[] = entries
+        if (message.fileHistory) {
+          if (!this.shouldPersistSession()) throw ApiError.conflict('File history requires persistence')
+          records.push({ ...base, type: 'file-history-snapshot', messageId: message.fileHistory.messageId, snapshot: message.fileHistory })
+        }
+        if (records.length) await this.appendJsonlEntry(launch.filePath, records)
+      }
       this.invalidateSessionListCache()
+      return undefined
     })
   }
 
   async appendSessionMetadata(
     sessionId: string,
-    metadata: {
+    metadata: RuntimeModes & {
       workDir: string
       cliRuntimeId?: ClaudeCodeRuntimeId
       executionBinding?: SessionExecutionBinding
@@ -5697,21 +5805,29 @@ export class SessionService {
       runtimeProviderId?: string | null
       runtimeModelId?: string
       effortLevel?: string
-      openAIFastMode?: boolean
     },
-    expectedRuntime?: Pick<SessionLaunchInfo, 'workDir' | 'executionBinding' | 'transcriptMessageCount'>,
+    expectedRuntime?: Pick<SessionLaunchInfo, 'workDir' | 'executionBinding' | 'transcriptMessageCount' | 'repository'> & {
+      currentOwner?: () => boolean
+      openingCurrent?: () => boolean
+    },
   ): Promise<void> {
     return this.withMetadataMutation(sessionId, async () => {
+      if (expectedRuntime?.openingCurrent && !expectedRuntime.openingCurrent()) throw ApiError.conflict('Runtime installation changed')
       if (isSideChatId(sessionId)) {
-        if (expectedRuntime) throw ApiError.conflict('Side chat cannot claim a runtime binding')
         const side = getSideChat(sessionId)
+        if (expectedRuntime && (!side?.runtime || side.closed ||
+            (expectedRuntime.currentOwner ? !expectedRuntime.currentOwner() : side.started) ||
+            metadata.executionBinding?.driverId !== 'antigravity-acp' ||
+            !isDeepStrictEqual(expectedRuntime.executionBinding, side.launchInfo.executionBinding))) {
+          throw ApiError.conflict('Side chat cannot claim this runtime binding')
+        }
         if (side && !side.closed) {
           const selection = updateExecutionBinding(side.cliSessionId, metadata.workDir, side.launchInfo, metadata)
           Object.assign(side.launchInfo, metadata, {
             cliRuntimeId: selection.cliRuntimeId,
             executionBinding: selection.executionBinding,
             effortLevel: resolveSessionEffortLevel(metadata, side.launchInfo.effortLevel),
-            openAIFastMode: typeof metadata.openAIFastMode === 'boolean' ? metadata.openAIFastMode : side.launchInfo.openAIFastMode,
+            ...resolveSessionModes(metadata, side.launchInfo),
           })
         }
         return
@@ -5721,11 +5837,13 @@ export class SessionService {
       // Opening ACP can take long enough for another client to clear or move the session.
       if (expectedRuntime) {
         if (!storedInfo || storedInfo.workDir !== expectedRuntime.workDir || storedInfo.cliRuntimeId ||
-            storedInfo.transcriptMessageCount !== expectedRuntime.transcriptMessageCount ||
+            (expectedRuntime.currentOwner ? !expectedRuntime.currentOwner()
+              : storedInfo.transcriptMessageCount !== expectedRuntime.transcriptMessageCount) ||
+            !isDeepStrictEqual(storedInfo.repository, expectedRuntime.repository) ||
             !isDeepStrictEqual(storedInfo.executionBinding, expectedRuntime.executionBinding)) {
           throw ApiError.conflict('Session binding changed during runtime startup')
         }
-        if (expectedRuntime.executionBinding?.nativeSessionId) return
+        if (expectedRuntime.executionBinding?.nativeSessionId && !expectedRuntime.currentOwner) return
       }
       let additionalDirectories = normalizeAdditionalDirectories(metadata.additionalDirectories ?? storedInfo?.additionalDirectories)
       if (storedInfo?.agentProfile === 'lean' && metadata.permissionMode === 'plan') throw new Error('Plan mode is unavailable in lean sessions. Choose another permission mode.')
@@ -5753,7 +5871,7 @@ export class SessionService {
           ...(metadata.runtimeProviderId !== undefined ? { runtimeProviderId: metadata.runtimeProviderId } : {}),
           ...(metadata.runtimeModelId ? { runtimeModelId: metadata.runtimeModelId } : {}),
           effortLevel: resolveSessionEffortLevel(metadata, previousInfo.effortLevel),
-          openAIFastMode: typeof metadata.openAIFastMode === 'boolean' ? metadata.openAIFastMode : previousInfo.openAIFastMode,
+          ...resolveSessionModes(metadata, previousInfo),
         })
       }
       if (!persist || !this.shouldPersistSession()) {
@@ -5781,7 +5899,10 @@ export class SessionService {
       // A session has one transcript. Startup can still name the directory it was
       // launched from after the CLI has moved into its worktree and written the
       // conversation there; metadata belongs on that file, not on a second copy.
-      let targetFilePath = requestedFilePath
+      // ACP owns no separate CLI transcript. Keep the original snapshot and
+      // unknown metadata in the same file when binding a new checkout.
+      let targetFilePath = storedInfo && (expectedRuntime || selection.executionBinding?.driverId === 'antigravity-acp')
+        ? storedInfo.filePath : requestedFilePath
       for (const match of matches) {
         if (match.filePath === requestedFilePath) continue
         const entries = await this.readJsonlFile(match.filePath)
@@ -5854,6 +5975,10 @@ export class SessionService {
       }
 
       await fs.mkdir(path.dirname(targetFilePath), { recursive: true })
+      if ((expectedRuntime?.currentOwner && !expectedRuntime.currentOwner()) ||
+          (expectedRuntime?.openingCurrent && !expectedRuntime.openingCurrent())) {
+        throw ApiError.conflict('Runtime changed during configuration')
+      }
 
       await this.appendJsonlEntry(targetFilePath, {
         type: 'session-meta',
@@ -5873,7 +5998,7 @@ export class SessionService {
         ...(metadata.effortLevel && VALID_SESSION_EFFORT_LEVELS.has(metadata.effortLevel)
           ? { effortLevel: metadata.effortLevel }
           : {}),
-        ...(typeof metadata.openAIFastMode === 'boolean' ? { openAIFastMode: metadata.openAIFastMode } : {}),
+        ...readRuntimeModes(metadata),
         timestamp: new Date().toISOString(),
       })
 

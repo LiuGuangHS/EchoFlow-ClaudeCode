@@ -22,6 +22,8 @@ export type PersistedRepositorySession = {
   worktreePath?: string
   worktreeBranch?: string
   worktreeSlug?: string
+  checkoutRoot?: string
+  headCommit?: string
 }
 
 export type PersistedWorktreeSession = {
@@ -50,6 +52,8 @@ export type SessionListSummary = {
   runtimeModelId?: string
   effortLevel?: string
   openAIFastMode?: boolean
+  claudeFastMode?: boolean
+  ultracode?: boolean
   repository?: PersistedRepositorySession
   worktreeSession?: PersistedWorktreeSession | null
 }
@@ -98,7 +102,16 @@ export type ActivityNamedUsageProjection = {
   count: number
 }
 
+export type ActivityUsageClaim = {
+  key: string
+  date: string
+  model: string
+  speed?: string
+  total: Required<import('../../../utils/usageAccounting.js').PricedTokens>
+}
+
 export type TranscriptActivityProjection = {
+  claims?: ActivityUsageClaim[]
   isSubagent: boolean
   firstTimestamp: string | null
   lastTimestamp: string | null

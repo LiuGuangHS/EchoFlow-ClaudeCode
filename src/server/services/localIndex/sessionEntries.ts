@@ -1,6 +1,7 @@
 import { lstat, open, realpath, type FileHandle } from 'node:fs/promises'
 import type { Stats } from 'node:fs'
 import { basename, relative, resolve, sep } from 'node:path'
+import { normalizeTranscriptRole } from '../sessionMetadataReader.js'
 import type { ReadonlyFileHandle } from './fileReader.js'
 import type { SessionEntryLocatorPage } from './sessionIndex.js'
 import {
@@ -271,6 +272,7 @@ export async function readSessionEntriesByLocator(options: {
           }
           if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
           const entry = parsed as Record<string, unknown>
+          normalizeTranscriptRole(entry)
           if (!locatorMatchesEntry(locator, entry)) return null
           entries.push(entry)
         }

@@ -30,6 +30,8 @@ export type IndexedSessionRow = {
   runtimeModelId?: string
   effortLevel?: string
   openAIFastMode?: boolean
+  claudeFastMode?: boolean
+  ultracode?: boolean
   repository?: PersistedRepositorySession
   worktreeSession?: PersistedWorktreeSession | null
 }
@@ -77,6 +79,10 @@ export interface SessionIndexReader {
   ): IndexedSessionSearchCandidate[] | null
 }
 
+// A healthy snapshot is synchronous. Only a damaged projection defers the
+// result until its transcript has been re-read on the writer queue.
+export type ActivityStatsResult = ClaudeCodeStats | null | Promise<ClaudeCodeStats>
+
 export interface LocalIndexGateway extends SessionIndexReader {
   start(): Promise<void>
   stop(): Promise<void>
@@ -86,7 +92,7 @@ export interface LocalIndexGateway extends SessionIndexReader {
   /** Whether transcript discovery has completed since this index was opened. */
   hasCompletedSessionDiscovery?(): boolean
   isActivityScopeReady?(): boolean
-  getActivityStats?(range: StatsDateRange, now?: Date): ClaudeCodeStats | null
+  getActivityStats?(range: StatsDateRange, now?: Date): ActivityStatsResult
   rebuild(): Promise<LocalIndexStatus>
   updateSessionTitle?(sessionId: string, title: string): boolean
   getSessionEntryLocators?(
@@ -156,6 +162,8 @@ type SessionRow = {
   runtime_model_id: string | null
   effort_level: string | null
   openai_fast_mode: number | null
+  claude_fast_mode: number | null
+  ultracode: number | null
   repository_json: string | null
   worktree_session_json: string | null
   legacy_archived: number | null
@@ -270,6 +278,8 @@ function sessionFromRow(row: SessionRow): IndexedSessionRow {
     ...(row.runtime_model_id ? { runtimeModelId: row.runtime_model_id } : {}),
     ...(row.effort_level ? { effortLevel: row.effort_level } : {}),
     ...(row.openai_fast_mode != null ? { openAIFastMode: row.openai_fast_mode === 1 } : {}),
+    ...(row.claude_fast_mode != null ? { claudeFastMode: row.claude_fast_mode === 1 } : {}),
+    ...(row.ultracode != null ? { ultracode: row.ultracode === 1 } : {}),
     ...(repository ? { repository } : {}),
     ...(row.worktree_session_json !== null ? { worktreeSession } : {}),
   }
@@ -364,7 +374,7 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
           SELECT transcript_path, session_id, project_path, title, created_at,
             modified_at, message_count, work_dir, permission_mode, agent_profile,
             runtime_provider_id, runtime_provider_present,
-            runtime_model_id, effort_level, openai_fast_mode,
+            runtime_model_id, effort_level, openai_fast_mode, claude_fast_mode, ultracode,
             repository_json, worktree_session_json, legacy_archived
           FROM sessions
           WHERE ${where}
@@ -383,7 +393,7 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
         SELECT transcript_path, session_id, project_path, title, created_at,
           modified_at, message_count, work_dir, permission_mode, agent_profile,
           runtime_provider_id, runtime_provider_present, runtime_model_id,
-          effort_level, openai_fast_mode, repository_json, worktree_session_json, legacy_archived
+          effort_level, openai_fast_mode, claude_fast_mode, ultracode, repository_json, worktree_session_json, legacy_archived
         FROM sessions WHERE session_id IN (${ids.map(() => '?').join(',')})
         ORDER BY modified_at_ms DESC, session_id ASC, transcript_path ASC
         LIMIT 100
@@ -412,7 +422,7 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
           SELECT transcript_path, session_id, project_path, title, created_at,
             modified_at, message_count, work_dir, permission_mode, agent_profile,
             runtime_provider_id, runtime_provider_present, runtime_model_id,
-            effort_level, openai_fast_mode, repository_json, worktree_session_json, legacy_archived
+            effort_level, openai_fast_mode, claude_fast_mode, ultracode, repository_json, worktree_session_json, legacy_archived
           FROM sessions WHERE ${where}
           ORDER BY CASE
             WHEN ? = '' THEN 0
@@ -449,7 +459,7 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
           SELECT transcript_path, session_id, project_path, title, created_at,
             modified_at, message_count, work_dir, permission_mode, agent_profile,
             runtime_provider_id, runtime_provider_present,
-            runtime_model_id, effort_level, openai_fast_mode,
+            runtime_model_id, effort_level, openai_fast_mode, claude_fast_mode, ultracode,
             repository_json, worktree_session_json, ${LEGACY_ARCHIVE_SQL} AS legacy_archived
           FROM sessions
           WHERE session_id = ?
@@ -548,7 +558,7 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
             sessions.message_count, sessions.work_dir,
             sessions.permission_mode, sessions.agent_profile, sessions.runtime_provider_id,
             sessions.runtime_provider_present,
-            sessions.runtime_model_id, sessions.effort_level, sessions.openai_fast_mode,
+            sessions.runtime_model_id, sessions.effort_level, sessions.openai_fast_mode, sessions.claude_fast_mode, sessions.ultracode,
             sessions.repository_json, sessions.worktree_session_json, sessions.legacy_archived,
             source_files.indexed_bytes, source_files.size_bytes
           FROM sessions
@@ -564,6 +574,15 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
           : parseStoredJson<NonNullable<TranscriptProjection['summary']['worktreeSession']>>(
             row.worktree_session_json,
           )
+        // A matching file fingerprint alone cannot certify the derived summary.
+        // A missing seed tells the projector to rebuild just this transcript.
+        if (
+          !Number.isSafeInteger(row.message_count) || row.message_count < 0 ||
+          Date.parse(row.modified_at) !== row.modified_at_ms ||
+          (row.repository_json !== null && (!repository || typeof repository !== 'object' || Array.isArray(repository))) ||
+          (row.worktree_session_json !== null && row.worktree_session_json !== 'null' &&
+            (!worktreeSession || typeof worktreeSession !== 'object' || Array.isArray(worktreeSession)))
+        ) return null
         return {
           summary: {
             legacyArchived: row.legacy_archived == null ? null : row.legacy_archived === 1,
@@ -580,6 +599,8 @@ export function createSessionIndex(database: LocalIndexDatabase): SessionIndex {
             ...(row.runtime_model_id ? { runtimeModelId: row.runtime_model_id } : {}),
             ...(row.effort_level ? { effortLevel: row.effort_level } : {}),
             ...(row.openai_fast_mode != null ? { openAIFastMode: row.openai_fast_mode === 1 } : {}),
+            ...(row.claude_fast_mode != null ? { claudeFastMode: row.claude_fast_mode === 1 } : {}),
+            ...(row.ultracode != null ? { ultracode: row.ultracode === 1 } : {}),
             ...(repository ? { repository } : {}),
             ...(row.worktree_session_json !== null
               ? { worktreeSession }

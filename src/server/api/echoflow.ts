@@ -1,10 +1,10 @@
 import { timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
-import { ECHOFLOW_BASE_URLS, EchoFlowApiError, EchoFlowApiService } from '../services/echoflowApiService.js'
+import { ECHOFLOW_BASE_URLS, EchoFlowApiError, EchoFlowApiService, maskKey, usableKey } from '../services/echoflowApiService.js'
 import { ProviderService, toPublicProvider } from '../services/providerService.js'
 import { fetchProviderModels } from '../services/providerModelCatalog.js'
-import { errorResponse } from '../middleware/errorHandler.js'
-import { CreateProviderSchema, TestProviderSchema } from '../types/provider.js'
+import { ApiError, errorResponse } from '../middleware/errorHandler.js'
+import { ApiFormatSchema, CreateProviderSchema, TestProviderSchema, type CreateProviderInput } from '../types/provider.js'
 
 const service = new EchoFlowApiService()
 const providerService = new ProviderService()
@@ -30,17 +30,22 @@ const SelectTokenSchema = z.object({
   providerId: z.string().trim().min(1).optional(),
 })
 
-const EchoFlowProviderSchema = CreateProviderSchema.omit({ presetId: true, apiKey: true }).extend({
+// Token-backed routes supply the credential after validation. Reuse the field
+// schemas without the cross-field credential checks for direct API callers.
+const EchoFlowProviderSchema = z.object(CreateProviderSchema.shape).omit({ presetId: true, apiKey: true }).extend({
+  userId: userIdSchema.optional(),
   endpoint: z.enum(['main', 'dedicated']),
   tokenId: z.string().trim().min(1),
 })
 
-const EchoFlowTestSchema = TestProviderSchema.omit({ apiKey: true }).extend({
+const EchoFlowTestSchema = z.object(TestProviderSchema.shape).omit({ apiKey: true }).extend({
+  userId: userIdSchema.optional(),
   endpoint: z.enum(['main', 'dedicated']),
   tokenId: z.string().trim().min(1),
 })
 
 const EchoFlowModelsSchema = z.object({
+  userId: userIdSchema.optional(),
   endpoint: z.enum(['main', 'dedicated']),
   tokenId: z.string().trim().min(1),
 })
@@ -54,6 +59,163 @@ const CreateEchoFlowTokenSchema = z.object({
   endpoint: z.enum(['main', 'dedicated']).default('main'),
   name: z.string().trim().min(1).max(64).optional(),
 })
+
+const keyName = z.string().trim().min(1).max(64)
+const keyChange = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('add'), name: keyName, key: credentialHeaderSchema }),
+  z.strictObject({ action: z.literal('rename'), id: z.uuid(), name: keyName }),
+  z.strictObject({ action: z.literal('remove'), id: z.uuid() }),
+])
+const channelSelection = z.strictObject({
+  source: z.discriminatedUnion('kind', [
+    z.strictObject({ kind: z.literal('personal'), id: z.uuid() }),
+    z.strictObject({ kind: z.literal('account'), endpoint: z.enum(['main', 'dedicated']), userId: userIdSchema, id: z.string().min(1) }),
+  ]),
+  model: z.string().trim().min(1).optional(),
+  apiFormat: ApiFormatSchema.optional(),
+  group: z.string().optional(),
+})
+
+async function catalog(endpoint: 'main' | 'dedicated', key: string, signal: AbortSignal) {
+  signal.throwIfAborted()
+  if (!usableKey(key)) throw new EchoFlowApiError('token_invalid', undefined, 'enter a complete key')
+  const result = await fetchProviderModels({
+    baseUrl: ECHOFLOW_BASE_URLS[endpoint], apiKey: key, echoFlowCatalog: true, signal,
+  })
+  signal.throwIfAborted()
+  if (result.ok === false) {
+    if (result.errorCode === 'auth-failed') {
+      throw new EchoFlowApiError('token_invalid', result.httpStatus, 'the key was rejected; check its status and permissions')
+    }
+    if (result.errorCode === 'network' || result.errorCode === 'timeout' || (result.httpStatus ?? 0) >= 500) {
+      throw new EchoFlowApiError('service_unavailable', result.httpStatus, 'the model catalog is unavailable; retry later')
+    }
+    throw new EchoFlowApiError('invalid_response', result.httpStatus, 'the model catalog or its protocols are invalid; refresh the catalog')
+  }
+  if (!result.models.length) {
+    throw new EchoFlowApiError('invalid_response', undefined, 'no models are available; check the key group and permissions')
+  }
+  return result
+}
+
+// Serialize only the local commit. Network reads may complete in either order.
+let channelWrites = Promise.resolve()
+export function commitChannel<T>(work: () => Promise<T>) {
+  const result = channelWrites.then(work)
+  channelWrites = result.then(() => {}, () => {})
+  return result
+}
+
+async function changePersonalKey(input: z.infer<typeof keyChange>, signal: AbortSignal) {
+  if (input.action === 'add') {
+    const { group } = await catalog('dedicated', input.key, signal)
+    return commitChannel(() => {
+      signal.throwIfAborted()
+      return service.updatePersonalKey({ name: input.name, key: input.key, group })
+    })
+  }
+  return commitChannel(async () => {
+    signal.throwIfAborted()
+    if (input.action === 'rename') return service.updatePersonalKey({ id: input.id, name: input.name })
+    const key = await service.personalKey(input.id)
+    const { providers, activeId } = await providerService.listProviders()
+    const linked = providers.filter(provider => {
+      const source = provider.credentialSource
+      return provider.presetId === ECHOFLOW_PRESET_ID && provider.baseUrl === ECHOFLOW_BASE_URLS.dedicated &&
+        provider.apiKey === key.key && source?.kind === 'echoflow-token' && source.endpoint === 'dedicated' &&
+        source.personal === true && source.accountId === undefined && source.tokenId === input.id
+    })
+    if (linked.some(provider => provider.id === activeId)) {
+      throw ApiError.conflict('Switch the active provider before removing this key.')
+    }
+    return service.commitPersonalKey({ id: input.id }, async summary => {
+      signal.throwIfAborted()
+      await providerService.deleteProviders(linked.map(provider => provider.id), signal)
+      return summary
+    })
+  })
+}
+
+type ChannelSelection = z.infer<typeof channelSelection>
+
+async function saveKeyProvider(config: CreateProviderInput, signal: AbortSignal) {
+  try {
+    return await providerService.configureEchoFlowKey(config, signal)
+  } catch (error) {
+    // The index writer can wrap a cancelled write in a storage error.
+    signal.throwIfAborted()
+    throw error
+  }
+}
+
+// Order saves for the same credential from the start of catalog validation.
+// A slow model lookup on one line should not block the other line.
+const pendingSaves = new Map<string, Promise<void>>()
+async function configureChannel(input: ChannelSelection, request: AbortSignal) {
+  const { source } = input
+  const signal = source.kind === 'account'
+    ? AbortSignal.any([request, service.accountSignal(source.endpoint)])
+    : request
+  if (!input.model) return verifyChannel(input, signal)
+  const key = JSON.stringify(source)
+  const previous = pendingSaves.get(key) ?? Promise.resolve()
+  const result = previous.then(() => verifyChannel(input, signal))
+  const tracked = result.then(() => {}, () => {})
+  pendingSaves.set(key, tracked)
+  try {
+    return await result
+  } finally {
+    if (pendingSaves.get(key) === tracked) pendingSaves.delete(key)
+  }
+}
+
+async function verifyChannel(input: ChannelSelection, signal: AbortSignal) {
+  const { source, model } = input
+  signal.throwIfAborted()
+  const endpoint = source.kind === 'personal' ? 'dedicated' : source.endpoint
+  const readToken = () => source.kind === 'personal'
+    ? service.personalKey(source.id)
+    : service.selectAccountToken(source.endpoint, source.id, source.userId)
+  const token = await readToken()
+  const { models, group } = await catalog(endpoint, token.key, signal)
+  const currentGroup = source.kind === 'personal' ? group : group ?? token.group
+  return commitChannel(async () => {
+    const current = await readToken()
+    signal.throwIfAborted()
+    if (token.key !== current.key || current.group !== token.group || current.automatic !== token.automatic) {
+      throw new EchoFlowApiError('token_invalid', undefined, 'the token changed; refresh the catalog')
+    }
+    if (!model) {
+      if (source.kind === 'personal' && currentGroup !== current.group) {
+        await service.updatePersonalKey({ id: source.id, group: currentGroup })
+      }
+      return { models, group: currentGroup }
+    }
+    const selected = models.find(item => item.id === model)
+    if (!selected || currentGroup !== input.group) {
+      throw new EchoFlowApiError('invalid_response', undefined, 'the group or model changed; refresh and select a model again')
+    }
+    const protocol = selected.protocol === 'anthropic_messages' ? 'anthropic' : selected.protocol
+    const format = ApiFormatSchema.safeParse(protocol ?? input.apiFormat)
+    if (!format.success || (input.apiFormat && input.apiFormat !== format.data)) {
+      throw new EchoFlowApiError('invalid_response', undefined, 'select a supported protocol for this model')
+    }
+    const save = () => saveKeyProvider({
+      name: 'EchoFlow' + (endpoint === 'dedicated' ? ' SiHub' : '') + ' · ' + current.name,
+      presetId: ECHOFLOW_PRESET_ID, baseUrl: ECHOFLOW_BASE_URLS[endpoint],
+      credentialSource: {
+        kind: 'echoflow-token', endpoint, tokenId: current.id, tokenName: current.name,
+        ...(source.kind === 'personal' ? { personal: true as const } : { accountId: source.userId }),
+      },
+      apiKey: current.key, apiFormat: format.data, authStrategy: 'auth_token', runtimeKind: 'anthropic_compatible',
+      models: { main: model, haiku: model, sonnet: model, opus: model },
+    }, signal)
+    const id = source.kind === 'personal'
+      ? await service.commitPersonalKey({ id: source.id, group: currentGroup }, save)
+      : await save()
+    return { id, models, group: currentGroup }
+  })
+}
 
 const EchoFlowHeaderValue = headerString(512)
 const EchoFlowAccountCredentialSchema = z.discriminatedUnion('kind', [
@@ -96,6 +258,20 @@ export async function handleEchoFlowApi(
 
     if (context.remoteBrowser && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
       return Response.json({ error: 'desktop_only' }, { status: 403 })
+    }
+
+    if (action === 'personal-keys' || action === 'channel') {
+      if (context.remoteBrowser) return Response.json({ error: 'desktop_only' }, { status: 403 })
+      const headers = { 'Cache-Control': 'no-store' }
+      if (action === 'personal-keys' && req.method === 'GET') {
+        return Response.json({ keys: await service.personalKeys() }, { headers })
+      }
+      if (req.method !== 'POST') return Response.json({ error: 'invalid_request' }, { status: 405 })
+      const body: unknown = await req.json().catch(() => null)
+      const result = action === 'personal-keys'
+        ? { key: await changePersonalKey(keyChange.parse(body), req.signal) }
+        : await configureChannel(channelSelection.parse(body), req.signal)
+      return Response.json(result, { headers })
     }
 
     if (!action && req.method === 'GET') {
@@ -146,21 +322,27 @@ export async function handleEchoFlowApi(
 
     if (action === 'provider' && req.method === 'POST') {
       const input = EchoFlowProviderSchema.parse(await req.json())
-      const token = await service.selectAccountToken(input.endpoint, input.tokenId)
-      const { endpoint, tokenId: _tokenId, ...providerInput } = input
-      const provider = await providerService.addProvider({
-        ...providerInput,
-        presetId: ECHOFLOW_PRESET_ID,
-        apiKey: token.key,
-        credentialSource: {
-          kind: 'echoflow-token',
-          endpoint,
-          tokenId: token.id,
-          tokenName: token.name,
-        },
-        // The endpoint is part of the credential namespace. Never allow a
-        // client to combine a token with the other endpoint's base URL.
-        baseUrl: ECHOFLOW_BASE_URLS[endpoint],
+      const { endpoint, tokenId, userId, ...providerInput } = input
+      const signal = AbortSignal.any([req.signal, service.accountSignal(endpoint)])
+      const provider = await commitChannel(async () => {
+        const token = await service.selectAccountToken(endpoint, tokenId, userId)
+        signal.throwIfAborted()
+        const config: CreateProviderInput = {
+          ...providerInput,
+          presetId: ECHOFLOW_PRESET_ID,
+          apiKey: token.key,
+          credentialSource: {
+            kind: 'echoflow-token',
+            ...(userId && { accountId: userId }),
+            endpoint,
+            tokenId: token.id,
+            tokenName: token.name,
+          },
+          baseUrl: ECHOFLOW_BASE_URLS[endpoint],
+        }
+        if (!userId) return providerService.addProvider(config)
+        const id = await saveKeyProvider(config, signal)
+        return providerService.getProvider(id)
       })
       return Response.json({ provider: toPublicProvider(provider) }, { status: 201 })
     }
@@ -178,7 +360,7 @@ export async function handleEchoFlowApi(
 
     if (action === 'models' && req.method === 'POST') {
       const input = EchoFlowModelsSchema.parse(await req.json())
-      const token = await service.selectAccountToken(input.endpoint, input.tokenId)
+      const token = await service.selectAccountToken(input.endpoint, input.tokenId, input.userId)
       return Response.json(await fetchProviderModels({
         baseUrl: ECHOFLOW_BASE_URLS[input.endpoint],
         apiKey: token.key,
@@ -187,7 +369,7 @@ export async function handleEchoFlowApi(
 
     if (action === 'test-provider' && req.method === 'POST') {
       const input = EchoFlowTestSchema.parse(await req.json())
-      const token = await service.selectAccountToken(input.endpoint, input.tokenId)
+      const token = await service.selectAccountToken(input.endpoint, input.tokenId, input.userId)
       const { endpoint: _endpoint, tokenId: _tokenId, ...testInput } = input
       return Response.json({
         result: await providerService.testProviderConfig({
@@ -202,17 +384,11 @@ export async function handleEchoFlowApi(
       const input = SelectTokenSchema.parse(await req.json())
       const token = await service.selectAccountToken(input.endpoint, input.tokenId)
       if (!input.providerId) {
-        const key = token.key ?? ''
-        const keyPreview = key.length <= 8
-          ? key.startsWith('sk-') ? `sk-${'•'.repeat(Math.max(4, key.length - 3))}` : '••••••••'
-          : key.startsWith('sk-')
-            ? `sk-${key.slice(3, 6)}****${key.slice(-4)}`
-            : `${key.slice(0, 6)}****${key.slice(-4)}`
         return Response.json({
           token: {
             id: token.id,
             name: token.name,
-            keyPreview,
+            keyPreview: maskKey(token.key),
           },
         })
       }

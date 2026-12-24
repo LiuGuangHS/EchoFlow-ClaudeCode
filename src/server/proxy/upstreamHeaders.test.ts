@@ -53,6 +53,9 @@ describe('resolveUpstreamHeaders', () => {
     const headers = resolveUpstreamHeaders({
       AUTHORIZATION: 'Bearer attacker',
       'X-Api-Key': 'attacker',
+      'Api-Key': 'attacker',
+      'X-Goog-Api-Key': 'attacker',
+      'x-amz-security-token': 'attacker',
       'user-agent': 'ok',
     }, { sessionId: 's' })
     expect(headers).toEqual({ 'user-agent': 'ok' })

@@ -24,6 +24,27 @@ describe('background session turn admission', () => {
     return callbacks
   }
 
+  it('refuses scheduled and peer deliveries to an external binding even with a stale CLI and provider selection', async () => {
+    fixture()
+    const { getCollaborationRuntime } = await import('../ws/handler.js')
+    const cwd = tmpdir()
+    spyOn(sessionService, 'getSessionLaunchInfo').mockResolvedValue({
+      workDir: cwd, filePath: join(cwd, 'external.jsonl'), projectDir: 'project', transcriptMessageCount: 2,
+      customTitle: null, runtimeModelId: 'old-model', runtimeProviderId: 'old-provider',
+      executionBinding: { schemaVersion: 1, driverId: 'antigravity-acp', engineId: 'antigravity', installationId: 'agy', cwd },
+    })
+    const control = spyOn(conversationService, 'requestControl').mockResolvedValue({ status: 'queued' })
+    const beforeSend = mock(async () => true)
+    const options = { serverHost: '127.0.0.1', serverPort: 1234, messageId: 'task', beforeSend }
+    const scheduledTask = { taskId: 'task', runId: 'run', scheduledFor: '2026-10-26T01:00:00Z', taskName: 'Check' }
+    await expect(getCollaborationRuntime('external')).rejects.toThrow(/antigravity/i)
+    await expect(submitSessionTurn('external', 'Check', { ...options, sourceSessionId: 'parent' })).rejects.toThrow(/antigravity/i)
+    await expect(submitScheduledTaskTurn('external', 'Check', { ...options, scheduledTask })).rejects.toThrow(/antigravity/i)
+    expect(beforeSend).not.toHaveBeenCalled()
+    expect(control).not.toHaveBeenCalled()
+    expect(getSessionTurnState('external')).toBe('idle')
+  })
+
   it('admits scheduled work through the normal guard and sends independent trusted provenance', async () => {
     fixture()
     const release = mock(async () => {})

@@ -81,6 +81,38 @@ test('reads a bounded tail without breaking the leading UTF-8 code point', async
   expect(Buffer.byteLength(multibyte.text)).toBeLessThanOrEqual(MAX_BACKGROUND_OUTPUT_BYTES)
 })
 
+test('older output uses exclusive byte offsets and reconstructs UTF-8 across pages and intervening appends', async () => {
+  const source = 'first\n' + '🍋宽\r\n'.repeat(18000) + 'last'
+  const f = await outputFixture(source)
+  const page = (before?: number) => readSessionBackgroundTaskOutput('session-a', 'shell-task', f.messages, undefined, f.root, before)
+  let result = await page()
+  let text = result.text
+  expect(result.startOffset).toBe(Buffer.byteLength(source) - Buffer.byteLength(text))
+  await fs.appendFile(f.target, 'added')
+  while (result.truncated) {
+    const before = result.startOffset!
+    result = await page(before)
+    expect(result.startOffset).toBeLessThan(before)
+    expect(Buffer.byteLength(result.text)).toBeLessThanOrEqual(MAX_BACKGROUND_OUTPUT_BYTES)
+    expect(result.totalBytes).toBe(Buffer.byteLength(source + 'added'))
+    text = result.text + text
+  }
+  expect(result.startOffset).toBe(0)
+  expect(text).toBe(source)
+})
+
+test('rejects invalid and stale offsets and cannot use paging to read a different session', async () => {
+  const f = await outputFixture('x😄y')
+  const page = (before: number, session = 'session-a') =>
+    readSessionBackgroundTaskOutput(session, 'shell-task', f.messages, undefined, f.root, before)
+  for (const offset of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1, 3]) {
+    await expect(page(offset)).rejects.toMatchObject({ statusCode: 400 })
+  }
+  await expect(page(5, 'session-b')).rejects.toMatchObject({ statusCode: 403 })
+  await fs.writeFile(f.target, 'z')
+  await expect(page(5)).rejects.toMatchObject({ statusCode: 409 })
+})
+
 test('requires an exact successful root shell tool/result pair and never adopts unrelated text', async () => {
   const f = await outputFixture()
   const original = structuredClone(f.messages)

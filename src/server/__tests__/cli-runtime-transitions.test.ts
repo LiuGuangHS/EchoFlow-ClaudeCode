@@ -86,7 +86,7 @@ describe.skipIf(process.platform === 'win32')('WebSocket CLI runtime transitions
     lifecycle = []
     outputCallbacks = new Set()
     ws = {
-      data: { sessionId, connectedAt: Date.now(), channel: 'client', sdkToken: null, serverPort: 0, serverHost: '127.0.0.1' },
+      data: { sessionId, connectedAt: Date.now(), channel: 'client', sdkToken: null, serverPort: 0, serverHost: '127.0.0.1', localRuntimeControl: true },
       send: mock(payload => { sent.push(JSON.parse(String(payload))); return 1 }),
       close: mock(() => {}),
     }
@@ -147,11 +147,11 @@ describe.skipIf(process.platform === 'win32')('WebSocket CLI runtime transitions
     handleWebSocket.open(ws)
     handleWebSocket.open(other)
     await flushMicrotasks()
-    expect(otherFrames).toContainEqual({ type: 'antigravity_session', state: 'available' })
+    expect(otherFrames).toContainEqual({ type: 'antigravity_session', state: 'available', repositoryLaunch: true })
 
     handleWebSocket.message(ws, JSON.stringify({ type: 'open_antigravity' }))
     await drainTransitions()
-    const failure = { type: 'antigravity_session', state: 'failed' }
+    const failure = { type: 'antigravity_session', state: 'failed', repositoryLaunch: true }
     expect(sent).toContainEqual(failure)
     expect(otherFrames).toContainEqual(failure)
     handleWebSocket.close(ws, 1000, 'reconnect')

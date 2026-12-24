@@ -30,6 +30,7 @@ import { WorkflowJournal } from '../../utils/workflows/journal.js'
 import type { WorkflowProgressEvent } from '../../utils/workflows/types.js'
 import { handleWorkflowsApi } from '../api/workflows.js'
 import { sessionService } from '../services/sessionService.js'
+import { workflowService } from '../services/workflowService.js'
 
 let tmpHome: string
 let projectDir: string
@@ -428,6 +429,98 @@ describe('Workflows API', () => {
     expect(detail.agents[0]?.key).not.toContain('scan')
   })
 
+  it('deduplicates renamed scripts before applying the history limit and returns the latest result per journal key', async () => {
+    const session = 'history-renamed'
+    const dir = path.join(tmpHome, 'claude', 'projects', '-tmp-project', session)
+    const scripts = path.join(dir, 'workflows')
+    const journal = path.join(dir, 'subagents', 'workflows', 'wf_renamed')
+    await fs.mkdir(scripts, { recursive: true })
+    await fs.mkdir(journal, { recursive: true })
+    for (const [i, name] of ['other.wf_another.js', 'old.wf_renamed.js', 'new.wf_renamed.js'].entries()) {
+      const file = path.join(scripts, name)
+      await fs.writeFile(file, VALID_SCRIPT)
+      await fs.utimes(file, 100 + i, 100 + i)
+    }
+    await fs.writeFile(path.join(journal, 'journal.jsonl'), [
+      { type: 'result', key: 'first-key', agentId: 'stale', result: 'old' },
+      { type: 'result', key: 'first-key', agentId: 'fresh', result: 'new' },
+      { type: 'result', key: 'second-key', agentId: 'other', result: 'new' },
+    ].map(row => JSON.stringify(row)).join('\n') + '\n{"type":')
+    const list = await (await call('/api/workflows/runs?limit=2')).json()
+    expect(list).toMatchObject({ runs: [
+      { workflowName: 'new', runId: 'wf_renamed', completedAgents: 2 },
+      { workflowName: 'other', runId: 'wf_another' },
+    ] })
+    const detail = await (await call('/api/workflows/runs/history-renamed/wf_renamed')).json()
+    expect(detail).toMatchObject({ agents: [{ agentId: 'fresh', result: 'new' }, { agentId: 'other' }] })
+    expect(JSON.stringify(detail)).not.toContain('first-key')
+  })
+
+  it('matches each tool result, accepts only the first terminal and respects same-time resume boundaries', async () => {
+    const project = path.join(tmpHome, 'claude', 'projects', '-tmp-project')
+    const session = 'workflow-multi'
+    await fs.mkdir(project, { recursive: true })
+    const timestamp = '2026-04-01T00:00:00Z'
+    const start = (taskId: string, runId: string) => ({
+      type: 'tool_result', tool_use_id: 'tool-' + taskId,
+      content: JSON.stringify({ taskType: 'local_workflow', status: 'async_launched', taskId, runId }),
+    })
+    const launch = (...content: unknown[]) => ({ type: 'user', timestamp, message: { role: 'user', content } })
+    const end = (taskId: string, workflowRunId: string, status: string, second: number) => ({
+      type: 'echoflow-code-task-notification', timestamp: '2026-04-01T00:00:0' + second + 'Z',
+      taskNotification: { toolUseId: 'tool-' + taskId, taskId, workflowRunId, status },
+    })
+    await fs.writeFile(path.join(project, session + '.jsonl'), [
+      launch(start('a', 'wf_first01'), start('b', 'wf_second1'), start('old', 'wf_resume1')),
+      launch(start('new', 'wf_resume1')),
+      end('a', 'wf_other01', 'failed', 1),
+      end('b', 'wf_second1', 'stopped', 1),
+      end('b', 'wf_second1', 'completed', 2),
+      end('old', 'wf_resume1', 'completed', 3),
+    ].map(row => JSON.stringify(row)).join('\n') + '\n')
+    const data = await (await call('/api/workflows/session-runs/' + session)).json() as {
+      runs: Array<{ runId: string; taskId: string; status: string }>
+    }
+    const byId = new Map(data.runs.map(run => [run.runId, run]))
+    expect(byId.get('wf_first01')).toMatchObject({ status: 'running' })
+    expect(byId.get('wf_second1')).toMatchObject({ status: 'stopped', endedAt: Date.parse('2026-04-01T00:00:01Z') })
+    expect(byId.get('wf_resume1')).toMatchObject({ taskId: 'new', status: 'running' })
+  })
+
+  it('recovers queued XML receipts and deduplicates terminal progress before trimming', async () => {
+    const project = path.join(tmpHome, 'claude', 'projects', '-tmp-project')
+    const session = 'workflow-queue'
+    const scripts = path.join(project, session, 'workflows')
+    const output = path.join(taskOutputRoot!, session, 'tasks', 'task-q.output')
+    await fs.mkdir(scripts, { recursive: true })
+    await fs.mkdir(path.dirname(output), { recursive: true })
+    await fs.writeFile(path.join(scripts, 'queue.wf_queued1.js'), VALID_SCRIPT)
+    await fs.writeFile(path.join(scripts, 'sent.wf_queued2.js'), VALID_SCRIPT)
+    const row = { type: 'workflow_agent', index: 2, label: 'waiting', state: 'progress' }
+    await fs.writeFile(output, JSON.stringify({
+      workflowRunId: 'wf_queued1',
+      workflowProgress: [{ ...row, index: 1, state: 'done', cached: true }, ...Array(510).fill(row)],
+    }))
+    const xml = '<task-notification><task-id>task-q</task-id><tool-use-id>tool-q</tool-use-id>' +
+      '<workflow-run-id>wf_queued1</workflow-run-id><owner-agent-id>owner</owner-agent-id>' +
+      '<output-file>' + output + '</output-file><status>killed</status></task-notification>'
+    await fs.writeFile(path.join(project, session + '.jsonl'), [
+      { type: 'queue-operation', content: xml },
+      { type: 'attachment', attachment: { type: 'queued_command', commandMode: 'task-notification',
+        prompt: xml.replace('wf_queued1', 'wf_queued2').replace('task-q', 'task-p').replace('killed', 'completed') } },
+    ].map(value => JSON.stringify(value)).join('\n') + '\n')
+    const data = await (await call('/api/workflows/session-runs/' + session)).json() as {
+      runs: Array<{ runId: string; status: string }>
+    }
+    expect(data.runs.find(run => run.runId === 'wf_queued1')).toMatchObject({
+      taskId: 'task-q', ownerAgentId: 'owner', status: 'stopped',
+      progress: [{ index: 1, state: 'done', cached: true }, { index: 2, state: 'error', skipped: true }],
+    })
+    expect(data.runs.find(run => run.runId === 'wf_queued2')).toMatchObject({ taskId: 'task-p', status: 'completed' })
+    const list = await (await call('/api/workflows/runs?sessionId=' + session)).json() as { runs: typeof data.runs }
+    expect(list.runs.find(run => run.runId === 'wf_queued1')?.status).toBe('stopped')
+  })
+
   it('restores root and agent-owned run status from persisted lifecycle transitions', async () => {
     const sessionId = '77777777-2222-3333-4444-555555555555'
     const configProjectDir = path.join(tmpHome, 'claude', 'projects', '-tmp-project')
@@ -674,6 +767,28 @@ describe('Workflows API', () => {
     })])
   })
 
+  it('bounds the canvas but still resolves an older agent from the detail route', async () => {
+    const session = 'workflow-large'
+    const dir = path.join(tmpHome, 'claude', 'projects', '-tmp-project', session)
+    const agents = path.join(dir, 'subagents')
+    await fs.mkdir(path.join(dir, 'workflows'), { recursive: true })
+    await fs.mkdir(agents, { recursive: true })
+    const runId = 'wf_large01'
+    await fs.writeFile(path.join(dir, 'workflows', 'large.' + runId + '.js'), VALID_SCRIPT)
+    for (let start = 0; start < 510; start += 30) {
+      await Promise.all(Array.from({ length: 30 }, (_, i) => {
+        const agentIndex = start + i + 1
+        return fs.writeFile(path.join(agents, 'agent-worker' + agentIndex + '.meta.json'),
+          JSON.stringify({ workflow: { runId, agentIndex, phaseIndex: 1 } }))
+      }))
+    }
+    const data = await (await call('/api/workflows/session-runs/' + session)).json() as { runs: Array<{ agents: unknown[] }> }
+    expect(data.runs[0]?.agents).toHaveLength(500)
+    expect(await workflowService.getAgentRunState(session, 'worker1')).toMatchObject({
+      agent: { agentId: 'worker1', state: 'start' }, run: { status: 'running' },
+    })
+  })
+
   it('uses the newest sidecar for an agent index after a resumed insertion', async () => {
     const sessionId = 'bbbbbbbb-cccc-dddd-eeee-ffffffffffff'
     const runId = 'wf_sidecar1-abc'
@@ -890,6 +1005,11 @@ describe('Workflows API', () => {
     }
     expect(body.runs).toHaveLength(1)
     expect(body.runs[0]?.runId).toBe(runId)
+    expect(body.runs[0]).toMatchObject({
+      taskId: resumedTaskId,
+      status: 'completed',
+      endedAt: Date.parse('2026-08-10T01:01:00.000Z'),
+    })
     const agents = body.runs[0]!.progress.filter(
       event => event.type === 'workflow_agent',
     )

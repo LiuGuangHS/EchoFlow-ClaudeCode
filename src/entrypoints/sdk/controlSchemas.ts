@@ -8,6 +8,7 @@
  */
 
 import { z } from 'zod/v4'
+import { PROMPT_OPTIMIZE_MAX_CHARS } from '../../utils/promptOptimize.js'
 import { scheduledTaskMessageInputSchema } from '../../utils/scheduledTaskMessage.js'
 import { sessionMessageInputSchema } from '../../utils/sessionMessageInbox.js'
 import { lazySchema } from '../../utils/lazySchema.js'
@@ -463,6 +464,8 @@ export const SDKControlMcpSetServersRequestSchema = lazySchema(() =>
     .object({
       subtype: z.literal('mcp_set_servers'),
       servers: z.record(z.string(), McpServerConfigForProcessTransportSchema()),
+      /** The desktop can change its private bridge without replacing SDK or plugin servers. */
+      scope: z.literal('echoflow-browser').optional(),
     })
     .describe('Replaces the set of dynamically managed MCP servers.'),
 )
@@ -563,6 +566,18 @@ export const SDKControlSideQuestionRequestSchema = lazySchema(() =>
 
 export const SDKControlCancelSideQuestionRequestSchema = lazySchema(() =>
   z.object({ subtype: z.literal('cancel_side_question'), question_id: z.uuid() }),
+)
+
+export const SDKControlOptimizePromptRequestSchema = lazySchema(() =>
+  z.strictObject({
+    subtype: z.literal('optimize_prompt'),
+    request_id: z.uuid(),
+    prompt: z.string().trim().min(1).max(PROMPT_OPTIMIZE_MAX_CHARS),
+  }),
+)
+
+export const SDKControlCancelOptimizePromptRequestSchema = lazySchema(() =>
+  z.strictObject({ subtype: z.literal('cancel_optimize_prompt'), request_id: z.uuid() }),
 )
 
 export const SDKControlApplyFlagSettingsRequestSchema = lazySchema(() =>
@@ -684,6 +699,8 @@ export const SDKControlRequestInnerSchema = lazySchema(() =>
     SDKControlSendAgentMessageRequestSchema(),
     SDKControlSideQuestionRequestSchema(),
     SDKControlCancelSideQuestionRequestSchema(),
+    SDKControlOptimizePromptRequestSchema(),
+    SDKControlCancelOptimizePromptRequestSchema(),
     SDKControlApplyFlagSettingsRequestSchema(),
     SDKControlGetSettingsRequestSchema(),
     SDKControlElicitationRequestSchema(),

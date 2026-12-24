@@ -137,6 +137,34 @@ afterEach(async () => {
 })
 
 describe('session messages HTTP surface', () => {
+  it('recovers missing message roles in legacy transcripts across all read paths', async () => {
+    const sessionId = crypto.randomUUID()
+    const file = path.join(tmpDir, 'projects', '-tmp-http-invariant', `${sessionId}.jsonl`)
+    const records = [
+      { type: 'user', message: { content: 'original question' } },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'read1', name: 'Read', input: {} }] } },
+      { type: 'user', message: { role: '  ', content: [{ type: 'tool_result', tool_use_id: 'read1', content: 'read' }] } },
+      { type: 'assistant', message: { role: 1, content: 'original answer' } },
+      { type: 'progress', message: { content: 'background activity' } },
+      { type: 'assistant', message: null },
+    ].map((row, index) => ({ ...row, sessionId, cwd: tmpDir, uuid: crypto.randomUUID(), timestamp: new Date(1700000000000 + index * 1000).toISOString() }))
+    await writeJsonl(file, records)
+    const before = await fs.readFile(file, 'utf8')
+    for (const suffix of ['', '/messages', '/messages?mode=full', '/messages?media=ref']) {
+      const response = await api('GET', `/api/sessions/${sessionId}${suffix}`)
+      expect(response.status).toBe(200)
+      const { messages } = await response.json() as { messages: Array<{ id: string; type: string }> }
+      expect(messages.map(row => row.type)).toEqual(['user', 'tool_use', 'tool_result', 'assistant'])
+      expect(messages.map(row => row.id)).toEqual(records.slice(0, 4).map(row => row.uuid))
+    }
+    expect(await sessionService.getSessionSummary(sessionId)).toMatchObject({
+      messageCount: 4, title: 'original question', modifiedAt: records[3]!.timestamp,
+    })
+    expect((await sessionService.getSessionLaunchInfo(sessionId))?.transcriptMessageCount).toBe(4)
+    expect((await sessionService.getSession(sessionId))?.messages.map(row => row.type)).toEqual(['user', 'tool_use', 'tool_result', 'assistant'])
+    expect(await fs.readFile(file, 'utf8')).toBe(before)
+  })
+
   it('keeps a transcript readable when checkpoint previews exceed their budget (#1373)', async () => {
     const sessionId = await seedSessionWithSubagent()
     const filePath = path.join(tmpDir, 'projects', '-tmp-http-invariant', `${sessionId}.jsonl`)

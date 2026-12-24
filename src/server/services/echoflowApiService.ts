@@ -1,6 +1,6 @@
 import * as fs from 'fs/promises'
 import * as path from 'path'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot.js'
 import { diagnosticsService } from './diagnosticsService.js'
@@ -31,6 +31,8 @@ export interface EchoFlowTokenOption {
   /** The gateway hands the key out once, at create time; a listed token may not have one. */
   key?: string
   status?: string
+  group?: string
+  automatic?: boolean
   remainQuota?: number
   unlimitedQuota?: boolean
 }
@@ -85,8 +87,13 @@ type StoredEchoFlowAccount = {
 
 type StoredEchoFlowAccounts = {
   schemaVersion: 3
+  echoflowsihubKeys?: EchoFlowTokenOption[]
   accounts: Record<EchoFlowEndpoint, StoredEchoFlowAccount | null>
 }
+
+type PersonalKeyChange =
+  | { key: string; name: string; group?: string }
+  | { id: string; name?: string; group?: string }
 
 const EMPTY_ACCOUNTS: StoredEchoFlowAccounts = {
   schemaVersion: 3,
@@ -102,14 +109,33 @@ export class EchoFlowApiService {
   constructor(private defaultBaseUrl = ECHOFLOW_BASE_URLS.main) {}
 
   private readonly credentials = new Map<EchoFlowEndpoint, EchoFlowCredential>()
-  private readonly credentialVersions: Record<EchoFlowEndpoint, number> = { main: 0, dedicated: 0 }
+  private readonly credentialVersions = { main: new AbortController(), dedicated: new AbortController() }
+  private readonly tokenVersions = { main: new AbortController(), dedicated: new AbortController() }
+  private nextListing = 0
+  private readonly appliedListing = { main: 0, dedicated: 0 }
+  private readonly rejectedCredentials = new Set<EchoFlowEndpoint>()
   // Do not reuse an old credential under a login's new version while it is being verified.
-  private readonly pendingCredentials = new Map<EchoFlowEndpoint, number>()
+  private readonly pendingCredentials = new Map<EchoFlowEndpoint, AbortSignal>()
   // shortcut: in-process writers only, add a file lock before introducing another writer process.
   private static readonly accountFileLocks = new Map<string, Promise<void>>()
 
-  private assertCredentialVersion(endpoint: EchoFlowEndpoint, version: number): void {
-    if (this.credentialVersions[endpoint] !== version) throw new EchoFlowApiError('token_invalid')
+  private changeCredentialVersion(endpoint: EchoFlowEndpoint): AbortSignal {
+    this.credentialVersions[endpoint].abort(new EchoFlowApiError('token_invalid'))
+    this.credentialVersions[endpoint] = new AbortController()
+    return this.credentialVersions[endpoint].signal
+  }
+
+  private credentialSignal(endpoint: EchoFlowEndpoint): AbortSignal {
+    if (this.pendingCredentials.has(endpoint) || this.rejectedCredentials.has(endpoint)) {
+      throw new EchoFlowApiError('token_invalid')
+    }
+    return this.credentialVersions[endpoint].signal
+  }
+
+  // A change of login or a refreshed token list can invalidate a channel
+  // while its temporary provider index is being written.
+  accountSignal(endpoint: EchoFlowEndpoint): AbortSignal {
+    return AbortSignal.any([this.credentialSignal(endpoint), this.tokenVersions[endpoint].signal])
   }
 
   private getBaseUrl(endpoint?: EchoFlowEndpoint): string {
@@ -126,6 +152,7 @@ export class EchoFlowApiService {
   }
 
   private isLive(endpoint: EchoFlowEndpoint, account: StoredEchoFlowAccount): boolean {
+    if (this.rejectedCredentials.has(endpoint)) return false
     // Token accounts keep their credential on disk; session and bearer
     // credentials live in memory only, so they are usable only in this process.
     if (account.credential === 'session' || account.credential === 'bearer') {
@@ -141,7 +168,8 @@ export class EchoFlowApiService {
   }
 
   clearCredential(endpoint: EchoFlowEndpoint): void {
-    this.credentialVersions[endpoint] += 1
+    this.changeCredentialVersion(endpoint)
+    this.rejectedCredentials.add(endpoint)
     this.pendingCredentials.delete(endpoint)
     this.credentials.delete(endpoint)
   }
@@ -158,11 +186,11 @@ export class EchoFlowApiService {
     const trimmed: EchoFlowCredential = { ...credential, userId: credential.userId.trim() }
     if (!trimmed.userId) throw new EchoFlowApiError('token_invalid')
 
-    const version = ++this.credentialVersions[endpoint]
+    const version = this.changeCredentialVersion(endpoint)
     this.pendingCredentials.set(endpoint, version)
     try {
       const user = await this.validateCredential(trimmed, endpoint)
-      this.assertCredentialVersion(endpoint, version)
+      version.throwIfAborted()
       const tokens = trimmed.kind === 'token' ? await this.listTokensForCredential(trimmed, endpoint) : undefined
 
       return await this.commitAccount(endpoint, version, trimmed, (previous) => {
@@ -207,43 +235,43 @@ export class EchoFlowApiService {
   }
 
   async refreshAccount(endpoint: EchoFlowEndpoint = 'main'): Promise<EchoFlowAccount> {
-    const version = this.credentialVersions[endpoint]
-    if (this.pendingCredentials.has(endpoint)) throw new EchoFlowApiError('token_invalid')
+    const version = this.credentialSignal(endpoint)
     const accounts = await this.readAccounts()
-    this.assertCredentialVersion(endpoint, version)
+    version.throwIfAborted()
     const account = accounts.accounts[endpoint]
-    if (!account) throw new EchoFlowApiError('token_invalid')
-    const credential = this.credentials.get(endpoint) ?? storedCredential(account)
+    if (!account || !this.isLive(endpoint, account)) throw new EchoFlowApiError('token_invalid')
+    const credential = storedCredential(account) ?? this.credentials.get(endpoint)
     if (!credential) throw new EchoFlowApiError('token_invalid')
 
-    let user: EchoFlowUserInfo
     try {
-      user = await this.validateCredential(credential, endpoint)
+      const user = await this.validateCredential(credential, endpoint)
+      version.throwIfAborted()
+      return await this.refreshTokens(endpoint, version, credential, user)
     } catch (error) {
       console.warn('[echoflow-api] account-refresh-failed:', JSON.stringify({
         endpoint,
         kind: credential.kind,
-        path: endpoint === 'dedicated' ? '/api/v1/auth/me' : '/api/user/self',
         status: error instanceof EchoFlowApiError ? error.status : undefined,
         code: error instanceof EchoFlowApiError ? error.code : 'unexpected',
       }))
       // A rejected credential must not keep the account looking live: the UI
       // offers sign-in again only when the account is not live.
-      if (error instanceof EchoFlowApiError && error.code === 'token_invalid' && this.credentialVersions[endpoint] === version) {
+      if (error instanceof EchoFlowApiError && error.code === 'token_invalid' && !version.aborted) {
         this.clearCredential(endpoint)
       }
       throw error
     }
-    this.assertCredentialVersion(endpoint, version)
-    return this.refreshTokens(endpoint, version, credential, user)
   }
 
-  private async refreshTokens(endpoint: EchoFlowEndpoint, version: number, credential: EchoFlowCredential,
+  private async refreshTokens(endpoint: EchoFlowEndpoint, version: AbortSignal, credential: EchoFlowCredential,
     user?: EchoFlowUserInfo, created?: { id?: string; name: string; key: string }): Promise<EchoFlowAccount> {
+    const listing = ++this.nextListing
+    let rejected = false
     const tokens = await this.listTokensForCredential(credential, endpoint).catch((error) => {
       // The create response is the only copy of that key; a list that
       // fails right after must not take it down with it.
       if (!created) throw error
+      rejected = error instanceof EchoFlowApiError && error.code === 'token_invalid'
       console.warn('[echoflow-api] token-list-after-create-failed:', JSON.stringify({
         endpoint,
         code: error instanceof EchoFlowApiError ? error.code : 'unexpected',
@@ -251,22 +279,35 @@ export class EchoFlowApiService {
       }))
       return null
     })
-    return this.commitAccount(endpoint, version, credential, (previous) => {
-      if (!previous || previous.userId !== credential.userId || previous.credential !== credential.kind) throw new EchoFlowApiError('token_invalid')
+    const account = await this.commitAccount(endpoint, version, credential, (previous) => {
+      if (!previous || previous.userId !== credential.userId || previous.credential !== credential.kind ||
+          (credential.kind === 'token' && previous.managementToken !== credential.managementToken)) {
+        throw new EchoFlowApiError('token_invalid')
+      }
+      // A listing in flight before a successful create must not erase the
+      // one-time key from the newer snapshot.
+      const stale = listing < this.appliedListing[endpoint]
+      if (stale && !created) return previous
+      const latest = tokens && !stale
+        ? reattachStoredTokenKeys(tokens, previous.tokens)
+        : previous.tokens ?? []
       return {
         ...previous,
         userId: credential.userId,
         credential: credential.kind,
         ...(credential.kind === 'token' ? { managementToken: credential.managementToken } : {}),
         ...user,
-        tokens: rememberCreatedToken(
-          reattachStoredTokenKeys(tokens ?? previous.tokens ?? [], previous.tokens, previous.userId === credential.userId),
-          created,
-        ),
+        tokens: rememberCreatedToken(latest, created),
         ...(user ? { refreshedAt: Date.now() } : {}),
         endpoint,
       }
-    })
+    }, listing)
+    version.throwIfAborted()
+    if (rejected) {
+      this.clearCredential(endpoint)
+      account.live = false
+    }
+    return account
   }
 
   /**
@@ -277,21 +318,29 @@ export class EchoFlowApiService {
    * must be selected when smart routing is disabled" — smart routing on.
    */
   async createAccountToken(endpoint: EchoFlowEndpoint = 'main', name = 'echoflow-code'): Promise<EchoFlowAccount> {
+    const version = this.credentialSignal(endpoint)
+    try {
+      return await this.createToken(endpoint, name, version)
+    } catch (error) {
+      if (error instanceof EchoFlowApiError && error.code === 'token_invalid' && !version.aborted) {
+        this.clearCredential(endpoint)
+      }
+      throw error
+    }
+  }
+
+  private async createToken(endpoint: EchoFlowEndpoint, name: string, version: AbortSignal): Promise<EchoFlowAccount> {
     // A management-token account keeps its credential on disk, so creating a
     // token must work right after a restart, before any refresh loads it.
-    const version = this.credentialVersions[endpoint]
-    if (this.pendingCredentials.has(endpoint)) throw new EchoFlowApiError('token_invalid')
-    let credential = this.credentials.get(endpoint)
-    if (!credential) {
-      const stored = (await this.readAccounts()).accounts[endpoint]
-      credential = stored ? storedCredential(stored) ?? undefined : undefined
-    }
+    const stored = (await this.readAccounts()).accounts[endpoint]
+    version.throwIfAborted()
+    if (!stored || !this.isLive(endpoint, stored)) throw new EchoFlowApiError('token_invalid')
+    const credential = storedCredential(stored) ?? this.credentials.get(endpoint)
     if (!credential) throw new EchoFlowApiError('token_invalid')
-    this.assertCredentialVersion(endpoint, version)
     const body = endpoint === 'dedicated'
       ? { name, group_id: await this.getDedicatedGroupId(credential) }
       : { name, expired_time: -1, remain_quota: 0, unlimited_quota: true, model_limits_enabled: false, model_limits: '', routing_priority: 'auto' }
-    this.assertCredentialVersion(endpoint, version)
+    version.throwIfAborted()
     const uncertainCreate = (status?: number) => new EchoFlowApiError(
       'service_unavailable', status, 'create outcome is uncertain; check the gateway token list before retrying',
     )
@@ -306,33 +355,27 @@ export class EchoFlowApiService {
       if (error.code !== 'service_unavailable' && !unreadableSuccess) throw error
       throw uncertainCreate(error.status)
     }
-    this.assertCredentialVersion(endpoint, version)
+    version.throwIfAborted()
     if (!response || typeof response !== 'object' || Array.isArray(response)) throw uncertainCreate()
     const created: { success?: boolean; code?: unknown; message?: unknown; data?: unknown } = response
     const refusal = gatewayRefusal(created)
-    if (refusal) throw new EchoFlowApiError('invalid_response', undefined, safeGatewayDetail(refusal, credential))
-    console.info('[echoflow-api] token-created:', JSON.stringify({
-      endpoint,
-      success: created.success,
-      result: typeof created.data,
-    }))
+    if (refusal) throw gatewayError(refusal, credential)
     // The gateway hands the key out once, right here; its token list never
     // repeats it, so this is the only chance to keep it.
-    const createdToken = created.data && typeof created.data === 'object'
-      ? {
-          id: 'id' in created.data && (typeof created.data.id === 'string' || typeof created.data.id === 'number') ? String(created.data.id) : undefined,
-          key: 'key' in created.data && typeof created.data.key === 'string' && created.data.key.startsWith('sk-') ? created.data.key : undefined,
-        }
-      : undefined
-    const createdKey = typeof created.data === 'string' && created.data.startsWith('sk-') ? created.data : createdToken?.key
-    const account = await this.refreshTokens(endpoint, version, credential, undefined, createdKey ? { id: createdToken?.id, name, key: createdKey } : undefined)
-    console.info('[echoflow-api] token-list-confirmed:', JSON.stringify({
-      endpoint,
-      expectedName: name,
-      names: account.tokens?.map(token => token.name) ?? [],
-    }))
-    if (!account.tokens?.some((token) => token.name === name)) {
-      throw new EchoFlowApiError('invalid_response', undefined, `the gateway accepted the create but ${name} is not present in its call token list`)
+    const data = created.data
+    const item = data && typeof data === 'object' ? data : undefined
+    const id = item && 'id' in item ? stringFrom(item.id) : undefined
+    const key = usableKey(item && 'key' in item ? item.key : data)
+    const createdKey = key?.startsWith('sk-') ? key : undefined
+    const account = await this.refreshTokens(endpoint, version, credential, undefined, createdKey ? { id, name, key: createdKey } : undefined)
+    if (createdKey) return account
+    const matches = account.tokens?.filter(token => id ? token.id === id : token.name === name)
+    if (!matches?.length) {
+      throw new EchoFlowApiError('invalid_response', undefined, 'the created token is not present in the gateway list; refresh before retrying')
+    }
+    if (matches.length !== 1 || !matches[0]?.keyPreview ||
+        (!id && stored.tokens?.some(token => publicTokenId(token) === matches[0]?.id && usableKey(token.key)))) {
+      throw new EchoFlowApiError('invalid_response', undefined, 'the gateway did not provide a usable new key; check the token list before retrying')
     }
     return account
   }
@@ -343,7 +386,7 @@ export class EchoFlowApiService {
       '/api/v1/groups/available', credential, 'dedicated',
     )
     const refusal = gatewayRefusal(groups)
-    if (refusal) throw new EchoFlowApiError('invalid_response', undefined, safeGatewayDetail(refusal, credential))
+    if (refusal) throw gatewayError(refusal, credential)
     const groupId = firstGroupId(groups.data ?? groups)
     if (groupId === null) {
       throw new EchoFlowApiError('invalid_response', undefined, 'the gateway offers no group to create a call token in')
@@ -351,21 +394,81 @@ export class EchoFlowApiService {
     return groupId
   }
 
-  async selectAccountToken(endpoint: EchoFlowEndpoint, id: string): Promise<EchoFlowTokenOption> {
+  async personalKeys() {
+    return ((await this.readAccounts()).echoflowsihubKeys ?? []).map(toTokenSummary)
+  }
+
+  async updatePersonalKey(input: PersonalKeyChange) {
+    return this.commitPersonalKey(input, async summary => summary)
+  }
+
+  // Keep the account lock through the provider commit so a failed index write
+  // can restore the exact previous key list without undoing another edit.
+  async commitPersonalKey<T>(input: PersonalKeyChange, commit: (summary: EchoFlowTokenSummary) => Promise<T>) {
+    return this.withAccountFile(async file => {
+      const accounts = await this.readAccountsFile(file)
+      const keys = [...(accounts.echoflowsihubKeys ?? [])]
+      let entry: EchoFlowTokenOption
+      if ('key' in input) {
+        if (!usableKey(input.key)) throw new EchoFlowApiError('token_invalid', undefined, 'enter a complete personal key')
+        const existing = keys.find(item => item.key === input.key)
+        if (existing) return commit(toTokenSummary(existing))
+        entry = { ...input, id: randomUUID() }
+        keys.push(entry)
+      } else {
+        const index = keys.findIndex(item => item.id === input.id)
+        if (index < 0) throw new EchoFlowApiError('token_invalid', undefined, 'the personal key is no longer available')
+        entry = { ...keys[index]! }
+        keys[index] = entry
+        if ('name' in input && input.name) entry.name = input.name
+        else if ('group' in input) {
+          if (entry.group === input.group) return commit(toTokenSummary(entry))
+          entry.group = input.group
+        } else if (!('name' in input)) keys.splice(index, 1)
+      }
+      await this.writeAccounts({ ...accounts, echoflowsihubKeys: keys }, file)
+      try {
+        return await commit(toTokenSummary(entry))
+      } catch (error) {
+        await this.writeAccounts(accounts, file)
+        throw error
+      }
+    })
+  }
+
+  async personalKey(id: string) {
+    const item = (await this.readAccounts()).echoflowsihubKeys?.find(entry => entry.id === id)
+    const key = usableKey(item?.key)
+    if (!item || !key) throw new EchoFlowApiError('token_invalid', undefined, 'the personal key is unavailable; add the complete key again')
+    return { ...item, name: toTokenSummary(item).name, key }
+  }
+
+  async selectAccountToken(endpoint: EchoFlowEndpoint, id: string, userId?: string): Promise<EchoFlowTokenOption & { key: string }> {
+    const version = this.accountSignal(endpoint)
     const accounts = await this.readAccounts()
-    const token = accounts.accounts[endpoint]?.tokens?.find((candidate) => candidate.id === id)
+    version.throwIfAborted()
+    const account = accounts.accounts[endpoint]
+    if (userId !== undefined && (!account || account.userId !== userId || !this.isLive(endpoint, account))) {
+      throw new EchoFlowApiError('token_invalid')
+    }
+    const token = account?.tokens?.find(candidate => publicTokenId(candidate) === id)
     if (!token) throw new EchoFlowApiError('token_invalid')
+    if (/^(?:0|2|3|4|disabled|expired|revoked|inactive|exhausted)$/i.test(token.status?.trim() ?? '')) {
+      throw new EchoFlowApiError('token_invalid', undefined, 'this token is unavailable; check its status in the console')
+    }
     // A literal "sk-" is not a credential. The gateway only returns a key when
     // a token is created, so a listed token without a stored key cannot be
     // turned into a provider; saying so is the only honest answer.
-    if (!token.key) {
+    const key = usableKey(token.key)
+    if (!key) {
       throw new EchoFlowApiError(
         'token_invalid',
         undefined,
         'this token has no stored key; its key is only shown when the token is created, so create a new token',
       )
     }
-    return { ...token, key: withApiKeyPrefix(token.key) }
+    const summary = toTokenSummary(token)
+    return { ...token, id: summary.id, name: summary.name, key: withApiKeyPrefix(key) }
   }
 
   async disconnectAccount(endpoint: EchoFlowEndpoint = 'main'): Promise<void> {
@@ -396,11 +499,16 @@ export class EchoFlowApiService {
         name?: string
       }>('/api/v1/auth/me', credential, endpoint)
 
+      if (!me || typeof me !== 'object') throw new EchoFlowApiError('invalid_response')
       const refusal = gatewayRefusal(me)
       if (refusal) {
         throw new EchoFlowApiError(isAuthFailure(refusal) ? 'token_invalid' : 'service_unavailable', undefined, safeGatewayDetail(refusal, credential))
       }
       const account = me.data ?? me
+      const reportedId = 'id' in account ? account.id : undefined
+      if (reportedId != null && String(reportedId) !== credential.userId) {
+        throw new EchoFlowApiError('token_invalid', undefined, 'the sign-in belongs to another account')
+      }
       return {
         balance: typeof account.quota === 'number'
           ? account.quota / 500000
@@ -416,8 +524,9 @@ export class EchoFlowApiService {
       endpoint,
     )
 
-    if (!data.success) {
-      throw new EchoFlowApiError(isAuthFailure(data.message) ? 'token_invalid' : 'service_unavailable')
+    if (!data?.success) {
+      if (isAuthFailure(data?.message)) throw new EchoFlowApiError('token_invalid')
+      throw new EchoFlowApiError('service_unavailable', undefined, safeGatewayDetail(data?.message, credential))
     }
 
     const account = data.data ?? {}
@@ -426,16 +535,12 @@ export class EchoFlowApiService {
     // cookie in the partition while the account file still holds the old id.
     // The sign-in path reads this id too, so a gateway that omits it cannot
     // have produced a session that should be trusted.
-    if (credential.kind === 'session') {
-      // The desktop identity parser accepts either field name, so the guard
-      // must read the same pair or a valid sign-in would be rejected here.
-      const reportedId = account.id ?? account.user_id
-      if (reportedId === undefined || reportedId === null) {
-        throw new EchoFlowApiError('token_invalid', undefined, 'the gateway did not report which account the session belongs to')
-      }
-      if (String(reportedId) !== credential.userId) {
-        throw new EchoFlowApiError('token_invalid', undefined, 'the sign-in belongs to another account')
-      }
+    const reportedId = account.id ?? account.user_id
+    if (credential.kind === 'session' && reportedId == null) {
+      throw new EchoFlowApiError('token_invalid', undefined, 'the gateway did not report which account the session belongs to')
+    }
+    if (reportedId != null && String(reportedId) !== credential.userId) {
+      throw new EchoFlowApiError('token_invalid', undefined, 'the sign-in belongs to another account')
     }
     return {
       balance: typeof account.quota === 'number' ? account.quota / 500000 : 0,
@@ -470,15 +575,17 @@ export class EchoFlowApiService {
     // Continue while a full page comes back, with a hard cap so a broken
     // upstream cannot create an endless loop.
     for (let page = firstPage; page <= firstPage + 100; page += 1) {
-      const data = await this.fetchManagementApi<{
+      type TokenPage = { items?: unknown[]; tokens?: unknown[]; records?: unknown[] }
+      const data = await this.fetchManagementApi<TokenPage & {
         success?: boolean
-        data?: unknown[] | { items?: unknown[]; tokens?: unknown[]; records?: unknown[] }
+        data?: unknown[] | TokenPage
       }>(listPath(page), credential, endpoint)
 
       // A refused page is not an empty list: returning the tokens collected so
       // far would tell the user their account has none.
+      if (!data || typeof data !== 'object') throw new EchoFlowApiError('invalid_response')
       const refusal = gatewayRefusal(data)
-      if (refusal) throw new EchoFlowApiError('invalid_response', undefined, safeGatewayDetail(refusal, credential))
+      if (refusal) throw gatewayError(refusal, credential)
       // Both gateways may wrap the payload (`{code:0,data}` / `{success,data}`)
       // or answer with the list itself; read whichever is there.
       const payload = data.data ?? data
@@ -490,7 +597,8 @@ export class EchoFlowApiService {
             ? payload.tokens
             : Array.isArray(payload.records)
               ? payload.records
-              : []
+              : undefined
+      if (!rawList) throw new EchoFlowApiError('invalid_response', undefined, 'the gateway did not return a token list; refresh to retry')
       const normalized = rawList.map(normalizeToken).filter((item): item is EchoFlowTokenOption => !!item)
       for (const item of normalized) {
         if (seen.has(item.id)) continue
@@ -505,18 +613,26 @@ export class EchoFlowApiService {
 
   private async commitAccount(
     endpoint: EchoFlowEndpoint,
-    version: number,
+    version: AbortSignal,
     credential: EchoFlowCredential,
     update: (previous: StoredEchoFlowAccount | null) => StoredEchoFlowAccount,
+    listing?: number,
   ): Promise<EchoFlowAccount> {
     return this.withAccountFile(async (accountPath) => {
-      this.assertCredentialVersion(endpoint, version)
+      version.throwIfAborted()
       const accounts = await this.readAccountsFile(accountPath)
-      this.assertCredentialVersion(endpoint, version)
-      const stored = update(accounts.accounts[endpoint])
+      version.throwIfAborted()
+      const previous = accounts.accounts[endpoint]
+      const stored = update(previous)
       accounts.accounts[endpoint] = stored
-      await this.writeAccounts(accounts, accountPath, () => this.assertCredentialVersion(endpoint, version))
-      this.assertCredentialVersion(endpoint, version)
+      await this.writeAccounts(accounts, accountPath, () => version.throwIfAborted())
+      version.throwIfAborted()
+      if (listing !== undefined) this.appliedListing[endpoint] = Math.max(listing, this.appliedListing[endpoint])
+      if (JSON.stringify(previous?.tokens) !== JSON.stringify(stored.tokens)) {
+        this.tokenVersions[endpoint].abort(new EchoFlowApiError('token_invalid', undefined, 'the token list changed; refresh the catalog'))
+        this.tokenVersions[endpoint] = new AbortController()
+      }
+      this.rejectedCredentials.delete(endpoint)
       this.credentials.set(endpoint, credential)
       return toPublicAccount(stored, true)
     })
@@ -782,14 +898,42 @@ function toPublicAccount(account: StoredEchoFlowAccount, live = true): EchoFlowA
   }
 }
 
+export function usableKey(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const key = value.trim()
+  return !key || /[*•…\s]|\.{3}|^sk-$/i.test(key) ? undefined : key
+}
+
+function localTokenId(key: string) {
+  return 'local-' + createHash('sha256').update(key).digest('hex')
+}
+
+// Older payloads sometimes used a key as the id, the name, or both. The
+// gateway can include the sk- prefix on just one of those fields.
+function isKeyAlias(value: string, key?: string) {
+  const normalized = value.trim()
+  if (/^sk-/i.test(normalized)) return true
+  return !!key && withApiKeyPrefix(normalized) === withApiKeyPrefix(key.trim())
+}
+
+function publicTokenId(token: EchoFlowTokenOption) {
+  return isKeyAlias(token.id, token.key)
+    ? localTokenId(usableKey(token.key) ?? token.id)
+    : token.id
+}
+
 function toTokenSummary(token: EchoFlowTokenOption): EchoFlowTokenSummary {
+  const id = publicTokenId(token)
+  const key = usableKey(token.key)
   return {
-    id: token.id,
-    name: token.name,
+    id,
+    name: !token.name || token.name === token.id || isKeyAlias(token.name, token.key) ? id : token.name,
+    ...(token.group && { group: token.group }),
+    ...(token.automatic !== undefined && { automatic: token.automatic }),
     ...(token.status ? { status: token.status } : {}),
     ...(typeof token.remainQuota === 'number' ? { remainQuota: token.remainQuota } : {}),
     ...(typeof token.unlimitedQuota === 'boolean' ? { unlimitedQuota: token.unlimitedQuota } : {}),
-    keyPreview: token.key ? maskKey(withApiKeyPrefix(token.key)) : '',
+    keyPreview: key ? maskKey(withApiKeyPrefix(key)) : '',
   }
 }
 
@@ -797,20 +941,18 @@ function withApiKeyPrefix(key: string): string {
   return key.startsWith('sk-') ? key : `sk-${key}`
 }
 
-function maskKey(key: string): string {
-  if (!key) return ''
-  if (key.length <= 8) return key.startsWith('sk-') ? `sk-${'•'.repeat(Math.max(4, key.length - 3))}` : '••••••••'
-  // 保留 sk- 前缀（如果有的话）加上后面几个字符
-  if (key.startsWith('sk-')) {
-    return `sk-${key.slice(3, 6)}****${key.slice(-4)}`
-  }
-  return `${key.slice(0, 6)}****${key.slice(-4)}`
+export function maskKey(key: string): string {
+  if (key.length <= 8) return `sk-${'•'.repeat(Math.max(4, key.length - 3))}`
+  return `sk-****${key.slice(-4)}`
 }
 
 function normalizeStoredAccounts(value: unknown): StoredEchoFlowAccounts | null {
   if (!value || typeof value !== 'object') return null
   const record = value as { schemaVersion?: unknown; accounts?: unknown }
   if ((record.schemaVersion !== 2 && record.schemaVersion !== 3) || !record.accounts || typeof record.accounts !== 'object') return null
+  if ('echoflowsihubKeys' in record && !z.array(z.object({
+    id: z.uuid(), name: z.string(), key: z.string().min(1), group: z.string().optional(),
+  })).safeParse(record.echoflowsihubKeys).success) return null
   const accounts = record.accounts as Record<string, unknown>
   const main = toStoredAccount(accounts.main)
   const dedicated = toStoredAccount(accounts.dedicated)
@@ -841,6 +983,7 @@ const storedAccountSchema = z.object({
   refreshedAt: z.number().optional(),
   tokens: z.array(z.object({
     id: z.string(), name: z.string(), key: z.string().optional(), status: z.string().optional(),
+    group: z.string().optional(), automatic: z.boolean().optional(),
     remainQuota: z.number().optional(), unlimitedQuota: z.boolean().optional(),
   })).optional(),
 }).refine(account => account.credential === 'session' || account.credential === 'bearer' || !!account.managementToken)
@@ -862,19 +1005,25 @@ function errnoCode(error: unknown): string | undefined {
 function normalizeToken(value: unknown): EchoFlowTokenOption | null {
   if (!value || typeof value !== 'object') return null
   const record = value as Record<string, unknown>
-  const key = stringFrom(record.key) ?? stringFrom(record.token) ?? stringFrom(record.value)
+  const key = usableKey(record.key) ?? usableKey(record.token) ?? usableKey(record.value)
   // Identity is what makes a listed entry a token. The gateway hands the key out
   // once at create time, so requiring one here emptied every token list.
-  const id = stringFrom(record.id) ?? key ?? stringFrom(record.name)
+  const id = stringFrom(record.id)?.trim() || (key ? localTokenId(key) : stringFrom(record.name))
   if (!id) return null
   return {
     id,
     name: stringFrom(record.name) ?? id,
     ...(key ? { key } : {}),
-    status: stringFrom(record.status),
+    status: stringFrom(record.status)?.trim(),
+    group: stringFrom(record.group_name)?.trim() || stringFrom(record.group)?.trim() || stringFrom(record.group_id)?.trim() || undefined,
+    automatic: record.routing_priority === undefined ? undefined : record.routing_priority === 'auto',
     remainQuota: numberFrom(record.remain_quota),
     unlimitedQuota: booleanFrom(record.unlimited_quota),
   }
+}
+
+function gatewayError(message: string, credential: EchoFlowCredential) {
+  return new EchoFlowApiError(isAuthFailure(message) ? 'token_invalid' : 'invalid_response', undefined, safeGatewayDetail(message, credential))
 }
 
 /** A rejected create carries the gateway's own reason; keep it for the UI. */
@@ -900,14 +1049,14 @@ function reattachStoredTokenKeys(
   sameUser = true,
 ): EchoFlowTokenOption[] {
   if (!sameUser || !stored?.length) return tokens
-  const keyedStored = stored.filter((token) => token.key)
-  const storedById = new Map(stored.map((token) => [token.id, token]))
+  const keyedStored = stored.filter((token) => usableKey(token.key))
+  const storedById = new Map(stored.map((token) => [publicTokenId(token), token]))
   const syntheticByName = new Map(
     keyedStored.filter((token) => token.id === token.name || token.id === `created:${token.name}`).map((token) => [token.name, token.key!]),
   )
   return tokens.map((token) => {
-    const previous = storedById.get(token.id)
-    const key = token.key ?? previous?.key
+    const previous = storedById.get(publicTokenId(token))
+    const key = usableKey(token.key) ?? usableKey(previous?.key)
       ?? (tokens.filter((candidate) => candidate.name === token.name).length === 1 ? syntheticByName.get(token.name) : undefined)
     return { ...previous, ...token, ...(key ? { key } : {}) }
   })
@@ -921,8 +1070,9 @@ function rememberCreatedToken(
   if (created.id) {
     const byId = tokens.find((token) => token.id === created.id)
     if (byId) {
-      return tokens.map((token) => token === byId ? { ...token, key: token.key ?? created.key } : token)
+      return tokens.map((token) => token === byId ? { ...token, key: created.key } : token)
     }
+    return [...tokens, { ...created, id: created.id }]
   }
   const matches = tokens.filter((token) => token.name === created.name)
   // Two same-named tokens cannot be told apart by name. The create response

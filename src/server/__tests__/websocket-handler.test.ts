@@ -186,6 +186,35 @@ describe('translateCliMessage usage mapping', () => {
     mock.restore()
   })
 
+  it('hides synthetic SDK replays while retaining their batch identity', () => {
+    const id = crypto.randomUUID()
+    const uuid = crypto.randomUUID()
+    const replay = { type: 'user', uuid, isReplay: true, message: { role: 'user', content: 'Build finished' } }
+    expect(translateCliMessage({ ...replay, isSynthetic: true }, id)).toEqual([])
+    expect(translateCliMessage({ type: 'system', subtype: 'input_turn_start', message_uuids: [uuid] }, id))
+      .toEqual([{ type: 'input_turn_start', messageUuids: [uuid] }])
+    expect(translateCliMessage(replay, id)).toMatchObject([{ type: 'user_message_replay', messageUuid: uuid }])
+  })
+
+  it('reports only observed main-request tiers, separating cooldown from synthetic usage defaults', () => {
+    const id = crypto.randomUUID()
+    const raw = (event: object, parent?: string) => translateCliMessage({ type: 'stream_event', event, parent_tool_use_id: parent }, id)
+    const finish = (state = 'on') => translateCliMessage({
+      type: 'result', fast_mode_state: state, usage: { speed: 'standard', service_tier: 'standard' },
+    }, id)[0]
+    raw({ type: 'message_start', message: { usage: { speed: 'fast' } } })
+    raw({ type: 'message_start', message: { usage: { speed: 'standard' } } }, 'child')
+    expect(finish()).toMatchObject({ fastModeStatus: 'fast' })
+    raw({ type: 'message_start', message: {} })
+    expect(finish()).toMatchObject({ fastModeStatus: 'unconfirmed' })
+    raw({ type: 'message_delta', usage: { service_tier: 'priority' } })
+    expect(finish('off')).toMatchObject({ fastModeStatus: 'priority' })
+    expect(finish('cooldown')).toMatchObject({ fastModeStatus: 'cooldown' })
+    raw({ type: 'message_start', message: { usage: { speed: 'fast' } } })
+    translateCliMessage({ type: 'system', subtype: 'streaming_fallback' }, id)
+    expect(finish()).toMatchObject({ fastModeStatus: 'unconfirmed' })
+  })
+
   it('keeps DeepSeek cache token counts separate on result completion events', () => {
     const sessionId = `usage-${crypto.randomUUID()}`
 
@@ -5050,6 +5079,47 @@ describe('WebSocket handler session isolation', () => {
     }
   })
 
+  it('acknowledges independent Claude modes across windows, restores saved modes and rejects unavailable models', async () => {
+    const sessionId = `claude-modes-${crypto.randomUUID()}`
+    const first = makeClientSocket(sessionId)
+    const second = makeClientSocket(sessionId)
+    const launch = {
+      filePath: '/tmp/claude-modes.jsonl', projectDir: '/tmp', workDir: '/tmp',
+      transcriptMessageCount: 1, customTitle: null,
+      runtimeProviderId: null, runtimeModelId: 'claude-opus-4-8',
+    }
+    spyOn(sessionService, 'getSessionLaunchInfo').mockImplementation(async () => launch)
+    spyOn(sessionService, 'appendSessionMetadata').mockImplementation(async (_id, metadata) => { Object.assign(launch, metadata) })
+    spyOn(conversationService, 'getSessionWorkDir').mockReturnValue('/tmp')
+    spyOn(conversationService, 'hasSession').mockReturnValue(false)
+    handleWebSocket.open(first)
+    handleWebSocket.open(second)
+    const select = { type: 'set_runtime_config', providerId: null, modelId: 'claude-opus-4-8', effortLevel: 'high' }
+    const applied = (socket: typeof first) => socket.sent.map(payload => JSON.parse(payload)).filter(m => m.type === 'runtime_config_applied')
+    let revision = 0
+    for (const [claudeFastMode, ultracode] of [[false, false], [true, false], [true, true], [false, true]]) {
+      handleWebSocket.message(first, JSON.stringify({ ...select, claudeFastMode, ultracode }))
+      for (let attempt = 0; attempt < 30 && !(applied(second).at(-1)?.configVersion > revision); attempt++) {
+        await Bun.sleep(5)
+      }
+      const ack = applied(second).at(-1)
+      expect(ack).toMatchObject({ claudeFastMode, ultracode, effortLevel: 'high' })
+      expect(ack.configVersion).toBeGreaterThan(revision)
+      revision = ack.configVersion
+      expect(launch).toMatchObject({ claudeFastMode, ultracode })
+      expect(await getRuntimeSettings(sessionId)).toMatchObject({ claudeFastMode, ultracode, effort: 'high' })
+    }
+    second.sent.length = 0
+    handleWebSocket.message(second, JSON.stringify({ type: 'sync_state' }))
+    await Bun.sleep(10)
+    expect(applied(second).at(-1)).toMatchObject({ configVersion: revision, claudeFastMode: false, ultracode: true })
+    handleWebSocket.message(first, JSON.stringify({ ...select, modelId: 'claude-sonnet-4-6', claudeFastMode: true }))
+    await Bun.sleep(10)
+    expect(first.sent.map(p => JSON.parse(p))).toContainEqual(expect.objectContaining({ type: 'error', code: 'RUNTIME_CONFIG_INVALID' }))
+    closeSessionConnection(sessionId)
+    expect(await getRuntimeSettings(sessionId)).toMatchObject({ model: select.modelId, claudeFastMode: false, ultracode: true })
+  })
+
   it('switches Fast mode on and off through WS, restarts the child, and restores metadata on reconnect', async () => {
     const sessionId = `fast-mode-${crypto.randomUUID()}`
     const ws = makeClientSocket(sessionId)
@@ -5211,6 +5281,7 @@ describe('WebSocket handler session isolation', () => {
     expect(stopSession).not.toHaveBeenCalled()
     expect(ws.sent.map(payload => JSON.parse(payload))).toContainEqual({
       type: 'runtime_config_applied',
+      configVersion: 1,
       providerId: 'deepseek',
       modelId: 'deepseek-v4-flash',
       effortLevel: 'high',

@@ -15,8 +15,10 @@
  */
 
 import { cliParentToolUseId } from './cliMessageParsing.js'
+import type { ReportedServiceTier } from '../../shared/runtimeModes.js'
 
 export type SessionStreamState = {
+  serviceTier?: ReportedServiceTier
   streamedAssistantMessageIds: Set<string>
   unidentifiedStreamScopes: Set<string>
   activeMessageIdsByScope: Map<string, string>
@@ -35,6 +37,7 @@ export type SessionStreamState = {
 }
 
 export function resetCurrentStreamAttempt(state: SessionStreamState): void {
+  state.serviceTier = undefined
   state.streamedAssistantMessageIds.clear()
   state.unidentifiedStreamScopes.clear()
   state.activeMessageIdsByScope.clear()

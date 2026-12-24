@@ -45,7 +45,8 @@ const saved: Record<string, string | undefined> = {}
 
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'magpie-gateway-test-'))
-  for (const key of ['CLAUDE_CONFIG_DIR', 'HOME', 'XDG_CONFIG_HOME']) saved[key] = process.env[key]
+  for (const key of ['CLAUDE_CONFIG_DIR', 'HOME', 'XDG_CONFIG_HOME', 'MAGPIE_ADDR']) saved[key] = process.env[key]
+  delete process.env.MAGPIE_ADDR
   process.env.CLAUDE_CONFIG_DIR = path.join(tmpDir, 'claude')
   process.env.HOME = tmpDir
   process.env.XDG_CONFIG_HOME = path.join(tmpDir, 'xdg')
@@ -153,6 +154,113 @@ describe('Finding Magpie', () => {
 })
 
 describe('Saved Magpie providers follow the running gateway', () => {
+  test('rediscovers a moved local gateway after a second port change and retains a reachable custom port', async () => {
+    const service = new ProviderService()
+    const provider = await service.addProvider({
+      presetId: 'magpie', name: 'Auto', apiKey: '', baseUrl: 'http://127.0.0.1:3425', apiFormat: 'anthropic',
+      models: { main: 'group/a', haiku: 'group/a', sonnet: 'group/a', opus: 'group/a' },
+    })
+    let running = 4500
+    const originalFetch = globalThis.fetch
+    const probes: string[] = []
+    globalThis.fetch = (async input => {
+      const { port, pathname } = new URL(String(input))
+      if (pathname === '/api/hello') probes.push(port)
+      if (port !== String(running)) throw new Error('ECONNREFUSED')
+      return Response.json(pathname === '/api/hello' ? { name: 'magpie' } : CATALOG)
+    }) as typeof fetch
+    try {
+      await writeMagpieSettings({ port: running })
+      await service.refreshMagpieProvider(provider.id)
+      await writeMagpieSettings({ port: 4600 })
+      await service.refreshMagpieProvider(provider.id)
+      expect((await service.getProvider(provider.id)).baseUrl).toBe('http://127.0.0.1:4500')
+      running = 4600
+      await service.refreshMagpieProvider(provider.id)
+      expect((await service.getProvider(provider.id)).baseUrl).toBe('http://127.0.0.1:4600')
+      expect(probes).toEqual(['4500', '4500', '4500', '4600'])
+      await service.updateProvider(provider.id, { apiKey: 'fixture-manual' })
+      await writeMagpieSettings({ port: 4700 })
+      running = 4700
+      await service.refreshMagpieProvider(provider.id)
+      expect(probes.at(-1)).toBe('4600')
+      expect((await service.getProvider(provider.id)).baseUrl).toBe('http://127.0.0.1:4600')
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  test('keeps an explicit gateway and its limits isolated from discovery and another saved provider', async () => {
+    const service = new ProviderService()
+    const models = { main: 'gateway/model', haiku: 'gateway/model', sonnet: 'gateway/model', opus: 'gateway/model' }
+    const local = await service.addProvider({
+      presetId: 'magpie', name: 'Auto', apiKey: '', baseUrl: 'http://127.0.0.1:3425', apiFormat: 'anthropic', models,
+    })
+    const remote = await service.addProvider({
+      presetId: 'magpie', name: 'Manual', apiKey: 'manual-fixture', baseUrl: 'https://gateway.invalid/prefix', apiFormat: 'anthropic', models,
+      modelContextWindows: { 'gateway/model': 65536 }, modelMaxOutputTokens: { 'gateway/model': 4096 },
+    })
+    await writeMagpieSettings({ port: 4123 })
+    const originalFetch = globalThis.fetch
+    const identities: string[] = []
+    globalThis.fetch = (async (input, init) => {
+      const url = String(input)
+      const header = new Headers(init?.headers).get('authorization')
+      if (url.endsWith('/api/hello')) return Response.json({ name: 'magpie' })
+      identities.push(url + ' ' + header)
+      if (url.startsWith(remote.baseUrl)) return Response.json({ data: [
+        { id: 'gateway/model', context_window: 99000, max_output_tokens: 8192 },
+      ] })
+      return Response.json(CATALOG)
+    }) as typeof fetch
+    try {
+      await service.refreshMagpieProvider(local.id)
+      expect((await service.getProvider(local.id)).baseUrl).toBe('http://127.0.0.1:4123')
+      expect(await service.getProvider(remote.id)).toEqual(remote)
+      await service.refreshMagpieProvider(remote.id)
+      expect(await service.getProvider(remote.id)).toMatchObject({
+        baseUrl: remote.baseUrl,
+        modelContextWindows: { 'gateway/model': 99000 },
+        modelMaxOutputTokens: { 'gateway/model': 8192 },
+      })
+      expect(identities).toEqual([
+        'http://127.0.0.1:4123/v1/models Bearer ' + MAGPIE_CLIENT_KEY,
+        'https://gateway.invalid/prefix/v1/models Bearer manual-fixture',
+      ])
+      expect((await service.getProvider(local.id)).modelMaxOutputTokens).toHaveProperty('kimi/kimi-k3', 32768)
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
+  test('simultaneous picker refreshes preserve the limits of both saved gateways', async () => {
+    const service = new ProviderService()
+    const create = (name: string) => service.addProvider({
+      name, presetId: 'magpie', baseUrl: 'https://' + name + '.invalid', apiKey: '', apiFormat: 'anthropic',
+      models: { main: 'same', haiku: 'same', sonnet: 'same', opus: 'same' },
+    })
+    const one = await create('first')
+    const two = await create('second')
+    const bothReady = Promise.withResolvers<void>()
+    let requests = 0
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = (async input => {
+      const url = new URL(String(input))
+      if (url.pathname === '/api/hello') return Response.json({ name: 'magpie' })
+      if (++requests === 2) bothReady.resolve()
+      await bothReady.promise
+      const limit = url.hostname === 'first.invalid' ? 8192 : 32768
+      return Response.json({ data: [{ id: 'same', max_output_tokens: limit }] })
+    }) as typeof fetch
+    try {
+      await Promise.all([one, two].map(record => new ProviderService().getMagpieState({ providerId: record.id })))
+      expect((await service.getProvider(one.id)).modelMaxOutputTokens).toEqual({ same: 8192 })
+      expect((await service.getProvider(two.id)).modelMaxOutputTokens).toEqual({ same: 32768 })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+  })
+
   test('a moved port and the catalog limits reach the provider, its settings and its runtime env', async () => {
     const gateway = Bun.serve({
       hostname: '127.0.0.1',

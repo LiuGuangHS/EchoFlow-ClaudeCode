@@ -335,11 +335,12 @@ export type QueuedCommand = {
   isMeta?: boolean
   /**
    * System-generated input the user did not type (teammate mail, host
-   * notices sent as SDK user messages with `isSynthetic`). Unlike `isMeta`
-   * and `origin`, it is not stamped onto the transcript; it only keeps the
-   * turn from counting as user-started (e.g. for next-prompt suggestions).
+   * notices sent as SDK user messages with `isSynthetic`). Preserve this on
+   * transcript entries and SDK replays, even in a user-started batch.
    */
   isSynthetic?: boolean
+  /** Explicit desktop opt-in scoped to this prompt and its tool continuations. */
+  ultracode?: boolean
   /**
    * Provenance of this command. Stamped onto the resulting UserMessage so the
    * transcript records origin structurally (not just via XML tags in content).
@@ -362,6 +363,11 @@ export type QueuedCommand = {
    * unified the queue but lost the isolation the dual-queue accidentally had).
    */
   agentId?: AgentId
+}
+
+/** One contiguous run of prompts from the same source within an SDK turn. */
+export type PromptSegment = Pick<QueuedCommand, 'uuid' | 'origin' | 'isSynthetic'> & {
+  prompt: QueuedCommand['value']
 }
 
 /**

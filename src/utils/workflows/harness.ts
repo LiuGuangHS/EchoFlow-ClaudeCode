@@ -287,7 +287,6 @@ export function createWorkflowHarness(
       assertBudget()
 
       const controller = createWorkflowAgentController(abortSignal)
-      onAgentController(agentKey, controller)
       const startedAt = Date.now()
       let tokens = 0
       let toolCalls = 0
@@ -295,6 +294,7 @@ export function createWorkflowHarness(
       const stallMs = opts.stallMs ?? WORKFLOW_AGENT_STALL_MS
       let lastProgressAt = startedAt
       const stallTimer = setInterval(() => {
+        if (controller.signal.aborted) return
         if (Date.now() - lastProgressAt < stallMs) return
         emit({
           ...baseEvent,
@@ -307,10 +307,18 @@ export function createWorkflowHarness(
         })
       }, Math.max(5_000, Math.floor(stallMs / 2)))
       stallTimer.unref?.()
-
-      emit({ ...baseEvent, state: 'progress', startedAt, lastProgressAt })
+      // Release UI and timer resources even if the provider keeps a pending
+      // request alive after cancellation.
+      controller.signal.addEventListener('abort', () => {
+        clearInterval(stallTimer)
+        onAgentController(agentKey, undefined)
+      }, { once: true })
 
       try {
+        onAgentController(agentKey, controller)
+        controller.signal.throwIfAborted()
+        emit({ ...baseEvent, state: 'progress', startedAt, lastProgressAt })
+        controller.signal.throwIfAborted()
         const result = await runAgentImpl({
           prompt,
           opts,
@@ -330,6 +338,7 @@ export function createWorkflowHarness(
           },
           abortController: controller,
           onAgentId: id => {
+            if (controller.signal.aborted) return
             agentId = id
             void journal
               ?.append({ type: 'started', key: cacheKey ?? '', agentId: id })
@@ -338,6 +347,7 @@ export function createWorkflowHarness(
               )
           },
           onProgress: progress => {
+            if (controller.signal.aborted) return
             tokens = progress.tokens
             toolCalls = progress.toolCalls
             lastProgressAt = Date.now()
@@ -356,6 +366,7 @@ export function createWorkflowHarness(
           },
         })
 
+        controller.signal.throwIfAborted()
         emit({
           ...baseEvent,
           state: 'done',
@@ -371,7 +382,7 @@ export function createWorkflowHarness(
           ),
         })
 
-        if (cacheKey !== undefined) {
+        if (cacheKey !== undefined && !controller.signal.aborted) {
           void journal
             ?.append({
               type: 'result',
@@ -385,6 +396,7 @@ export function createWorkflowHarness(
         }
         return result.value
       } catch (error) {
+        if (abortSignal?.aborted) return neverResolves()
         const skipped =
           describeThrown(controller.signal.reason).includes('user-skip')
         const message = skipped ? 'skipped by user' : describeThrown(error)
@@ -400,14 +412,12 @@ export function createWorkflowHarness(
           error: message,
           ...(skipped ? { skipped: true } : {}),
         })
-        if (abortSignal?.aborted) return neverResolves()
         // A skipped agent resolves to null so the surrounding pipeline keeps
         // going; a real failure propagates so the script can react.
         if (skipped) return null
         throw error
       } finally {
-        clearInterval(stallTimer)
-        onAgentController(agentKey, undefined)
+        controller.abort()
       }
     })
   }
@@ -461,6 +471,7 @@ export function createWorkflowHarness(
       items.map(async (item, index) => {
         let value: unknown = item
         for (const stage of stages) {
+          if (abortSignal?.aborted) return neverResolves()
           if (value === null) break
           value = await (stage as (
             prev: unknown,

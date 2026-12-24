@@ -1,27 +1,17 @@
 import { open, stat, type FileHandle } from 'node:fs/promises'
-import type { Stats } from 'node:fs'
 import type { TranscriptChunk } from './types.js'
-import type { LocalIndexIoMetrics, SourceChange } from './sourceFingerprint.js'
+import type {
+  LocalIndexIoMetrics,
+  SourceChange,
+  SourceFingerprintFileHandle,
+  SourceFingerprintIo,
+} from './sourceFingerprint.js'
 
 export type { LocalIndexIoMetrics } from './sourceFingerprint.js'
 
-export type FileStatSnapshot = Pick<Stats, 'size' | 'mtimeMs' | 'dev' | 'ino'>
-
-export type ReadonlyFileHandle = {
-  stat(): Promise<FileStatSnapshot>
-  read(
-    buffer: Buffer,
-    offset: number,
-    length: number,
-    position: number,
-  ): Promise<{ bytesRead: number }>
-  close(): Promise<void>
-}
-
-export type FileReaderIo = {
-  openReadonly(path: string, flags: 'r'): Promise<ReadonlyFileHandle>
-  statPath(path: string): Promise<FileStatSnapshot>
-}
+export type ReadonlyFileHandle = SourceFingerprintFileHandle
+export type FileReaderIo = SourceFingerprintIo
+export type FileStatSnapshot = Awaited<ReturnType<FileReaderIo['statPath']>>
 
 const READ_BUFFER_BYTES = 64 * 1024
 
@@ -70,6 +60,7 @@ function sameSnapshot(left: FileStatSnapshot, right: FileStatSnapshot): boolean 
   const rightIdentity = identity(right)
   return left.size === right.size &&
     left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs &&
     (leftIdentity === null || rightIdentity === null || leftIdentity === rightIdentity)
 }
 

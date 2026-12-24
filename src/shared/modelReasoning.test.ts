@@ -9,6 +9,12 @@ import {
 } from './modelReasoning.js'
 
 describe('model reasoning capability pass-through', () => {
+  test('Azure deployments share Chat model capabilities, and explicit cloud overrides win', () => {
+    expect(resolveModelReasoningProfile('glm-5.3', 'azure_openai', undefined, 'zhipu_standard_api'))
+      .toEqual(resolveModelReasoningProfile('glm-5.3', 'openai_chat', undefined, 'zhipu_standard_api'))
+    expect(normalizeModelReasoningEffort('gemini-pro', 'high', 'google_vertex', 'none')).toBeUndefined()
+  })
+
   test('passes every Claude Code effort through without vendor-specific model rules', () => {
     const modelIds = [
       'deepseek-v4-pro',
@@ -20,7 +26,9 @@ describe('model reasoning capability pass-through', () => {
       'mimo-v2.5-pro[1m]',
       'future-model',
     ]
-    const apiFormats = ['anthropic', 'openai_chat', 'openai_responses'] as const
+    const apiFormats = [
+      'anthropic', 'openai_chat', 'openai_responses', 'gemini', 'google_vertex', 'azure_openai', 'bedrock_converse',
+    ] as const
     const efforts = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
     for (const modelId of modelIds) {
@@ -66,6 +74,15 @@ describe('model reasoning capability pass-through', () => {
     }
 
     expect(resolveModelReasoningProfile('glm-5.30', 'anthropic')?.family).toBe('generic')
+  })
+
+  test('recognizes Kimi coding aliases only at a model name boundary', () => {
+    for (const format of ['anthropic', 'openai_chat'] as const) {
+      for (const model of ['kimi-for-coding', 'moonshot/KIMI-for-coding-highspeed[1m]', 'kimi-k2.7-code']) {
+        expect(resolveModelReasoningProfile(model, format)?.family).toBe('kimi-coding')
+      }
+      expect(resolveModelReasoningProfile('moonshot/kimi-for-codingX[1m]', format)?.family).toBe('generic')
+    }
   })
 
   test('narrows standard API effort without disabling Coding Plan aliases', () => {

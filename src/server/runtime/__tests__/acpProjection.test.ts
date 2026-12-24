@@ -1,9 +1,42 @@
 import { describe, expect, test } from 'bun:test'
-import { projectSessionUpdate } from '../acpProjection.js'
+import { projectSessionUpdate, toolDisplayText } from '../acpProjection.js'
 
 const chunk = (text: string) => ({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
 
 describe('projectSessionUpdate', () => {
+  test('projects a replaceable, bounded command list and omits private ACP extensions', () => {
+    expect(projectSessionUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [
+      { name: 'review', description: 'Review', input: { hint: 'path' }, _meta: { secret: 'private' } },
+      { name: 'review', description: 'duplicate' }, { name: 'bad input' }, { name: '../bad' }, null,
+      { name: 'plugin:check', description: 'token=fixture-secret' },
+    ] })).toEqual({ kind: 'commands.changed', commands: [
+      { name: 'review', description: 'Review', argumentHint: 'path' },
+      { name: 'plugin:check', description: 'token=[REDACTED]' },
+    ] })
+    expect(projectSessionUpdate({ sessionUpdate: 'available_commands_update', availableCommands: [] }))
+      .toEqual({ kind: 'commands.changed', commands: [] })
+  })
+
+  test('projects title and identified plans without treating malformed metadata as deletion', () => {
+    expect(projectSessionUpdate({ sessionUpdate: 'session_info_update', title: '  Review token=fixture-secret  ' }))
+      .toEqual({ kind: 'session.title', title: 'Review token=[REDACTED]' })
+    expect(projectSessionUpdate({ sessionUpdate: 'plan_update', plan: {
+      type: 'items', planId: 'work', entries: [{ content: 'Review', status: 'in_progress', _meta: { private: true } }],
+    } })).toMatchObject({ kind: 'plan', planId: 'work', entries: [{ content: 'Review', status: 'in_progress' }] })
+    expect(projectSessionUpdate({ sessionUpdate: 'plan_removed', planId: 'work' }))
+      .toMatchObject({ kind: 'plan', planId: 'work', removed: true, entries: [] })
+  })
+
+  test('limits display summaries to text, redacts credentials and truncates at a character boundary', () => {
+    const content = (text: string) => ({ type: 'content', content: { type: 'text', text } })
+    expect(toolDisplayText({ rawOutput: 'private' })).toBeUndefined()
+    expect(toolDisplayText({ content: [{ type: 'diff', newText: 'private' }, content('sk-fixturesecret'), content('done')] }))
+      .toBe('[REDACTED]\ndone')
+    const prefix = 'a'.repeat(1998)
+    expect(toolDisplayText({ content: [content(prefix + 'ok')] })).toBe(prefix + 'ok')
+    expect(toolDisplayText({ content: [content(prefix + '😀end')] })).toBe(prefix + '…')
+  })
+
   test('maps streamed assistant text to assistant.delta', () => {
     expect(projectSessionUpdate(chunk('hello'))).toEqual({ kind: 'assistant.delta', text: 'hello' })
   })
@@ -54,6 +87,13 @@ describe('projectSessionUpdate', () => {
     const body = projectSessionUpdate({ sessionUpdate: 'usage_update', used: 1, size: 2, cost: 'free' })
     expect(body).toMatchObject({ kind: 'usage', contextUsed: 1, contextSize: 2 })
     expect(body !== null && 'cost' in body).toBe(false)
+  })
+
+  test('keeps legitimate zero context values and drops invalid usage metadata', () => {
+    const native = { sessionUpdate: 'usage_update', used: -1, size: 0.5, cost: { amount: 1, currency: 'USD token=opaque' } }
+    expect(projectSessionUpdate(native)).toEqual({ kind: 'usage', native })
+    expect(projectSessionUpdate({ ...native, used: 0, size: 10, cost: { amount: 0, currency: 'EUR' } }))
+      .toMatchObject({ contextUsed: 0, contextSize: 10, cost: { amount: 0, currency: 'EUR' } })
   })
 
   test('turns metadata updates into info diagnostics instead of dropping them', () => {

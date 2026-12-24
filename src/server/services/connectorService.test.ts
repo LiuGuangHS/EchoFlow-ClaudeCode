@@ -25,6 +25,106 @@ function fixture(overrides: Partial<ConnectorAdapter> = {}) {
   return { service: new ConnectorService(deps), deps, calls, cleanup: () => rmSync(root, { recursive: true, force: true }) }
 }
 
+test('cancellation during first publication retains a disabled, removable registration', async () => {
+  const f = fixture()
+  try {
+    f.deps.bridge.installConnectorPlugin = async () => { f.service.action('feishu', 'cancel') }
+    f.service.action('feishu', 'prepare')
+    await settled(f.service)
+    expect(f.service.get('feishu')).toMatchObject({ installed: true, enabled: false, status: 'needs-auth', runtime: 'missing' })
+    f.service.action('feishu', 'remove')
+    await settled(f.service)
+    expect(f.calls).toContain('remove')
+  } finally { f.cleanup() }
+})
+
+test('reads back actual registration after a partial bridge failure and retains cleanup for a retry', async () => {
+  let registered = false
+  let attempts = 0
+  const f = fixture({ remove: async () => {
+    if (++attempts === 1) throw new Error('partial cleanup')
+  } })
+  try {
+    f.deps.bridge.isConnectorPluginInstalled = async () => registered
+    f.deps.bridge.installConnectorPlugin = async () => {
+      registered = true
+      throw new Error('failure after registration')
+    }
+    f.deps.bridge.removeConnectorPlugin = async () => { registered = false }
+    f.service.action('feishu', 'prepare')
+    await settled(f.service)
+    expect(f.service.get('feishu')).toMatchObject({ installed: true, status: 'error', enabled: false })
+    f.service.action('feishu', 'remove')
+    await settled(f.service)
+    expect(f.service.get('feishu')).toMatchObject({ installed: false, status: 'error', enabled: false })
+    expect(f.service.get('feishu').cleanupPending).toBe(true)
+    f.calls.length = 0
+    f.service.action('feishu', 'remove')
+    await settled(f.service)
+    expect(attempts).toBe(2)
+    expect(f.calls).not.toContain('enabled:false')
+    expect(f.service.get('feishu').status).toBe('not-installed')
+  } finally { f.cleanup() }
+})
+
+test('a late cancellation cannot abort another operation for the same connector', async () => {
+  const f = fixture()
+  try {
+    f.service.action('feishu', 'prepare')
+    expect(() => f.service.action('feishu', 'cancel', { operationId: 'older' })).toThrow('operation')
+    await settled(f.service)
+    expect(f.service.get('feishu').installed).toBe(true)
+  } finally { f.cleanup() }
+})
+
+test('a rejected key replacement never reaches secure storage or republishes old tools', async () => {
+  let saves = 0
+  const f = fixture({
+    checkConfiguration: async () => ({ authenticated: false, verification: 'remote' }),
+    configure: async () => { saves++ },
+    check: async () => ({ authenticated: true, tools: ['old'] }),
+  })
+  f.deps.definitions = [{ ...definition, transport: 'mcp', credentialMode: 'isolated' }]
+  try {
+    f.service.action('feishu', 'prepare')
+    await settled(f.service)
+    f.service.action('feishu', 'authenticate', { configuration: { apiKey: 'invalid-fixture' } })
+    await settled(f.service)
+    expect(saves).toBe(0)
+    expect(f.service.get('feishu')).toMatchObject({ status: 'needs-auth', tools: [], enabled: false })
+  } finally { f.cleanup() }
+})
+
+test('tool selection persists across rechecks, key changes and a revoked authorization without exposing stale tools', async () => {
+  let tools: string[] = ['search', 'write']
+  const f = fixture({
+    configure: async () => { tools = ['search', 'export'] },
+    check: async () => ({ authenticated: tools.length > 0, verification: 'remote', tools }),
+  })
+  f.deps.definitions = [{ ...definition, transport: 'mcp', credentialMode: 'isolated' }]
+  try {
+    f.service.action('feishu', 'prepare')
+    await settled(f.service)
+    f.service.action('feishu', 'check')
+    await settled(f.service)
+    expect(f.service.get('feishu').tools).toEqual(['search', 'write'])
+    expect(() => f.service.action('feishu', 'set-tool', { tool: { name: 'unknown', enabled: false } })).toThrow()
+    f.service.action('feishu', 'set-tool', { tool: { name: 'search', enabled: false } })
+    await settled(f.service)
+    expect(f.service.get('feishu').disabledTools).toEqual(['search'])
+    f.service.action('feishu', 'authenticate', { configuration: { apiKey: 'fake-key' } })
+    await settled(f.service)
+    expect(f.service.get('feishu')).toMatchObject({ tools: ['search', 'export'], disabledTools: ['search'] })
+    tools = []
+    f.service.action('feishu', 'check')
+    await settled(f.service)
+    expect(f.service.get('feishu')).toMatchObject({ status: 'needs-auth', enabled: false, tools: [] })
+    const restarted = new ConnectorService(f.deps)
+    expect(restarted.get('feishu')).toMatchObject({ tools: [], disabledTools: ['search'] })
+    expect(readFileSync(join(f.deps.root, 'state.json'), 'utf8')).not.toContain('fake-key')
+  } finally { f.cleanup() }
+})
+
 test('remote authorization verifies chat tools before publishing ready and fails closed on refresh failure', async () => {
   const f = fixture()
   try {

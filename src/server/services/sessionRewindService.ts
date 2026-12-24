@@ -10,6 +10,7 @@ import {
   type FileHistorySnapshot,
   readBackupFileSafely,
 } from '../../utils/fileHistory.js'
+import { runtimeHistoryScope } from './runtimeFileHistoryFiles.js'
 import { conversationService } from './conversationService.js'
 import { canonicalizeFilesystemAccessPath } from './filesystemAccessRoots.js'
 import { createTranscriptReadBudget, hasMalformedFileHistoryBefore, sessionService, type MessageEntry, type TranscriptReadBudget } from './sessionService.js'
@@ -359,11 +360,12 @@ function getBackupFileNameForTarget(
   return getEarliestBackupFileName(trackingPath, snapshots)
 }
 
-async function resolveSessionWorkDir(sessionId: string): Promise<string> {
+async function resolveSessionWorkDir(sessionId: string, storedWorkDir?: string): Promise<string> {
   return (
     (conversationService.hasSession(sessionId)
       ? conversationService.getSessionWorkDir(sessionId)
       : null) ||
+    storedWorkDir ||
     (await sessionService.getSessionWorkDir(sessionId)) ||
     process.cwd()
   )
@@ -1090,10 +1092,11 @@ function mergeTurnCodePreviews(
   transcriptEvidence: TranscriptTurnFileEvidence,
   transcriptIntact: boolean,
   frozen = false,
+  independent = false,
 ): MergedTurnCodePreview {
   const transcriptChanges = transcriptEvidence.confirmedChanges
   const transcriptPreview = buildTranscriptTurnCodePreview(transcriptChanges)
-  const scopedSnapshotPreview = scopeSnapshotPreviewToTurn(
+  const scopedSnapshotPreview = independent ? snapshotPreview : scopeSnapshotPreviewToTurn(
     snapshotPreview,
     transcriptEvidence,
     transcriptIntact,
@@ -2036,7 +2039,9 @@ async function buildTurnCheckpointStateFromContext(
   signal?: AbortSignal,
   frozen = false,
   scanCache?: TurnScanCache,
+  runtimeScope?: ReturnType<typeof runtimeHistoryScope>,
 ): Promise<SessionTurnCheckpointPreview> {
+  const independent = runtimeScope !== undefined
   signal?.throwIfAborted()
   const snapshotPreview = targetSnapshot
     ? await buildTurnCodePreview(
@@ -2055,11 +2060,17 @@ async function buildTurnCheckpointStateFromContext(
     checkpointBaseDir,
     frozen,
   )
+  if (runtimeScope) {
+    transcriptEvidence.confirmedChanges = transcriptEvidence.confirmedChanges.filter(
+      change => runtimeScope.relativePath(change.absolutePath),
+    )
+  }
   const { preview, restoreAvailable, unverifiedChangeSources } = mergeTurnCodePreviews(
     snapshotPreview,
     transcriptEvidence,
     transcriptEvidenceComplete,
     frozen,
+    independent,
   )
 
   // Snapshots accumulate paths from earlier turns. With intact, fully attributed
@@ -2068,7 +2079,7 @@ async function buildTurnCheckpointStateFromContext(
   // diffs. Pending mutations remain in scope; unknown writes and snapshot-only
   // evidence still require every recorded path. Restore validation separately
   // checks the original, unscoped before map.
-  const attributedPathIdentities = transcriptEvidenceComplete &&
+  const attributedPathIdentities = !independent && transcriptEvidenceComplete &&
     transcriptEvidence.confirmedChanges.length > 0 &&
     transcriptEvidence.unverifiedChangeSources.length === 0
     ? new Set([...transcriptEvidence.confirmedChanges, ...transcriptEvidence.uncertainChanges].map(change => change.identityPath))
@@ -2093,7 +2104,7 @@ async function buildTurnCheckpointStateFromContext(
     target,
     boundaryUnavailable ? { ...preview, available: false, reason: `Recorded file history is incomplete for: ${missingEvidence.join(', ')}` } : preview,
     checkpointBaseDir,
-    restoreBoundaryUnavailable ? false : restoreAvailable,
+    !independent && !restoreBoundaryUnavailable && restoreAvailable,
     restoreBoundaryUnavailable ? normalizeUnverifiedChangeSources([...unverifiedChangeSources, ...restoreMissingEvidence.map(filePath => `file-history:${filePath}`)]) : unverifiedChangeSources,
   )
 }
@@ -2287,10 +2298,18 @@ function mergeRewindCodePreview(
   })
 }
 
+async function assertRewindSupported(sessionId: string) {
+  const launch = await sessionService.getSessionLaunchInfo(sessionId)
+  if (launch?.executionBinding?.driverId === 'antigravity-acp') {
+    throw ApiError.conflict('Antigravity supports file review only. Rewind is unavailable for this session.')
+  }
+}
+
 export async function previewSessionRewind(
   sessionId: string,
   selector: RewindTargetSelector,
 ): Promise<SessionRewindPreview> {
+  await assertRewindSupported(sessionId)
   const target = await resolveRewindTarget(sessionId, selector)
   const {
     messages: activeMessages,
@@ -2335,6 +2354,36 @@ export async function previewSessionRewind(
   }
 }
 
+// ACP records independent before/after pairs. The next prompt, a tool list
+// and the current checkout are all unreliable substitutes for either boundary.
+async function loadTurnHistory(
+  sessionId: string,
+  budget: TranscriptReadBudget,
+  activeMessages: MessageEntry[],
+  transcriptEvidenceComplete: boolean,
+  frozen: boolean,
+) {
+  const launch = await sessionService.getSessionLaunchInfo(sessionId)
+  const history = await loadFileHistorySnapshots(sessionId, budget)
+  if (launch?.executionBinding?.driverId === 'antigravity-acp') {
+    const workDir = launch.workDir
+    const runtimeScope = runtimeHistoryScope(workDir)
+    const safePaths = (entries: FileHistorySnapshot['trackedFileBackups']) =>
+      Object.fromEntries(Object.entries(entries).filter(([name]) => runtimeScope.relativePath(name)))
+    const snapshots = history?.map(snapshot => ({
+      ...snapshot,
+      trackedFileBackups: safePaths(snapshot.trackedFileBackups),
+      completedFileBackups: safePaths(snapshot.completedFileBackups ?? {}),
+    })) ?? null
+    return { workDir, runtimeScope, snapshots }
+  }
+  const workDir = await resolveSessionWorkDir(sessionId, launch?.workDir)
+  const snapshots = await scopeCarriedForwardSnapshots(
+    sessionId, history, activeMessages, transcriptEvidenceComplete, workDir, frozen,
+  )
+  return { workDir, runtimeScope: undefined, snapshots }
+}
+
 export async function listSessionTurnCheckpoints(
   sessionId: string,
   signal?: AbortSignal,
@@ -2351,9 +2400,8 @@ export async function listSessionTurnCheckpoints(
     return []
   }
 
-  const workDir = await resolveSessionWorkDir(sessionId)
-  const snapshots = await scopeCarriedForwardSnapshots(
-    sessionId, await loadFileHistorySnapshots(sessionId, budget), activeMessages, transcriptEvidenceComplete, workDir, frozen,
+  const { workDir, runtimeScope, snapshots } = await loadTurnHistory(
+    sessionId, budget, activeMessages, transcriptEvidenceComplete, frozen,
   )
   signal?.throwIfAborted()
   const snapshotByMessageId = new Map<string, FileHistorySnapshot>()
@@ -2380,13 +2428,14 @@ export async function listSessionTurnCheckpoints(
       sessionId,
       transcriptEvidenceComplete,
       target,
-      turn.userMessage.cwd ?? workDir,
+      runtimeScope ? workDir : turn.userMessage.cwd ?? workDir,
       snapshotByMessageId.get(turn.userMessage.id) ?? null,
-      nextUserMessageId ? snapshotByMessageId.get(nextUserMessageId) ?? null : null,
+      !runtimeScope && nextUserMessageId ? snapshotByMessageId.get(nextUserMessageId) ?? null : null,
       turn.messages,
       signal,
-      frozen,
+      frozen || !!runtimeScope,
       scanCache,
+      runtimeScope,
     )
 
     const startedAt = Date.parse(turn.userMessage.timestamp)
@@ -2406,17 +2455,17 @@ export async function getSessionTurnCheckpointDiff(
   const { messages: activeMessages, transcriptEvidenceComplete } =
     await sessionService.getSessionMessagesWithEvidence(sessionId, { omitToolOutputs: budget })
   const target = await resolveRewindTarget(sessionId, selector, activeMessages)
+  const { workDir, runtimeScope, snapshots } = await loadTurnHistory(
+    sessionId, budget, activeMessages, transcriptEvidenceComplete, frozen,
+  )
+  frozen ||= !!runtimeScope
   if (frozen && ((selector.targetUserMessageId && selector.targetUserMessageId !== target.targetUserMessageId) || (selector.userMessageIndex !== undefined && selector.userMessageIndex !== target.userMessageIndex))) {
     throw ApiError.badRequest('The recorded checkpoint identity no longer matches this turn')
   }
-  const workDir = await resolveSessionWorkDir(sessionId)
-  const checkpointBaseDir = await resolveCheckpointBaseDir(
+  const checkpointBaseDir = runtimeScope ? workDir : await resolveCheckpointBaseDir(
     sessionId,
     target.targetUserMessageId,
     workDir,
-  )
-  const snapshots = await scopeCarriedForwardSnapshots(
-    sessionId, await loadFileHistorySnapshots(sessionId, budget), activeMessages, transcriptEvidenceComplete, workDir, frozen,
   )
   const missingResult = {
     target: buildTurnPreview(
@@ -2433,6 +2482,7 @@ export async function getSessionTurnCheckpointDiff(
     path: normalizeComparablePath(requestedPath),
     state: 'missing' as const,
   }
+  if (runtimeScope && !runtimeScope.relativePath(requestedPath)) return missingResult
   const transcriptChange = findTranscriptTurnDiff(
     activeMessages,
     target.targetUserMessageId,
@@ -2440,7 +2490,7 @@ export async function getSessionTurnCheckpointDiff(
     requestedPath,
     frozen,
   )
-  const transcriptResult = transcriptChange?.diff
+  const transcriptResult = transcriptChange?.diff && (!runtimeScope || runtimeScope.relativePath(transcriptChange.absolutePath))
     ? {
         target: missingResult.target,
         workDir: checkpointBaseDir,
@@ -2540,6 +2590,7 @@ export async function executeSessionRewind(
   selector: RewindTargetSelector,
   mode: SessionRewindMode = 'both',
 ): Promise<SessionRewindExecuteResult> {
+  await assertRewindSupported(sessionId)
   const restoreFiles = mode !== 'conversation'
   const selectedTarget = await resolveRewindTarget(sessionId, selector)
 

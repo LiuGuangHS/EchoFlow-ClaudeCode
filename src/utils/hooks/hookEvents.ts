@@ -131,9 +131,13 @@ export function startHookProgressInterval(params: {
   if (!shouldEmit(params.hookEvent)) return () => {}
 
   let lastEmittedOutput = ''
+  let stopped = false
+  let reading = false
   const interval = setInterval(() => {
-    void params.getOutput().then(({ stdout, stderr, output }) => {
-      if (output === lastEmittedOutput) return
+    if (reading || stopped) return
+    reading = true
+    void Promise.resolve().then(params.getOutput).then(({ stdout, stderr, output }) => {
+      if (stopped || output === lastEmittedOutput) return
       lastEmittedOutput = output
       emitHookProgress({
         hookId: params.hookId,
@@ -143,11 +147,16 @@ export function startHookProgressInterval(params: {
         stderr,
         output,
       })
-    })
+    }).catch(error => {
+      if (!stopped) logForDebugging(`Hook progress unavailable: ${error}`)
+    }).finally(() => { reading = false })
   }, params.intervalMs ?? 1000)
   interval.unref()
 
-  return () => clearInterval(interval)
+  return () => {
+    stopped = true
+    clearInterval(interval)
+  }
 }
 
 export function emitHookResponse(data: {

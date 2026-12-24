@@ -50,6 +50,16 @@ export type HistoryPageInfo = {
 }
 export type BoundedHistoryEntry = { entry: Record<string, unknown>; byteStart: number; byteEnd: number }
 
+/** Recover the envelope on the newly parsed row. Metadata and system records are never inferred as chat. */
+export function normalizeTranscriptRole(entry: Record<string, unknown>): void {
+  if (entry.type !== 'user' && entry.type !== 'assistant') return
+  if (!entry.message || typeof entry.message !== 'object' || Array.isArray(entry.message)) return
+  const message = entry.message as Record<string, unknown>
+  const role = typeof message.role === 'string' ? message.role.trim() : ''
+  if (!role && message.content === undefined) return
+  message.role = role || entry.type
+}
+
 function aborted(signal?: AbortSignal) {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError')
 }
@@ -340,6 +350,7 @@ export async function readBoundedHistoryPage(filePath: string, options: {
         let entry: Record<string, unknown>
         try { entry = JSON.parse(raw.toString('utf8')) } catch { omitted++; continue }
         if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+        normalizeTranscriptRole(entry)
         // Page whole records instead of shortening display fields. Image data,
         // tool inputs and trailing reference envelopes must remain parseable.
         // A record above the ordinary page budget owns its page; the reader's
@@ -435,7 +446,10 @@ export async function streamBoundedHistory(filePath: string, onEntry: (entry: Re
         } catch { omittedRecords++; options.onSkipped?.() }
         // Consumer failures (limits, cancellation, I/O) must propagate. They
         // are not malformed JSON and must never become a successful snapshot.
-        if (entry && typeof entry === 'object' && !Array.isArray(entry)) onEntry(entry as Record<string, unknown>, completeLine, lineStart)
+        if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+          normalizeTranscriptRole(entry as Record<string, unknown>)
+          onEntry(entry as Record<string, unknown>, completeLine, lineStart)
+        }
       }
       parts = []; length = 0; skipping = false
     }

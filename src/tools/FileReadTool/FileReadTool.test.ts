@@ -9,6 +9,7 @@ import { decodeShellOutput } from '../../utils/shell/outputEncoding.js'
 import { getToolResultsDir } from '../../utils/toolResultStorage.js'
 import { getEchoFlowInternalDir } from '../../utils/echoFlowConfigRoot.js'
 import { FileReadTool, readImageWithTokenBudget } from './FileReadTool.js'
+import { FILE_UNCHANGED_STUB } from './prompt.js'
 import { getImageCreator, getImageProcessor } from './imageProcessor.js'
 import * as imageResizer from '../../utils/imageResizer.js'
 
@@ -111,6 +112,38 @@ afterEach(async () => {
       rm(path, { recursive: true, force: true }),
     ),
   )
+})
+
+describe('FileReadTool repeated text ranges', () => {
+  test('points to the first unread line without sending the page twice', async () => {
+    const context = makeToolUseContext()
+    const file_path = join(isolatedConfig, 'pages.txt')
+    await writeFile(file_path, 'one\r\ntwo\r\nthree\r\nfour\r\nfive')
+    const read = async (offset: number) => (await FileReadTool.call({ file_path, offset, limit: 2 }, context)).data
+    for (const [offset, content, nextOffset] of [[0, 'one\ntwo', 3], [3, 'three\nfour', 5]] as const) {
+      expect(await read(offset)).toMatchObject({ type: 'text', file: { content } })
+      const repeated = await read(offset)
+      const block = FileReadTool.mapToolResultToToolResultBlockParam(repeated, 'repeat')
+      expect(repeated).toMatchObject({ type: 'file_unchanged', file: { nextOffset } })
+      expect(block.content).toContain(FILE_UNCHANGED_STUB)
+      expect(block.content).toContain(`offset=${nextOffset}`)
+      expect(block.content).not.toContain(content.split('\n')[0]!)
+    }
+    expect(await read(5)).toMatchObject({ type: 'text', file: { content: 'five' } })
+    expect(FileReadTool.mapToolResultToToolResultBlockParam(await read(5), 'end').content).toBe(FILE_UNCHANGED_STUB)
+  })
+
+  test('keeps the plain stub at an exact page boundary and after a whole-file read', async () => {
+    const context = makeToolUseContext()
+    const file_path = join(isolatedConfig, 'exact.txt')
+    await writeFile(file_path, 'first\nlast')
+    for (const limit of [2, undefined]) {
+      const read = () => FileReadTool.call({ file_path, limit }, context)
+      expect((await read()).data.type).toBe('text')
+      const repeated = (await read()).data
+      expect(FileReadTool.mapToolResultToToolResultBlockParam(repeated, 'end').content).toBe(FILE_UNCHANGED_STUB)
+    }
+  })
 })
 
 describe('FileReadTool pages validation', () => {

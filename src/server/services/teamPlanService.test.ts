@@ -78,6 +78,22 @@ test('a plan read while the approval is committing does not orphan the launch', 
   expect((await settle('running')).launch?.memberIds).toEqual({ worker: 'child-1' })
   expect(launches).toBe(1)
 })
+test('a lost running-state commit after launch cannot make accepted work retryable', async () => {
+  const plan = await ready()
+  const service = new TeamPlanService({
+    validate: async item => item,
+    launch: async () => ({ memberIds: { worker: 'accepted' } }),
+    stop: async () => {},
+  })
+  const commit = spyOn(teamPlanStore, 'mutateTeamPlan').mockRejectedValueOnce(new Error('lost running commit'))
+  try {
+    await service.approve('review', identity(plan))
+    while (service.hasActiveOperations()) await Bun.sleep(5)
+    const current = await readTeamPlan('review')
+    expect(current?.state).toBe('interrupted')
+    await expect(service.action('review', 'retry', identity(current!))).rejects.toThrow('Only failed launches')
+  } finally { commit.mockRestore() }
+})
 test('validation failure starts no process; launch failure requires explicit review retry', async () => {
   let calls = 0
   const plan = await ready()
@@ -262,6 +278,31 @@ test('launch transitions preserve future persisted launch metadata', async () =>
   const interrupted = await cold.getForSession('session')
   expect(interrupted?.launch?.futureLaunch).toEqual({ retained: true })
   expect(interrupted?.state).toBe('interrupted')
+})
+
+test('temporary recovery lock loss leaves the running review intact for a later read', async () => {
+  const plan = await ready()
+  const adapter = {
+    validate: async (item: typeof plan) => item,
+    launch: async () => ({ memberIds: { worker: 'fixture-child' } }),
+    stop: async () => {},
+  }
+  await new TeamPlanService(adapter).approve('review', identity(plan))
+  const running = await settle('running')
+  let owned = false
+  let blocked = true
+  const cold = new TeamPlanService({
+    ...adapter, isRunning: () => owned,
+    rehydrate: async () => {
+      if (blocked) throw new Error('roster lock unavailable')
+      owned = true
+      return true
+    },
+  })
+  await expect(cold.getForSession('session')).rejects.toThrow('roster lock unavailable')
+  expect(await readTeamPlan('review')).toEqual(running)
+  blocked = false
+  expect(await cold.getForSession('session')).toEqual(running)
 })
 
 test('a running team whose owner was lost is re-owned instead of being marked interrupted', async () => {

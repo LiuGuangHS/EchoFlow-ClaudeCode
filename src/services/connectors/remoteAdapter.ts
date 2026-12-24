@@ -25,6 +25,13 @@ export function createRemoteConnectorAdapter(definition: ConnectorDefinition, ro
     if (resolve(value.directory) !== directory || value.command !== '' || value.args.length !== 0 || Object.keys(value.env).length !== 0) throw new Error('Invalid managed remote connector installation')
   }
   return {
+    async checkConfiguration(configuration, signal) {
+      signal.throwIfAborted()
+      if (Object.keys(configuration).length !== 1 || !configuration.apiKey?.trim() || recipe.auth.type !== 'api-key') {
+        throw new Error('Invalid remote connector configuration')
+      }
+      return bridge.check(signal, configuration.apiKey)
+    },
     async configure(configuration) {
       if (Object.keys(configuration).some(key => key !== 'apiKey') || Object.values(configuration).some(value => typeof value !== 'string')) throw new Error('Unsupported remote connector configuration field')
       const apiKey = configuration.apiKey?.trim()
@@ -36,7 +43,7 @@ export function createRemoteConnectorAdapter(definition: ConnectorDefinition, ro
       // The old cache key includes the old resolved credentials; detach it
       // before saving, while the bridge can still resolve that configuration.
       await bridge.deactivate()
-      dependencies.saveApiKey(recipe, apiKey)
+      return dependencies.saveApiKey(recipe, apiKey)
     },
     async prepare(signal, progress) {
       signal.throwIfAborted()
@@ -57,10 +64,14 @@ export function createRemoteConnectorAdapter(definition: ConnectorDefinition, ro
       if (!bridge.isConfigured()) return { authenticated: false, verification: 'remote' }
       return bridge.check(signal)
     },
-    async deactivate() { await bridge.deactivate() },
+    async deactivate(revokeOAuth) { await bridge.deactivate(revokeOAuth) },
     async remove(value) {
       validateInstallation(value)
       await bridge.removeCredentials()
+      if (definition.custom && recipe.auth.type !== 'oauth') {
+        const oauth = dependencies.createBridge({ ...recipe, auth: { type: 'oauth' } })
+        await oauth.deactivate(true)
+      }
       // This subtree contains only markers for this connector. Keep all native
       // runtime/accounts trees and every other connector untouched.
       await rm(dirname(directory), { recursive: true, force: true })

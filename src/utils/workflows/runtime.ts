@@ -1,6 +1,7 @@
 import vm from 'vm'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
 import type { ToolUseContext } from '../../Tool.js'
+import { createAbortController, createChildAbortController } from '../abortController.js'
 import { logForDebugging } from '../debug.js'
 import { compileWorkflowScript, installDeterminismGuards } from './compile.js'
 import {
@@ -42,7 +43,7 @@ export type WorkflowExecutionParams = {
     controller: AbortController | undefined,
   ) => void
   /** Runs a saved workflow inline; `undefined` disables the `workflow()` global. */
-  runNestedWorkflow?: (nameOrRef: unknown, args: unknown) => Promise<unknown>
+  runNestedWorkflow?: (nameOrRef: unknown, args: unknown, parent?: AbortController) => Promise<unknown>
   syncTimeoutMs?: number
   /** Overridable so tests can drive a whole run without a live model. */
   runAgentImpl?: WorkflowHarnessParams['runAgentImpl']
@@ -63,9 +64,17 @@ export async function executeWorkflowScript(
 ): Promise<WorkflowRunOutcome> {
   const startedAt = Date.now()
   const logs: string[] = []
-  const abortSignal = params.toolUseContext.abortController?.signal
+  const parent = params.toolUseContext.abortController
+  if (parent?.signal.aborted) {
+    return { result: null, agentCount: 0, logs, failures: [], durationMs: 0, error: 'Workflow aborted' }
+  }
+  // The VM owns unfinished work, including unawaited agents or nested scripts.
+  // Disposing one VM must not cancel its parent or any sibling VM.
+  const lifetime = parent ? createChildAbortController(parent) : createAbortController()
+  const abortSignal = lifetime.signal
 
   const emit = (event: WorkflowProgressEvent): void => {
+    if (abortSignal.aborted) return
     if (
       event.type === 'workflow_log' &&
       logs.length < WORKFLOW_MAX_COLLECTED_LOGS
@@ -97,37 +106,28 @@ export async function executeWorkflowScript(
     args: params.args,
     emit,
     abortSignal,
-    runNestedWorkflow: params.runNestedWorkflow,
+    runNestedWorkflow: params.runNestedWorkflow
+      ? (ref, args) => params.runNestedWorkflow!(ref, args, lifetime)
+      : undefined,
   })
 
-  let detachAbort: (() => void) | undefined
+  const cancelled = Promise.withResolvers<never>()
+  const onAbort = () => cancelled.reject(new Error('Workflow aborted'))
   try {
+    if (abortSignal.aborted) throw new Error('Workflow aborted')
     const pending = params.vmScript.runInContext(sandbox.context, {
       timeout: params.syncTimeoutMs ?? WORKFLOW_SYNC_TIMEOUT_MS,
     })
-    const settled = sandbox.awaitInVm(pending) as Promise<{ v: unknown }>
-    settled.catch(() => {})
-
-    let raced: { v: unknown }
-    if (abortSignal) {
-      raced = await Promise.race([
-        settled,
-        new Promise<never>((_resolve, reject) => {
-          const onAbort = () => reject(new Error('Workflow aborted'))
-          if (abortSignal.aborted) onAbort()
-          else {
-            abortSignal.addEventListener('abort', onAbort, { once: true })
-            detachAbort = () =>
-              abortSignal.removeEventListener('abort', onAbort)
-          }
-        }),
-      ])
-    } else {
-      raced = await settled
-    }
-
+    const settled = sandbox.awaitInVm(pending)
+    if (abortSignal.aborted) onAbort()
+    else abortSignal.addEventListener('abort', onAbort, { once: true })
+    const raced = await Promise.race([settled, cancelled.promise])
+    if (abortSignal.aborted) throw new Error('Workflow aborted')
     const result = sandbox.exportValue(raced.v)
+    abortSignal.removeEventListener('abort', onAbort)
+    lifetime.abort()
     await params.journal?.flush()
+    if (parent?.signal.aborted) throw new Error('Workflow aborted')
     return {
       result,
       agentCount: harness.getAgentCount(),
@@ -136,6 +136,8 @@ export async function executeWorkflowScript(
       durationMs: Date.now() - startedAt,
     }
   } catch (error) {
+    abortSignal.removeEventListener('abort', onAbort)
+    lifetime.abort()
     const message = describeError(error)
     logForDebugging(`Workflow ${params.runId} script error: ${message}`)
     await params.journal?.flush().catch(() => {})
@@ -148,7 +150,6 @@ export async function executeWorkflowScript(
       error: message,
     }
   } finally {
-    detachAbort?.()
     sandbox.dispose()
   }
 }
@@ -159,7 +160,7 @@ type SandboxParams = {
   args?: unknown
   emit: (event: WorkflowProgressEvent) => void
   abortSignal?: AbortSignal
-  runNestedWorkflow?: (nameOrRef: unknown, args: unknown) => Promise<unknown>
+  runNestedWorkflow?: (nameOrRef: unknown, args: unknown, parent?: AbortController) => Promise<unknown>
 }
 
 type WorkflowSandbox = {
@@ -267,6 +268,7 @@ function createWorkflowSandbox(params: SandboxParams): WorkflowSandbox {
   defineGlobal(
     'workflow',
     wrapAsyncInVm(async (nameOrRef, args) => {
+      if (abortSignal?.aborted) return
       if (!runNestedWorkflow) {
         throw new Error('workflow() is not available in this run')
       }
@@ -326,10 +328,11 @@ function createWorkflowSandbox(params: SandboxParams): WorkflowSandbox {
   )
   const vmTimers = makeTimers(
     (callback, ms) => {
-      if (typeof callback !== 'function') return 0
+      if (abortSignal?.aborted || typeof callback !== 'function') return 0
       const delay = typeof ms === 'number' && Number.isFinite(ms) ? ms : 0
       const timer = setTimeout(() => {
         timers.delete(timer)
+        if (abortSignal?.aborted) return
         try {
           ;(callback as () => void)()
         } catch (error) {
@@ -369,7 +372,10 @@ function createWorkflowSandbox(params: SandboxParams): WorkflowSandbox {
       if (json === undefined) return null
       return JSON.parse(json) as unknown
     },
-    dispose: clearAllTimers,
+    dispose: () => {
+      abortSignal?.removeEventListener('abort', clearAllTimers)
+      clearAllTimers()
+    },
   }
 }
 

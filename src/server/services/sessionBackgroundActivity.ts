@@ -2,6 +2,7 @@ import { activeAgentTasks, activeNonAgentTasks } from '../ws/agentTaskState.js'
 import type { MessageEntry, SessionTaskNotification } from './sessionService.js'
 import * as fs from 'node:fs/promises'
 import { constants } from 'node:fs'
+import { StringDecoder } from 'node:string_decoder'
 import * as path from 'node:path'
 import { getClaudeTempDir } from '../../utils/permissions/filesystem.js'
 import { sanitizePath } from '../../utils/sessionStoragePortable.js'
@@ -53,6 +54,14 @@ export type SessionBackgroundOutput = {
   text: string
   totalBytes: number
   truncated: boolean
+  /** Exclusive byte boundary for the next older page. */
+  startOffset?: number
+}
+
+function validateBefore(before?: number) {
+  if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) {
+    throw ApiError.badRequest('Invalid task output offset')
+  }
 }
 
 const safeId = /^[A-Za-z0-9_-]{1,128}$/
@@ -104,8 +113,10 @@ export async function readSessionBackgroundTaskOutputFromTranscript(
   recovery: MessageEntry[],
   transcriptPath: string,
   signal?: AbortSignal,
+  before?: number,
 ): Promise<SessionBackgroundOutput> {
   signal?.throwIfAborted()
+  validateBefore(before)
   if (!safeId.test(sessionId) || !safeId.test(taskId)) throw ApiError.badRequest('Invalid session or task ID')
   const location = shellTaskLocation(recovery, taskId)
   if (!location) throw ApiError.notFound('Background shell task not found in this session')
@@ -116,6 +127,7 @@ export async function readSessionBackgroundTaskOutputFromTranscript(
   let selected: MessageEntry | undefined
   await withHistoryReadBudget(signal, async () => {
     await streamBoundedHistory(transcriptPath, raw => {
+      if (raw.sessionId !== undefined && raw.sessionId !== sessionId) return
       if (typeof raw.uuid !== 'string' || !expectedIds.has(raw.uuid) || raw.isSidechain || raw.parent_tool_use_id) return
       const message = record(raw.message) ? raw.message : undefined
       if (message?.role !== 'user' || !Array.isArray(message.content)) return
@@ -134,7 +146,7 @@ export async function readSessionBackgroundTaskOutputFromTranscript(
   }, 'metadata')
   if (!selected) throw ApiError.notFound('Original background shell result is unavailable')
   const uses = recovery.filter(message => rootMessage(message) && ['assistant', 'tool_use'].includes(message.type))
-  return readSessionBackgroundTaskOutput(sessionId, taskId, [...uses, selected], signal)
+  return readSessionBackgroundTaskOutput(sessionId, taskId, [...uses, selected], signal, getClaudeTempDir(), before)
 }
 
 /** Read only this session's proven shell output. Never use diskOutput's process-global CLI session directory in the multi-session server. */
@@ -144,8 +156,10 @@ export async function readSessionBackgroundTaskOutput(
   messages: MessageEntry[],
   signal?: AbortSignal,
   outputRoot = getClaudeTempDir(),
+  before?: number,
 ): Promise<SessionBackgroundOutput> {
   signal?.throwIfAborted()
+  validateBefore(before)
   if (!safeId.test(sessionId) || !safeId.test(taskId)) throw ApiError.badRequest('Invalid session or task ID')
   const location = shellTaskLocation(messages, taskId)
   if (!location) throw ApiError.notFound('Background shell task not found in this session')
@@ -162,25 +176,44 @@ export async function readSessionBackgroundTaskOutput(
     if (!path.isAbsolute(candidate) || candidate.includes('\0') || path.isAbsolute(relative) || parts.length !== 4 || !parts[0] || parts[0] === '..' || parts[1] !== sessionId || parts[2] !== 'tasks' || parts[3] !== `${taskId}.output`) throw forbidden()
     // A symlink at any level below the trusted task root must not redirect this read.
     if (await fs.realpath(candidate) !== candidate) throw forbidden()
-    const before = await fs.lstat(candidate)
-    if (!before.isFile() || before.nlink !== 1) throw forbidden()
+    const original = await fs.lstat(candidate)
+    if (!original.isFile() || original.nlink !== 1) throw forbidden()
     signal?.throwIfAborted()
     handle = await fs.open(candidate, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
     const opened = await handle.stat()
-    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== before.dev || opened.ino !== before.ino) throw forbidden()
+    if (!opened.isFile() || opened.nlink !== 1 || opened.dev !== original.dev || opened.ino !== original.ino) throw forbidden()
     if (await fs.realpath(candidate) !== candidate) throw forbidden()
     const after = await fs.lstat(candidate)
     if (!after.isFile() || after.dev !== opened.dev || after.ino !== opened.ino) throw forbidden()
     signal?.throwIfAborted()
-    if (!opened.size) return empty('empty')
-    const offset = Math.max(0, opened.size - MAX_BACKGROUND_OUTPUT_BYTES)
-    const buffer = Buffer.alloc(Math.min(opened.size, MAX_BACKGROUND_OUTPUT_BYTES))
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset)
-    signal?.throwIfAborted()
-    // Tail offsets can cut through a UTF-8 code point; omit its continuation bytes.
+    const end = before ?? opened.size
+    if (end > opened.size) throw ApiError.conflict('Task output changed')
+    if (!end) return empty('empty')
+    const offset = Math.max(0, end - MAX_BACKGROUND_OUTPUT_BYTES)
+    const length = end - offset
+    // Look one byte beyond a supplied cursor to reject an end inside a character.
+    const buffer = Buffer.alloc(length + (end < opened.size ? 1 : 0))
+    let read = 0
+    while (read < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, read, buffer.length - read, offset + read)
+      signal?.throwIfAborted()
+      if (!bytesRead) throw ApiError.conflict('Task output changed')
+      read += bytesRead
+    }
+    if (end < opened.size && (buffer[length]! & 0xc0) === 0x80) {
+      throw ApiError.badRequest('Offset splits a UTF-8 character')
+    }
+    // The older page owns the entire split code point. Never advance past the
+    // page on malformed output, or a caller could loop on the same offset.
     let start = 0
-    if (offset) while (start < bytesRead && (buffer[start]! & 0xc0) === 0x80) start++
-    return { taskId, state: bytesRead ? 'available' : 'empty', text: buffer.subarray(start, bytesRead).toString('utf8'), totalBytes: opened.size, truncated: offset > 0 }
+    if (offset) while (start < 3 && (buffer[start]! & 0xc0) === 0x80) start++
+    const startOffset = offset + start
+    const page = buffer.subarray(start, length)
+    const text = end === opened.size ? new StringDecoder('utf8').write(page) : page.toString('utf8')
+    return {
+      taskId, state: 'available', text, totalBytes: opened.size, truncated: startOffset > 0,
+      ...(startOffset || before !== undefined ? { startOffset } : {}),
+    }
   } catch (error) {
     signal?.throwIfAborted()
     if (record(error) && error.code === 'ENOENT') return empty('missing')

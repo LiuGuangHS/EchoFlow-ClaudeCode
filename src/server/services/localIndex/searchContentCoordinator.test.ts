@@ -238,6 +238,61 @@ describe('search content coordinator', () => {
     await coordinator.stop()
   })
 
+  test('normalizes only the newly parsed message roles when indexing legacy transcripts', async () => {
+    const scope = await createTempScope()
+    const project = join(scope, 'projects', '-repo')
+    await mkdir(project, { recursive: true })
+    const source = join(project, 'legacy.jsonl')
+    const contents = [
+      { type: 'user', message: { content: 'legacyquestion' } },
+      { type: 'assistant', message: { role: false, content: 'legacyanswer' } },
+      { type: 'progress', message: { content: 'ignoredprogress' } },
+    ].map(entry => JSON.stringify(entry) + '\n').join('')
+    await writeFile(source, contents)
+    const coordinator = createSearchContentCoordinator({
+      resolveScope: () => scope,
+      resolveDatabasePath: () => join(scope, 'echoflow-code', 'db', 'search-index-v1.sqlite'),
+      createWatcher: () => noOpWatcher(),
+    })
+    try {
+      await coordinator.start()
+      await waitForStatus(coordinator.getStatus, 'ready')
+      expect(coordinator.search('legacyquestion')?.sessions[0]?.matches[0]?.role).toBe('user')
+      expect(coordinator.search('legacyanswer')?.sessions[0]?.matches[0]?.role).toBe('assistant')
+      expect(coordinator.search('ignoredprogress')?.sessions).toEqual([])
+      expect(await readFile(source, 'utf8')).toBe(contents)
+    } finally { await coordinator.stop() }
+  })
+
+  test('counts each unfinished source once and repairs only the completed tails', async () => {
+    const scope = await createTempScope()
+    const project = join(scope, 'projects', '-repo')
+    await mkdir(project, { recursive: true })
+    const paths = ['one', 'two', 'ready'].map(id => join(project, id + '.jsonl'))
+    await Promise.all(paths.map((path, i) => writeFile(path, i === 2 ? userLine('ready') : userLine('partial').trimEnd())))
+    let watcher: ReconciliationWatcherOptions
+    const coordinator = createSearchContentCoordinator({
+      resolveScope: () => scope,
+      resolveDatabasePath: () => join(scope, 'echoflow-code', 'db', 'search-index-v1.sqlite'),
+      createWatcher(options) { watcher = options; return noOpWatcher() },
+    })
+    try {
+      await coordinator.start()
+      expect(await waitForStatus(coordinator.getStatus, 'degraded')).toMatchObject({
+        discovered: 3, indexed: 1, degradedSources: 2, lastErrorCode: 'SEARCH_CONTENT_SOURCE_PENDING',
+      })
+      for (const [i, path] of paths.slice(0, 2).entries()) {
+        await writeFile(path, userLine('partial'))
+        watcher!.onDirty?.()
+        await watcher!.onBatch({ paths: [path], fullSweep: false })
+        expect(coordinator.getStatus()).toMatchObject({ discovered: 3, indexed: i + 2, degradedSources: 1 - i })
+      }
+      expect(coordinator.search('partial')?.sessions).toHaveLength(2)
+    } finally {
+      await coordinator.stop()
+    }
+  })
+
   test('keeps a half-written source on fallback until its JSONL line is complete', async () => {
     const scope = await createTempScope()
     const source = join(scope, 'projects', '-repo', 'pending-session.jsonl')
@@ -395,7 +450,7 @@ describe('search content coordinator', () => {
     const complete = await discoverSearchContentSources(
       scope,
       new AbortController().signal,
-      async batch => candidates.push(...batch),
+      async batch => { candidates.push(...batch) },
     )
     expect(complete).toEqual({ complete: true })
     expect(candidates.find(candidate => candidate.path === nested)?.modifiedAtMs)
@@ -418,7 +473,7 @@ describe('search content coordinator', () => {
     const missingOwner = await discoverSearchContentSources(
       scope,
       new AbortController().signal,
-      async batch => candidates.push(...batch),
+      async batch => { candidates.push(...batch) },
     )
     expect(missingOwner).toEqual({ complete: false })
     expect(candidates.some(candidate => candidate.path === nested)).toBe(false)

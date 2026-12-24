@@ -41,6 +41,7 @@ import {
 import { logFileOperation } from '../../utils/fileOperationAnalytics.js'
 import { formatFileSize } from '../../utils/format.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
+import type { FileState } from '../../utils/fileStateCache.js'
 import {
   compressImageBufferWithTokenLimit,
   createImageMetadataText,
@@ -331,6 +332,7 @@ const outputSchema = lazySchema(() => {
       type: z.literal('file_unchanged'),
       file: z.object({
         filePath: z.string().describe('The path to the file'),
+        nextOffset: z.number().int().positive().optional(),
       }),
     }),
   ])
@@ -338,6 +340,9 @@ const outputSchema = lazySchema(() => {
 type OutputSchema = ReturnType<typeof outputSchema>
 
 export type Output = z.infer<OutputSchema>
+
+// Only text reads know how many lines remained after the cached range.
+type ReadState = FileState & { nextOffset?: number }
 
 export const FileReadTool = buildTool({
   name: FILE_READ_TOOL_NAME,
@@ -546,7 +551,7 @@ export const FileReadTool = buildTool({
       'tengu_read_dedup_killswitch',
       false,
     )
-    const existingState = dedupKillswitch
+    const existingState: ReadState | undefined = dedupKillswitch
       ? undefined
       : readFileState.get(fullFilePath)
     // Only dedup entries that came from a prior Read (offset is always set
@@ -572,7 +577,10 @@ export const FileReadTool = buildTool({
             return {
               data: {
                 type: 'file_unchanged' as const,
-                file: { filePath: file_path },
+                file: {
+                  filePath: file_path,
+                  ...(existingState.nextOffset && { nextOffset: existingState.nextOffset }),
+                },
               },
             }
           }
@@ -697,7 +705,9 @@ export const FileReadTool = buildTool({
         return {
           tool_use_id: toolUseID,
           type: 'tool_result',
-          content: FILE_UNCHANGED_STUB,
+          content: data.file.nextOffset
+            ? `${FILE_UNCHANGED_STUB} To continue, call Read with offset=${data.file.nextOffset}.`
+            : FILE_UNCHANGED_STUB,
         }
       case 'text': {
         let content: string
@@ -1069,12 +1079,15 @@ async function callInner(
 
   await validateContentTokens(content, ext, maxTokens)
 
-  readFileState.set(fullFilePath, {
+  const endLine = lineOffset + lineCount
+  const readState: ReadState = {
     content,
     timestamp: Math.floor(mtimeMs),
     offset,
     limit,
-  })
+    ...(endLine < totalLines && { nextOffset: endLine + 1 }),
+  }
+  readFileState.set(fullFilePath, readState)
   context.nestedMemoryAttachmentTriggers?.add(fullFilePath)
 
   // Snapshot before iterating — a listener that unsubscribes mid-callback

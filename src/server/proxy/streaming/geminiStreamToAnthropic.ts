@@ -10,6 +10,7 @@
  */
 
 import { encodeGeminiThoughtSignature } from '../transform/anthropicToGemini.js'
+import { cloudErrorType } from '../cloudErrors.js'
 import type { AnthropicContentBlock, AnthropicResponse } from '../transform/types.js'
 
 type AnthropicEvent = { event: string; data: Record<string, unknown> }
@@ -78,6 +79,8 @@ export class GeminiToAnthropicConverter {
   private readonly seenCallIds = new Set<string>()
   private finishReason: string | undefined
   private continuationToken: string | undefined
+  private readonly resumed = new Set<string>()
+  private pendingSignature: string | undefined
   private blockReason: string | undefined
   private usage: GeminiUsage | undefined
   private readonly earlierUsage: GeminiUsage[] = []
@@ -88,7 +91,8 @@ export class GeminiToAnthropicConverter {
   constructor(private readonly model: string) {}
 
   push(chunk: unknown): void {
-    const body = record(chunk)
+    const envelope = record(chunk)
+    const body = record(envelope?.response) ?? envelope
     if (!body) throw new GeminiUpstreamError('Gemini upstream sent a malformed response')
     const errorMessage = geminiErrorMessage(body)
     if (errorMessage) {
@@ -122,6 +126,10 @@ export class GeminiToAnthropicConverter {
 
   /** Usage is cumulative within one request, so the next request counts from zero. */
   startContinuation(): void {
+    if (this.continuationToken) {
+      if (this.resumed.has(this.continuationToken)) throw new GeminiUpstreamError('Repeated Gemini continuation token')
+      this.resumed.add(this.continuationToken)
+    }
     this.earlierUsage.push(this.usage ?? {})
     this.usage = undefined
     this.finishReason = undefined
@@ -171,14 +179,18 @@ export class GeminiToAnthropicConverter {
     const part = record(value)
     if (!part) return
     const signature = typeof part.thoughtSignature === 'string' && part.thoughtSignature
-      ? part.thoughtSignature : undefined
+      ? part.thoughtSignature : this.pendingSignature
+    this.pendingSignature = undefined
     const call = record(part.functionCall)
     if (call) {
       this.pushFunctionCall(call, signature)
       return
     }
-    // Inline data, code execution and other part kinds are outside this contract.
-    if (typeof part.text !== 'string') return
+    if (typeof part.text !== 'string' || !part.text) {
+      if (signature && this.openBlock?.type === 'thinking') this.openBlock.signature = signature
+      else this.pendingSignature = signature
+      return
+    }
     if (part.thought === true) {
       if (part.text) {
         this.ensureBlock('thinking')
@@ -187,9 +199,7 @@ export class GeminiToAnthropicConverter {
       if (signature && this.openBlock?.type === 'thinking') this.openBlock.signature = signature
       return
     }
-    // A signature on visible text is optional to replay (Gemini validates only
-    // function calls) and an Anthropic text block has no field to carry it.
-    if (!part.text) return
+    if (signature) this.emitSignature(signature)
     this.ensureBlock('text')
     this.emitDelta({ type: 'text_delta', text: part.text })
   }
@@ -206,16 +216,7 @@ export class GeminiToAnthropicConverter {
       : `toolu_${crypto.randomUUID().replaceAll('-', '')}`
     if (supplied) this.seenCallIds.add(supplied)
 
-    if (signature) {
-      // Kept ahead of its call: the request side attaches it to the next call.
-      const index = this.nextIndex++
-      this.emit('content_block_start', {
-        type: 'content_block_start',
-        index,
-        content_block: { type: 'redacted_thinking', data: encodeGeminiThoughtSignature(signature) },
-      })
-      this.emit('content_block_stop', { type: 'content_block_stop', index })
-    }
+    if (signature) this.emitSignature(signature)
     const index = this.nextIndex++
     this.emit('content_block_start', {
       type: 'content_block_start',
@@ -230,6 +231,16 @@ export class GeminiToAnthropicConverter {
     this.emit('content_block_stop', { type: 'content_block_stop', index })
     this.hasToolCalls = true
     this.emittedContent = true
+  }
+
+  private emitSignature(signature: string): void {
+    this.closeBlock()
+    const index = this.nextIndex++
+    this.emit('content_block_start', {
+      type: 'content_block_start', index,
+      content_block: { type: 'redacted_thinking', data: encodeGeminiThoughtSignature(signature) },
+    })
+    this.emit('content_block_stop', { type: 'content_block_stop', index })
   }
 
   private ensureMessageStart(responseId: unknown): void {
@@ -348,12 +359,14 @@ async function* readSseData(reader: ReadableStreamDefaultReader<Uint8Array>): As
 export function geminiStreamToAnthropic(
   upstream: ReadableStream<Uint8Array>,
   model: string,
-  continueResponse: (continuationToken: string) => Promise<ReadableStream<Uint8Array>>,
+  continueResponse: (continuationToken: string, signal: AbortSignal) => Promise<ReadableStream<Uint8Array>>,
+  redact: (message: string) => string = message => message,
 ): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder()
   const converter = new GeminiToAnthropicConverter(model)
   let reader = upstream.getReader()
   let cancelled = false
+  const continuation = new AbortController()
   const flush = (controller: ReadableStreamDefaultController<Uint8Array>) => {
     for (const { event, data } of converter.drain()) controller.enqueue(encoder.encode(formatSse(event, data)))
   }
@@ -364,6 +377,7 @@ export function geminiStreamToAnthropic(
         while (true) {
           for await (const data of readSseData(reader)) {
             if (cancelled) return
+            if (data.trim() === '[DONE]') break
             let chunk: unknown
             try {
               chunk = JSON.parse(data)
@@ -377,7 +391,9 @@ export function geminiStreamToAnthropic(
           const token = converter.pendingContinuation()
           if (!token) break
           converter.startContinuation()
-          const next = await continueResponse(token)
+          await reader.cancel().catch(() => {})
+          if (cancelled) return
+          const next = await continueResponse(token, continuation.signal)
           if (cancelled) {
             await next.cancel().catch(() => {})
             return
@@ -395,8 +411,8 @@ export function geminiStreamToAnthropic(
         controller.enqueue(encoder.encode(formatSse('error', {
           type: 'error',
           error: {
-            type: err instanceof GeminiUpstreamError ? 'api_error' : 'stream_error',
-            message: err instanceof Error ? err.message : String(err),
+            type: err instanceof GeminiUpstreamError ? cloudErrorType(err.status ?? 502) : 'stream_error',
+            message: redact(err instanceof Error ? err.message : String(err)),
           },
         })))
         controller.close()
@@ -407,6 +423,7 @@ export function geminiStreamToAnthropic(
     },
     async cancel(reason) {
       cancelled = true
+      continuation.abort(reason)
       await reader.cancel(reason)
     },
   })

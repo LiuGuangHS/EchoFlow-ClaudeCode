@@ -9,6 +9,7 @@ import { parseResponsesToolArguments, responsesTerminalStop } from '../transform
 import { encodeOpenAIReasoningEnvelope } from '../transform/openaiReasoning.js'
 import { stringifyOpenAIToolArguments } from '../transform/toolArguments.js'
 import { openaiUsageToAnthropic } from '../transform/usage.js'
+import { reportedServiceTier } from '../../../shared/runtimeModes.js'
 import type {
   OpenAICompatibleUsage,
   OpenAIResponsesReasoningItem,
@@ -447,10 +448,14 @@ function processEvent(
       closeAllReasoningBlocks(state, controller, encoder)
       for (const index of [...state.openIndices].sort((a, b) => a - b)) closeBlock(index, state, controller, encoder)
       const stopReason = terminal === 'max_tokens' ? 'max_tokens' : state.tools.size > 0 ? 'tool_use' : 'end_turn'
+      const tier = reportedServiceTier(response.service_tier)
       controller.enqueue(encoder.encode(formatSse('message_delta', {
         type: 'message_delta',
         delta: { stop_reason: stopReason, stop_sequence: null },
-        usage: openaiUsageToAnthropic(response.usage as OpenAICompatibleUsage | undefined),
+        usage: {
+          ...openaiUsageToAnthropic(response.usage as OpenAICompatibleUsage | undefined),
+          ...(tier ? { service_tier: tier } : {}),
+        },
       })))
       emitMessageStop(state, controller, encoder, state.model)
       return true

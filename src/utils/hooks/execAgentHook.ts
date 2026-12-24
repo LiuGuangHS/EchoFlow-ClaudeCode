@@ -29,6 +29,23 @@ import {
   registerStructuredOutputEnforcement,
 } from './hookHelpers.js'
 import { clearSessionHooks } from './sessionHooks.js'
+import { awaitHookResult } from './hookCancellation.js'
+
+async function* agentHookMessages<T>(source: AsyncIterable<T>, signal: AbortSignal) {
+  const iterator = source[Symbol.asyncIterator]()
+  try {
+    while (!signal.aborted) {
+      const next = await awaitHookResult(signal, () => iterator.next())
+      if (next.done) return
+      if (!signal.aborted) yield next.value
+    }
+  } finally {
+    // A provider can still be inside next() when the parent cancels.
+    const closing = iterator.return?.()
+    if (signal.aborted) void closing?.catch(error => logForDebugging(`Agent hook close: ${error}`))
+    else await closing
+  }
+}
 
 /**
  * Execute an agent-based hook using a multi-turn LLM query
@@ -47,7 +64,9 @@ export async function execAgentHook(
   // programmatic construction, since refactored into VerifyPlanExecutionTool.
   _messages: Message[],
   agentName?: string,
+  budgetMs = Infinity,
 ): Promise<HookResult> {
+  if (signal.aborted) return { hook, outcome: 'cancelled' }
   const effectiveToolUseID = toolUseID || `hook-${randomUUID()}`
 
   // Get transcript path from context
@@ -72,19 +91,23 @@ export async function execAgentHook(
     )
 
     // Setup timeout and combine with parent signal
-    const hookTimeoutMs = hook.timeout ? hook.timeout * 1000 : 60000
+    const hookTimeoutMs = Math.min(budgetMs, hook.timeout ? hook.timeout * 1000 : 60000)
     const hookAbortController = createAbortController()
 
     // Combine parent signal with timeout, and have it abort our controller
     const { signal: parentTimeoutSignal, cleanup: cleanupCombinedSignal } =
       createCombinedAbortSignal(signal, { timeoutMs: hookTimeoutMs })
     const onParentTimeout = () => hookAbortController.abort()
-    parentTimeoutSignal.addEventListener('abort', onParentTimeout)
+    if (parentTimeoutSignal.aborted) onParentTimeout()
+    else parentTimeoutSignal.addEventListener('abort', onParentTimeout, { once: true })
 
     // Combined signal is just our controller's signal now
     const combinedSignal = hookAbortController.signal
+    const hookAgentId = asAgentId(`hook-agent-${randomUUID()}`)
+    let registered = false
 
     try {
+      combinedSignal.throwIfAborted()
       // Create StructuredOutput tool with our schema
       const structuredOutputTool = createStructuredOutputTool()
 
@@ -117,9 +140,6 @@ When done, return your result using the ${SYNTHETIC_OUTPUT_TOOL_NAME} tool with:
 
       const model = hook.model ?? getSmallFastModel()
       const MAX_AGENT_TURNS = 50
-
-      // Create unique agentId for this hook agent
-      const hookAgentId = asAgentId(`hook-agent-${randomUUID()}`)
 
       // Create a modified toolUseContext for the agent
       const agentToolUseContext: ToolUseContext = {
@@ -158,13 +178,14 @@ When done, return your result using the ${SYNTHETIC_OUTPUT_TOOL_NAME} tool with:
         toolUseContext.setAppState,
         hookAgentId,
       )
+      registered = true
 
       let structuredOutputResult: { ok: boolean; reason?: string } | null = null
       let turnCount = 0
       let hitMaxTurns = false
 
       // Use query() for multi-turn execution
-      for await (const message of query({
+      const stream = query({
         messages: agentMessages,
         systemPrompt,
         userContext: {},
@@ -172,7 +193,8 @@ When done, return your result using the ${SYNTHETIC_OUTPUT_TOOL_NAME} tool with:
         canUseTool: hasPermissionsToUseTool,
         toolUseContext: agentToolUseContext,
         querySource: 'hook_agent',
-      })) {
+      })
+      for await (const message of agentHookMessages(stream, combinedSignal)) {
         // Process stream events to update response length in the spinner
         handleMessageFromStream(
           message,
@@ -226,11 +248,7 @@ When done, return your result using the ${SYNTHETIC_OUTPUT_TOOL_NAME} tool with:
         }
       }
 
-      parentTimeoutSignal.removeEventListener('abort', onParentTimeout)
-      cleanupCombinedSignal()
-
-      // Clean up the session hook we registered for this agent
-      clearSessionHooks(toolUseContext.setAppState, hookAgentId)
+      if (parentTimeoutSignal.aborted) return { hook, outcome: 'cancelled' }
 
       // Check if we got a result
       if (!structuredOutputResult) {
@@ -302,9 +320,6 @@ When done, return your result using the ${SYNTHETIC_OUTPUT_TOOL_NAME} tool with:
         }),
       }
     } catch (error) {
-      parentTimeoutSignal.removeEventListener('abort', onParentTimeout)
-      cleanupCombinedSignal()
-
       if (combinedSignal.aborted) {
         return {
           hook,
@@ -312,6 +327,10 @@ When done, return your result using the ${SYNTHETIC_OUTPUT_TOOL_NAME} tool with:
         }
       }
       throw error
+    } finally {
+      parentTimeoutSignal.removeEventListener('abort', onParentTimeout)
+      cleanupCombinedSignal()
+      if (registered) clearSessionHooks(toolUseContext.setAppState, hookAgentId)
     }
   } catch (error) {
     const errorMsg = errorMessage(error)

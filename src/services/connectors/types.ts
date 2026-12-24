@@ -1,11 +1,15 @@
 export type NativeConnectorId = 'feishu' | 'dingtalk' | 'wecom'
 export type ConnectorId = string
 export type ConnectorCategory = 'office' | 'development' | 'search' | 'maps' | 'data' | 'design' | 'productivity' | 'finance' | 'legal'
-export type ConnectorAction = 'prepare' | 'authenticate' | 'check' | 'cancel' | 'deactivate' | 'remove'
+export type ConnectorAction = 'prepare' | 'authenticate' | 'check' | 'cancel' | 'deactivate' | 'remove' | 'set-tool' | 'revoke'
+export type ConnectorAuthMode = 'none' | 'oauth' | 'api-key'
+export type CustomConnector = { name: string; endpoint: string; transport: 'http' | 'sse' }
 export type ConnectorStatus = 'not-installed' | 'preparing' | 'needs-auth' | 'authorizing' | 'configured' | 'ready' | 'disabled' | 'error'
 
 export type ConnectorDefinition = {
   id: ConnectorId
+  custom?: CustomConnector
+  authMode?: ConnectorAuthMode
   displayName?: string
   description?: string
   category?: ConnectorCategory
@@ -33,6 +37,10 @@ export type ConnectorOperation = {
 }
 
 export type ConnectorDto = ConnectorDefinition & {
+  cleanupPending?: boolean
+  tools?: string[]
+  disabledTools?: string[]
+  hasStoredKey?: boolean
   supported: boolean
   installed: boolean
   installedVersion?: string
@@ -50,6 +58,10 @@ export type ConnectorDto = ConnectorDefinition & {
 }
 
 export type ConnectorActionOptions = {
+  custom?: CustomConnector
+  authMode?: ConnectorAuthMode
+  operationId?: string
+  tool?: { name: string; enabled: boolean }
   configuration?: Record<string, string>
   acknowledgeSharedCredentials?: boolean
   sessionId?: string
@@ -64,6 +76,7 @@ export type ConnectorInstallation = {
 
 export type ConnectorCheck = {
   authenticated: boolean
+  tools?: string[]
   accountLabel?: string
   verification?: 'local' | 'remote'
 }
@@ -71,11 +84,12 @@ export type ConnectorCheck = {
 export type ConnectorProgress = (phase: string, authUrl?: string) => void
 
 export interface ConnectorAdapter {
-  configure?(configuration: Record<string, string>): Promise<void>
+  configure?(configuration: Record<string, string>): Promise<void | (() => void)>
+  checkConfiguration?(configuration: Record<string, string>, signal: AbortSignal): Promise<ConnectorCheck>
   prepare(signal: AbortSignal, progress: ConnectorProgress): Promise<ConnectorInstallation>
   authenticate(installation: ConnectorInstallation, signal: AbortSignal, progress: ConnectorProgress): Promise<void>
   check(installation: ConnectorInstallation, signal: AbortSignal): Promise<ConnectorCheck>
-  deactivate(): Promise<void>
+  deactivate(revokeOAuth?: boolean): Promise<void>
   remove(installation: ConnectorInstallation): Promise<void>
 }
 

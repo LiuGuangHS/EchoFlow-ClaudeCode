@@ -97,6 +97,31 @@ async function receiveResponse(events: unknown[], fallback = false, earlyReturn 
 }
 
 
+test('tool input opens a timing span, while empty text and interrupted output have no TTFT', async () => {
+  const { getTotalTtftCount } = await import('../../bootstrap/state.js')
+  const before = getTotalTtftCount()
+  const tool = await receiveResponse([...fixtureEvents('tool_use'), terminal('tool_use'), { type: 'message_stop' }])
+  expect(tool[0]?.ttftMs).toBeGreaterThanOrEqual(0)
+  expect(tool[0]?.durationMs).toBe(tool[0]?.ttftMs + tool[0]?.decodeMs)
+  const empty = fixtureEvents()
+  empty[2] = { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '' } }
+  const noToken = await receiveResponse([...empty, terminal(), { type: 'message_stop' }])
+  expect(noToken[0]?.ttftMs).toBeUndefined()
+  expect(noToken[0]?.otps).toBeUndefined()
+  const partial = await receiveResponse([...fixtureEvents(), { type: 'message_stop' }])
+  expect(partial.some(message => message.isApiErrorMessage)).toBe(true)
+  expect(partial.some(message => message.ttftMs !== undefined)).toBe(false)
+  // These are insights queries, not requests made by the main conversation.
+  expect(getTotalTtftCount()).toBe(before)
+})
+
+test('accepted stop_reason without a final stop has latency but no decode rate', async () => {
+  const [reply] = await receiveResponse([...fixtureEvents(), terminal()])
+  expect(reply?.ttftMs).toBeGreaterThanOrEqual(0)
+  expect(reply?.decodeMs).toBe(0)
+  expect(reply?.otps).toBeUndefined()
+})
+
 test('review: generator.return at terminal assistant yield records cumulative usage exactly once', async () => {
   const { getTotalInputTokens, getTotalOutputTokens } = await import('../../bootstrap/state.js')
   const before = { input: getTotalInputTokens(), output: getTotalOutputTokens() }
@@ -115,6 +140,9 @@ test('review: streaming and non-streaming fallback bill their own cumulative usa
       type: 'error', error: { type: 'stream_error', message: 'fixture stream error' },
     }], true)
     expect(JSON.stringify(messages)).toContain('fallback')
+    expect(messages.at(-1)?.durationMs).toBeGreaterThanOrEqual(0)
+    expect(messages.at(-1)?.ttftMs).toBeUndefined()
+    expect(messages.at(-1)?.decodeMs).toBeUndefined()
     expect(getTotalInputTokens() - before.input).toBe(18)
     expect(getTotalOutputTokens() - before.output).toBe(18)
   } finally {

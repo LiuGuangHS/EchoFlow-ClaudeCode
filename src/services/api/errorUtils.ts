@@ -262,6 +262,11 @@ export function formatAPIError(error: APIError): string {
 
 /** Bounded text safe to copy into a diagnostic report. */
 export function sanitizeRetryDiagnosticText(value: string): string {
+  return redactRetryDiagnosticText(value).slice(0, 2000)
+}
+
+/** Preserve length information for consumers that indicate truncated output. */
+export function redactRetryDiagnosticText(value: string): string {
   return redactSecrets(value)
     .replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]+/gi, '$1[REDACTED]')
     .replace(
@@ -274,5 +279,4 @@ export function sanitizeRetryDiagnosticText(value: string): string {
     .replace(/(https?:\/\/)[^/\s@]+@/gi, '$1[REDACTED]@')
     .replace(/([?&](?:api[_-]?key|token|auth|access_token|refresh_token|key)=)[^&\s]+/gi, '$1[REDACTED]')
     .replace(/\bsk-[A-Za-z0-9._-]{8,}\b/g, '[REDACTED]')
-    .slice(0, 2000)
 }

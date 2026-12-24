@@ -10,7 +10,8 @@
  */
 
 import { createHash } from 'crypto'
-import { constants as fsConstants } from 'fs'
+import { constants as fsConstants, createReadStream } from 'fs'
+import { createInterface } from 'node:readline'
 import * as fs from 'fs/promises'
 import * as path from 'path'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
@@ -28,6 +29,7 @@ import {
   saveWorkflowScript,
 } from '../../utils/workflows/save.js'
 import { compileWorkflowScript } from '../../utils/workflows/compile.js'
+import { settleWorkflowProgress } from '../../utils/workflows/types.js'
 import type {
   WorkflowAgentEvent,
   WorkflowDefinition,
@@ -36,11 +38,6 @@ import type {
 } from '../../utils/workflows/types.js'
 import { readWorkflowTranscriptProjection } from './workflowTranscriptProjection.js'
 import { ApiError } from '../middleware/errorHandler.js'
-import {
-  sessionService,
-  type SessionTaskNotification,
-} from './sessionService.js'
-
 export type WorkflowDefinitionSummary = {
   name: string
   description: string
@@ -128,6 +125,7 @@ type PersistedWorkflowLaunch = {
 }
 
 type PersistedWorkflowTerminal = {
+  workflowRunId?: string
   taskId: string
   toolUseId?: string
   ownerAgentId?: string
@@ -143,7 +141,10 @@ type PersistedWorkflowLifecycle = {
   terminals: PersistedWorkflowTerminal[]
 }
 
+type SessionDir = { sessionId: string; dir: string }
+
 type WorkflowJournalState = {
+  results: Map<string, WorkflowRunDetail['agents'][number]>
   resultAgentIds: Set<string>
   startedAgentIds: Set<string>
 }
@@ -202,7 +203,7 @@ function workflowLaunchFromValue(
   const taskType = nonEmptyString(value.taskType) ?? nonEmptyString(value.task_type)
   const status = nonEmptyString(value.status)
   if (
-    runId?.startsWith('wf_') &&
+    runId && /^wf_[a-z0-9_-]+$/i.test(runId) &&
     taskId &&
     (taskType === 'local_workflow' || status === 'async_launched')
   ) {
@@ -410,12 +411,23 @@ class WorkflowService {
    * Runs from before that field existed still list their agents, ungrouped.
    */
   async reconstructSessionRuns(sessionId: string): Promise<ReconstructedRun[]> {
+    const runs = await this.reconstructRuns(sessionId)
+    for (const run of runs) {
+      if (run.agents.length > WORKFLOW_MAX_PROGRESS_ROWS) {
+        run.agents = run.agents.slice(-WORKFLOW_MAX_PROGRESS_ROWS)
+      }
+    }
+    return runs
+  }
+
+  private async reconstructRuns(sessionId: string): Promise<ReconstructedRun[]> {
     this.assertEnabled()
-    const [runs, sessionDirs] = await Promise.all([
-      this.listRuns({ sessionId }),
-      this.findSessionDirs(sessionId),
+    const sessionDirs = await this.findSessionDirs(sessionId)
+    const [runs, lifecycle] = await Promise.all([
+      this.listRunScripts(sessionDirs),
+      this.readSessionWorkflowLifecycle(sessionId, sessionDirs),
     ])
-    const lifecycle = await this.readSessionWorkflowLifecycle(sessionId, sessionDirs)
+    const terminals = resolveWorkflowTerminals(lifecycle)
 
     const byRunId = new Map<string, ReconstructedRun>()
     for (const run of runs) {
@@ -423,20 +435,20 @@ class WorkflowService {
         runId: run.runId,
         taskId: run.runId,
         workflowName: run.workflowName,
-        status: run.status === 'unknown' ? 'running' : run.status,
+        status: 'running',
         startedAt: run.startedAt,
         updatedAt: run.startedAt,
         agents: [],
       })
     }
     for (const launch of lifecycle.launchesByRunId.values()) {
-      if (byRunId.has(launch.runId)) continue
-      const startedAt = parseTimestamp(launch.timestamp) ?? 0
+      const script = byRunId.get(launch.runId)
+      const startedAt = parseTimestamp(launch.timestamp) ?? script?.startedAt ?? 0
       byRunId.set(launch.runId, {
         runId: launch.runId,
         taskId: launch.taskId,
         ...(launch.ownerAgentId ? { ownerAgentId: launch.ownerAgentId } : {}),
-        workflowName: launch.workflowName,
+        workflowName: script?.workflowName ?? launch.workflowName,
         status: 'running',
         startedAt,
         updatedAt: startedAt,
@@ -504,35 +516,11 @@ class WorkflowService {
       })
     }
 
-    const persistedProgress = await this.readPersistedProgress(
-      sessionId,
-      new Set(byRunId.keys()),
-      lifecycle.launchesByRunId,
-    )
-    for (const [runId, progress] of persistedProgress) {
-      const run = byRunId.get(runId)
-      if (run) run.progress = progress
-    }
-
     for (const run of byRunId.values()) {
-      const launch = lifecycle.launchesByRunId.get(run.runId)
-      if (launch) {
-        run.taskId = launch.taskId
-        if (launch.ownerAgentId) run.ownerAgentId = launch.ownerAgentId
-        const launchedAt = parseTimestamp(launch.timestamp)
-        if (launchedAt !== undefined) {
-          run.startedAt = launchedAt
-          run.updatedAt = launchedAt
-        }
-      }
-      const terminal = launch
-        ? this.findWorkflowTerminal(
-            lifecycle.terminals,
-            launch,
-            lifecycle.launchesByRunId.values(),
-          )
-        : undefined
-      if (terminal) {
+      const terminal = terminals.get(run.runId)
+      if (terminal && (!run.ownerAgentId || terminal.ownerAgentId === run.ownerAgentId)) {
+        run.taskId = terminal.taskId
+        if (terminal.ownerAgentId) run.ownerAgentId = terminal.ownerAgentId
         run.status = terminal.status
         const endedAt = parseTimestamp(terminal.timestamp)
         if (endedAt !== undefined) {
@@ -540,12 +528,18 @@ class WorkflowService {
           run.endedAt = endedAt
         }
         if (terminal.result) run.result = terminal.result
+        if (terminal.outputFile) {
+          const progress = await this.readTaskOutputProgress(sessionId, run.runId, terminal)
+          if (progress.some(row => row.type === 'workflow_agent')) {
+            run.progress = settleWorkflowProgress(progress, terminal.status)
+          }
+        }
         if (terminal.status === 'failed' || terminal.status === 'stopped') {
           run.error = terminal.summary
         }
       }
 
-      const journal = await this.readJournalState(sessionId, run.runId)
+      const journal = await this.readJournal(sessionDirs, run.runId)
       for (const agent of run.agents) {
         if (journal.resultAgentIds.has(agent.agentId)) {
           agent.state = 'done'
@@ -583,7 +577,8 @@ class WorkflowService {
     run: ReconstructedRun
     agent: ReconstructedRun['agents'][number]
   } | null> {
-    const runs = await this.reconstructSessionRuns(sessionId)
+    // Direct transcript lookups can address an agent outside the canvas window.
+    const runs = await this.reconstructRuns(sessionId)
     for (const run of runs) {
       const agent = run.agents.find(candidate => candidate.agentId === agentId)
       if (agent) return { run, agent }
@@ -599,56 +594,10 @@ class WorkflowService {
    * JSON that already contains that fact. Only regular task output files for
    * this exact session/task are accepted; transcript paths are user-owned.
    */
-  private async readPersistedProgress(
-    sessionId: string,
-    runIds: Set<string>,
-    launchesByRunId: ReadonlyMap<string, PersistedWorkflowLaunch>,
-  ): Promise<Map<string, WorkflowProgressEvent[]>> {
-    let notifications: SessionTaskNotification[]
-    try {
-      notifications = await sessionService.getSessionTaskNotifications(sessionId)
-    } catch {
-      return new Map()
-    }
-
-    const byRunId = new Map<
-      string,
-      Array<{ notification: SessionTaskNotification; order: number }>
-    >()
-    notifications.forEach((notification, order) => {
-      const runId = notification.workflowRunId
-      if (!runId || !runIds.has(runId)) return
-      const launch = launchesByRunId.get(runId)
-      if (launch && !notificationMatchesWorkflowLaunch(notification, launch)) return
-      const candidates = byRunId.get(runId) ?? []
-      candidates.push({ notification, order })
-      byRunId.set(runId, candidates)
-    })
-
-    const result = new Map<string, WorkflowProgressEvent[]>()
-    for (const [runId, candidates] of byRunId) {
-      candidates.sort((a, b) => {
-        const byTime = notificationTime(b.notification) - notificationTime(a.notification)
-        return byTime || b.order - a.order
-      })
-      const latest = candidates[0]
-      if (latest) {
-        const progress = await this.readTaskOutputProgress(
-          sessionId,
-          runId,
-          latest.notification,
-        )
-        if (!progress.some(event => event.type === 'workflow_agent')) continue
-        result.set(runId, progress)
-      }
-    }
-    return result
-  }
-
   private async readTaskOutputProgress(
     sessionId: string,
     runId: string,
-    notification: SessionTaskNotification,
+    notification: PersistedWorkflowTerminal,
   ): Promise<WorkflowProgressEvent[]> {
     if (!notification.outputFile) return []
     const root = path.resolve(getClaudeTempDir())
@@ -731,13 +680,14 @@ class WorkflowService {
       if (!runId) continue
       const run = byRunId.get(runId)
       if (!run) continue
+      if (meta.ownerAgentId && run.ownerAgentId && run.ownerAgentId !== meta.ownerAgentId) continue
       if (meta.ownerAgentId && !run.ownerAgentId) {
         run.ownerAgentId = meta.ownerAgentId
       }
       const agentId = entry.replace(/^agent-/, '').replace(/\.meta\.json$/, '')
       if (run.agents.some(agent => agent.agentId === agentId)) continue
       fallbackIndex += 1
-      const agentIndex = meta.workflow?.agentIndex ?? fallbackIndex
+      const agentIndex = safeInteger(meta.workflow?.agentIndex) ?? fallbackIndex
       const agent: ReconstructedRun['agents'][number] = {
         agentId,
         label:
@@ -769,18 +719,11 @@ class WorkflowService {
     }
   }
 
-  /** Every run whose script the CLI persisted, newest first. */
-  async listRuns(options?: {
-    sessionId?: string
-    limit?: number
-  }): Promise<WorkflowRunSummary[]> {
-    this.assertEnabled()
-    const runs: WorkflowRunSummary[] = []
-    const [runDirs, sessionDirs] = await Promise.all([
-      this.findRunDirs(options?.sessionId),
-      this.findSessionDirs(options?.sessionId),
-    ])
-    for (const { sessionId, dir } of runDirs) {
+  private async listRunScripts(sessionDirs: SessionDir[]): Promise<WorkflowRunSummary[]> {
+    const runs = new Map<string, WorkflowRunSummary>()
+    for (const session of sessionDirs) {
+      const sessionId = session.sessionId
+      const dir = path.join(session.dir, 'workflows')
       let entries: string[]
       try {
         entries = await fs.readdir(dir)
@@ -794,51 +737,62 @@ class WorkflowService {
         const scriptPath = path.join(dir, entry)
         let startedAt = 0
         try {
-          startedAt = (await fs.stat(scriptPath)).mtimeMs
+          const stats = await fs.lstat(scriptPath)
+          if (!stats.isFile()) continue
+          startedAt = stats.mtimeMs
         } catch {
           continue
         }
-        const journal = await this.readJournal(sessionId, runId!)
-        runs.push({
+        const key = JSON.stringify([sessionId, runId])
+        const previous = runs.get(key)
+        if (previous && previous.startedAt >= startedAt) continue
+        runs.set(key, {
           runId: runId!,
           sessionId,
           workflowName: workflowName!,
           scriptPath,
           startedAt,
-          completedAgents: journal.length,
+          completedAgents: 0,
           status: 'unknown',
         })
       }
     }
 
+    return [...runs.values()].sort((a, b) => b.startedAt - a.startedAt)
+  }
+
+  /** Only read journals for unique scripts inside the requested history window. */
+  async listRuns(options?: { sessionId?: string; limit?: number }): Promise<WorkflowRunSummary[]> {
+    this.assertEnabled()
+    const sessionDirs = await this.findSessionDirs(options?.sessionId)
+    const scripts = await this.listRunScripts(sessionDirs)
+    const runs = options?.limit ? scripts.slice(0, options.limit) : scripts
     for (const sessionId of new Set(runs.map(run => run.sessionId))) {
-      const scopedSessionDirs = sessionDirs.filter(sessionDir => sessionDir.sessionId === sessionId)
-      const lifecycle = await this.readSessionWorkflowLifecycle(sessionId, scopedSessionDirs)
+      const dirs = sessionDirs.filter(session => session.sessionId === sessionId)
+      const lifecycle = await this.readSessionWorkflowLifecycle(sessionId, dirs)
+      const terminals = resolveWorkflowTerminals(lifecycle)
       for (const run of runs.filter(candidate => candidate.sessionId === sessionId)) {
-        const launch = lifecycle.launchesByRunId.get(run.runId)
-        const terminal = launch
-          ? this.findWorkflowTerminal(
-              lifecycle.terminals,
-              launch,
-              lifecycle.launchesByRunId.values(),
-            )
-          : undefined
-        run.status = terminal?.status ?? 'running'
+        run.status = terminals.get(run.runId)?.status ?? 'running'
+        run.completedAgents = (await this.readJournal(dirs, run.runId)).results.size
       }
     }
-    runs.sort((a, b) => b.startedAt - a.startedAt)
-    return options?.limit ? runs.slice(0, options.limit) : runs
+    return runs
   }
 
   async getRun(sessionId: string, runId: string): Promise<WorkflowRunDetail> {
     this.assertEnabled()
-    const runs = await this.listRuns({ sessionId })
+    const dirs = await this.findSessionDirs(sessionId)
+    const runs = await this.listRunScripts(dirs)
     const summary = runs.find(run => run.runId === runId)
     if (!summary) throw ApiError.notFound(`Unknown workflow run: ${runId}`)
 
     const script = await fs.readFile(summary.scriptPath, 'utf8')
     const parsed = parseWorkflowScript(script)
-    const agents = await this.readJournal(sessionId, runId)
+    const lifecycle = await this.readSessionWorkflowLifecycle(sessionId, dirs)
+    summary.status = resolveWorkflowTerminals(lifecycle).get(runId)?.status ?? 'running'
+    const journal = await this.readJournal(dirs, runId, true)
+    const agents = [...journal.results.values()]
+    summary.completedAgents = agents.length
 
     return {
       ...summary,
@@ -847,23 +801,6 @@ class WorkflowService {
       phases: 'error' in parsed ? undefined : parsed.meta.phases,
       agents,
     }
-  }
-
-  /** `<projects>/<project>/<sessionId>/workflows` directories to scan. */
-  private async findRunDirs(
-    sessionId?: string,
-  ): Promise<Array<{ sessionId: string; dir: string }>> {
-    const found: Array<{ sessionId: string; dir: string }> = []
-    for (const session of await this.findSessionDirs(sessionId)) {
-      const dir = path.join(session.dir, 'workflows')
-      try {
-        if (!(await fs.stat(dir)).isDirectory()) continue
-      } catch {
-        continue
-      }
-      found.push({ sessionId: session.sessionId, dir })
-    }
-    return found
   }
 
   /** Session artifact directories, including transcript-only workflow runs. */
@@ -976,29 +913,30 @@ class WorkflowService {
     const timestamp = nonEmptyString(entry.timestamp)
     const message = isObjectRecord(entry.message) ? entry.message : undefined
     const blocks = Array.isArray(message?.content) ? message.content : []
-    const resultBlock = blocks.find(block => (
-      isObjectRecord(block) && block.type === 'tool_result'
-    ))
-    const toolUseId = isObjectRecord(resultBlock)
-      ? nonEmptyString(resultBlock.tool_use_id)
-      : undefined
-    const launchCandidates = [
-      entry.toolUseResult,
-      ...blocks.flatMap(block => (
-        isObjectRecord(block) && block.type === 'tool_result' ? [block.content] : []
-      )),
-    ]
+    const results = blocks.filter(block => isObjectRecord(block) && block.type === 'tool_result')
+    const launchCandidates = results.map(block => ({
+      content: block.content,
+      toolUseId: nonEmptyString(block.tool_use_id),
+    }))
+    if (entry.toolUseResult) {
+      launchCandidates.unshift({
+        content: entry.toolUseResult,
+        toolUseId: results.length === 1 ? nonEmptyString(results[0]?.tool_use_id) : undefined,
+      })
+    }
     for (const candidate of launchCandidates) {
-      const launch = workflowLaunchFromValue(candidate, {
-        ...(transcriptOwnerAgentId ? { ownerAgentId: transcriptOwnerAgentId } : {}),
-        ...(timestamp ? { timestamp } : {}),
-        ...(toolUseId ? { toolUseId } : {}),
+      const launch = workflowLaunchFromValue(candidate.content, {
+        ownerAgentId: transcriptOwnerAgentId,
+        timestamp,
+        toolUseId: candidate.toolUseId,
       })
       if (!launch) continue
       const existing = lifecycle.launchesByRunId.get(launch.runId)
       const existingAt = parseTimestamp(existing?.timestamp) ?? Number.NEGATIVE_INFINITY
       const launchAt = parseTimestamp(launch.timestamp) ?? Number.NEGATIVE_INFINITY
-      if (!existing || launchAt > existingAt) {
+      if (!existing || launchAt > existingAt ||
+          (launchAt === existingAt && launch.ownerAgentId === existing.ownerAgentId &&
+            (launch.taskId !== existing.taskId || !existing.toolUseId))) {
         lifecycle.launchesByRunId.set(launch.runId, launch)
       }
     }
@@ -1015,6 +953,7 @@ class WorkflowService {
       if (status && taskId) {
         lifecycle.terminals.push({
           taskId,
+          workflowRunId: nonEmptyString(persisted.workflowRunId),
           ...(nonEmptyString(persisted.toolUseId)
             ? { toolUseId: nonEmptyString(persisted.toolUseId) }
             : {}),
@@ -1034,14 +973,21 @@ class WorkflowService {
       }
     }
 
-    for (const text of stringsInValue(message?.content)) {
-      if (!text.includes('<task-notification>')) continue
+    let content = message?.role === 'assistant' ? undefined : message?.content
+    if (entry.type === 'queue-operation') content = entry.content
+    if (entry.type === 'attachment' && isObjectRecord(entry.attachment) &&
+        entry.attachment.type === 'queued_command' && entry.attachment.commandMode !== 'prompt') {
+      content = entry.attachment.prompt
+    }
+    for (const text of stringsInValue(content).flatMap(value =>
+      value.match(/<task-notification>[\s\S]*?<\/task-notification>/g) ?? [])) {
       const status = normalizePersistedStatus(xmlValue(text, 'status'))
       const taskId = xmlValue(text, 'task-id')
       if (!status || !taskId) continue
       const ownerAgentId = xmlValue(text, 'owner-agent-id') ?? transcriptOwnerAgentId
       lifecycle.terminals.push({
         taskId,
+        workflowRunId: xmlValue(text, 'workflow-run-id'),
         ...(xmlValue(text, 'tool-use-id') ? { toolUseId: xmlValue(text, 'tool-use-id') } : {}),
         ...(ownerAgentId ? { ownerAgentId } : {}),
         status,
@@ -1055,118 +1001,51 @@ class WorkflowService {
     }
   }
 
-  private findWorkflowTerminal(
-    terminals: PersistedWorkflowTerminal[],
-    launch: PersistedWorkflowLaunch,
-    launches: Iterable<PersistedWorkflowLaunch>,
-  ): PersistedWorkflowTerminal | undefined {
-    const launchAt = parseTimestamp(launch.timestamp)
-    const nextLaunchAt = [...launches]
-      .filter(candidate => (
-        candidate.runId !== launch.runId &&
-        candidate.taskId === launch.taskId &&
-        candidate.ownerAgentId === launch.ownerAgentId &&
-        (!launch.toolUseId || !candidate.toolUseId || candidate.toolUseId === launch.toolUseId)
-      ))
-      .map(candidate => parseTimestamp(candidate.timestamp))
-      .filter((timestamp): timestamp is number => (
-        timestamp !== undefined && (launchAt === undefined || timestamp > launchAt)
-      ))
-      .sort((left, right) => left - right)[0]
-    const exact = terminals.filter((terminal) => {
-      const terminalAt = parseTimestamp(terminal.timestamp)
-      return terminal.taskId === launch.taskId &&
-        terminal.ownerAgentId === launch.ownerAgentId &&
-        (!launch.toolUseId || !terminal.toolUseId || terminal.toolUseId === launch.toolUseId) &&
-        (launchAt === undefined || terminalAt === undefined || terminalAt >= launchAt) &&
-        (nextLaunchAt === undefined || terminalAt === undefined || terminalAt < nextLaunchAt)
-    })
-    return exact
-      .sort((left, right) => (
-        (parseTimestamp(right.timestamp) ?? 0) - (parseTimestamp(left.timestamp) ?? 0)
-      ))[0]
-  }
-
-  private async readJournalState(
-    sessionId: string,
+  private async readJournal(
+    sessions: SessionDir[],
     runId: string,
+    includeValues = false,
   ): Promise<WorkflowJournalState> {
     const state: WorkflowJournalState = {
+      results: new Map(),
       resultAgentIds: new Set(),
       startedAgentIds: new Set(),
     }
-    for (const session of await this.findSessionDirs(sessionId)) {
-      const journalPath = path.join(
-        session.dir,
-        'subagents',
-        'workflows',
-        runId,
-        'journal.jsonl',
-      )
-      let raw: string
+    for (const session of sessions) {
+      const journalPath = path.join(session.dir, 'subagents', 'workflows', runId, 'journal.jsonl')
+      const stream = createReadStream(journalPath, { encoding: 'utf8' })
+      const lines = createInterface({ input: stream, crlfDelay: Infinity })
       try {
-        raw = await fs.readFile(journalPath, 'utf8')
-      } catch {
-        continue
-      }
-      for (const line of raw.split('\n')) {
-        try {
-          const entry = JSON.parse(line) as { type?: string; agentId?: string }
-          if (!entry.agentId) continue
+        for await (const line of lines) {
+          let entry: unknown
+          try {
+            entry = JSON.parse(line)
+          } catch {
+            // A partially written tail does not invalidate earlier transitions.
+            continue
+          }
+          if (!isObjectRecord(entry) || typeof entry.agentId !== 'string') continue
           if (entry.type === 'started') state.startedAgentIds.add(entry.agentId)
-          if (entry.type === 'result') state.resultAgentIds.add(entry.agentId)
-        } catch {
-          // A partially written tail does not invalidate earlier transitions.
+          if (entry.type !== 'result') continue
+          state.resultAgentIds.add(entry.agentId)
+          if (typeof entry.key !== 'string') continue
+          // Match WorkflowJournal.load(): a later result replaces the same
+          // chained key. Do not retain raw prompts or unrequested values.
+          const digest = createHash('sha256').update(entry.key).digest('hex')
+          state.results.set(digest, {
+            key: digest.slice(0, 12),
+            agentId: entry.agentId,
+            result: includeValues ? entry.result : undefined,
+          })
         }
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      } finally {
+        lines.close()
+        stream.destroy()
       }
     }
     return state
-  }
-
-  private async readJournal(
-    sessionId: string,
-    runId: string,
-  ): Promise<Array<{ key: string; agentId: string; result: unknown }>> {
-    const dirs = await this.findRunDirs(sessionId)
-    for (const { dir } of dirs) {
-      const journalPath = path.join(
-        path.dirname(dir),
-        'subagents',
-        'workflows',
-        runId,
-        'journal.jsonl',
-      )
-      let raw: string
-      try {
-        raw = await fs.readFile(journalPath, 'utf8')
-      } catch {
-        continue
-      }
-      const results: Array<{ key: string; agentId: string; result: unknown }> = []
-      for (const line of raw.split('\n')) {
-        if (line.trim() === '') continue
-        try {
-          const entry = JSON.parse(line) as {
-            type: string
-            key: string
-            agentId: string
-            result?: unknown
-          }
-          if (entry.type !== 'result') continue
-          results.push({
-            // The raw key chains every prior prompt; hash it so the API stays
-            // small and does not leak the whole prompt history.
-            key: createHash('sha256').update(entry.key).digest('hex').slice(0, 12),
-            agentId: entry.agentId,
-            result: entry.result,
-          })
-        } catch {
-          continue
-        }
-      }
-      return results
-    }
-    return []
   }
 
   private async assertNotSymlink(filePath: string): Promise<void> {
@@ -1194,27 +1073,63 @@ class WorkflowService {
   }
 }
 
-function notificationTime(notification: SessionTaskNotification): number {
-  const parsed = Date.parse(notification.timestamp ?? '')
-  return Number.isFinite(parsed) ? parsed : 0
-}
+// Match the launch and terminal from the same bounded transcript projection.
+// An older attempt may finish after its replacement already started.
+function resolveWorkflowTerminals(lifecycle: PersistedWorkflowLifecycle): Map<string, PersistedWorkflowTerminal> {
+  const byTask = new Map<string, PersistedWorkflowLaunch[]>()
+  const taskKey = (item: { taskId: string; ownerAgentId?: string }) =>
+    JSON.stringify([item.ownerAgentId ?? null, item.taskId])
+  for (const launch of lifecycle.launchesByRunId.values()) {
+    const key = taskKey(launch)
+    const attempts = byTask.get(key) ?? []
+    attempts.push(launch)
+    byTask.set(key, attempts)
+  }
 
-function notificationMatchesWorkflowLaunch(
-  notification: SessionTaskNotification,
-  launch: PersistedWorkflowLaunch,
-): boolean {
-  if (
-    notification.taskId !== launch.taskId ||
-    notification.ownerAgentId !== launch.ownerAgentId
-  ) {
-    return false
+  const resolved = new Map<string, PersistedWorkflowTerminal>()
+  const unlaunched = new Map<string, Set<string>>()
+  const ambiguousOwners = new Set<string>()
+  const terminals = [...lifecycle.terminals].sort((left, right) =>
+    (parseTimestamp(left.timestamp) ?? 0) - (parseTimestamp(right.timestamp) ?? 0))
+  for (const terminal of terminals) {
+    const key = taskKey(terminal)
+    const runId = terminal.workflowRunId
+    if (runId && !lifecycle.launchesByRunId.has(runId)) {
+      // A compacted transcript can retain the receipt and script but lose
+      // the tool result. Pick the newest distinct task, never a late repeat.
+      const seen = unlaunched.get(runId) ?? new Set<string>()
+      if (seen.has(key)) continue
+      if (seen.size && resolved.get(runId)?.ownerAgentId !== terminal.ownerAgentId) {
+        ambiguousOwners.add(runId)
+      }
+      seen.add(key)
+      unlaunched.set(runId, seen)
+      resolved.set(runId, terminal)
+      continue
+    }
+    const endedAt = parseTimestamp(terminal.timestamp)
+    const matches = (byTask.get(key) ?? []).filter(launch => {
+      if (runId && launch.runId !== runId) return false
+      if (launch.toolUseId && terminal.toolUseId && launch.toolUseId !== terminal.toolUseId) return false
+      const startedAt = parseTimestamp(launch.timestamp)
+      return startedAt === undefined || endedAt === undefined || endedAt >= startedAt
+    })
+    if (matches.length > 1) {
+      // An unmarked legacy notification needs a unique time window.
+      if (endedAt === undefined || matches.some(item => parseTimestamp(item.timestamp) === undefined)) continue
+      matches.sort((a, b) => parseTimestamp(b.timestamp)! - parseTimestamp(a.timestamp)!)
+      if (parseTimestamp(matches[0]?.timestamp) === parseTimestamp(matches[1]?.timestamp)) continue
+    }
+    const match = matches[0]
+    if (!match) continue
+    const previous = resolved.get(match.runId)
+    if (!previous) resolved.set(match.runId, terminal)
+    else if (previous.status === terminal.status && !previous.outputFile && terminal.outputFile) {
+      previous.outputFile = terminal.outputFile
+    }
   }
-  if (launch.toolUseId && notification.toolUseId !== launch.toolUseId) {
-    return false
-  }
-  const launchAt = parseTimestamp(launch.timestamp)
-  const terminalAt = notificationTime(notification)
-  return launchAt === undefined || terminalAt === 0 || terminalAt >= launchAt
+  for (const id of ambiguousOwners) resolved.delete(id)
+  return resolved
 }
 
 function isExpectedTaskOutputPath(
@@ -1249,7 +1164,7 @@ function sanitizeWorkflowProgress(value: unknown): WorkflowProgressEvent[] {
   if (!Array.isArray(value)) return []
   const events = new Map<string, WorkflowProgressEvent>()
 
-  for (const raw of value.slice(-WORKFLOW_MAX_PROGRESS_ROWS)) {
+  for (const raw of value) {
     if (!isRecord(raw)) continue
     const index = safeInteger(raw.index)
     if (index === undefined) continue
@@ -1296,7 +1211,7 @@ function sanitizeWorkflowProgress(value: unknown): WorkflowProgressEvent[] {
     events.set(`workflow_agent:${index}`, event as WorkflowAgentEvent)
   }
 
-  return [...events.values()]
+  return [...events.values()].slice(-WORKFLOW_MAX_PROGRESS_ROWS)
 }
 
 const AGENT_STRING_FIELDS = [
