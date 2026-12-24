@@ -21,6 +21,19 @@ beforeEach(() => {
   vi.mocked(sideChatsApi.create).mockResolvedValue({ sessionId: 'side-child', parentSessionId: 'parent', workDir: '/repo', title: 'Side chat', ephemeral: true })
   vi.mocked(sideChatsApi.discard).mockResolvedValue({})
 })
+it('sends the first ACP side question without pinning the parent CLI provider', async () => {
+  vi.mocked(sideChatsApi.create).mockResolvedValueOnce({
+    sessionId: 'side-acp', parentSessionId: 'parent', workDir: '/repo', title: 'Side chat', ephemeral: true, engine: 'antigravity',
+  })
+  await useSideChatStore.getState().open('parent', { question: 'Is this safe?', submit: true })
+  expect(mocks.runtime.setSelection).not.toHaveBeenCalled()
+  expect(mocks.chat.connectToSession).toHaveBeenCalledWith('side-acp', {
+    prewarm: false, applyRuntimeSelection: false, engine: 'antigravity',
+  })
+  expect(mocks.chat.sendMessage).toHaveBeenCalledWith('side-acp', 'Is this safe?')
+  await useSideChatStore.getState().close('side-acp')
+})
+
 it('creates independent runtime and attaches selected text only to the child', async () => {
   const reference = { kind: 'chat-selection' as const, path: '', name: 'Selection', quote: 'parent selected text' }
   const child = await useSideChatStore.getState().open('parent', { reference })

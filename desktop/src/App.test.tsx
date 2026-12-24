@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -24,6 +24,8 @@ vi.mock('./lib/desktopNotificationNavigation', () => ({
 vi.mock('./lib/publicAccessRuntime', () => ({ isPublicAccessRuntime: () => runtime.publicAccess }))
 vi.mock('./stores/hiddenSessionRelease', () => ({ installHiddenSessionRelease }))
 
+import { t } from './i18n'
+import type { RemoteHostRequest } from './lib/desktopHost/remoteHosts'
 import { App } from './App'
 import { useChatStore } from './stores/chatStore'
 import { usePowerSettingsStore } from './stores/powerSettingsStore'
@@ -65,6 +67,28 @@ describe('App', () => {
     render(<App />)
     expect(screen.getByTestId('remote-access-gate')).toBeInTheDocument()
     expect(screen.queryByTestId('trace-session')).not.toBeInTheDocument()
+  })
+
+  it('keeps local subscriptions behind the host selection, including offline startup', async () => {
+    const request = vi.fn(async (input: RemoteHostRequest) => ({
+      connection: input.action === 'switch'
+        ? { activeId: 'local', generation: 3, revision: 3, profiles: [] }
+        : { activeId: 'remote', generation: 2, revision: 2, profiles: [], error: 'offline' as const },
+    }))
+    window.desktopHost = {
+      ...browserHost, kind: 'electron', isDesktop: true,
+      remoteHosts: { request, onChange: async () => () => {} },
+    }
+    const restore = vi.spyOn(usePowerSettingsStore.getState(), 'restore').mockResolvedValue(undefined)
+    render(<App />)
+    expect(screen.queryByTestId('app-shell')).toBeNull()
+    expect(await screen.findByRole('alert')).toHaveTextContent(t('remoteHost.offline'))
+    expect(installHiddenSessionRelease).not.toHaveBeenCalled()
+    expect(restore).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: t('remoteHost.switchLocal') }))
+    expect(await screen.findByTestId('app-shell')).toBeInTheDocument()
+    expect(request).toHaveBeenCalledWith({ action: 'switch', id: 'local', generation: 2 })
+    expect(restore).toHaveBeenCalledOnce()
   })
 
   it('restores the power preference when the desktop app starts without opening settings', async () => {

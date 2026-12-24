@@ -64,6 +64,29 @@ describe('TokenStreamChart day detail', () => {
     expect(screen.queryByTestId('stream-day-preview')).not.toBeInTheDocument()
   })
 
+  it('keeps the final day preview, legend and pinned model label inside a narrow frame', () => {
+    const frame = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(136)
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(136)
+    const label = 'long-model-name-'.repeat(16)
+    try {
+      render(<TokenStreamChart days={days} models={[{ ...models[0]!, label }, models[1]!]} activity={activity} locale="en" />)
+      expect(screen.getByText(label)).toHaveAttribute('title', label)
+      fireEvent.focus(dayButton(OCT_17))
+      expect(preview().style.maxWidth).toBe('136px')
+      expect(preview().style.left).toBe('0px')
+      expect(within(preview()).getByText(label)).toHaveClass('truncate')
+      fireEvent.click(dayButton(OCT_17))
+      const card = screen.getByTestId('stream-day-card')
+      expect(card.style.width).toBe('136px')
+      expect(card.style.left).toBe('0px')
+      expect(within(card).getByText(label)).toHaveAttribute('title', label)
+      expect(within(card).getByText(label).closest('li')).toHaveClass('min-w-0')
+    } finally {
+      width.mockRestore()
+      frame.mockRestore()
+    }
+  })
+
   it('previews a day for keyboard focus the same way', () => {
     renderChart()
     fireEvent.focus(dayButton(OCT_14))

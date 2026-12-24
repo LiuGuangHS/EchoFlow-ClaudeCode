@@ -3,6 +3,7 @@ import path from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
 import { desktopMoveRelaunchArgs } from './desktopStorageMove'
+import { LOGIN_SWITCH, withoutLoginSwitch } from './launchAtLogin'
 import { clearDesktopStorageInjections, recordDesktopStorageLaunch, restoreDesktopLaunchEnvironment } from './desktopStorageProvenance'
 import { resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
 import type { DataMigrationHooks } from './dataMigration'
@@ -43,7 +44,7 @@ describe('app mode restart lifecycle', () => {
     Object.assign(env, injected)
     const app = { getPath: () => root, relaunch: vi.fn(() => { expect(env).toEqual(original) }), quit: vi.fn() }
     const context = {
-      app, isQuitting: false, desktopRelaunchArgs,
+      app, isQuitting: false, desktopRelaunchArgs: [...desktopRelaunchArgs, LOGIN_SWITCH], withoutLoginSwitch,
       restoreDesktopLaunchEnvironment: (selected: string) => restoreDesktopLaunchEnvironment(selected, env),
       ELECTRON_IPC_CHANNELS: { appModeRestart: 'restart' },
       registerHandler: (_channel: string, handler: () => void) => handler(),
@@ -125,7 +126,8 @@ function migrationLifecycleFixture(failRelaunch = false) {
   const runtime = { quiesceForMigration: vi.fn(async () => { events.push('runtime') }), resumeAfterMigration: vi.fn(async () => {}) }
   const context = {
     dataMigration: null, DataMigration: class { constructor(_app: unknown, selected: DataMigrationHooks) { hooks = selected } },
-    app, isQuitting: false, process: { argv: ['electron', 'main.cjs', '--user-data-dir=/old', '--disk-cache-dir', '/old/cache', '--unrelated'], env },
+    app, isQuitting: false, withoutLoginSwitch,
+    process: { argv: ['electron', 'main.cjs', LOGIN_SWITCH, '--user-data-dir=/old', '--disk-cache-dir', '/old/cache', '--unrelated'], env },
     hostOperations: new Set([operations]), setStorageWritesFrozen: (value: boolean) => events.push(value ? 'freeze' : 'resume'),
     mainWindow: { isDestroyed: () => false }, saveWindowState: () => events.push('window'),
     petWindowController: { dispose: () => events.push('pet') }, p2pTerminator: { dispose: async () => { events.push('direct') } },

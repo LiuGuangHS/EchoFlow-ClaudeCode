@@ -21,6 +21,7 @@ export type CloudflareProxyTransport = {
 
 export type CloudflareProxyOptions = {
   signal?: AbortSignal
+  onConnect?: (stage: 'proxy-auth' | 'connect-failed' | 'edge-connected') => void
   connectTimeoutMs?: number
   requestTimeoutMs?: number
   /** Additional trust for deterministic local TLS fixtures or enterprise CAs. */
@@ -77,6 +78,7 @@ export async function startCloudflareProxyTransport(
     options.connectTimeoutMs ?? CONNECT_TIMEOUT_MS,
     track,
     options.ca,
+    options.onConnect,
   )
 
   try {
@@ -213,6 +215,7 @@ function connectProxy(
   timeoutMs: number,
   track: <T extends Duplex>(socket: T) => T,
   ca: tls.ConnectionOptions['ca'],
+  onConnect: CloudflareProxyOptions['onConnect'],
 ): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
     if (signal.aborted) {
@@ -242,9 +245,11 @@ function connectProxy(
       socket.off('end', fail)
       socket.off('close', fail)
     }
+    let authenticationRequired = false
     const fail = () => {
       cleanup()
       socket.destroy()
+      if (!signal.aborted) onConnect?.(authenticationRequired ? 'proxy-auth' : 'connect-failed')
       reject(new Error('Cloudflare proxy connection failed'))
     }
     const cancel = () => fail()
@@ -263,10 +268,12 @@ function connectProxy(
       const statusLine = buffered.toString('latin1', 0, marker).split('\r\n', 1)[0] ?? ''
       const status = Number(statusLine.match(/^HTTP\/1\.[01][ \t]+(\d{3})(?:[ \t]|$)/)?.[1])
       if (!Number.isFinite(status) || status < 200 || status >= 300 || signal.aborted) {
+        authenticationRequired = status === 407
         fail()
         return
       }
       cleanup()
+      if (targetPort === 7844) onConnect?.('edge-connected')
       socket.pause()
       const rest = buffered.subarray(marker + 4)
       if (rest.length) socket.unshift(rest)

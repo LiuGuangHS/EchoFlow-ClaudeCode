@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { browserHost } from '../lib/desktopHost/browserHost'
 import { DesktopSettings as Settings } from './Settings'
 import { useSettingsStore } from '../stores/settingsStore'
 import { useUIStore } from '../stores/uiStore'
@@ -31,15 +32,15 @@ describe('Settings section navigation', () => {
     useUIStore.setState({ activeSettingsTab: 'providers', pendingSettingsTab: null })
   })
 
-  it('organizes all 20 unique entries into the historical named groups with About independent', () => {
+  it('organizes all settings sections into five named groups with About independent', () => {
     render(<Settings />)
 
     const rail = within(screen.getByRole('navigation', { name: 'Settings' }))
     const expectedGroups = [
       { name: 'Models & Runtime', entries: ['Model Settings', 'Runtime management'] },
       { name: 'Preferences', entries: ['General', 'Network', 'Data & Storage', 'Voice Input', 'Pets'] },
-      { name: 'Capabilities', entries: ['Agents', 'Skills', 'Plugins', 'MCP', 'Memory', 'Computer Use'] },
-      { name: 'Remote Access', entries: ['Phone connection', 'IM Adapters'] },
+      { name: 'Capabilities', entries: ['Agents', 'Skills', 'Plugins', 'MCP', 'Memory', 'Computer Use', 'Browser Use'] },
+      { name: 'Remote Access', entries: ['Remote hosts', 'Phone connection', 'IM Adapters'] },
       { name: 'Tools & Activity', entries: ['Terminal', 'Token usage', 'Trace', 'Diagnostics'] },
     ]
     const groups = rail.getAllByRole('group')
@@ -55,8 +56,8 @@ describe('Settings section navigation', () => {
     expect(entries.map((button) => button.textContent)).toEqual([
       ...expectedGroups.flatMap((group) => group.entries), 'About',
     ])
-    expect(entries).toHaveLength(20)
-    expect(new Set(entries.map((button) => button.textContent)).size).toBe(20)
+    expect(entries).toHaveLength(22)
+    expect(new Set(entries.map((button) => button.textContent)).size).toBe(22)
     expect(rail.getByRole('button', { name: 'About' }).closest('[role="group"]')).toBeNull()
   })
 
@@ -75,6 +76,20 @@ describe('Settings section navigation', () => {
     })
     expect(within(rail.getByRole('group', { name: '远程接入' })).getByRole('button', { name: '手机连接' })).toBeVisible()
     expect(rail.getByRole('button', { name: '关于' }).closest('[role="group"]')).toBeNull()
+  })
+
+  it('opens a setting by keyboard using the localized group and option, then resets the search', async ({ onTestFinished }) => {
+    useUIStore.setState({ activeSettingsTab: 'diagnostics' })
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ providers: [], status: { running: false } }))
+    onTestFinished(() => fetch.mockRestore())
+    render(<Settings />)
+    const input = screen.getByRole('combobox', { name: 'Search settings' })
+    fireEvent.change(input, { target: { value: 'preferences sidebar' } })
+    expect(screen.getByRole('option', { name: /Sidebar position/ })).toBeVisible()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(await screen.findByRole('button', { name: 'General', current: 'page' })).toBeVisible()
+    expect(input).toHaveValue('')
+    expect(input).toHaveFocus()
   })
 
   it('opens the section a pending request asked for and clears the request', async () => {
@@ -113,6 +128,28 @@ describe('Settings section navigation', () => {
     act(() => useUIStore.getState().setPendingSettingsTab('h5Access'))
     expect(scroller.scrollTop).toBe(0)
     expect(useUIStore.getState().pendingSettingsTab).toBeNull()
+  })
+
+  it('opens remote host management without exposing it in the phone connection pane', async ({ onTestFinished }) => {
+    const original = window.desktopHost
+    onTestFinished(() => {
+      if (original) window.desktopHost = original
+      else delete window.desktopHost
+    })
+    window.desktopHost = {
+      ...browserHost, kind: 'electron', isDesktop: true,
+      remoteHosts: {
+        request: async () => ({ connection: { activeId: 'fixture', generation: 1, revision: 1, profiles: [] } }),
+        onChange: async () => () => {},
+      },
+    }
+    render(<Settings />)
+    fireEvent.click(screen.getByRole('button', { name: 'Remote hosts' }))
+    expect(useUIStore.getState().activeSettingsTab).toBe('remoteHosts')
+    expect(await screen.findByRole('heading', { name: 'Remote hosts' })).toBeVisible()
+    expect(screen.getByLabelText('Pairing link')).toHaveAttribute('type', 'password')
+    fireEvent.click(screen.getByRole('button', { name: 'Phone connection' }))
+    expect(screen.queryByRole('heading', { name: 'Remote hosts' })).toBeNull()
   })
 
   it('offers the restored Trace section again', () => {

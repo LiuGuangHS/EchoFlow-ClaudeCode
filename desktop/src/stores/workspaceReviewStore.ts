@@ -222,7 +222,7 @@ export const useWorkspaceReviewStore = create<WorkspaceReviewStore>((set, get) =
     set((state) => ({
       byKey: {
         ...state.byKey,
-        [key]: { ...(state.byKey[key] ?? base), loading: true, error: null },
+        [key]: { ...(state.byKey[key] ?? base), loading: true, error: null, diffLoadingByPath: {} },
       },
     }))
 
@@ -249,7 +249,7 @@ export const useWorkspaceReviewStore = create<WorkspaceReviewStore>((set, get) =
               viewedSnapshot: status.snapshot,
               loading: false,
               stale: false,
-              readOnly: base.readOnly,
+              readOnly: base.readOnly || status.readOnly === true,
               // A read that ended in a terminal state is not "no changes".
               // `missing_workdir` in particular used to arrive with no message
               // at all, and the panel drew a green check over a deleted
@@ -445,7 +445,11 @@ async function runWrite(
 
   const key = entryKey(sessionId, source)
   if (get().byKey[key]?.stale) return { state: 'stale', snapshot: get().byKey[key]?.status?.snapshot ?? '', results: [] }
-  const snapshot = get().byKey[key]?.status?.snapshot
+  const current = get().byKey[key]
+  if (current?.readOnly || current?.status?.files.some(file => file.sessionOnly && paths.includes(file.path))) {
+    return refuse('read_only_source')
+  }
+  const snapshot = current?.status?.writeSnapshot ?? current?.status?.snapshot
   // Without a snapshot there is nothing to compare against, so the guard that
   // stops a write landing on content the user never saw would be inert.
   if (!snapshot) return refuse('no_snapshot')
@@ -464,8 +468,9 @@ async function runWrite(
           stale: result.state === 'stale',
           error: result.state === 'stale' ? null : result.error ?? null,
           status: result.status ?? entry.status,
+          readOnly: result.status?.readOnly ?? entry.readOnly,
           viewedPaths: [],
-          viewedSnapshot: result.snapshot,
+          viewedSnapshot: result.status?.snapshot ?? result.snapshot,
           // Every write moves the snapshot, so cached diffs are worthless.
           diffsByPath: {},
           diffLoadingByPath: {},
@@ -492,16 +497,19 @@ async function runHunkWrite(
   if (source.kind !== (operation === 'stageHunk' ? 'unstaged' : 'staged')) return refuse('wrong_source')
   const key = entryKey(sessionId, source)
   const entry = get().byKey[key]
-  if (!entry?.status?.snapshot) return refuse('no_snapshot')
+  if (entry?.readOnly) return refuse('read_only_source')
+  const snapshot = entry?.status?.writeSnapshot ?? entry?.status?.snapshot
+  if (!snapshot || !entry?.status) return refuse('no_snapshot')
   if (entry.stale) return { state: 'stale', snapshot: entry.status.snapshot, results: [] }
   const generation = nextRequest(key)
-  const result = await withReviewWrite(sessionId, () => reviewApi[operation](sessionId, { source, snapshot: entry.status!.snapshot, patch }))
+  const result = await withReviewWrite(sessionId, () => reviewApi[operation](sessionId, { source, snapshot, patch }))
   if (requests.get(key) !== generation || !get().byKey[key]) return result
   set(state => ({ byKey: { ...state.byKey, [key]: {
     ...state.byKey[key]!,
     status: result.status ?? state.byKey[key]!.status,
+    readOnly: result.status?.readOnly ?? state.byKey[key]!.readOnly,
     viewedPaths: [],
-    viewedSnapshot: result.snapshot,
+    viewedSnapshot: result.status?.snapshot ?? result.snapshot,
     stale: result.state === 'stale',
     error: result.state === 'stale' ? null : result.error ?? null,
     diffsByPath: {},

@@ -74,6 +74,30 @@ function fixture(dependencies: Partial<CloudflareTunnelDependencies> = {}) {
 }
 
 describe('bundled Cloudflare connector', () => {
+  it('only reports edge TLS failure after an edge CONNECT, then prioritizes registration', async () => {
+    const stages: string[] = []
+    let report!: (status: 'edge-connected') => void
+    const { start, child, spawned } = fixture({
+      startProxyTransport: async (_proxy, options) => {
+        report = status => options!.onConnect!(status)
+        return { edgeAddresses: ['127.0.0.1:8000'], quickServiceUrl: 'http://127.0.0.1:8001', stop: async () => {} }
+      },
+    })
+    const pending = start({ mode: 'named', token: 'a'.repeat(40), proxyUrl: 'http://proxy.test', onDiagnostic: item => stages.push(item) })
+    await spawned()
+    child.stderr.write('TLS handshake timeout\n')
+    expect(stages).toEqual([])
+    report('edge-connected')
+    child.stderr.write('waiting for registration\n')
+    expect(stages).toEqual(['edge-connected'])
+    child.stderr.write('failed to dial edge: TLS hand')
+    child.stderr.write('shake timeout\n')
+    child.stderr.write('Registered tunnel connection connIndex=0\n')
+    await pending
+    child.stderr.write('edge TLS handshake timeout\n')
+    expect(stages).toEqual(['edge-connected', 'edge-tls', 'registered'])
+  })
+
   it('resolves the same target-specific packaged binary on every supported platform', () => {
     expect(resolveBundledCloudflared('/desktop', 'darwin', 'arm64')).toBe('/desktop/src-tauri/binaries/cloudflared-aarch64-apple-darwin')
     expect(resolveBundledCloudflared('/desktop', 'linux', 'x64')).toBe('/desktop/src-tauri/binaries/cloudflared-x86_64-unknown-linux-gnu')

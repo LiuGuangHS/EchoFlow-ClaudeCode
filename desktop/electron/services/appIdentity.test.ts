@@ -122,6 +122,9 @@ describe('Windows window and pinned taskbar identity', () => {
         process: { resourcesPath: f.resourcesPath, execPath: f.executablePath, platform: 'win32' },
         appRoot: () => f.desktopRoot,
         mainWindow: null,
+        mainWindowRequested: false,
+        launchAtLogin: { supported: true, shouldHide: () => true },
+        trayController: {},
         screen: { getAllDisplays: () => [] },
         readWindowState: () => null,
         windowOptionsFromState: () => ({}),
@@ -138,6 +141,9 @@ describe('Windows window and pinned taskbar identity', () => {
       await runInNewContext(`${source.slice(start, end)}\n}`, context)
       await context.createMainWindow!()
       expect(BrowserWindow.mock.calls[0]?.[0]).toMatchObject({ show: false, icon: f.externalIcon })
+      expect(BrowserWindow.mock.calls[0]?.[0]).toMatchObject({
+        webPreferences: { additionalArguments: ['--echoflow-supports-login-item'] },
+      })
       expect(window.setAppDetails.mock.calls[0]?.[0]).toMatchObject({ appId: WINDOWS_APP_USER_MODEL_ID, appIconPath: f.externalIcon })
     } finally {
       rmSync(f.root, { recursive: true, force: true })

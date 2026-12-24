@@ -8,6 +8,8 @@ const originalRangeGetBoundingClientRect = Object.getOwnPropertyDescriptor(Range
 
 const mocks = vi.hoisted(() => ({
   createSession: vi.fn(),
+  appendPrompt: vi.fn(async () => ({ ok: true })),
+  optimizeDraft: vi.fn(),
   listSessions: vi.fn(),
   getRepositoryContext: vi.fn(),
   getMessages: vi.fn(),
@@ -50,6 +52,8 @@ vi.mock('../api/client', async (importOriginal) => ({
 vi.mock('../api/sessions', () => ({
   sessionsApi: {
     create: mocks.createSession,
+    appendPrompt: mocks.appendPrompt,
+    optimizeDraft: mocks.optimizeDraft,
     list: mocks.listSessions,
     getRepositoryContext: mocks.getRepositoryContext,
     getMessages: mocks.getMessages,
@@ -906,7 +910,27 @@ describe('EmptySession', () => {
       attachments: [],
     })
     expect(mocks.wsConnect).toHaveBeenCalledWith('draft-session')
+    expect(mocks.appendPrompt).toHaveBeenCalledWith({ sessionId: 'draft-session', display: 'draft question' })
     expect(useSessionRuntimeStore.getState().selections['draft-session']).toBeUndefined()
+  })
+
+  it('optimizes with this draft selection and discards a reply after changing model or hiding the draft', async () => {
+    const chosen = { providerId: 'custom', modelId: 'model-1' }
+    useSessionRuntimeStore.getState().setSelection('__draft__', chosen)
+    const view = render(<EmptySession />)
+    setComposerText('a draft', 7)
+    for (const next of [{ providerId: null, modelId: 'claude-sonnet-4-5' }, null]) {
+      let resolve!: (result: { text: string }) => void
+      mocks.optimizeDraft.mockReturnValueOnce(new Promise(done => { resolve = done }))
+      fireEvent.click(screen.getByRole('button', { name: 'Improve draft' }))
+      const [id, text, signal, selection] = mocks.optimizeDraft.mock.calls.at(-1)!
+      expect([id, text, selection]).toEqual([null, 'a draft', next ? chosen : { providerId: null, modelId: 'claude-sonnet-4-5' }])
+      if (next) act(() => useSessionRuntimeStore.getState().setSelection('__draft__', next))
+      else view.rerender(<EmptySession visible={false} />)
+      expect(signal.aborted).toBe(true)
+      await act(async () => resolve({ text: 'late' }))
+      expect(getComposerText()).toBe('a draft')
+    }
   })
 
   it('stores and replays a draft runtime only when the user explicitly selected one', async () => {

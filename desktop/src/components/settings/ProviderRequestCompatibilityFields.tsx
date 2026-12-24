@@ -6,9 +6,10 @@ import { useTranslation } from '@/i18n'
 import { compatibilityForm, invalidCompatibilityNumber, type RequestCompatibilityForm } from '@/lib/providerRequestCompatibility'
 import type { ApiFormat, RequestCompatibility } from '@/types/provider'
 
-export function ProviderRequestCompatibilityFields({ value, apiFormat, onChange }: {
+export function ProviderRequestCompatibilityFields({ value, apiFormat, browserMode, onChange }: {
   value: RequestCompatibilityForm
   apiFormat: ApiFormat
+  browserMode?: boolean
   onChange: (value: RequestCompatibilityForm) => void
 }) {
   const t = useTranslation()
@@ -61,7 +62,18 @@ export function ProviderRequestCompatibilityFields({ value, apiFormat, onChange 
           hint={t('settings.providers.compatibilityLimitHint')}
           error={invalidCompatibilityNumber(value.outputTokenLimit) ? t('settings.providers.compatibilityNumberError') : undefined}
         />
-        {apiFormat === 'openai_chat' && <SelectField<NonNullable<RequestCompatibility['outputTokenField']>>
+        {!browserMode && <SelectField<NonNullable<RequestCompatibility['serviceTier']>>
+          label={t('settings.providers.serviceTier')}
+          value={value.options.serviceTier ?? 'auto'}
+          onChange={next => updateOption('serviceTier', next)}
+          options={[
+            { value: 'auto', label: t('settings.providers.serviceTierAuto') },
+            { value: 'default', label: t('settings.providers.serviceTierDefault') },
+            { value: 'flex', label: t('settings.providers.serviceTierFlex') },
+            { value: 'priority', label: t('settings.providers.serviceTierPriority') },
+          ]}
+        />}
+        {(apiFormat === 'openai_chat' || apiFormat === 'azure_openai') && <SelectField<NonNullable<RequestCompatibility['outputTokenField']>>
           label={t('settings.providers.compatibilityTokenField')}
           value={value.options.outputTokenField ?? 'auto'}
           onChange={next => updateOption('outputTokenField', next)}

@@ -28,6 +28,7 @@ export type CloudflareTunnelOptions = {
   proxyUrl?: string
   signal?: AbortSignal
   onPhase?: (phase: CloudflareTunnelPhase) => void
+  onDiagnostic?: (stage: NonNullable<import('../../src/lib/desktopHost/types').DesktopPublicAccessStatus['diagnostic']>) => void
 }
 
 export type CloudflareTunnelExit = { code: number | null, signal: NodeJS.Signals | null }
@@ -218,6 +219,15 @@ export async function startCloudflareTunnel(
   let stopping = false
   let exitInfo: CloudflareTunnelExit | undefined
   let startupSettled = false
+  let edgeLog: string | undefined
+  let lastDiagnostic: Parameters<NonNullable<CloudflareTunnelOptions['onDiagnostic']>>[0] | undefined
+  function diagnostic(stage: NonNullable<typeof lastDiagnostic>) {
+    if (stopping || startupSettled || lastDiagnostic === stage || lastDiagnostic === 'registered') return
+    if (stage === 'edge-connected') edgeLog = ''
+    if (stage === 'connect-failed' && (edgeLog !== undefined || lastDiagnostic === 'proxy-auth')) return
+    lastDiagnostic = stage
+    options.onDiagnostic?.(stage)
+  }
   let startupTimer: ReturnType<typeof setTimeout> | undefined
   let resolveStartup!: (url: string | null) => void
   let rejectStartup!: (error: Error) => void
@@ -293,7 +303,9 @@ export async function startCloudflareTunnel(
     await writeFile(configPath, '{}\n', { mode: 0o600 })
     if (options.proxyUrl) {
       try {
-        transport = await (dependencies.startProxyTransport ?? startCloudflareProxyTransport)(options.proxyUrl, { signal: options.signal })
+        transport = await (dependencies.startProxyTransport ?? startCloudflareProxyTransport)(options.proxyUrl, {
+          signal: options.signal, ...(options.onDiagnostic && { onConnect: diagnostic }),
+        })
         if (!transport.edgeAddresses.length || transport.edgeAddresses.some(address => !isLoopbackAddress(address)) || !isLoopbackService(transport.quickServiceUrl)) {
           throw new Error('Invalid private proxy transport')
         }
@@ -356,6 +368,13 @@ export async function startCloudflareTunnel(
       logWindow = (logWindow + String(data)).slice(-LOG_WINDOW_BYTES)
       quickUrl ??= logWindow.match(QUICK_URL)?.[0]
       registered ||= /\bRegistered tunnel connection\b/.test(logWindow)
+      if (registered) diagnostic('registered')
+      else if (edgeLog !== undefined) {
+        edgeLog = (edgeLog + String(data)).slice(-LOG_WINDOW_BYTES)
+        if (/tls (?:handshake (?:timeout|error|failed)|alert)|tls: (?:failed|bad|internal|handshake)|x509: certificate/i.test(edgeLog)) {
+          diagnostic('edge-tls')
+        }
+      }
       if (/provided.*token.*not valid|invalid tunnel token|failed to parse tunnel token/i.test(logWindow)) startupErrorCode = 'token'
       if (/incorrect usage|flag provided but not defined|unknown flag|unknown command/i.test(logWindow)) startupErrorCode = 'runtime'
       if (!registered && refusals >= TOKEN_REFUSALS) {

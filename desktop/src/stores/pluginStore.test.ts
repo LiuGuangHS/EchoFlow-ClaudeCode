@@ -5,6 +5,10 @@ import { pluginsApi } from '../api/plugins'
 vi.mock('../api/plugins', () => ({
   pluginsApi: {
     list: vi.fn(),
+    marketplacePresets: vi.fn(),
+    registeredMarketplaces: vi.fn(),
+    discoverMarketplace: vi.fn(),
+    marketplacePluginDetail: vi.fn(),
     detail: vi.fn(),
     enable: vi.fn(),
     disable: vi.fn(),
@@ -47,6 +51,7 @@ describe('pluginStore', () => {
     })
     usePluginStore.setState({
       plugins: [],
+      pluginsContext: null,
       marketplaces: [],
       summary: null,
       selectedPlugin: null,
@@ -59,6 +64,46 @@ describe('pluginStore', () => {
       isApplying: false,
       error: null,
     })
+  })
+
+  it('discovers the first allowed source for the active project on initial open', async () => {
+    mockedPluginsApi.marketplacePresets.mockResolvedValue({ presets: [] })
+    mockedPluginsApi.registeredMarketplaces.mockResolvedValue({ marketplaces: [
+      { name: 'blocked', source: 'local', autoUpdate: false, allowedByPolicy: false },
+      { name: 'available', source: 'local', autoUpdate: false, allowedByPolicy: true },
+    ] })
+    const market = { name: 'available', plugins: [{ id: 'demo@available', name: 'demo', installed: true }] }
+    mockedPluginsApi.discoverMarketplace.mockResolvedValueOnce(market)
+    await usePluginStore.getState().fetchMarketplaceCatalog('/project')
+    expect(mockedPluginsApi.discoverMarketplace).toHaveBeenCalledExactlyOnceWith('available', '/project')
+    expect(usePluginStore.getState().discoveredMarketplace).toEqual(market)
+  })
+
+  it('drops delayed discovery and detail responses after switching project or source', async () => {
+    const store = usePluginStore.getState()
+    let finishDiscovery!: () => void
+    let finishDetail!: () => void
+    mockedPluginsApi.marketplacePresets.mockResolvedValue({ presets: [] })
+    mockedPluginsApi.registeredMarketplaces.mockResolvedValue({ marketplaces: [] })
+    mockedPluginsApi.discoverMarketplace.mockReturnValueOnce(new Promise(resolve => {
+      finishDiscovery = () => resolve({ name: 'old', plugins: [] })
+    })).mockResolvedValue({ name: 'new', plugins: [] })
+    mockedPluginsApi.marketplacePluginDetail.mockReturnValueOnce(new Promise(resolve => {
+      finishDetail = () => resolve({ detail: { name: 'demo', id: 'demo@old' } })
+    }))
+    const browse = store.discoverMarketplace('old', '/before')
+    await store.fetchMarketplaceCatalog('/after')
+    finishDiscovery()
+    await browse
+    expect(usePluginStore.getState().discoveredMarketplace).toBeNull()
+    const detail = store.fetchMarketplacePluginDetail('old', 'demo', '/after')
+    await store.discoverMarketplace('new', '/after')
+    finishDetail()
+    await detail
+    expect(usePluginStore.getState().selectedMarketplacePlugin).toBeNull()
+    expect(mockedPluginsApi.registeredMarketplaces).toHaveBeenCalledWith('/after')
+    expect(mockedPluginsApi.discoverMarketplace).toHaveBeenLastCalledWith('new', '/after')
+    expect(mockedPluginsApi.marketplacePluginDetail).toHaveBeenCalledWith('old', 'demo', '/after')
   })
 
   it('reloads the active CLI session after enabling a plugin', async () => {
@@ -163,6 +208,34 @@ describe('pluginStore', () => {
     )
     expect(mockedPluginsApi.list).toHaveBeenCalledTimes(1)
     expect(mockedPluginsApi.list).toHaveBeenCalledWith('/workspace/project')
+  })
+
+  it('keeps a project change ahead of an older mutation and its session reload', async () => {
+    const store = usePluginStore.getState()
+    const list = (id: string) => ({
+      plugins: [pluginSummary(id)], marketplaces: [],
+      summary: { total: 1, enabled: 0, errorCount: 0, marketplaceCount: 0 },
+    })
+    mockedPluginsApi.list.mockImplementation(async cwd => list(cwd === '/a' ? 'first@test' : 'second@test'))
+    await store.fetchPlugins('/a')
+    let finish!: () => void
+    mockedPluginsApi.enable.mockResolvedValueOnce({ ok: true, message: 'enabled' })
+    mockedPluginsApi.reload.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({
+        ok: true,
+        summary: { enabled: 1, disabled: 0, skills: 0, agents: 0, hooks: 0, mcpServers: 0, lspServers: 0, errors: 0 },
+      })
+    }))
+    const mutation = store.enablePlugin('first@test', 'project', '/a', 'session-a')
+    await vi.waitFor(() => expect(mockedPluginsApi.reload).toHaveBeenCalledWith('/a', 'session-a'))
+    const changed = store.fetchPlugins('/b')
+    const duringChange = usePluginStore.getState().plugins
+    await changed
+    finish()
+    await mutation
+    expect(duringChange).toEqual([])
+    expect(usePluginStore.getState().plugins).toEqual([pluginSummary('second@test')])
+    expect(usePluginStore.getState().lastReloadSummary).toBeNull()
   })
 
   it('ignores stale plugin lists after the active project changes', async () => {

@@ -1,11 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const sessionRunsMock = vi.hoisted(() => vi.fn())
+const listRunsMock = vi.hoisted(() => vi.fn())
 vi.mock('../api/workflows', async importOriginal => {
   const actual = await importOriginal<typeof import('../api/workflows')>()
   return {
     ...actual,
-    workflowsApi: { ...actual.workflowsApi, sessionRuns: sessionRunsMock },
+    workflowsApi: { ...actual.workflowsApi, sessionRuns: sessionRunsMock, listRuns: listRunsMock },
   }
 })
 import {
@@ -197,6 +198,78 @@ describe('workflowStore', () => {
     expect(rootRun()).toBe(before)
   })
 
+  it('ignores repeated snapshots and settles unfinished rows only once', () => {
+    const snapshot = progress([agentRow(1, 'done', { cached: true }), agentRow(2, 'progress')])
+    store().handleTaskEvent(SESSION, 'task_progress', snapshot)
+    const initial = store().runs
+    store().handleTaskEvent(SESSION, 'task_progress', structuredClone(snapshot))
+    expect(store().runs).toBe(initial)
+    store().handleTaskEvent(SESSION, 'task_notification', { task_id: TASK, status: 'stopped' })
+    const stopped = rootRun()!
+    expect(stopped.progress).toMatchObject([
+      { state: 'done', cached: true },
+      { state: 'error', skipped: true },
+    ])
+    expect(runCompletion(stopped)).toBe(1)
+    store().handleTaskEvent(SESSION, 'task_notification', { task_id: TASK, status: 'completed', result: 'late' })
+    expect(rootRun()).toBe(stopped)
+  })
+
+  it('never resurrects any superseded attempt after a resumed task settles', () => {
+    const event = (task_id: string) => taskStarted({ task_id, workflow_run_id: 'wf_stopped' })
+    for (const task of [TASK, 'second', 'third']) {
+      store().handleTaskEvent(SESSION, 'task_started', event(task))
+      store().handleTaskEvent(SESSION, 'task_progress', { ...event(task), workflow_progress: [agentRow(1, 'progress')] })
+      store().handleTaskEvent(SESSION, 'task_notification', { task_id: task, status: 'killed' })
+    }
+    const final = store().runs
+    store().handleTaskEvent(SESSION, 'task_started', event(TASK))
+    store().handleTaskEvent(SESSION, 'task_progress', event('second'))
+    store().handleTaskEvent(SESSION, 'task_progress', progress([agentRow(1, 'done')]))
+    expect(store().runs).toBe(final)
+    store().handleTaskEvent(SESSION, 'task_started', { ...event(TASK), owner_agent_id: 'other' })
+    expect(runsForOwner(store(), SESSION, ['other'])).toHaveLength(1)
+    expect(runsForSession(store(), SESSION)).toMatchObject([{ taskId: 'third', status: 'stopped' }])
+  })
+
+  it('rejects a conflicting run identity on a reused task key', () => {
+    store().handleTaskEvent(SESSION, 'task_started', taskStarted({ workflow_run_id: 'wf_new' }))
+    store().handleTaskEvent(SESSION, 'task_notification', { task_id: TASK, workflow_run_id: 'wf_old', status: 'failed' })
+    expect(rootRun()).toMatchObject({ runId: 'wf_new', status: 'running' })
+  })
+
+  it('keeps an unrelated open run when another session clears', () => {
+    store().handleTaskEvent(SESSION, 'task_started', taskStarted())
+    store().handleTaskEvent('other', 'task_started', taskStarted({ task_id: 'other-task' }))
+    store().openRun(TASK)
+    store().clearSession('other')
+    expect(store().openRunId).toBe(TASK)
+  })
+
+  it('deduplicates history before applying the cap and ignores stale and cleared requests', async () => {
+    const items = Array.from({ length: 60 }, (_, i) => ({ sessionId: SESSION, runId: 'wf_' + i, startedAt: i }))
+    let resolveStale!: (value: unknown) => void
+    const stale = new Promise(resolve => { resolveStale = resolve })
+    listRunsMock.mockReturnValueOnce(stale).mockResolvedValueOnce({
+      runs: [...items, { ...items[0], startedAt: 100 }, { ...items[0], sessionId: 'other', startedAt: 99 },
+        { ...items[0], startedAt: 98 }],
+    })
+    const first = store().loadHistory(SESSION)
+    await store().loadHistory()
+    resolveStale({ runs: [] })
+    await first
+    expect(store().history).toHaveLength(50)
+    expect(store().history.slice(0, 3).map(run => run.startedAt)).toEqual([100, 99, 59])
+    let resolvePending!: (value: unknown) => void
+    listRunsMock.mockReturnValueOnce(new Promise(resolve => { resolvePending = resolve }))
+    const loading = store().loadHistory(SESSION)
+    store().clearSession(SESSION)
+    resolvePending({ runs: items })
+    await loading
+    expect(store().history).toMatchObject([{ sessionId: 'other' }])
+    expect(store().historyLoading).toBe(false)
+  })
+
   it('carries usage totals from the event', () => {
     store().handleTaskEvent(SESSION, 'task_started', taskStarted())
     store().handleTaskEvent(
@@ -374,6 +447,50 @@ describe('hydrateSession', () => {
   beforeEach(() => {
     sessionRunsMock.mockReset()
     useWorkflowStore.setState({ runs: {}, openRunId: null })
+  })
+
+  it('recovers a missed terminal on the exact live task and retains its usage and cached rows', async () => {
+    const store = useWorkflowStore.getState()
+    store.handleTaskEvent(SESSION, 'task_started', taskStarted({ workflow_run_id: RECONSTRUCTED.runId }))
+    store.handleTaskEvent(SESSION, 'task_progress', progress([
+      agentRow(1, 'done', { cached: true }), agentRow(2, 'start'),
+    ], { total_tokens: 27 }))
+    sessionRunsMock.mockResolvedValue({ runs: [{ ...RECONSTRUCTED, taskId: TASK, status: 'stopped' }] })
+    await store.hydrateSession(SESSION)
+    const after = runsForSession(useWorkflowStore.getState(), SESSION)[0]!
+    expect(after).toMatchObject({
+      status: 'stopped', taskId: TASK, totalTokens: 27, description: 'Audit every route handler',
+      progress: [{ state: 'done', cached: true }, { state: 'error', skipped: true }],
+    })
+    sessionRunsMock.mockResolvedValue({ runs: [{ ...RECONSTRUCTED, taskId: TASK, status: 'running' }] })
+    await store.hydrateSession(SESSION)
+    expect(runsForSession(useWorkflowStore.getState(), SESSION)[0]).toBe(after)
+  })
+
+  it('keeps a reconstructed terminal through stale snapshots of this and older attempts', async () => {
+    const newer = { ...RECONSTRUCTED, taskId: 'latest', updatedAt: RECONSTRUCTED.updatedAt + 100 }
+    sessionRunsMock.mockResolvedValueOnce({ runs: [newer] })
+      .mockResolvedValueOnce({ runs: [{ ...newer, status: 'running' }, RECONSTRUCTED] })
+    const store = useWorkflowStore.getState()
+    await store.hydrateSession(SESSION)
+    const final = useWorkflowStore.getState().runs
+    await store.hydrateSession(SESSION)
+    expect(useWorkflowStore.getState().runs).toBe(final)
+  })
+
+  it('deduplicates snapshots before trimming and caps the legacy sidecar fallback', async () => {
+    const rows = [agentRow(1, 'done', { cached: true }), ...Array.from({ length: 501 }, () => agentRow(2, 'progress'))]
+    sessionRunsMock.mockResolvedValue({ runs: [
+      { ...RECONSTRUCTED, progress: rows },
+      { ...RECONSTRUCTED, taskId: 'legacy', runId: 'wf_legacy', agents: Array.from({ length: 600 },
+        (_, i) => ({ ...RECONSTRUCTED.agents[0], agentIndex: i + 1, agentId: 'agent-' + i })) },
+    ] })
+    await useWorkflowStore.getState().hydrateSession(SESSION)
+    const runs = runsForSession(useWorkflowStore.getState(), SESSION)
+    expect(runs.find(run => run.taskId === RECONSTRUCTED.taskId)?.progress).toMatchObject([
+      { state: 'done', cached: true }, { state: 'done', skipped: true },
+    ])
+    expect(runs.find(run => run.taskId === 'legacy')?.progress).toHaveLength(500)
   })
 
   it('rebuilds a finished run so a reopened session still shows it', async () => {

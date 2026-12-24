@@ -4,6 +4,28 @@ import '@testing-library/jest-dom'
 import { CliRuntimeSelector } from './CliRuntimeSelector'
 
 describe('CliRuntimeSelector', () => {
+  it('shows only the confirmed Antigravity catalog and withdraws effort when the model loses it', () => {
+    const onConfig = vi.fn()
+    const props = { effectiveRuntime: undefined, requestedRuntime: undefined, status: undefined,
+      hasInstalledRuntime: false, onChange: vi.fn(), onConfig, antigravity: { state: 'active' as const, canConfigure: true } }
+    const model = { current: 'small', options: [{ value: 'small', name: 'Small' }, { value: 'large', name: 'Large' }] }
+    const effort = { current: 'low', options: [{ value: 'low', name: 'Low' }, { value: 'high', name: 'High' }] }
+    const configuration = { model, effort, permissionModes: [], revision: 'a' }
+    const view = render(<CliRuntimeSelector {...props} configuration={configuration} />)
+    const models = screen.getByRole('combobox', { name: 'Model' })
+    fireEvent.change(models, { target: { value: 'large' } })
+    expect(onConfig).toHaveBeenCalledWith('model', 'large')
+    expect(models).toHaveValue('small')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Effort' }), { target: { value: 'high' } })
+    expect(onConfig).toHaveBeenLastCalledWith('effort', 'high')
+    view.rerender(<CliRuntimeSelector {...props} configuration={{ ...configuration, effort: undefined,
+      revision: 'b', model: { ...model, current: 'large' } }} />)
+    expect(screen.queryByRole('combobox', { name: 'Effort' })).toBeNull()
+    expect(models).toHaveValue('large')
+    view.rerender(<CliRuntimeSelector {...props} antigravity={{ state: 'active', canConfigure: false }} configuration={configuration} />)
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
   it('offers Claude directly after Antigravity fails in the model form', () => {
     const onChange = vi.fn()
     const props = { effectiveRuntime: undefined, requestedRuntime: undefined, status: undefined,

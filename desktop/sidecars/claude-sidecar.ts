@@ -20,6 +20,12 @@
 
 import { parseLauncherArgs, resolveSidecarInvocation } from './launcherRouting'
 
+if (process.argv[2] === '--browser-mcp') {
+  const { runBrowserMcpStdio } = await import('../../src/tools/WebBrowserTool/browserMcpStdio')
+  await runBrowserMcpStdio()
+  process.exit(process.exitCode ?? 0)
+}
+
 // The compiled Computer Use runtime relaunches this executable directly. Its
 // isolated worker has no app-root and must not load preload, CLI configuration,
 // providers, or any desktop mode before serving the JSON-only kernel protocol.

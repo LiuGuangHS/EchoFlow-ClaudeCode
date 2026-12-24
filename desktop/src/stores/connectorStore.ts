@@ -4,6 +4,7 @@ import type { ConnectorAction, ConnectorActionOptions, ConnectorDto, ConnectorId
 
 let revision = 0
 let request = 0
+const actions = new Map<string, { kind: ConnectorAction }>()
 export const useConnectorStore = create<{
   items: ConnectorDto[]
   loading: boolean
@@ -27,17 +28,51 @@ export const useConnectorStore = create<{
     }
   },
   act: async (id, action, options) => {
-    if (get().pending[id]) return
+    const initial = get().items.find(item => item.id === id)
+    const running = initial?.operation
+    if (get().pending[id] && (action !== 'cancel' || !running || actions.get(id)?.kind === 'cancel')) return
+    if (action === 'cancel' && running) options = { ...options, operationId: running.id }
+    const attempt = { kind: action }
+    actions.set(id, attempt)
     revision++
     set((state) => ({ pending: { ...state.pending, [id]: true }, error: null }))
-    try {
-      const { connector } = await connectorsApi.action(id, action, options)
+    function publish(connector: ConnectorDto) {
+      if (actions.get(id) !== attempt || connector.id !== id) return
       revision++
-      set((state) => ({ items: state.items.map(item => item.id === id ? connector : item) }))
-    } catch (error) {
-      set({ error: String(error) })
+      set(state => ({
+        items: state.items.some(item => item.id === id)
+          ? state.items.map(item => item.id === id ? connector : item)
+          : [...state.items, connector],
+      }))
+    }
+    try {
+      try {
+        const { connector } = await connectorsApi.action(id, action, options)
+        if (get().items.find(item => item.id === id) === initial) {
+          publish(connector)
+          if (!connector.operation && action !== 'cancel') return
+        }
+      } catch (error) {
+        if (actions.get(id) === attempt) set({ error: String(error) })
+      }
+      if (actions.get(id) !== attempt) return
+      // The 202 response is an operation receipt. A later poll or a cancel
+      // can supersede this read while the original request is still settling.
+      const before = get().items.find(item => item.id === id)
+      try {
+        const { connector } = await connectorsApi.detail(id)
+        if (get().items.find(item => item.id === id) === before) publish(connector)
+      } catch (error) {
+        if (actions.get(id) !== attempt) return
+        if (action === 'remove' && (error as { status?: number })?.status === 404) {
+          await get().refresh()
+        } else if (!get().error) set({ error: String(error) })
+      }
     } finally {
-      set((state) => ({ pending: { ...state.pending, [id]: false } }))
+      if (actions.get(id) === attempt) {
+        actions.delete(id)
+        set((state) => ({ pending: { ...state.pending, [id]: false } }))
+      }
     }
   },
 }))

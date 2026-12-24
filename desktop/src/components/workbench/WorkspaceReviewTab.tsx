@@ -39,6 +39,7 @@ import type { WorkspaceDiffMode } from '@/components/workspace/workspaceDiffLayo
 import { WorkspaceDiffSurface } from '../workspace/WorkspaceDiffSurface'
 import { PanelMessage } from '../workspace/surfaces/PanelMessage'
 import { WorkspaceTreeSidebar } from '@/components/workbench/WorkspaceTreeSidebar'
+import { GitReviewStatus } from '@/components/workbench/GitReviewStatus'
 import { parseWorkspaceDiff } from '@/components/workspace/workspaceDiffModel'
 import { splitReviewHunks } from '@/lib/workspace/reviewHunks'
 import { workspaceOpen } from '@/lib/workspace/openTarget'
@@ -323,6 +324,7 @@ export function WorkspaceReviewTab({
   }, [entry.status, entry.loading, entry.viewedPaths, entry.viewedSnapshot, sessionId, tab.id])
 
   const files = entry.status?.files ?? []
+  const writableFiles = files.filter(file => !file.sessionOnly)
   const untracked = useMemo(() => new Set(entry.status?.untracked ?? []), [entry.status])
 
   /**
@@ -543,7 +545,7 @@ export function WorkspaceReviewTab({
             </span>
           </span>
         ) : null}
-        {entry.status?.source.resolvedBase ? (
+        {entry.status?.source.resolvedBase && entry.status.git?.headSha !== null ? (
           <span className="min-w-0 truncate font-mono text-[11px] text-[var(--color-text-tertiary)]">
             {t('workspace.review.resolvedBase', {
               ref: entry.status.source.resolvedBase.slice(0, 10),
@@ -575,6 +577,14 @@ export function WorkspaceReviewTab({
         </span>
       </div>
 
+      {entry.status?.git && (
+        <GitReviewStatus key={sessionId} sessionId={sessionId} head={entry.status.git} active={active} />
+      )}
+      {entry.status?.partial && (
+        <p role="status" className="shrink-0 border-b border-[var(--color-border)] bg-[var(--color-warning-container)] px-3 py-1.5 text-[12px] text-[var(--color-on-warning-container)]">
+          {t('workspace.review.git.partial')}
+        </p>
+      )}
       <div className="relative flex min-h-0 flex-1">
         <div className="relative flex min-w-0 flex-1 flex-col">
           {entry.stale ? (
@@ -626,7 +636,7 @@ export function WorkspaceReviewTab({
               <PanelMessage icon={History} message={t('workspace.review.noHead')} />
             ) : entry.error ? (
               <PanelMessage icon={CircleAlert} tone="error" message={source.kind === 'turn' ? t('workspace.review.historyUnavailable') : entry.error} />
-            ) : visibleFiles.length === 0 ? (
+            ) : visibleFiles.length === 0 && entry.status?.partial ? null : visibleFiles.length === 0 ? (
               <PanelMessage icon={CircleCheck} message={t('workspace.review.empty')} />
             ) : (
               visibleFiles.map((file) => (
@@ -649,12 +659,13 @@ export function WorkspaceReviewTab({
                     else sectionRefs.current.delete(file.path)
                   }}
                   untracked={untracked.has(file.path)}
-                  writable={writable && !entry.stale && !entry.loading}
+                  writable={writable && !file.sessionOnly && !entry.stale && !entry.loading}
                   source={source}
                   viewed={entry.viewedPaths.includes(file.path)}
                   diff={entry.diffsByPath[file.path]?.diff}
                   diffUnavailable={entry.diffsByPath[file.path]?.state === 'missing' || entry.diffsByPath[file.path]?.state === 'error'}
                   diffTruncated={entry.diffsByPath[file.path]?.truncated}
+                  diffPartial={entry.diffsByPath[file.path]?.partial}
                   diffBytes={entry.diffsByPath[file.path]?.bytes}
                   diffLoading={entry.diffLoadingByPath[file.path] === true}
                   onReachedView={() => requestDiff(file)}
@@ -680,7 +691,7 @@ export function WorkspaceReviewTab({
 
           {/* Keep labelled bulk actions over the preview; scrolling code retains
               the full canvas height and the change tree remains unobstructed. */}
-          {writable && files.length > 0 ? (
+          {writable && writableFiles.length > 0 ? (
             <div
               data-testid="workspace-review-bulk-bar"
               className="absolute bottom-4 left-1/2 z-[var(--z-sticky)] flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-[3px] shadow-[var(--shadow-dropdown)]"
@@ -693,7 +704,7 @@ export function WorkspaceReviewTab({
                   onClick={() => setPendingRevert(
                     // Untracked files are deliberately excluded: a bulk discard
                     // must not delete files Git has never seen.
-                    files.filter((file) => !untracked.has(file.path)).map((file) => file.path),
+                    writableFiles.filter((file) => !untracked.has(file.path)).map((file) => file.path),
                   )}
                   className={REVIEW_PILL_BUTTON}
                 >
@@ -706,7 +717,7 @@ export function WorkspaceReviewTab({
                 type="button"
                 data-testid={source.kind === 'staged' ? 'workspace-review-unstage-all' : 'workspace-review-stage-all'}
                 disabled={entry.stale || entry.loading}
-                onClick={() => { void runWrite(source.kind === 'staged' ? 'unstage' : 'stage', files.map((file) => file.path)) }}
+                onClick={() => { void runWrite(source.kind === 'staged' ? 'unstage' : 'stage', writableFiles.map((file) => file.path)) }}
                 className={REVIEW_PILL_BUTTON}
               >
                 <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
@@ -841,6 +852,7 @@ function ReviewFileSection({
   viewed,
   diff,
   diffTruncated,
+  diffPartial,
   diffUnavailable,
   diffBytes,
   diffLoading,
@@ -866,6 +878,7 @@ function ReviewFileSection({
   diff?: string
   /** The file was past the diff cap; `diff` is a header with no hunk. */
   diffTruncated?: boolean
+  diffPartial?: boolean
   diffUnavailable?: boolean
   diffBytes?: number
   diffLoading: boolean
@@ -884,7 +897,7 @@ function ReviewFileSection({
 }) {
   const t = useTranslation()
   const unstage = source.kind === 'staged' || (source.kind === 'uncommitted' && file.staged && !file.unstaged)
-  const hunks = useMemo(() => diff && !file.oldPath && !file.binary && !file.conflicted && !diffTruncated && (source.kind === 'staged' || source.kind === 'unstaged') ? splitReviewHunks(diff) : [], [diff, diffTruncated, file.oldPath, file.binary, file.conflicted, source.kind])
+  const hunks = useMemo(() => diff && !file.oldPath && !file.binary && !file.conflicted && !diffPartial && !diffTruncated && (source.kind === 'staged' || source.kind === 'unstaged') ? splitReviewHunks(diff) : [], [diff, diffPartial, diffTruncated, file.oldPath, file.binary, file.conflicted, source.kind])
   const [hunkPending, setHunkPending] = useState(false)
   const display = file.oldPath ? `${file.oldPath} → ${file.path}` : file.path
   const { head, tail } = splitForStartTruncation(display)
@@ -970,7 +983,9 @@ function ReviewFileSection({
             {head ? `/${tail}` : tail}
           </span>
         </span>
-        {untracked ? (
+        {file.sessionOnly ? (
+          <Badge tone="neutral" size="sm">{t('workspace.review.git.ignored')}</Badge>
+        ) : untracked ? (
           <Badge tone="success" size="sm" className="shrink-0">{t('workspace.review.untracked')}</Badge>
         ) : file.status === 'added' ? (
           <Badge tone="success" size="sm" className="shrink-0">{t('workspace.review.newFile')}</Badge>
@@ -1034,6 +1049,11 @@ function ReviewFileSection({
         </span>
       </header>
 
+      {open && diffPartial && !diffTruncated && (
+        <p role="status" className="bg-[var(--color-warning-container)] px-3 py-1.5 text-[12px] text-[var(--color-on-warning-container)]">
+          {t('workspace.review.git.partial')}
+        </p>
+      )}
       {open ? <div id={contentId}>{file.conflicted ? (
         <p className="px-3 py-2.5 text-[12px] text-[var(--color-text-tertiary)]">
           {t('workspace.review.conflicted')}
@@ -1044,7 +1064,7 @@ function ReviewFileSection({
         </p>
       ) : diffTruncated ? (
         <p className="px-3 py-2.5 text-[12px] text-[var(--color-text-tertiary)]">
-          {t('workspace.review.diffTruncated', { size: formatBytes(diffBytes ?? 0) })}
+          {diffBytes === undefined ? t('workspace.review.git.partial') : t('workspace.review.diffTruncated', { size: formatBytes(diffBytes) })}
         </p>
       ) : diffUnavailable ? (
         <p role="alert" className="px-3 py-2.5 text-[12px] text-[var(--color-text-tertiary)]">{t('workspace.review.historyUnavailable')}</p>

@@ -147,6 +147,7 @@ export type ModelInfo = {
   name: string
   description: string
   context: string
+  maxOutputTokens?: number
   defaultReasoningEffort?: ReasoningEffortLevel
   supportedReasoningEfforts?: ReasoningEffortLevel[]
 }

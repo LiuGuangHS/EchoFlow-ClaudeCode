@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { HTMLAttributes, ImgHTMLAttributes } from 'react'
 import { createPortal } from 'react-dom'
+import { MediaPlayer } from '@/components/media/MediaPlayer'
 import { AuthedImage } from '@/components/chat/AuthedImage'
 import { Button } from '@/components/ui/Button'
 import { ErrorState } from '@/components/ui/ErrorState'
@@ -94,13 +95,14 @@ function MarkdownHtmlContent({ html, ...props }: Props) {
   const prepared = useMemo(() => {
     const template = document.createElement('template')
     template.innerHTML = html
-    const images: ImageProps[] = []
+    const images: (ImageProps & { audio: boolean })[] = []
     // Raw HTML cannot claim a portal slot; only images surviving the resolver get one.
     template.content.querySelectorAll('[data-md-image]').forEach((node) => node.removeAttribute('data-md-image'))
-    template.content.querySelectorAll('img').forEach((image) => {
+    template.content.querySelectorAll('img, audio').forEach((image) => {
       images.push({
+        audio: image.localName === 'audio',
         src: image.getAttribute('src') ?? undefined,
-        alt: image.getAttribute('alt') ?? '',
+        alt: image.getAttribute('alt') ?? image.getAttribute('aria-label') ?? '',
         title: image.getAttribute('title') ?? undefined,
         width: image.getAttribute('width') ?? undefined,
         height: image.getAttribute('height') ?? undefined,
@@ -125,13 +127,21 @@ function MarkdownHtmlContent({ html, ...props }: Props) {
   return (
     <div {...props} ref={containerRef}>
       <div dangerouslySetInnerHTML={{ __html: prepared.html }} />
-      {mounts.map((mount, index) => createPortal(<MarkdownImage {...prepared.images[index]} />, mount, String(index)))}
+      {mounts.map((mount, index) => {
+        const { audio, ...item } = prepared.images[index]!
+        return createPortal(
+          audio
+            ? <MediaPlayer inline kind="audio" src={item.src!} label={item.alt} />
+            : <MarkdownImage {...item} />,
+          mount, String(index),
+        )
+      })}
     </div>
   )
 }
 
 export function MarkdownHtml(props: Props) {
-  if (!/<img\b/i.test(props.html)) {
+  if (!/<(?:img|audio)\b/i.test(props.html)) {
     const { html, ...rest } = props
     return <div {...rest} dangerouslySetInnerHTML={{ __html: html }} />
   }

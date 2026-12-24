@@ -2414,6 +2414,34 @@ describe('TabBar', () => {
     expect(startDraggingMock).not.toHaveBeenCalled()
   })
 
+  it('closes a background tab with the middle button and keeps the selection after panning', async () => {
+    const { TabBar } = await import('./TabBar')
+    const { useTabStore } = await import('../../stores/tabStore')
+    useTabStore.setState({
+      tabs: [
+        { sessionId: 'focus', title: 'Focus', type: 'session', status: 'idle' },
+        { sessionId: 'other', title: 'Sibling', type: 'session', status: 'idle' },
+      ],
+      activeTabId: 'focus',
+    })
+    render(<TabBar />)
+    const tab = screen.getByText('Sibling')
+    const strip = screen.getByTestId('tab-bar-scroll-region')
+    Object.defineProperties(strip, { scrollWidth: { value: 600 }, clientWidth: { value: 260 } })
+    const release = () => fireEvent(tab, new MouseEvent('auxclick', { bubbles: true, button: 1 }))
+    fireEvent.mouseDown(tab, { button: 1, clientX: 230 })
+    fireEvent.mouseMove(window, { buttons: 4, clientX: 155 })
+    fireEvent.mouseUp(tab, { button: 1 })
+    release()
+    expect(strip.scrollLeft).toBe(75)
+    expect(useTabStore.getState().tabs).toHaveLength(2)
+    fireEvent.mouseDown(tab, { button: 1 })
+    fireEvent.mouseUp(tab, { button: 1 })
+    release()
+    await waitFor(() => expect(useTabStore.getState().tabs.map(row => row.sessionId)).toEqual(['focus']))
+    expect(useTabStore.getState().activeTabId).toBe('focus')
+  })
+
   it('reorders tabs via pointer drag', async () => {
     const { TabBar } = await import('./TabBar')
     const { useTabStore } = await import('../../stores/tabStore')
@@ -2456,7 +2484,13 @@ describe('TabBar', () => {
     fireEvent.mouseMove(window, { clientX: 260, clientY: 10 })
 
     expect(firstTab).toHaveAttribute('data-dragging', 'true')
+    fireEvent.blur(window)
+    fireEvent.mouseUp(window)
+    expect(useTabStore.getState().tabs.map((tab) => tab.sessionId)).toEqual(['tab-1', 'tab-2'])
 
+    fireEvent.mouseDown(firstTab!, { button: 0, clientX: 20, clientY: 10 })
+    fireEvent.mouseMove(window, { clientX: 260, clientY: 10 })
+    expect(firstTab).toHaveAttribute('data-dragging', 'true')
     fireEvent.mouseUp(window)
 
     expect(useTabStore.getState().tabs.map((tab) => tab.sessionId)).toEqual(['tab-2', 'tab-1'])

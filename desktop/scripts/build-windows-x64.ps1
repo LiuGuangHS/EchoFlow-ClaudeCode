@@ -133,6 +133,10 @@ Write-Step "Building sidecars for $targetTriple..."
 Push-Location $desktopDir
 try {
   $env:SIDECAR_TARGET_TRIPLE = $targetTriple
+  & bun run prepare:ripgrep
+  if ($LASTEXITCODE -ne 0) {
+    throw "[build-windows-x64] prepare:ripgrep failed (exit $LASTEXITCODE)"
+  }
   & bun run prepare:cloudflared
   if ($LASTEXITCODE -ne 0) {
     throw "[build-windows-x64] prepare:cloudflared failed (exit $LASTEXITCODE)"
@@ -205,7 +209,14 @@ if ($env:SKIP_PACKAGE_SMOKE -eq '1') {
   Write-Step 'Running package-smoke against canonical Windows artifacts...'
   Push-Location $repoRoot
   try {
-    & bun run test:package-smoke --platform windows --package-kind release --artifacts-dir desktop/build-artifacts/windows-x64
+    & (Join-Path $scriptDir 'windows-installer-artifacts.ps1') -ApplicationDir (Join-Path $canonicalOutputDir 'win-unpacked') -Arch x64 -BinariesDir (Join-Path $desktopDir 'src-tauri\binaries')
+    $version = (Get-Content -LiteralPath (Join-Path $desktopDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
+    $installer = Join-Path $canonicalOutputDir "EchoFlow-Code-$version-win-x64.exe"
+    & bun run scripts/refresh-windows-update-metadata.ts --verify-only --installer $installer --metadata (Join-Path $canonicalOutputDir 'latest.yml') --app-update (Join-Path $winUnpackedDir 'resources\app-update.yml')
+    if ($LASTEXITCODE -ne 0) {
+      throw "[build-windows-x64] Windows metadata check failed (exit $LASTEXITCODE)"
+    }
+    & bun run test:package-smoke --platform windows --arch x64 --package-kind release --artifacts-dir desktop/build-artifacts/windows-x64
     if ($LASTEXITCODE -ne 0) {
       throw "[build-windows-x64] package-smoke failed (exit $LASTEXITCODE)"
     }

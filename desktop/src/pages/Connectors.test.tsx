@@ -9,9 +9,9 @@ import { zh } from '@/i18n/locales/zh'
 import { jp } from '@/i18n/locales/jp'
 import { kr } from '@/i18n/locales/kr'
 import type { ConnectorDto } from '@/types/connector'
-const mocks = vi.hoisted(() => ({ create: vi.fn(), draft: vi.fn(), open: vi.fn(), active: vi.fn(), external: vi.fn(), translations: null as Record<string, string> | null }))
+const mocks = vi.hoisted(() => ({ create: vi.fn(), draft: vi.fn(), open: vi.fn(), active: vi.fn(), external: vi.fn(), session: undefined as string | undefined, translations: null as Record<string, string> | null }))
 vi.mock('@/i18n', () => ({ useTranslation: () => (key: string) => mocks.translations?.[key] ?? key }))
-vi.mock('@/stores/sessionStore', () => ({ useSessionStore: { getState: () => ({ createSession: mocks.create, setActiveSession: mocks.active }) } }))
+vi.mock('@/stores/sessionStore', () => ({ useSessionStore: { getState: () => ({ activeSessionId: mocks.session, createSession: mocks.create, setActiveSession: mocks.active }) } }))
 vi.mock('@/stores/chatStore', () => ({ useChatStore: { getState: () => ({ setComposerDraft: mocks.draft }) } }))
 vi.mock('@/stores/tabStore', () => ({ useTabStore: { getState: () => ({ openTab: mocks.open }) } }))
 vi.mock('@/lib/desktopHost', () => ({ getDesktopHost: () => ({ shell: { open: mocks.external } }) }))
@@ -19,8 +19,54 @@ const item: ConnectorDto = { id: 'feishu', pluginId: 'feishu', packageName: 'fei
 const refresh = vi.fn(async () => {})
 const perform = vi.fn(async () => {})
 beforeEach(() => { vi.clearAllMocks(); mocks.translations = null; useConnectorStore.setState({ items: [item], loading: false, error: null, pending: {}, refresh, act: perform }) })
-afterEach(() => { cleanup(); vi.useRealTimers() })
+afterEach(() => { cleanup(); vi.useRealTimers(); mocks.session = undefined })
 describe('Connectors', () => {
+  it('allows removing a cancelled custom setup without offering OAuth revocation before installation', () => {
+    useConnectorStore.setState({ items: [{
+      ...item, id: 'custom-0123456789abcdef01234567', installed: false, enabled: false, authMode: 'oauth',
+      status: 'not-installed', custom: { name: 'Fixture', endpoint: 'https://fixture.invalid/', transport: 'http' },
+    }] })
+    render(<Connectors />)
+    fireEvent.click(screen.getByRole('button', { name: 'connectors.details' }))
+    expect(screen.getByRole('button', { name: 'connectors.action.remove' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'connectors.revokeOAuth' })).not.toBeInTheDocument()
+  })
+  it('adds a custom connector from the market with an explicit authentication choice and session', async () => {
+    mocks.session = 'active-session'
+    render(<Connectors />)
+    fireEvent.click(screen.getByRole('button', { name: 'connectors.custom.add' }))
+    fireEvent.change(screen.getByLabelText('settings.mcp.form.name'), { target: { value: 'Fixture' } })
+    fireEvent.change(screen.getByLabelText('settings.mcp.form.url'), { target: { value: 'https://fixture.invalid/mcp' } })
+    fireEvent.change(screen.getByLabelText('connectors.custom.auth'), { target: { value: 'api-key' } })
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: 'common.add' })))
+    expect(perform).toHaveBeenCalledWith(expect.stringMatching(/^custom-[a-f0-9]{24}$/), 'prepare', {
+      custom: { name: 'Fixture', endpoint: 'https://fixture.invalid/mcp', transport: 'http' },
+      authMode: 'api-key', sessionId: 'active-session',
+    })
+  })
+  it('rechecks and revokes OAuth, selects tools and changes authorization without carrying a previous form value', () => {
+    mocks.session = 'active-session'
+    const custom = { name: 'Fixture', endpoint: 'https://fixture.invalid/mcp', transport: 'http' as const }
+    useConnectorStore.setState({ items: [{ ...item, id: 'custom-0123456789abcdef01234567', custom, transport: 'mcp',
+      authMode: 'oauth', credentialMode: 'isolated', tools: ['search', 'edit'], disabledTools: ['edit'],
+      connection: 'connected', status: 'ready', runtime: 'ready' }] })
+    render(<Connectors focusConnectorId="custom-0123456789abcdef01234567" />)
+    const target = 'custom-0123456789abcdef01234567'
+    fireEvent.click(screen.getByRole('button', { name: 'connectors.action.check' }))
+    expect(perform).toHaveBeenLastCalledWith(target, 'check', { sessionId: 'active-session' })
+    expect(screen.getByRole('switch', { name: 'edit' })).not.toBeChecked()
+    fireEvent.click(screen.getByRole('switch', { name: 'search' }))
+    expect(perform).toHaveBeenLastCalledWith(target, 'set-tool', { tool: { name: 'search', enabled: false }, sessionId: 'active-session' })
+    fireEvent.click(screen.getByRole('button', { name: 'connectors.revokeOAuth' }))
+    expect(perform).toHaveBeenLastCalledWith(target, 'revoke', { sessionId: 'active-session' })
+    fireEvent.change(screen.getByLabelText('connectors.custom.auth'), { target: { value: 'api-key' } })
+    fireEvent.change(screen.getByLabelText('settings.providers.apiKey'), { target: { value: 'fake-key' } })
+    fireEvent.click(screen.getByRole('button', { name: 'connectors.saveAndVerify' }))
+    expect(perform).toHaveBeenLastCalledWith(target, 'authenticate', {
+      authMode: 'api-key', configuration: { apiKey: 'fake-key' }, sessionId: 'active-session',
+    })
+    expect(screen.queryByDisplayValue('fake-key')).toBeNull()
+  })
   it('opens the detail of the connector the composer menu pointed at', () => {
     const handled = vi.fn()
     render(<Connectors focusConnectorId="feishu" onFocusHandled={handled} />)
@@ -74,7 +120,8 @@ it('cancels pending authorization without claiming success or opening unsafe URL
   fireEvent.click(screen.getByRole('button', { name: 'connectors.authorize' }))
   expect(mocks.external).not.toHaveBeenCalled()
   expect(screen.getByRole('alert')).toHaveTextContent('connectors.invalidUrl')
-  fireEvent.click(screen.getAllByRole('button', { name: 'common.cancel' }).at(-1)!)
+  const cancels = screen.getAllByRole('button', { name: 'common.cancel' })
+  fireEvent.click(cancels[cancels.length - 1]!)
   expect(perform).toHaveBeenCalledWith('feishu', 'cancel')
 })
 it('filters by added state and keeps a local fallback when a logo cannot load', () => {

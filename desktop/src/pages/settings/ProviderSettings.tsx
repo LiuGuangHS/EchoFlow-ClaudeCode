@@ -68,7 +68,7 @@ import {
   type ProviderSearchMatch,
 } from './providerListSearch'
 import { EchoFlowAPIOfficialLogin } from '../../components/settings/EchoFlowAPIOfficialLogin'
-import { ECHOFLOW_BASE_URLS, echoflowApi, type EchoFlowTokenSource } from '../../api/echoflow'
+import { ECHOFLOW_BASE_URLS, echoflowApi, type EchoFlowSiHubStatus, type EchoFlowTokenSource } from '../../api/echoflow'
 import { ClaudeOfficialLogin } from '../../components/settings/ClaudeOfficialLogin'
 import { ChatGPTOfficialLogin } from '../../components/settings/ChatGPTOfficialLogin'
 import { GrokOfficialLogin } from '../../components/settings/GrokOfficialLogin'
@@ -216,7 +216,24 @@ function providerSubtitle(provider: SavedProvider): string {
 function providerFormatBadge(provider: SavedProvider, preset: ProviderPreset | undefined, t: Translate): string | null {
   if (preset?.modelApiFormats?.length) return t('settings.providers.multiProtocolBadge')
   if (!provider.apiFormat || provider.apiFormat === 'anthropic') return null
-  return provider.apiFormat === 'openai_chat' ? 'OpenAI Chat' : 'OpenAI Responses'
+  const badges = {
+    openai_chat: 'OpenAI Chat',
+    openai_responses: 'OpenAI Responses',
+    gemini: 'Google Gemini',
+    google_vertex: 'Google Vertex AI',
+    azure_openai: 'Azure OpenAI',
+    bedrock_converse: 'AWS Bedrock Converse',
+  }
+  return badges[provider.apiFormat] ?? null
+}
+
+function providerBadge(provider: SavedProvider, preset: ProviderPreset | undefined, t: Translate) {
+  const source = provider.credentialSource
+  if (source?.kind === 'echoflow-token') {
+    return t(source.endpoint === 'main' ? 'echoflowsihub.main' : 'echoflowApiOfficialLogin.endpointDedicated')
+  }
+  if (source?.kind === 'echoflowsihub-app-oauth') return t('echoflowsihub.authGroup')
+  return preset && preset.id !== 'custom' ? preset.name : ''
 }
 
 /** What a saved provider is searched by. The API key never is. */
@@ -229,7 +246,7 @@ function savedProviderSearchFields(
 ): ProviderSearchField[] {
   return [
     { value: provider.name, visible: true },
-    { value: preset && preset.id !== 'custom' ? preset.name : '', visible: true },
+    { value: providerBadge(provider, preset, t), visible: true },
     { value: providerFormatBadge(provider, preset, t) ?? '', visible: true },
     { value: providerSubtitle(provider), visible: true },
     // The default card lists its role mappings as chips; the others show only the main model.
@@ -292,6 +309,7 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
   /** A token picked from the EchoFlow account card; prefills a create dialog. */
   const [echoFlowDraft, setEchoFlowDraft] = useState<EchoFlowTokenSource | null>(null)
   const [echoFlowHasAccount, setEchoFlowHasAccount] = useState(false)
+  const [oauthAccount, setOAuthAccount] = useState<EchoFlowSiHubStatus | null>(null)
   const [showCreateModal, setShowCreateModal] = useState(false)
   const [createPresetId, setCreatePresetId] = useState<string | undefined>(undefined)
   /** Connecting Magpie (no provider) or editing the saved one. */
@@ -328,11 +346,12 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
     }
   }, [fetchProviders])
 
+  const oauthActive = providers.some(provider => provider.id === activeId && provider.credentialSource?.kind === 'echoflowsihub-app-oauth')
   // Pin the opening tab once, from the list that just arrived. Deriving it on
   // every render would flip the view away from a card someone just made default.
   useEffect(() => {
-    if (listArrived && selectedTab === null) setSelectedTab(initialProviderTab(activeId))
-  }, [activeId, listArrived, selectedTab])
+    if (listArrived && selectedTab === null) setSelectedTab(oauthActive ? 'official' : initialProviderTab(activeId))
+  }, [activeId, listArrived, selectedTab, oauthActive])
 
   useEffect(() => {
     if (browserMode) return
@@ -416,7 +435,7 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
     [t],
   )
   const providerEntries = useMemo(() => providerItems.map((item) => {
-    const tab: ProviderListTab = item.kind === 'saved' ? 'api' : 'official'
+    const tab: ProviderListTab = item.kind === 'saved' && item.provider.credentialSource?.kind !== 'echoflowsihub-app-oauth' ? 'api' : 'official'
     const fields: ProviderSearchField[] = item.kind === 'saved'
       ? savedProviderSearchFields(item.provider, presetMap.get(item.provider.presetId), activeId === item.provider.id, modelSlotLabels, t)
       : [
@@ -432,7 +451,7 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
 
   const tab = selectedTab ?? (hasLoadedProviders ? initialProviderTab(activeId) : 'api')
   const otherTab: ProviderListTab = tab === 'api' ? 'official' : 'api'
-  const defaultTab = hasLoadedProviders ? providerTabOf(activeId) : null
+  const defaultTab = hasLoadedProviders ? (oauthActive ? 'official' : providerTabOf(activeId)) : null
   // With no query every entry matches, so the counts are the tab sizes.
   const matchedEntries = providerEntries.filter((entry) => entry.match !== null)
   const countIn = (target: ProviderListTab) => matchedEntries.filter((entry) => entry.tab === target).length
@@ -495,6 +514,10 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
     const isActive = activeId === provider.id
     const test = testResults[provider.id]
     const preset = presetMap.get(provider.presetId)
+    const badge = providerBadge(provider, preset, t)
+    const source = provider.credentialSource
+    const needsLogin = source?.kind === 'echoflowsihub-app-oauth' && oauthAccount !== null &&
+      (!oauthAccount.loggedIn || oauthAccount.subject !== source.subject || oauthAccount.bindingId !== source.bindingId)
     const formatBadge = providerFormatBadge(provider, preset, t)
     const isMagpie = isMagpieProvider(provider)
 
@@ -506,7 +529,7 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
         isActive={isActive}
         dragLabel={t('settings.providers.dragToReorder')}
         dragDisabled={searching}
-        onActivate={!isActive ? () => handleActivate(provider.id) : undefined}
+        onActivate={!isActive && !needsLogin ? () => handleActivate(provider.id) : undefined}
         title={<HighlightedText text={provider.name} terms={terms} />}
         subtitle={<span className="font-mono text-[11px]"><HighlightedText text={providerSubtitle(provider)} terms={terms} /></span>}
         matchNote={match?.hiddenField ? (
@@ -529,9 +552,10 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
             {isMagpie ? (
               // The preset is named like the provider; what tells it apart is where it runs.
               <Badge tone="neutral">{t('settings.providers.magpie.localGateway')}</Badge>
-            ) : preset && preset.id !== 'custom' && (
-              <Badge tone="neutral">{preset.name}</Badge>
+            ) : badge && (
+              <Badge tone="neutral"><HighlightedText text={badge} terms={terms} /></Badge>
             )}
+            {needsLogin && <Badge tone="warning">{t('echoflowsihub.loginRequired')}</Badge>}
             {formatBadge && <Badge tone="warning">{formatBadge}</Badge>}
             {isActive && (
               <Badge tone="brand">{t('settings.providers.default')}</Badge>
@@ -543,13 +567,13 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
         ) : null}
         secondaryActions={!isActive ? (
           <>
-            <Button variant="ghost" size="sm" onClick={() => handleActivate(provider.id)}>{t('settings.providers.setDefault')}</Button>
+            <Button variant="ghost" size="sm" disabled={needsLogin} onClick={() => handleActivate(provider.id)}>{t('settings.providers.setDefault')}</Button>
             <Button variant="danger-ghost" size="sm" onClick={() => handleDelete(provider)}>{t('common.delete')}</Button>
           </>
         ) : null}
         actions={(
           <>
-            {!browserMode && <Button variant="ghost" size="sm" onClick={() => handleTest(provider)} loading={test?.loading}>{t('settings.providers.test')}</Button>}
+            {!browserMode && <Button variant="ghost" size="sm" disabled={needsLogin} onClick={() => handleTest(provider)} loading={test?.loading}>{t('settings.providers.test')}</Button>}
             {provider.credentialSource?.kind !== 'echoflowsihub-app-oauth' && (
               <Button
                 variant="ghost"
@@ -568,6 +592,7 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
   return (
     <div className="min-w-0">
       <SettingsPageHeader
+        className="[&>div:first-child]:basis-[200px] [&>div:last-child]:max-w-full"
         title={t('settings.tab.providers')}
         description={t('settings.providers.description')}
         action={(
@@ -595,18 +620,22 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
       {!browserMode && (
         <div
           data-testid="echoflow-api-official-provider"
-          className="relative mt-5 flex flex-col rounded-[var(--radius-xl)] border border-[var(--color-primary-fixed-dim)] bg-[var(--color-surface-container-low)] shadow-[var(--shadow-card)]"
+          className="relative mt-5 flex flex-col"
         >
-          <div className="flex items-center gap-4 px-4 py-3.5">
+          <div className="flex items-center gap-2 pb-3">
             <span data-testid="echoflow-account-status" className={`h-2.5 w-2.5 shrink-0 rounded-full ${echoFlowHasAccount ? 'bg-[var(--color-success)]' : 'bg-[var(--color-text-tertiary)]'}`} />
             <div className="min-w-0 flex-1">
               <div className="text-sm font-semibold text-[var(--color-text-primary)]">{t('settings.providers.echoflowAPIOfficialName')}</div>
-              <div className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">{t('settings.providers.echoflowAPIOfficialDesc')}</div>
             </div>
           </div>
-          <div className="border-t border-[var(--color-border-separator)] px-4 pb-4 pt-3">
+          <div>
             <EchoFlowAPIOfficialLogin
               onAddFromToken={openEchoFlowProviderModal}
+              onOAuthChange={setOAuthAccount}
+              onChannelSaved={kind => {
+                setSelectedTab(kind === 'oauth' ? 'official' : 'api')
+                setQuery('')
+              }}
               onBindingChange={setEchoFlowHasAccount}
               loginPaneHost={loginPaneHost}
               onLoginActive={onLoginActive}
@@ -702,7 +731,7 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
         />
       )}
 
-      {hasLoadedProviders && !searching && tab === 'api' && providers.length === 0 && (
+      {hasLoadedProviders && !searching && tab === 'api' && visibleEntries.length === 0 && (
         <EmptyState
           className="mt-4"
           icon={<KeyRound size={18} strokeWidth={1.75} />}
@@ -1524,14 +1553,13 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   // is only the fallback for models no rule matches, so a record carrying a stale
   // one (cc-switch import, a paste, an older save) must not override it.
   const presetDrivesApiFormat = Boolean(selectedPreset.modelApiFormats?.length)
-  const [apiFormat, setApiFormat] = useState<ApiFormat>(
-    presetDrivesApiFormat
-      ? selectedPreset.apiFormat
-      : provider?.apiFormat ?? initialPreset.apiFormat ?? 'anthropic',
-  )
+  const [selectedFormat, setApiFormat] = useState<ApiFormat>(provider?.apiFormat ?? initialPreset.apiFormat ?? 'anthropic')
+  const apiFormat = presetDrivesApiFormat ? selectedPreset.apiFormat : selectedFormat
+  const environmentAuth = apiFormat === 'google_vertex' || apiFormat === 'bedrock_converse'
   const [authStrategy, setAuthStrategy] = useState<ProviderAuthStrategy>(provider?.authStrategy ?? getPresetAuthStrategy(initialPreset))
   const [apiKey, setApiKey] = useState(provider?.apiKey ?? '')
   const [showApiKey, setShowApiKey] = useState(false)
+  const [keyEdited, setKeyEdited] = useState(false)
   const [proxyMode, setProxyMode] = useState<ProviderProxyMode>(provider?.proxy?.mode ?? 'follow_global')
   const [proxyUrl, setProxyUrl] = useState(provider?.proxy?.url ?? '')
   // The phone receives only the saved mode: proxy URLs can contain credentials.
@@ -1565,6 +1593,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   const [credentialRequired, setCredentialRequired] = useState(false)
   const [testResult, setTestResult] = useState<ProviderTestResult | null>(null)
   const [isTesting, setIsTesting] = useState(false)
+  const testRequestRef = useRef(0)
   const [fetchedModels, setFetchedModels] = useState<ProviderModelInfo[] | null>(null)
   const [modelsErrorCode, setModelsErrorCode] = useState<ProviderModelsErrorCode | null>(null)
   const [modelsErrorMessage, setModelsErrorMessage] = useState<string | null>(null)
@@ -1681,7 +1710,14 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     setModelsErrorCode(null)
     setModelsErrorMessage(null)
     setIsFetchingModels(false)
-  }, [baseUrl, apiKey])
+  }, [baseUrl, apiKey, apiFormat, authStrategy, selectedPreset.id, proxyMode, proxyUrl])
+
+  useEffect(() => {
+    testRequestRef.current++
+    setTestResult(null)
+    setIsTesting(false)
+  }, [baseUrl, apiKey, apiFormat, authStrategy, selectedPreset.id, proxyMode, proxyUrl,
+    models.main, supportsNestedToolResultMedia, compatibility])
 
   const handlePresetChange = (preset: ProviderPreset) => {
     if (preset.id === MAGPIE_PRESET_ID && onPickMagpie) {
@@ -1720,12 +1756,15 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     setTestResult(null)
   }
 
-  const requiresApiKey = selectedPreset.needsApiKey !== false
+  const cloudKeyRequired = apiFormat === 'gemini' || apiFormat === 'azure_openai'
+  const requiresApiKey = cloudKeyRequired || (!environmentAuth && selectedPreset.needsApiKey !== false)
+  const keepSavedKey = mode === 'edit' && (browserMode || !cloudKeyRequired || (!keyEdited && provider?.apiFormat === apiFormat))
+  const hasCredential = Boolean(echoFlowDraft) || !requiresApiKey || !!apiKey.trim()
   const autoCompactWindowErrorKey = getAutoCompactWindowErrorKey(autoCompactWindow)
   const modelContextWindowErrorSlots = MODEL_SLOTS.filter((slot) => getModelContextWindowErrorKey(modelContextInputs[slot]))
   const compatibilityInvalid = invalidCompatibilityNumber(compatibility.maxOutputTokens)
     || (apiFormat !== 'anthropic' && invalidCompatibilityNumber(compatibility.outputTokenLimit))
-  const canSubmit = !compatibilityInvalid && !(!keepRemoteProxy && proxyMode === 'manual' && !isValidHttpProxyUrl(proxyUrl.trim())) && name.trim() && baseUrl.trim() && (mode === 'edit' || Boolean(echoFlowDraft) || !requiresApiKey || apiKey.trim()) && models.main.trim() && (!imageGeneration.enabled || imageGeneration.model.trim()) && !settingsJsonError && !autoCompactWindowErrorKey && modelContextWindowErrorSlots.length === 0
+  const canSubmit = !compatibilityInvalid && !(!keepRemoteProxy && proxyMode === 'manual' && !isValidHttpProxyUrl(proxyUrl.trim())) && name.trim() && baseUrl.trim() && (keepSavedKey || hasCredential) && models.main.trim() && (!imageGeneration.enabled || imageGeneration.model.trim()) && !settingsJsonError && !autoCompactWindowErrorKey && modelContextWindowErrorSlots.length === 0
   const normalizedBaseUrl = normalizeProviderBaseUrl(baseUrl)
   const isPresetDefaultEndpoint = normalizedBaseUrl === normalizeProviderBaseUrl(echoFlowDraft ? echoFlowBaseUrl : selectedPreset.baseUrl)
   const apiKeyUrl = isPresetDefaultEndpoint ? selectedPreset.apiKeyUrl?.trim() : undefined
@@ -1773,6 +1812,10 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
       label: t('settings.providers.apiFormatOpenaiResponses'),
       icon: <Route size={16} strokeWidth={1.75} aria-hidden="true" />,
     },
+    { value: 'gemini' as const, label: t('settings.providers.apiFormatGemini'), icon: <Route size={16} aria-hidden="true" /> },
+    { value: 'google_vertex' as const, label: t('settings.providers.apiFormatGoogleVertex'), icon: <Route size={16} aria-hidden="true" /> },
+    { value: 'azure_openai' as const, label: t('settings.providers.apiFormatAzureOpenai'), icon: <Route size={16} aria-hidden="true" /> },
+    { value: 'bedrock_converse' as const, label: t('settings.providers.apiFormatBedrockConverse'), icon: <Route size={16} aria-hidden="true" /> },
   ]
   const selectedApiFormatLabel = apiFormatItems.find((item) => item.value === apiFormat)?.label ?? t('settings.providers.apiFormatAnthropic')
   const authStrategyItems = [
@@ -1809,7 +1852,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   ] satisfies Array<{ value: ProviderAuthStrategy; label: string; description: string; icon: ReactNode }>
   const selectedAuthStrategyLabel = authStrategyItems.find((item) => item.value === authStrategy)?.label ?? t('settings.providers.authStrategyAuthToken')
   const toolSearchUnsupported = apiFormat !== 'anthropic'
-  const nestedToolResultMediaUnsupported = apiFormat !== 'anthropic'
+  const nestedToolResultMediaUnsupported = apiFormat === 'openai_chat' || apiFormat === 'openai_responses' || apiFormat === 'azure_openai'
   const nestedToolResultMediaDescription = nestedToolResultMediaUnsupported
     ? t('settings.providers.nestedToolResultMediaUnsupported')
     : t('settings.providers.nestedToolResultMediaDesc')
@@ -1839,6 +1882,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     setSettingsJson((current) => updateSettingsJsonProviderConnection(current, apiFormat, authStrategy, apiKey, selectedPreset, value, providerProxyBaseUrl, toolSearchEnabled, disableExperimentalBetas, supportsNestedToolResultMedia))
   }
   const handleApiKeyChange = (value: string) => {
+    setKeyEdited(true)
     setApiKey(value)
     setSettingsJson((current) => updateSettingsJsonProviderConnection(current, apiFormat, authStrategy, value, selectedPreset, baseUrl, providerProxyBaseUrl, toolSearchEnabled, disableExperimentalBetas, supportsNestedToolResultMedia))
   }
@@ -1957,7 +2001,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     ))
   }
   const hasModelsBaseUrl = Boolean(baseUrl.trim())
-  const hasModelsApiKey = Boolean(apiKey.trim())
+  const hasModelsApiKey = environmentAuth || Boolean(apiKey.trim())
   const canFetchModels = Boolean(echoFlowDraft) || (hasModelsBaseUrl && hasModelsApiKey)
   const handleFetchModels = async () => {
     if (!canFetchModels || isFetchingModels) return
@@ -1978,9 +2022,15 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
       const result = echoFlowDraft
         ? await echoflowApi.fetchModelsFromToken({
             endpoint: echoFlowDraft.endpoint,
+            userId: echoFlowDraft.userId,
             tokenId: echoFlowDraft.tokenId,
           })
-        : await fetchModels({ baseUrl: baseUrl.trim(), apiKey: apiKey.trim(), ...(probeProxy && { proxy: probeProxy }) })
+        : await fetchModels({
+            baseUrl: baseUrl.trim(),
+            apiKey: apiKey.trim(),
+            ...(apiFormat !== 'anthropic' && { apiFormat, authStrategy, presetId: selectedPreset.id }),
+            ...(probeProxy && { proxy: probeProxy }),
+          })
       // The form moved on while we were probing — this answer describes a base
       // URL or key the user no longer has typed in.
       if (modelsRequestRef.current !== requestId) return
@@ -2032,6 +2082,9 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
       openai_chat: '/chat/completions',
       openai_responses: '/responses',
       gemini: ':generateContent',
+      google_vertex: '/publishers',
+      azure_openai: '/openai',
+      bedrock_converse: '/converse',
     }
     return groupProviderModels(
       models.map((model) => ({
@@ -2108,6 +2161,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
         await echoflowApi.createProviderFromToken({
           endpoint: echoFlowDraft.endpoint,
           tokenId: echoFlowDraft.tokenId,
+          userId: echoFlowDraft.userId,
           tokenName: echoFlowDraft.tokenName,
           keyPreview: echoFlowDraft.keyPreview,
           ...(echoFlowDraft.remainQuota !== undefined && { remainQuota: echoFlowDraft.remainQuota }),
@@ -2168,7 +2222,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
           ...(!keepRemoteProxy && { proxy: storedProxy }),
           notes: notes.trim() || undefined,
         }
-        if (apiKey.trim()) input.apiKey = apiKey.trim()
+        if (apiKey.trim() || (environmentAuth && keyEdited && !browserMode)) input.apiKey = apiKey.trim()
         await updateProvider(provider.id, input)
       }
       await fetchSettings()
@@ -2190,6 +2244,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
 
   const handleTest = async () => {
     if (!baseUrl.trim() || !models.main.trim() || compatibilityInvalid) return
+    const requestId = ++testRequestRef.current
     const formCompatibility = apiFormat === 'anthropic' ? parseAnthropicBudgetForm(compatibility) : parseCompatibilityForm(compatibility)
     setIsTesting(true)
     setTestResult(null)
@@ -2200,10 +2255,10 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
         : proxyMode === 'follow_global'
           ? null
           : { mode: proxyMode }
-      const savedConfigUnchanged = mode === 'edit' && provider && !apiKey.trim() &&
+      const savedConfigUnchanged = mode === 'edit' && provider && !keyEdited && !apiKey.trim() &&
         baseUrl.trim() === provider.baseUrl.trim() &&
         apiFormat === provider.apiFormat &&
-        authStrategy === provider.authStrategy &&
+        authStrategy === (provider.authStrategy ?? getPresetAuthStrategy(selectedPreset)) &&
         supportsNestedToolResultMedia === (provider.supportsNestedToolResultMedia ?? true) &&
         JSON.stringify(formCompatibility) === JSON.stringify(provider.requestCompatibility) &&
         JSON.stringify(proxyFormValue ?? null) === JSON.stringify(provider.proxy ?? null)
@@ -2216,6 +2271,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
         result = echoFlowDraft
           ? (await echoflowApi.testProviderFromToken({
               endpoint: echoFlowDraft.endpoint,
+              userId: echoFlowDraft.userId,
               tokenId: echoFlowDraft.tokenId,
               baseUrl: baseUrl.trim(),
               modelId: models.main.trim(),
@@ -2228,7 +2284,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
             })).result
           : await testConfig({
               baseUrl: baseUrl.trim(),
-              apiKey: apiKey.trim() || selectedPreset.defaultEnv?.ANTHROPIC_AUTH_TOKEN || 'local',
+              apiKey: environmentAuth ? apiKey.trim() : apiKey.trim() || selectedPreset.defaultEnv?.ANTHROPIC_AUTH_TOKEN || 'local',
               modelId: models.main.trim(),
               authStrategy,
               apiFormat,
@@ -2238,11 +2294,13 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
               ...(formCompatibility ? { requestCompatibility: formCompatibility } : {}),
             })
       }
-      setTestResult(result)
+      if (testRequestRef.current === requestId) setTestResult(result)
     } catch {
-      setTestResult({ connectivity: { success: false, latencyMs: 0, error: t('settings.providers.requestFailed') } })
+      if (testRequestRef.current === requestId) {
+        setTestResult({ connectivity: { success: false, latencyMs: 0, error: t('settings.providers.requestFailed') } })
+      }
     } finally {
-      setIsTesting(false)
+      if (testRequestRef.current === requestId) setIsTesting(false)
     }
   }
 
@@ -2346,7 +2404,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
               type={showApiKey ? 'text' : 'password'}
               value={apiKey}
               onChange={(e) => handleApiKeyChange(e.target.value)}
-              placeholder="sk-..."
+              placeholder={environmentAuth ? (apiFormat === 'google_vertex' ? 'Google ADC' : 'AWS_BEARER_TOKEN_BEDROCK / AWS_ACCESS_KEY_ID') : 'sk-...'}
               className={cx(FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES.lg, fieldStateClasses(false), 'pr-10')}
             />
             <IconButton
@@ -2519,7 +2577,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
           </div>
         )}
 
-        <ProviderRequestCompatibilityFields value={compatibility} apiFormat={apiFormat} onChange={handleCompatibilityChange} />
+        <ProviderRequestCompatibilityFields value={compatibility} apiFormat={apiFormat} browserMode={browserMode} onChange={handleCompatibilityChange} />
 
         {apiFormat === 'anthropic' && (
           <div className="flex flex-col gap-1">
@@ -2660,7 +2718,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
 
         {/* Test connection */}
         {!browserMode && <div className="flex items-center gap-3">
-          <Button variant="secondary" size="base" className="shrink-0 whitespace-nowrap" onClick={handleTest} loading={isTesting} disabled={!baseUrl.trim() || !models.main.trim() || compatibilityInvalid}>
+          <Button variant="secondary" size="base" className="shrink-0 whitespace-nowrap" onClick={handleTest} loading={isTesting} disabled={!baseUrl.trim() || !models.main.trim() || compatibilityInvalid || (!hasCredential && !keepSavedKey)}>
             {t('settings.providers.testConnection')}
           </Button>
           {testResult && (
@@ -2689,8 +2747,9 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
                 // Auto-fill form fields from parsed JSON env
                 const env = parsed.env as Record<string, string> | undefined
                 if (env) {
-                  const baseUrl = env.ANTHROPIC_BASE_URL
-                  if (baseUrl && normalizeProviderBaseUrl(baseUrl) !== normalizeProviderBaseUrl(providerProxyBaseUrl)) {
+                  const baseUrl = env.ANTHROPIC_BASE_URL?.trim()
+                  const importedEndpoint = baseUrl && normalizeProviderBaseUrl(baseUrl) !== normalizeProviderBaseUrl(providerProxyBaseUrl)
+                  if (importedEndpoint) {
                     setBaseUrl(baseUrl)
                     // Auto-switch to matching preset or Custom
                     if (mode === 'create') {
@@ -2703,14 +2762,19 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
                       if (targetPreset.id !== selectedPreset.id) {
                         jsonPastedRef.current = true
                         setSelectedPreset(targetPreset)
+                        if (targetPreset.id !== 'custom') setApiFormat(targetPreset.apiFormat)
                       }
                     }
                   }
                   const nextApiKey = env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY
-                  if (nextApiKey && nextApiKey !== '(your API key)' && nextApiKey !== API_KEY_JSON_PLACEHOLDER) {
+                  // An external cc-switch proxy expects its literal placeholder.
+                  // EchoFlow's own /proxy preview must preserve the upstream key and auth strategy.
+                  const previewCredential = !importedEndpoint && /^proxy[-_]managed$/i.test(nextApiKey ?? '')
+                  if (nextApiKey && !previewCredential && nextApiKey !== '(your API key)' && nextApiKey !== API_KEY_JSON_PLACEHOLDER) {
+                    setKeyEdited(true)
                     setApiKey(nextApiKey)
                   }
-                  const nextAuthStrategy = inferAuthStrategyFromEnv(env)
+                  const nextAuthStrategy = previewCredential ? null : inferAuthStrategyFromEnv(env)
                   if (nextAuthStrategy) {
                     setAuthStrategy(nextAuthStrategy)
                   }

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Binary, ChevronDown, ChevronRight, CircleAlert, Database, ExternalLink, FolderClosed, FolderOpen, PanelLeftClose, PanelLeftOpen, SearchX } from 'lucide-react'
+import { MediaPlayer } from '@/components/media/MediaPlayer'
+import { workspaceMediaKind } from '@/lib/fileCapabilities'
+import { workspaceMediaUrl } from '@/lib/mediaPreview'
 import { IconButton } from '@/components/ui/IconButton'
 import { TargetIcon } from '@/components/composite/TargetIcon'
 import { useWorkspaceFileOpenTargets } from '@/components/workspace/workspaceFileOpenTargets'
@@ -191,6 +194,7 @@ export function WorkspaceFileTab({ sessionId, tab }: WorkspaceFileTabProps) {
   // works. It needs a real absolute path: until the workdir is known a relative
   // one would have the OS open nothing.
   const canOpenInSystem = !!path && isRootedLocalPath(absolutePath)
+  const media = workspaceMediaKind(path)
   const systemAction = canOpenInSystem ? <OpenInSystemButton absolutePath={absolutePath} /> : undefined
 
   return (
@@ -311,12 +315,28 @@ export function WorkspaceFileTab({ sessionId, tab }: WorkspaceFileTabProps) {
             <PanelMessage busy message={t('workspace.previewState.loading')} />
           ) : entry.state === 'missing' ? (
             <PanelMessage icon={SearchX} message={t('workspace.previewState.missing')} />
+          ) : entry.state === 'error' ? (
+            <PanelMessage icon={CircleAlert} tone="error" message={entry.error || t('workspace.loadError')} action={systemAction} />
+          ) : media ? (
+            previewVisible && (
+              <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
+                <div className={media === 'audio' ? 'w-full max-w-lg' : 'w-full'}>
+                  <MediaPlayer
+                    src={workspaceMediaUrl(sessionId, relativePath, entry.version,
+                      'mediaToken' in entry && typeof entry.mediaToken === 'string' ? entry.mediaToken : undefined)}
+                    kind={media}
+                    size={entry.size}
+                    label={basenameOf(path)}
+                    systemAction={systemAction}
+                    onRetry={() => { void loadFile(sessionId, path, { force: true }) }}
+                  />
+                </div>
+              </div>
+            )
           ) : entry.state === 'too_large' ? (
             <PanelMessage icon={Database} message={t('workspace.previewState.tooLarge')} action={systemAction} />
           ) : entry.state === 'binary' ? (
             <PanelMessage icon={Binary} message={t('workspace.previewState.binary')} action={systemAction} />
-          ) : entry.state === 'error' ? (
-            <PanelMessage icon={CircleAlert} tone="error" message={entry.error || t('workspace.loadError')} action={systemAction} />
           ) : entry.previewType === 'image' ? (
             <ImagePreview
               sessionId={sessionId}

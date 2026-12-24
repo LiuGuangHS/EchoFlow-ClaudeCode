@@ -60,6 +60,10 @@ export type TrajectoryRow = {
 
   messageId?: string
   requestId?: string
+  /** Measurements for this request only. Absent on older or failed responses. */
+  ttftMs?: number
+  durationMs?: number
+  tokensPerSecond?: number
   model?: string
   usage?: TrajectoryUsage
   startTs?: string
@@ -72,8 +76,14 @@ export type TrajectoryRow = {
   snapshot?: TrajectorySnapshotRef
 }
 
+export type TrajectoryRequestMetrics = Pick<TrajectoryRow, 'ttftMs' | 'durationMs' | 'tokensPerSecond'> & {
+  requestId: string
+}
+
 export type TrajectoryPage = {
   rows: TrajectoryRow[]
+  /** Keyed metrics whose response is on another page or live append. */
+  requestMetrics?: TrajectoryRequestMetrics[]
   snapshots?: TrajectoryRow[]
   turnBase: number | null
   olderCursor: string | null

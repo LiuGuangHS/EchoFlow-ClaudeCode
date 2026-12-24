@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockedFunction } 
 import { DataMigration, type DataMigrationHooks } from './dataMigration'
 import type { AppModeAppLike } from './appMode'
 import { buildEchoFlowOwnershipMarker, getDefaultEchoFlowConfigDir, resolveStorageBinding, type StorageBinding } from '../../../src/utils/echoFlowConfigRoot'
-import { acquireStorageWriter, readStorageMigrationStatus, storageLocationFile, type StorageMigrationHooks } from '../../../src/services/storageMigration'
+import { acquireStorageWriter, readStorageLocation, readStorageMigrationStatus, storageLocationFile, type StorageMigrationHooks } from '../../../src/services/storageMigration'
 import { resolveRelocatedAttachmentPath } from '../../../src/utils/storageRelocations'
 import { recordDesktopStorageLaunch } from './desktopStorageProvenance'
 import { discoverDesktopStorage, initializeDesktopStorage } from './desktopStorageStartup'
@@ -367,13 +367,21 @@ describe('desktop WhatsApp sign-in migration', () => {
 })
 
 describe('desktop durable cold handoff', () => {
-  it.each(['armed', 'validating'])('recovers an interrupted %s move in a fresh process without migration arguments', async phase => {
-    const f = await fixture(true)
-    await f.start()
-    const run = (switches: Record<string, string>, validation: string) => promisify(execFile)('bun', ['--no-env-file', '--eval', `
+  function freshLauncher(f: Awaited<ReturnType<typeof fixture>>, signal?: AbortSignal) {
+    return (switches: Record<string, string>, validation: string, interruptBackup = false) => promisify(execFile)('bun', ['--no-env-file', '--eval', `
       import { readFile } from 'node:fs/promises'
-      import { join } from 'node:path'
+      import { dirname, join } from 'node:path'
       import { discoverDesktopStorage, initializeDesktopStorage } from './desktop/electron/services/desktopStorageStartup.ts'
+      if (${interruptBackup}) {
+        const { default: fs } = await import('node:fs/promises')
+        const { spyOn } = await import('bun:test')
+        const { link } = fs
+        const suffix = join('sources', '0', 'echoflow-code', 'storage-handoffs')
+        spyOn(fs, 'link').mockImplementation(async (from, to) => {
+          await link(from, to)
+          if (dirname(to).endsWith(suffix)) process.exit(45)
+        })
+      }
       const switches = ${JSON.stringify(switches)}
       const paths = ${JSON.stringify({ home: f.home, userData: f.source, exe: f.app.getPath('exe') })}
       const app = { getPath: name => paths[name], commandLine: { hasSwitch: name => name in switches, getSwitchValue: name => switches[name] ?? '' } }
@@ -385,7 +393,13 @@ describe('desktop durable cold handoff', () => {
       })
       console.log(admitted.binding.root)
       await admitted.release()
-    `], { cwd: path.resolve(import.meta.dirname, '../../..'), env: createSandboxedTestEnvironment(f.home), timeout: 10_000 })
+    `], { cwd: path.resolve(import.meta.dirname, '../../..'), env: createSandboxedTestEnvironment(f.home), signal, timeout: 10_000 })
+  }
+
+  it.each(['armed', 'validating'])('recovers an interrupted %s move in a fresh process without migration arguments', async phase => {
+    const f = await fixture(true)
+    await f.start()
+    const run = freshLauncher(f)
     if (phase === 'validating') {
       const request = f.discover().move!
       await expect(run({ 'user-data-dir': f.target, 'echoflow-move-source': request.source, 'echoflow-move-request': request.id, 'echoflow-move-proof': request.proof }, 'process.exit(73)')).rejects.toMatchObject({ code: 73 })
@@ -397,6 +411,48 @@ describe('desktop durable cold handoff', () => {
     expect(await fs.readFile(path.join(f.target, 'uploads/session/file.txt'), 'utf8')).toBe('attachment bytes')
     await expect(fs.lstat(f.source)).rejects.toMatchObject({ code: 'ENOENT' })
     await expect(run({}, 'throw new Error("Accepted validation replayed")')).resolves.toMatchObject({ stdout: `${f.target}\n` })
+  })
+
+  it('recovers a linked request backup after process exit and rejects unrelated hard links', async ({ signal }) => {
+    const f = await fixture(true)
+    await f.start()
+    const run = freshLauncher(f, signal)
+    const request = f.requestFile()
+    const bytes = JSON.stringify({ ...JSON.parse(await fs.readFile(request, 'utf8')), future: { keep: [1, 2] } }) + '\n'
+    await fs.writeFile(request, bytes)
+    await expect(run({}, '', true)).rejects.toMatchObject({ code: 45 })
+    const stopped = await readStorageMigrationStatus(f.binding)
+    expect(stopped).toMatchObject({ state: 'blocked', handoff: true, sources: [f.source] })
+    const transaction = path.join(f.binding.internalDir, 'migrations', stopped!.id!)
+    const backup = path.join(transaction, 'sources', '0', path.relative(f.source, request))
+    const scratch = path.join(transaction, 'copying', createHash('sha256').update(backup).digest('hex'))
+    expect((await fs.lstat(backup)).nlink).toBe(2)
+    const foreign = path.join(f.root, 'unrelated')
+    await fs.link(backup, foreign)
+    const app = { ...f.app, commandLine: { hasSwitch: () => false, getSwitchValue: () => '' } }
+    const hooks = { platform: 'linux' as const, assertQuiescent: vi.fn(async () => {}) }
+    const cold = () => initializeDesktopStorage(discoverDesktopStorage(app, {}, 'linux', f.home), hooks, async () => {})
+    await expect(cold()).rejects.toThrow(/independent request|Unrecognized interrupted backup/)
+    await fs.unlink(scratch)
+    // Two names alone do not identify a transaction-owned pair.
+    await expect(cold()).rejects.toThrow('independent request')
+    expect(hooks.assertQuiescent).not.toHaveBeenCalled()
+    for (const file of [request, backup, foreign]) expect(await fs.readFile(file, 'utf8')).toBe(bytes)
+    expect(await fs.readFile(path.join(f.source, 'uploads/session/file.txt'), 'utf8')).toBe('attachment bytes')
+    expect(readStorageLocation(storageLocationFile(f.home))).toBeUndefined()
+
+    await fs.rename(foreign, scratch)
+    await expect(run({}, 'process.exit(73)')).rejects.toMatchObject({ code: 73 })
+    expect(await readStorageMigrationStatus(f.binding)).toMatchObject({ id: stopped!.id, state: 'validation-required' })
+    expect(await fs.readFile(request, 'utf8')).toBe(bytes)
+    expect((await fs.lstat(backup)).nlink).toBe(1)
+    expect(await fs.readFile(backup, 'utf8')).toBe(bytes)
+    await expect(fs.lstat(scratch)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await run({}, '')).stdout.trim()).toBe(f.target)
+    expect(await readStorageMigrationStatus(f.binding)).toMatchObject({ id: stopped!.id, state: 'ready', issues: [] })
+    expect(await fs.readFile(path.join(f.target, 'uploads/session/file.txt'), 'utf8')).toBe('attachment bytes')
+    await expect(fs.lstat(f.source)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await run({}, 'throw new Error("Accepted validation replayed")')).stdout.trim()).toBe(f.target)
   })
 
   it('finds the moved profile from a later launch without migration arguments', async () => {
@@ -428,6 +484,106 @@ describe('desktop durable cold handoff', () => {
       expect(await fs.readFile(path.join(binding.root, 'uploads/session/file.txt'), 'utf8')).toBe('attachment bytes')
       await expect(fs.lstat(f.source)).rejects.toMatchObject({ code: 'ENOENT' })
     } finally { await release() }
+  })
+
+  describe.each(['new directory', 'previous directory'] as const)('second move crash recovery to a %s', destination => {
+    let f: Awaited<ReturnType<typeof fixture>>
+    beforeEach(async () => {
+      f = await fixture(true)
+      await f.start()
+      await f.cold()
+    })
+
+    it('resumes successive process exits and admits two ordinary cold starts', async ({ signal }) => {
+      const next = destination === 'previous directory' ? f.source : path.join(f.root, 'next profile')
+      const binding = resolveStorageBinding({ env: {}, roots: [next] })
+      const location = storageLocationFile(f.home)
+      const attachment = 'uploads/session/file.txt'
+      const settings = 'echoflow-code/settings.json'
+      const original = await fs.readFile(path.join(f.target, attachment))
+      const originalSettings = await fs.readFile(path.join(f.target, settings))
+      const timings: Record<string, number> = {}
+      const launch = async (phase: string) => {
+        const start = performance.now()
+        try {
+          // Only the arming process knows the requested destination. Later launches
+          // discover it from disk; the switch probe observes the committed pointer.
+          return await promisify(execFile)('bun', ['--no-env-file', '--eval', `
+            import { DataMigration } from './desktop/electron/services/dataMigration.ts'
+            import { recordDesktopStorageLaunch } from './desktop/electron/services/desktopStorageProvenance.ts'
+            import { discoverDesktopStorage, initializeDesktopStorage } from './desktop/electron/services/desktopStorageStartup.ts'
+            import { readStorageLocation } from './src/services/storageMigration.ts'
+            import { upgradePersistentStorageValue } from './src/server/services/persistentStorageMigrations.ts'
+            const phase = ${JSON.stringify(phase)}
+            const paths = ${JSON.stringify({ home: f.home, userData: f.source, exe: f.app.getPath('exe') })}
+            const app = { getPath: name => paths[name], commandLine: { hasSwitch: () => false, getSwitchValue: () => '' } }
+            const launch = discoverDesktopStorage(app, {}, 'linux', paths.home)
+            const hooks = {
+              platform: 'linux', upgradeJson: upgradePersistentStorageValue,
+              assertQuiescent: async () => {
+                if (phase === 'switched' && readStorageLocation(launch.locationFile) !== launch.binding.root) process.exit(73)
+              },
+              cleanupResources: async () => { if (phase === 'cleanup') process.exit(74) },
+            }
+            const admitted = await initializeDesktopStorage(launch, hooks, async () => {
+              if (phase === 'validating') process.exit(72)
+              if (phase !== 'switched') throw new Error('Unexpected validation replay')
+            })
+            if (phase === 'armed') {
+              const env = { CLAUDE_CONFIG_DIR: admitted.binding.root }
+              recordDesktopStorageLaunch(admitted.binding, launch.controls, env)
+              const migration = new DataMigration(app, {
+                ...hooks, preview: async () => ({ activeTasks: 0, externalProcesses: 0 }),
+                quiesce: async () => {}, resume: async () => {}, progress: () => {},
+                restart: () => process.exit(71),
+              }, env)
+              const preview = await migration.prepare(${JSON.stringify(phase === 'armed' ? next : null)})
+              await migration.start(preview.id)
+              await migration.wait()
+              throw new Error(migration.status?.error || 'Move was not armed')
+            }
+            console.log(admitted.binding.root)
+            await admitted.release()
+          `], { cwd: path.resolve(import.meta.dirname, '../../..'), env: createSandboxedTestEnvironment(f.home), signal, timeout: 5000 })
+        } finally {
+          timings[phase] = Math.round(performance.now() - start)
+        }
+      }
+      try {
+        await expect(launch('armed')).rejects.toMatchObject({ code: 71 })
+        expect(readStorageLocation(location)).toBe(f.target)
+        await expect(launch('validating')).rejects.toMatchObject({ code: 72 })
+        const receipt = await readStorageMigrationStatus(binding)
+        expect(receipt).toMatchObject({ state: 'validation-required', handoff: true, sources: [f.target] })
+        expect(receipt?.id).toBeTruthy()
+        expect(readStorageLocation(location)).toBe(f.target)
+        expect(await fs.readFile(path.join(f.target, settings))).toEqual(originalSettings)
+        expect(await fs.readFile(path.join(f.target, attachment))).toEqual(original)
+
+        await expect(launch('switched')).rejects.toMatchObject({ code: 73 })
+        expect(readStorageLocation(location)).toBe(next)
+        expect(await readStorageMigrationStatus(binding)).toMatchObject({ id: receipt!.id, state: 'cleanup-pending' })
+        expect(await fs.readFile(path.join(f.target, attachment))).toEqual(original)
+        expect(await fs.readFile(path.join(next, attachment))).toEqual(original)
+        await expect(launch('cleanup')).rejects.toMatchObject({ code: 74 })
+        expect(await readStorageMigrationStatus(binding)).toMatchObject({ id: receipt!.id, state: 'cleanup-pending' })
+        await expect(fs.lstat(path.join(f.target, attachment))).rejects.toMatchObject({ code: 'ENOENT' })
+        for (const phase of ['recover', 'reopen']) {
+          expect((await launch(phase)).stdout.trim()).toBe(next)
+          expect(readStorageLocation(location)).toBe(next)
+          expect(await readStorageMigrationStatus(binding)).toMatchObject({ id: receipt!.id, state: 'ready', issues: [] })
+          await expect(fs.lstat(f.target)).rejects.toMatchObject({ code: 'ENOENT' })
+          expect(JSON.parse(await fs.readFile(path.join(next, settings), 'utf8'))).toMatchObject({ unknown: { preserve: true } })
+          for (const prior of [f.source, f.target]) {
+            const relocated = resolveRelocatedAttachmentPath(path.join(prior, attachment), next)
+            expect(relocated).toBe(path.join(next, attachment))
+            expect(await fs.readFile(relocated)).toEqual(original)
+          }
+        }
+      } finally {
+        console.info('Second move process timings (ms)', destination, timings)
+      }
+    })
   })
 
   describe.each(['new directory', 'previous directory'] as const)('previously relocated profile moving to a %s', destination => {

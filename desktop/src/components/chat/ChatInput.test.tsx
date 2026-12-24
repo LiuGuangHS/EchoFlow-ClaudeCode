@@ -1,3 +1,5 @@
+import { t } from '@/i18n'
+import { endConnection } from '@/api/connectionLifetime'
 import { useUIStore } from '@/stores/uiStore'
 import { getComposerViewForTesting } from './MentionComposer'
 import { useTeamPlanStore } from '@/stores/teamPlanStore'
@@ -23,6 +25,9 @@ const originalRangeGetClientRects = Object.getOwnPropertyDescriptor(Range.protot
 const originalRangeGetBoundingClientRect = Object.getOwnPropertyDescriptor(Range.prototype, 'getBoundingClientRect')
 
 const mocks = vi.hoisted(() => ({
+  promptHistory: vi.fn(),
+  appendPrompt: vi.fn(async () => ({ ok: true })),
+  optimizeDraft: vi.fn(),
   sideOpen: vi.fn(),
   create: vi.fn(),
   delete: vi.fn(),
@@ -58,6 +63,9 @@ vi.mock('@/lib/workspace/openSideChat', () => ({ openSideChat: mocks.sideOpen })
 
 vi.mock('../../api/sessions', () => ({
   sessionsApi: {
+    promptHistory: mocks.promptHistory,
+    appendPrompt: mocks.appendPrompt,
+    optimizeDraft: mocks.optimizeDraft,
     create: mocks.create,
     delete: mocks.delete,
     list: mocks.list,
@@ -154,6 +162,7 @@ vi.mock('../controls/ModelSelector', async () => {
 })
 
 import { ChatInput } from './ChatInput'
+import { AskUserQuestion } from './AskUserQuestion'
 import { getComposerElement, getComposerText, getComposerView, setComposerSelection, setComposerText } from './composerTestUtils'
 import { useVoiceInputStore } from '../../stores/voiceInputStore'
 import { useChatStore, type RepositoryLaunchDraftState } from '../../stores/chatStore'
@@ -1128,6 +1137,95 @@ describe('ChatInput file mentions', () => {
     expect(getComposerText()).toBe('')
   })
 
+  it('navigates local prompts first, merges project history and restores the unsent text', async () => {
+    useChatStore.setState(state => ({ sessions: { [sessionId]: {
+      ...state.sessions[sessionId]!,
+      messages: [
+        { id: 'u', type: 'user_text', content: 'my prompt', modelContent: 'private path', timestamp: 1 },
+        { id: 't', type: 'user_text', content: 'notification', teammateFrom: 'agent', timestamp: 2 },
+      ],
+    } } }))
+    mocks.promptHistory.mockResolvedValueOnce({ entries: [
+      { display: 'my prompt', sessionId, timestamp: 5 },
+      { display: 'project', sessionId: 'other', timestamp: 4 },
+    ] })
+    render(<ChatInput />)
+    setComposerText('unsent')
+    const key = (key: string) => fireEvent.keyDown(getComposerElement(), { key })
+    key('ArrowUp')
+    expect(getComposerText()).toBe('my prompt')
+    expect(mocks.promptHistory).not.toHaveBeenCalled()
+    key('ArrowUp')
+    await waitFor(() => expect(getComposerText()).toBe('project'))
+    key('ArrowDown')
+    expect(getComposerText()).toBe('my prompt')
+    key('ArrowDown')
+    expect(getComposerText()).toBe('unsent')
+    key('ArrowUp')
+    setComposerText('edited')
+    key('ArrowDown')
+    expect(getComposerText()).toBe('edited')
+  })
+
+  it('aborts old history on typing and keeps an edited draft after slow resolution', async () => {
+    let finish!: (value: unknown) => void
+    mocks.promptHistory.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    render(<ChatInput />)
+    setComposerText('a\nb\nc', 2)
+    fireEvent.keyDown(getComposerElement(), { key: 'ArrowUp' })
+    expect(mocks.promptHistory).not.toHaveBeenCalled()
+    setComposerText('live')
+    fireEvent.keyDown(getComposerElement(), { key: 'ArrowUp' })
+    setComposerText('edited')
+    expect(mocks.promptHistory.mock.calls[0]![1].aborted).toBe(true)
+    await act(async () => finish({ entries: [{ display: 'old', timestamp: 1 }] }))
+    expect(getComposerText()).toBe('edited')
+  })
+
+  it('optimizes an Antigravity draft, undoes it, and discards stale results after editing or switching hosts', async () => {
+    act(() => useChatStore.getState().handleServerMessage(sessionId, { type: 'antigravity_session', state: 'active' }))
+    render(<ChatInput />)
+    const optimize = () => fireEvent.click(screen.getByRole('button', { name: t('chat.promptOptimize.action') }))
+    setComposerText('first')
+    mocks.optimizeDraft.mockResolvedValueOnce({ text: 'better' })
+    optimize()
+    await waitFor(() => expect(getComposerText()).toBe('better'))
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    expect(getComposerText()).toBe('first')
+    for (const reason of ['edit', 'cancel', 'host']) {
+      let finish!: (value: unknown) => void
+      mocks.optimizeDraft.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      optimize()
+      const signal = mocks.optimizeDraft.mock.calls.at(-1)![2]
+      if (reason === 'edit') setComposerText('second')
+      else if (reason === 'cancel') fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+      else act(() => endConnection())
+      expect(signal.aborted).toBe(true)
+      await act(async () => finish({ text: 'stale' }))
+      expect(getComposerText()).toBe('second')
+    }
+    expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+  })
+
+  it('keeps context on the bound-engine sheet without dead model or permission actions', () => {
+    viewportMocks.isMobile = true
+    act(() => useChatStore.getState().handleServerMessage(sessionId, { type: 'antigravity_session', state: 'active' }))
+    render(<ChatInput />)
+    fireEvent.click(screen.getByRole('button', { name: 'Open composer tools' }))
+    const sheet = within(screen.getByTestId('mobile-composer-sheet'))
+    expect(sheet.getByRole('button', { name: /^Context/ })).toBeInTheDocument()
+    expect(sheet.queryByRole('button', { name: /Execution Permissions|^Model/ })).toBeNull()
+  })
+
+  it('keeps the local side conversation command on an active Antigravity session', async () => {
+    act(() => useChatStore.getState().handleServerMessage(sessionId, { type: 'antigravity_session', state: 'active' }))
+    render(<ChatInput />)
+    setComposerText('/btw Why this change?', 21)
+    fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+    await waitFor(() => expect(mocks.sideOpen).toHaveBeenCalledWith(sessionId, { question: 'Why this change?', submit: true }))
+    expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message' }))
+  })
+
   it('leaves /btw out of the slash menu until the session has a conversation to fork', async () => {
     useSessionStore.setState(state => ({ sessions: state.sessions.map(session => ({ ...session, messageCount: 0 })) }))
     useChatStore.setState(state => ({ sessions: { [sessionId]: { ...state.sessions[sessionId]!, messages: [] } } }))
@@ -1310,6 +1408,24 @@ describe('ChatInput file mentions', () => {
     })
   })
 
+  it('guides with the current draft and keeps the other queued messages in order', () => {
+    const store = useChatStore.getState()
+    store.queueUserMessage(sessionId, { content: 'outdated', displayContent: 'outdated' })
+    store.queueUserMessage(sessionId, { content: 'later', displayContent: 'later' })
+    const session = useChatStore.getState().sessions[sessionId]!
+    useChatStore.setState({ sessions: { [sessionId]: { ...session, chatState: 'streaming', connectionState: 'connected' } } })
+    render(<ChatInput compact />)
+    setComposerText('   ', 3)
+    expect(screen.getAllByRole('button', { name: 'Guide now' })[0]).toHaveAttribute('title', 'Guide now')
+    setComposerText('latest draft', 12)
+    const current = screen.getAllByRole('button', { name: 'Guide with current draft' })[0]!
+    expect(current).toHaveAttribute('title', 'Guide with current draft')
+    fireEvent.click(current)
+    expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, expect.objectContaining({ type: 'user_message', content: 'latest draft' }))
+    expect(getComposerText()).toBe('')
+    expect(useChatStore.getState().sessions[sessionId]?.queuedUserMessages?.map(item => item.content)).toEqual(['later'])
+  })
+
   it('edits and deletes queued prompts without sending them', async () => {
     useChatStore.setState({
       sessions: {
@@ -1355,6 +1471,27 @@ describe('ChatInput file mentions', () => {
     expect(mocks.wsSend).not.toHaveBeenCalledWith(sessionId, expect.objectContaining({
       type: 'user_message',
     }))
+  })
+
+  it.each([
+    ['ultracode: review the patch', true, true],
+    ['Ultracode review the patch', true, true],
+    ['ultracode: review the patch', false, false],
+    ['> ultracode: review the patch', true, false],
+    ['`ultracode` is code', true, false],
+    ['ultracode = false', true, false],
+    ['read ultracode.ts', true, false],
+  ] as const)('sets explicit one-turn intent on %s when enabled=%s', async (content, enabled, expected) => {
+    useSettingsStore.setState({ workflowKeywordTriggerEnabled: enabled })
+    useSessionRuntimeStore.getState().setSelection(sessionId, { providerId: null, modelId: 'claude-opus-4-8' })
+    render(<ChatInput compact />)
+    setComposerText(content, content.length)
+    fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
+    await waitFor(() => expect(mocks.wsSend).toHaveBeenCalledWith(sessionId, expect.objectContaining({
+      type: 'user_message', content,
+    })))
+    const frame = mocks.wsSend.mock.calls.find(([, value]) => value.type === 'user_message')?.[1]
+    expect(frame?.ultracode).toBe(expected ? true : undefined)
   })
 
   it('sends a queued prompt as the next tail message when the running turn completes', async () => {
@@ -4198,6 +4335,38 @@ describe('ChatInput file mentions', () => {
       window.desktopHost = { ...browserHost, kind: 'electron', isDesktop: true }
       // jsdom has no canvas; the recording bar's trace draws nothing without one.
       vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+    })
+
+    it('stops the question microphone on switching and rejects late words from the previous answer', async () => {
+      const input = { questions: [{ question: 'First?' }, { question: 'Second?' }] }
+      useChatStore.setState(state => ({
+        sessions: {
+          ...state.sessions,
+          [sessionId]: {
+            ...state.sessions[sessionId]!,
+            chatState: 'permission_pending',
+            pendingPermission: { requestId: 'ask-1', toolName: 'AskUserQuestion', toolUseId: 'question-1', input },
+          },
+        },
+      }))
+      render(<AskUserQuestion toolUseId="question-1" input={input} />)
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'notes' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^Dictate/ }))
+      })
+      expect(screen.getByTestId('voice-recording-bar')).toBeVisible()
+      fireEvent.click(screen.getByRole('button', { name: /Q2/ }))
+      expect(activeRecording.cancel).toHaveBeenCalledOnce()
+      expect(screen.queryByTestId('voice-recording-bar')).toBeNull()
+      activeRecording = recording()
+      await dictate()
+      fireEvent.click(screen.getByRole('button', { name: /Q1/ }))
+      await act(async () => { finishTranscription('stale words') })
+      expect(screen.getByRole('textbox')).toHaveValue('notes')
+      expect(screen.queryByText('stale words')).toBeNull()
+      await dictate()
+      await act(async () => { finishTranscription(' now') })
+      expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toContain('now')
     })
 
     it('puts the microphone between the model picker and the send button', () => {

@@ -117,6 +117,103 @@ describe('teamStore incremental transcript polling', () => {
     expect(merged.map(message => message.id)).toEqual(['durable-1', 'server-1'])
   })
 
+  it('paginates older member history without moving the append cursor or replacing newer task evidence', async () => {
+    const sessionId = 'team-member:worker@team-workbench'
+    getWorkbenchMock.mockResolvedValue(workbench('v1', 'in_progress'))
+    const timestamp = new Date().toISOString()
+    const row = (id: string) => ({ id, type: 'user', content: id, timestamp })
+    const page = { nextCursor: 'older-1', hasMore: true, historyComplete: false, sourceVersion: 'v1', scannedBytes: 20, omittedOversizedEntries: 0 }
+    getMemberTranscriptMock.mockResolvedValueOnce({
+      messages: [row('second')], signature: 'paged:1', cursor: 'tail-1', afterOrdinal: -1, page,
+    }).mockResolvedValueOnce({
+      messages: [row('third')], signature: 'paged:2', cursor: 'tail-2', afterOrdinal: -1,
+      page: { ...page, nextCursor: 'ignore-tail-next', tailComplete: true },
+    }).mockResolvedValueOnce({
+      messages: [row('first'), row('second')], signature: 'paged:1', cursor: '', afterOrdinal: -1,
+      page: { ...page, nextCursor: null, hasMore: false, omittedOversizedEntries: 1 },
+    }).mockResolvedValueOnce({
+      messages: [row('fourth')], signature: 'paged:3', cursor: 'tail-3', afterOrdinal: -1,
+      page: { ...page, nextCursor: 'irrelevant', tailComplete: true },
+    })
+    await useTeamStore.getState().fetchWorkbench('team-workbench')
+    const store = useTeamStore.getState()
+    await store.refreshMemberSession(sessionId)
+    await store.refreshMemberSession(sessionId)
+    expect(useChatStore.getState().sessions[sessionId]?.historyPage?.nextCursor).toBe('older-1')
+    await store.loadOlderMemberHistory(sessionId)
+    expect(getMemberTranscriptMock.mock.calls[2]?.[2]).toMatchObject({ olderCursor: 'older-1' })
+    await store.refreshMemberSession(sessionId)
+    expect(getMemberTranscriptMock.mock.calls[3]?.[2]).toMatchObject({ cursor: 'tail-2', signature: 'paged:2' })
+    const state = useChatStore.getState().sessions[sessionId]!
+    expect(state.messages.map(message => message.id)).toEqual(['first', 'second', 'third', 'fourth'])
+    expect(state.historyPage).toMatchObject({ nextCursor: null, omittedOversizedEntries: 1, historyComplete: false })
+  })
+
+  it('drains a split append when the final member poll has no later tick', async () => {
+    const sessionId = 'team-member:worker@team-workbench'
+    getWorkbenchMock.mockResolvedValue(workbench('v1', 'completed'))
+    const page = { nextCursor: null, hasMore: false, historyComplete: false, sourceVersion: 'v1', scannedBytes: 20, omittedOversizedEntries: 0 }
+    for (const id of ['first', 'second', 'third']) {
+      getMemberTranscriptMock.mockResolvedValueOnce({
+        messages: [{ id, type: 'user', content: id, timestamp: new Date().toISOString() }],
+        signature: 'paged:1', cursor: 'tail-' + id, afterOrdinal: -1, page: { ...page, tailComplete: id !== 'second' },
+      })
+    }
+    await useTeamStore.getState().fetchWorkbench('team-workbench')
+    await useTeamStore.getState().refreshMemberSession(sessionId)
+    await useTeamStore.getState().refreshMemberSession(sessionId)
+    expect(getMemberTranscriptMock.mock.calls[2]?.[2]).toMatchObject({ cursor: 'tail-second' })
+    expect(useChatStore.getState().sessions[sessionId]?.messages.map(row => row.id)).toEqual(['first', 'second', 'third'])
+  })
+
+  it('updates liveness at an unchanged version and stops a deleted canvas even after a stale event', async () => {
+    const snapshot = workbench('v1', 'in_progress')
+    getWorkbenchMock.mockResolvedValueOnce(snapshot).mockResolvedValueOnce({
+      ...snapshot, team: { ...snapshot.team, members: snapshot.team.members.map(member => ({ ...member, activity: 'stopped' })) },
+    })
+    await useTeamStore.getState().fetchWorkbench('team-workbench')
+    await useTeamStore.getState().fetchWorkbench('team-workbench')
+    const frames = () => useTeamStore.getState().workbenchesBySession['lead-session']!.snapshots
+    expect(frames()).toHaveLength(1)
+    expect(frames()[0]?.team.members[1]?.activity).toBe('stopped')
+    useTeamStore.getState().handleTeamDeleted('team-workbench', 'lead-session')
+    useTeamStore.getState().handleTeamUpdate('team-workbench', [{ agentId: 'worker@team-workbench', role: 'worker', status: 'running', activity: 'active' }])
+    expect(frames().at(-1)?.team.members[1]).toMatchObject({ status: 'completed', activity: 'exited' })
+  })
+
+  it('drains a native stop once, rejects stale roster activity and permits a confirmed restart', async () => {
+    vi.useFakeTimers()
+    const sessionId = 'team-member:worker@team-workbench'
+    const frame = workbench('v1', 'in_progress')
+    getMemberTranscriptMock.mockResolvedValue({ messages: [], signature: 'tail', cursor: 'tail' })
+    getWorkbenchMock.mockResolvedValueOnce({ ...frame, native: { state: 'running', pendingApprovalIds: [] } })
+      .mockResolvedValueOnce({ ...frame, native: { state: 'stopped', pendingApprovalIds: [] } })
+      .mockResolvedValueOnce({ ...frame, version: 'v2', native: { state: 'running', pendingApprovalIds: [] } })
+    const store = useTeamStore.getState()
+    await store.fetchWorkbench('team-workbench')
+    store.openMemberSession(frame.team.members[1]!)
+    try {
+      await store.ensureMemberSession(sessionId)
+      store.startMemberPolling(sessionId)
+      await store.fetchWorkbench('team-workbench')
+      await vi.advanceTimersByTimeAsync(1)
+      expect(useTeamStore.getState().workbenchesBySession['lead-session']!.snapshots.at(-1)?.native?.state).toBe('stopped')
+      const requests = getMemberTranscriptMock.mock.calls.length
+      expect(requests).toBe(2)
+      store.handleTeamUpdate('team-workbench', [{ agentId: 'worker@team-workbench', role: 'worker', status: 'running', activity: 'active' }])
+      store.startMemberPolling(sessionId, true)
+      await vi.advanceTimersByTimeAsync(4000)
+      expect(getMemberTranscriptMock).toHaveBeenCalledTimes(requests)
+      expect(useChatStore.getState().sessions[sessionId]?.chatState).toBe('idle')
+      await store.fetchWorkbench('team-workbench')
+      store.startMemberPolling(sessionId)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(getMemberTranscriptMock.mock.calls.length).toBeGreaterThan(requests)
+    } finally {
+      useTabStore.getState().closeTab(sessionId)
+    }
+  })
+
   it('consumes one durable echo for only one repeated pending message', () => {
     const existing = [
       userMessage('pending-1', 'repeat this', 1_000, true),
@@ -1597,6 +1694,29 @@ describe('teamStore workbench timeline', () => {
       await useTeamStore.getState().fetchTeamForSession('lead-session')
       expect(getWorkbenchForSessionMock).toHaveBeenCalledTimes(2)
       expect(useTeamStore.getState().teamNameBySession['lead-session']).toBe('team-workbench')
+    }
+  })
+
+  it('retains native approval identity and truncation through archived and live workbench reads', async () => {
+    const snapshot: TeamWorkbenchSnapshot = {
+      ...workbench('archived', 'in_progress'),
+      native: { state: 'unknown', pendingApprovalIds: ['req-1'] },
+      contentTruncated: true, omittedMessageCount: 19,
+      messages: [{
+        id: 'm', from: 'review', to: 'lead', recipients: ['lead'], kind: 'direct',
+        text: 'excerpt', bodyTruncated: true, timestamp: '2026-01-01T00:00:00Z',
+      }],
+    }
+    getWorkbenchForSessionMock.mockResolvedValueOnce({
+      sessionId: 'lead-session', teamName: 'team-workbench', snapshots: [snapshot], source: 'archive',
+    })
+    await useTeamStore.getState().fetchTeamForSession('lead-session', { force: true })
+    getWorkbenchMock.mockResolvedValueOnce({ ...snapshot, version: 'live', native: { state: 'running', pendingApprovalIds: [] } })
+    await useTeamStore.getState().fetchWorkbench('team-workbench')
+    const history = useTeamStore.getState().workbenchesBySession['lead-session']!.snapshots
+    expect(history.map(frame => frame.native)).toEqual([snapshot.native, { state: 'running', pendingApprovalIds: [] }])
+    for (const frame of history) {
+      expect(frame).toMatchObject({ contentTruncated: true, omittedMessageCount: 19, messages: [{ bodyTruncated: true }] })
     }
   })
 

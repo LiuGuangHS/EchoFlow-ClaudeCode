@@ -145,6 +145,91 @@ describe('workspace browser guests', () => {
     expect(webviews()).toHaveLength(0)
   })
 
+  it.each(['layer', 'registration'])('releases a stalled %s and lets the same tab retry', async phase => {
+    vi.useFakeTimers()
+    let finish!: () => void
+    const never = new Promise<void>(resolve => { finish = resolve })
+    if (phase === 'registration') registry.setWorkspaceBrowserGuestLayer(layer)
+    const failed = vi.fn()
+    const pending = registry.ensureWorkspaceBrowserGuest('tab-a', () => never).catch(failed)
+    if (phase === 'registration') attach(webviews()[0]!)
+    await settle()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(failed).toHaveBeenCalledOnce()
+    await pending
+    registry.setWorkspaceBrowserGuestLayer(layer)
+    expect(webviews()).toHaveLength(0)
+    const retry = registry.ensureWorkspaceBrowserGuest('tab-a', async () => {})
+    attach(webviews()[0]!)
+    await retry
+    finish()
+    await settle()
+    expect(registry.isWorkspaceBrowserGuestRegistered('tab-a')).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it.each(['waiting for layer', 'waiting for ready', 'ready'] as const)(
+    'cancels a closed guest immediately while %s and ignores its late ready event',
+    async phase => {
+      vi.useFakeTimers()
+      if (phase !== 'waiting for layer') registry.setWorkspaceBrowserGuestLayer(layer)
+      const register = vi.fn(async (_id: number) => {})
+      const rejected = vi.fn()
+      const pending = registry.ensureWorkspaceBrowserGuest('tab-a', register).catch(rejected)
+      await settle()
+      const old = webviews()[0]
+      if (phase === 'ready') attach(old!, 101)
+      registry.disposeWorkspaceBrowserGuest('tab-a')
+      if (old) attach(old, 101)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(register).not.toHaveBeenCalled()
+      expect(rejected).toHaveBeenCalledTimes(1)
+      expect(vi.getTimerCount()).toBe(0)
+      await pending
+    },
+  )
+
+  it('registers only the replacement guest when a layer is lost during attachment', async () => {
+    registry.setWorkspaceBrowserGuestLayer(layer)
+    const register = vi.fn(async (_id: number) => {})
+    const lost = registry.ensureWorkspaceBrowserGuest('tab-a', register)
+    const outcome = expect(lost).rejects.toThrow()
+    await settle()
+    const old = webviews()[0]!
+    layer.remove()
+    const next = document.createElement('div')
+    document.body.appendChild(next)
+    registry.setWorkspaceBrowserGuestLayer(next)
+    const retry = registry.ensureWorkspaceBrowserGuest('tab-a', register)
+    await settle()
+    attach(webviews()[0]!, 202)
+    attach(old, 101)
+    await Promise.all([retry, outcome])
+    expect(register.mock.calls).toEqual([[202]])
+    expect(registry.isWorkspaceBrowserGuestRegistered('tab-a')).toBe(true)
+  })
+
+  it('releases a pending host registration before its late reply and keeps the replacement', async () => {
+    registry.setWorkspaceBrowserGuestLayer(layer)
+    let reply!: () => void
+    const register = vi.fn(() => new Promise<void>(resolve => { reply = resolve }))
+    const rejected = vi.fn()
+    const pending = registry.ensureWorkspaceBrowserGuest('tab-a', register).catch(rejected)
+    attach(webviews()[0]!, 101)
+    await settle()
+    expect(register).toHaveBeenCalledWith(101)
+    registry.forgetLostWorkspaceBrowserGuest('tab-a')
+    const next = registry.ensureWorkspaceBrowserGuest('tab-a', async () => {})
+    attach(webviews()[0]!, 202)
+    await next
+    expect(rejected).toHaveBeenCalledTimes(1)
+    reply()
+    await pending
+    await settle()
+    expect(registry.isWorkspaceBrowserGuestRegistered('tab-a')).toBe(true)
+    expect(webviews()).toHaveLength(1)
+  })
+
   it('draws the page over its placeholder on whole device pixels, and parks it at the same size', async () => {
     vi.stubGlobal('devicePixelRatio', 2)
     registry.setWorkspaceBrowserGuestLayer(layer)
@@ -236,7 +321,8 @@ describe('workspace browser guests', () => {
     for (const tabId of ['closed', 'lost']) {
       const ready = registry.ensureWorkspaceBrowserGuest(tabId, async () => {})
       await settle()
-      attach(webviews().at(-1)!)
+      const views = webviews()
+      attach(views[views.length - 1]!)
       await ready
     }
     const [closed, lost] = webviews()

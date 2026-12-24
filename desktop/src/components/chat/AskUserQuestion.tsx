@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   listPendingPermissions,
   useChatStore,
@@ -10,6 +10,12 @@ import { useTranslation } from '../../i18n'
 import { ArrowRight, Check, CircleCheck, Info, MessageCircleQuestion, MessagesSquare, Send } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { checkUserMessageBudget, userMessageFrame } from '@/lib/userMessageBudget'
+import { isTouchH5Document } from '@/lib/touchH5'
+import { connectionSignal } from '@/api/connectionLifetime'
+import { QuestionAnswerInput } from './QuestionAnswerInput'
+import { buildQuestionAnswers, displayAnswer, savedQuestionImages, type QuestionImages } from './questionAnswers'
+import { AttachmentGallery } from './AttachmentGallery'
 import { PendingDecisionMarker } from './PendingDecisionMarker'
 import {
   ASK_USER_QUESTION_CLARIFY_WITH_QUESTIONS_PREFIX,
@@ -97,12 +103,17 @@ function parseInput(input: unknown): Question[] {
 type QuestionSelections = Record<number, string[]>
 type QuestionFreeTexts = Record<number, string>
 
-function getSelectedAnswer(question: Question, selected: string[] | undefined) {
-  if (!selected || selected.length === 0) return ''
-  return question.multiSelect ? selected.join(', ') : selected[0] ?? ''
+type CardDraft = AskUserQuestionDraft & {
+  images?: QuestionImages
+  pendingAction?: 'answer' | 'handoff'
 }
 
-export function AskUserQuestion({
+export function AskUserQuestion(props: Props) {
+  const tab = useTabStore(state => state.activeTabId)
+  return <QuestionCard key={JSON.stringify([props.sessionId ?? tab, props.toolUseId])} {...props} />
+}
+
+function QuestionCard({
   sessionId,
   toolUseId,
   input,
@@ -144,14 +155,32 @@ export function AskUserQuestion({
   const inputObject = (input && typeof input === 'object') ? input as Record<string, unknown> : {}
   // Read once instead of subscribing: this card writes the draft on every
   // change, and a subscription would feed its own writes back as re-renders.
-  const storedDraft = targetSessionId
+  const storedDraft: CardDraft | undefined = targetSessionId
     ? useChatStore.getState().askUserQuestionDrafts[targetSessionId]?.[toolUseId]
     : undefined
   const [activeTab, setActiveTab] = useState(storedDraft?.activeTab ?? 0)
   const [selections, setSelections] = useState<QuestionSelections>(storedDraft?.selections ?? {})
   const [freeTexts, setFreeTexts] = useState<QuestionFreeTexts>(storedDraft?.freeTexts ?? {})
-  const [hasSubmitted, setHasSubmitted] = useState(false)
-  const [hasRequestedChat, setHasRequestedChat] = useState(storedDraft?.handedOff === true)
+  const [images, setImages] = useState<QuestionImages>(storedDraft?.images ?? {})
+  const [reading, setReading] = useState(0)
+  const [hasSubmitted, setHasSubmitted] = useState(storedDraft?.pendingAction === 'answer')
+  const [hasRequestedChat, setHasRequestedChat] = useState(storedDraft?.handedOff === true || storedDraft?.pendingAction === 'handoff')
+  const card = useRef<HTMLDivElement>(null)
+  const focusAfterStep = useRef<'field' | 'option' | null>(null)
+  const lifetime = connectionSignal()
+  const rows = useMemo(() => buildQuestionAnswers(questions, selections, freeTexts, images), [questions, selections, freeTexts, images])
+  const attachments = rows.flatMap(row => row.attachments)
+  const upload = attachments.length ? { attachments } : {}
+  const imageLabel = t('question.imageAttached')
+  const safeActiveTab = Math.min(activeTab, questions.length - 1)
+  useLayoutEffect(() => {
+    composingRef.current = false
+    if (!focusAfterStep.current) return
+    const target = focusAfterStep.current === 'field' ? null : card.current?.querySelector<HTMLButtonElement>('button[aria-pressed]')
+    const next = target ?? card.current?.querySelector('textarea')
+    next?.focus()
+    focusAfterStep.current = null
+  }, [safeActiveTab])
   // The question had no live request left, so the answers went out as a message.
   const [hasSentAsMessage, setHasSentAsMessage] = useState(storedDraft?.sentAsMessage === true)
   const composingRef = useRef(false)
@@ -169,11 +198,11 @@ export function AskUserQuestion({
   useEffect(() => {
     if (!requestSessionId || !pendingRequest || hasSubmitted ||
       activitySentForRequest.current === pendingRequest.requestId) return
-    if (!Object.values(selections).some((labels) => labels.length > 0) &&
+    if (!attachments.length && !Object.values(selections).some((labels) => labels.length > 0) &&
       !Object.values(freeTexts).some((value) => value.trim())) return
     activitySentForRequest.current = pendingRequest.requestId
     useChatStore.getState().recordAskUserQuestionActivity(requestSessionId, pendingRequest.requestId)
-  }, [freeTexts, hasSubmitted, pendingRequest, requestSessionId, selections])
+  }, [attachments.length, freeTexts, hasSubmitted, pendingRequest, requestSessionId, selections])
 
   const resultAnswers = useMemo(() => {
     if (!result || typeof result !== 'object') return {}
@@ -186,21 +215,17 @@ export function AskUserQuestion({
   const automaticallyAnswered = Boolean(result && typeof result === 'object' &&
     (result as { selectionSource?: unknown }).selectionSource === 'automatic')
   const hasStructuredAnswers = Object.keys(resultAnswers).length > 0
-  const hasTerminalResult = hasStructuredAnswers || resultText.length > 0
-
-  const answeredText = useMemo(() => {
-    if (hasStructuredAnswers) {
-      return questions
-        .map((question) => resultAnswers[question.question])
-        .filter((answer): answer is string => typeof answer === 'string' && answer.trim().length > 0)
-        .join(', ')
-    }
-    if (resultText) return resultText
-    return questions
-      .map((question, index) => freeTexts[index]?.trim() || getSelectedAnswer(question, selections[index]))
-      .filter(Boolean)
-      .join('; ')
-  }, [freeTexts, hasStructuredAnswers, questions, resultAnswers, resultText, selections])
+  const handedOff = hasRequestedChat || (isRecord(result) && result.handedOff === true)
+  const hasTerminalResult = hasStructuredAnswers || resultText.length > 0 || (isRecord(result) && result.handedOff === true)
+  const savedImages = isRecord(result) ? savedQuestionImages(result.attachments) : []
+  const displayedImages = savedImages.length ? savedImages : rows.flatMap((_, index) => images[index] ?? [])
+  const recordedNotes = isRecord(result) && isRecord(result.annotations) ? result.annotations : {}
+  const answeredText = hasStructuredAnswers
+    ? rows.map(({ question }) => {
+      const annotation = recordedNotes[question]
+      return displayAnswer(resultAnswers[question], isRecord(annotation) ? annotation.notes : undefined, imageLabel)
+    }).filter(Boolean).join(', ')
+    : resultText || rows.map(row => displayAnswer(row.answer, row.notes, imageLabel)).filter(Boolean).join('; ')
 
   // Hand the card's state to the store so it survives the unmounts that tab
   // switches and the virtualized window cause — the answers are the user's work.
@@ -210,7 +235,11 @@ export function AskUserQuestion({
   useEffect(() => {
     if (!targetSessionId) return
     const store = useChatStore.getState()
-    const draft: AskUserQuestionDraft = { activeTab, selections, freeTexts }
+    const draft: CardDraft = { activeTab, selections, freeTexts }
+    if (Object.keys(images).length) draft.images = images
+    if (pendingRequest?.submitting && (hasSubmitted || hasRequestedChat)) {
+      draft.pendingAction = hasRequestedChat ? 'handoff' : 'answer'
+    }
     if (hasSentAsMessage) {
       store.setAskUserQuestionDraft(targetSessionId, toolUseId, { ...draft, sentAsMessage: true })
       return
@@ -226,6 +255,7 @@ export function AskUserQuestion({
     store.setAskUserQuestionDraft(targetSessionId, toolUseId, draft)
   }, [
     activeTab,
+    images,
     freeTexts,
     hasRequestedChat,
     hasSentAsMessage,
@@ -247,10 +277,10 @@ export function AskUserQuestion({
   if (markerWhenPending && pendingRequest) {
     return <PendingDecisionMarker title={t('mobile.approval.questionTitle')} />
   }
-  const safeActiveTab = Math.min(activeTab, questions.length - 1)
   const activeQuestion = questions[safeActiveTab]
 
   const submitting = pendingRequest?.submitting === true
+  const busy = submitting || reading > 0
   const submitted = hasTerminalResult || (!pendingRequest && (hasSubmitted || hasRequestedChat)) || hasSentAsMessage
   const terminalWithoutAnswers = submitted && !hasStructuredAnswers && resultText.length > 0
 
@@ -281,32 +311,25 @@ export function AskUserQuestion({
   const expired = !submitted && !pendingRequest && canSendAsMessage &&
     (supersededByUserMessage === true || !sessionBusy)
 
-  /** The `- "question"\n  Answer: …` block every AskUserQuestion handoff uses. */
-  const describeAnswers = () => questions
-    .map((question, index) => {
-      const answer = freeTexts[index]?.trim() || getSelectedAnswer(question, selections[index])
-      return answer
-        ? `- "${question.question}"\n  Answer: ${answer}`
-        : `- "${question.question}"\n  (No answer provided)`
-    })
-    .join('\n')
-
-  /**
-   * Delivers text to the model as an ordinary user message — only ever reached
-   * when no permission request is left to answer. Mirrors ChatInput's
-   * send-or-queue decision so a session that started a new turn between render
-   * and click is not interrupted mid-turn.
-   */
+  const describeAnswers = () => rows.map(row => row.description).join('\n')
   const sendAsMessage = (content: string, displayContent: string) => {
-    const sessionId = targetSessionId
-    if (!sessionId) return
+    if (!targetSessionId || lifetime.aborted) return false
     const store = useChatStore.getState()
-    const liveChatState = store.sessions[sessionId]?.chatState ?? 'idle'
-    if (liveChatState !== 'idle') {
-      store.queueUserMessage(sessionId, { content, displayContent })
-      return
+    const session = store.sessions[targetSessionId]
+    if (session?.connectionState !== 'connected' ||
+      listPendingPermissions(store.sessions[requestSessionId ?? targetSessionId]).some(item => item.toolUseId === toolUseId)) return false
+    if (!checkUserMessageBudget(userMessageFrame(content, upload.attachments))) return false
+    if (session.chatState !== 'idle') {
+      store.queueUserMessage(targetSessionId, { content, displayContent, ...upload })
+    } else {
+      store.sendMessage(targetSessionId, content, upload.attachments, { displayContent })
     }
-    store.sendMessage(sessionId, content, undefined, { displayContent })
+    return true
+  }
+
+  function step(index: number, field = false) {
+    focusAfterStep.current = field ? 'field' : 'option'
+    setActiveTab(index)
   }
 
   const markUserActivity = () => {
@@ -326,6 +349,7 @@ export function AskUserQuestion({
     const shouldAdvance =
       questions[qIndex]?.multiSelect !== true &&
       !(selections[qIndex]?.includes(label) ?? false) &&
+      !freeTexts[qIndex]?.trim() && !images[qIndex]?.length &&
       qIndex === safeActiveTab &&
       qIndex < questions.length - 1
     setSelections((prev) => {
@@ -350,13 +374,7 @@ export function AskUserQuestion({
       }
       return { ...prev, [qIndex]: [label] }
     })
-    setFreeTexts((prev) => {
-      if (!prev[qIndex]) return prev
-      const next = { ...prev }
-      delete next[qIndex]
-      return next
-    })
-    if (shouldAdvance) setActiveTab(qIndex + 1)
+    if (shouldAdvance) step(qIndex + 1)
   }
 
   const handleFreeTextChange = (qIndex: number, value: string) => {
@@ -371,59 +389,30 @@ export function AskUserQuestion({
       }
       return next
     })
-    if (value.trim()) {
-      setSelections((prev) => {
-        if (!prev[qIndex]) return prev
-        const next = { ...prev }
-        delete next[qIndex]
-        return next
-      })
-    }
   }
 
+  const allAnswered = rows.every(row => !!row.answer)
+  const activeAnswered = !!rows[safeActiveTab]?.answer
+  if (!activeQuestion) return null
+
   const handleSubmit = () => {
-    if (submitted || submitting) return
-
-    const parts: string[] = []
-    for (let i = 0; i < questions.length; i++) {
-      const answer = freeTexts[i]?.trim() || getSelectedAnswer(questions[i]!, selections[i])
-      if (answer) parts.push(answer)
-    }
-    const response = parts.join('; ')
-    if (!response) return
-
+    if (submitted || busy || !allAnswered || lifetime.aborted) return
     if (expired) {
-      setHasSentAsMessage(true)
-      sendAsMessage(
-        `${ASK_USER_QUESTION_EXPIRED_ANSWER_PREFIX}\n\n${describeAnswers()}`,
-        response,
-      )
+      if (sendAsMessage(ASK_USER_QUESTION_EXPIRED_ANSWER_PREFIX + '\n\n' + describeAnswers(), answeredText)) {
+        setHasSentAsMessage(true)
+      }
       return
     }
-
     if (!requestSessionId || !pendingRequest) return
-
-    const answers = questions.reduce<Record<string, string>>((acc, question, index) => {
-      const freeText = freeTexts[index]?.trim()
-      if (freeText) {
-        acc[question.question] = freeText
-      } else {
-        const selected = getSelectedAnswer(question, selections[index])
-        if (selected) acc[question.question] = selected
-      }
-      return acc
-    }, {})
-
-    const metadata = inputObject.metadata
-    respondToPermission(requestSessionId, pendingRequest.requestId, true, {
-      updatedInput: {
-        ...inputObject,
-        answers,
-        ...(metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-          ? { metadata: Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'autoAnswered')) }
-          : {}),
-      },
-    })
+    const answers = Object.fromEntries(rows.map(({ question, answer }) => [question, answer]))
+    const annotations = Object.fromEntries(rows.filter(row => row.notes).map(({ question, notes }) => [question, { notes }]))
+    const updatedInput = { ...inputObject, answers } as Record<string, unknown>
+    delete updatedInput.annotations
+    if (Object.keys(annotations).length) updatedInput.annotations = annotations
+    if (isRecord(inputObject.metadata)) {
+      updatedInput.metadata = Object.fromEntries(Object.entries(inputObject.metadata).filter(([key]) => key !== 'autoAnswered'))
+    }
+    if (!respondToPermission(requestSessionId, pendingRequest.requestId, true, { updatedInput, ...upload })) return
     setHasRequestedChat(false)
     setHasSubmitted(true)
   }
@@ -442,53 +431,56 @@ export function AskUserQuestion({
    * an ordinary message instead — the model still gets asked to follow up.
    */
   const handleChatAboutThis = () => {
-    if (submitted || submitting) return
-
+    if (submitted || busy || lifetime.aborted) return
+    const text = describeAnswers()
     if (expired) {
-      const questionsWithAnswers = describeAnswers()
-      setHasRequestedChat(true)
-      // No request left to deny, so this goes out as an ordinary message and
-      // carries the same wording the server would have written for the denial.
-      sendAsMessage(
-        `${ASK_USER_QUESTION_CLARIFY_WITH_QUESTIONS_PREFIX}${questionsWithAnswers}`,
-        questionsWithAnswers,
-      )
+      if (sendAsMessage(ASK_USER_QUESTION_CLARIFY_WITH_QUESTIONS_PREFIX + text, text)) setHasRequestedChat(true)
       return
     }
-
     if (!requestSessionId || !pendingRequest) return
-
-    respondToPermission(requestSessionId, pendingRequest.requestId, false, {
-      // Carry whatever was already picked, so switching to a conversation isn't
-      // punished by losing the partial answers.
-      denyMessage: describeAnswers(),
-    })
+    if (!respondToPermission(requestSessionId, pendingRequest.requestId, false, { denyMessage: text, ...upload })) return
     setHasSubmitted(false)
     setHasRequestedChat(true)
   }
 
-  // All questions must be answered (via selection or free text) to enable submit
-  const allAnswered = questions.every((_, i) =>
-    Boolean(freeTexts[i]?.trim()) || (selections[i]?.length ?? 0) > 0,
-  )
-
-  if (!activeQuestion) return null
-
-  // Gates the Next button: ChatGPT's `canAdvance`, so a step forward cannot
-  // silently drop a question the user never answered.
-  const activeAnswered =
-    Boolean(freeTexts[safeActiveTab]?.trim()) || (selections[safeActiveTab]?.length ?? 0) > 0
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform)
+  const touch = isTouchH5Document()
+  const shortcut = mac ? '⌘' : 'Ctrl+'
+  function handleKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (submitted || submitting || event.repeat || event.defaultPrevented || event.shiftKey || event.altKey ||
+      composingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      event.stopPropagation()
+      handleSubmit()
+      return
+    }
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+    const forward = event.key === 'ArrowRight'
+    if (forward ? !activeAnswered || safeActiveTab === rows.length - 1 : !safeActiveTab) return
+    const field = event.target instanceof HTMLTextAreaElement ? event.target : null
+    if (field) {
+      const { selectionStart: start, selectionEnd: end, value } = field
+      if (start !== end) return
+      const adjacent = forward ? value[end] : value[start - 1]
+      if (adjacent && adjacent !== '\n') return
+    }
+    event.preventDefault()
+    event.stopPropagation()
+    step(safeActiveTab + (forward ? 1 : -1), !!field)
+  }
 
   const statusBadgeKey = automaticallyAnswered
     ? 'question.autoAnswered'
     : hasSentAsMessage || expired
       ? 'question.expiredBadge'
-      : hasRequestedChat
+      : handedOff
         ? 'question.chatBadge'
         : terminalWithoutAnswers ? 'question.completed' : 'question.answered'
 
   return (
-    <div className={`overflow-hidden rounded-[var(--radius-lg)] border bg-[var(--color-surface-container-lowest)] ${
+    <div ref={card} onKeyDown={handleKey} className={`overflow-hidden rounded-[var(--radius-lg)] border bg-[var(--color-surface-container-lowest)] ${
       submitted ? 'border-[var(--color-border)]' : 'border-[var(--color-outline)]'
     }`}>
       {/* Header: 42px, the shared card head of the ask / plan cards. */}
@@ -515,7 +507,7 @@ export function AskUserQuestion({
         <div className="flex gap-0.5 overflow-x-auto px-2.5 pt-2">
           {questions.map((q, i) => {
             const isActive = safeActiveTab === i
-            const isAnswered = Boolean(freeTexts[i]?.trim()) || (selections[i]?.length ?? 0) > 0
+            const isAnswered = !!rows[i]?.answer
             const tabLabel = q.header || `Q${i + 1}`
             return (
               <button
@@ -571,7 +563,7 @@ export function AskUserQuestion({
                     key={optIndex}
                     type="button"
                     onClick={() => handleSelect(safeActiveTab, opt.label)}
-                    disabled={submitted}
+                    disabled={submitting}
                     aria-pressed={isSelected}
                     className={`flex w-full cursor-pointer items-start gap-2.5 rounded-[var(--radius-md)] px-3 py-2.5 text-left transition-[background-color,box-shadow] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${
                       isSelected
@@ -611,29 +603,32 @@ export function AskUserQuestion({
             </div>
           )}
 
-          {/* Free text input: the sunken answer slot. */}
-          <div className="mt-2.5">
-            <label className="mb-1 block px-1 text-xs text-[var(--color-text-tertiary)]">
-              {t('question.customResponse')}
-            </label>
-            <textarea
-              value={freeTexts[safeActiveTab] ?? ''}
-              onChange={(e) => handleFreeTextChange(safeActiveTab, e.target.value)}
-              onCompositionStart={() => { composingRef.current = true }}
-              onCompositionEnd={() => { composingRef.current = false }}
-              onKeyDown={(e) => {
-                if (composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return
-                if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && allAnswered) {
-                  e.preventDefault()
-                  handleSubmit()
-                }
-              }}
-              placeholder={t('question.typePlaceholder')}
-              rows={3}
-              wrap="soft"
-              className="max-h-48 min-h-[72px] w-full resize-y rounded-[var(--radius-md)] border border-transparent bg-[var(--color-surface-container)] px-3 py-2.5 text-[13px] leading-relaxed text-[var(--color-text-primary)] transition-colors placeholder:text-[var(--color-text-tertiary)] focus:border-[var(--color-outline)] focus:bg-[var(--color-surface-container-lowest)] focus:outline-none"
-            />
-          </div>
+          <QuestionAnswerInput
+            contextKey={JSON.stringify([targetSessionId, toolUseId, safeActiveTab, pendingRequest?.requestId])}
+            active={activeTabId === targetSessionId && (!!pendingRequest || expired)}
+            text={freeTexts[safeActiveTab] ?? ''}
+            selected={!!selections[safeActiveTab]?.length}
+            images={images[safeActiveTab] ?? []}
+            composing={composingRef}
+            disabled={submitting}
+            allowImages={!memberLeadSessionId || !expired}
+            onChange={value => handleFreeTextChange(safeActiveTab, value)}
+            onActivity={markUserActivity}
+            onSubmit={handleSubmit}
+            onReading={change => setReading(count => count + change)}
+            onAppend={items => {
+              if (lifetime.aborted) return
+              markUserActivity()
+              setImages(current => ({ ...current, [safeActiveTab]: [...(current[safeActiveTab] ?? []), ...items] }))
+            }}
+            onRemove={id => setImages(current => {
+              const next = { ...current }
+              const rest = next[safeActiveTab]?.filter(item => item.id !== id) ?? []
+              if (rest.length) next[safeActiveTab] = rest
+              else delete next[safeActiveTab]
+              return next
+            })}
+          />
         </div>
       )}
 
@@ -649,10 +644,11 @@ export function AskUserQuestion({
                 {t('question.sentAsMessagePrefix')}<strong className="font-medium text-[var(--color-text-primary)]">{answeredText}</strong>
               </span>
             </div>
-          ) : hasRequestedChat ? (
+          ) : handedOff ? (
             <div className="flex items-center gap-2 text-[13px] text-[var(--color-text-secondary)]">
               <MessagesSquare aria-hidden="true" size={14} strokeWidth={1.75} className="shrink-0 text-[var(--color-text-tertiary)]" />
               <span>{t('question.chatRequested')}</span>
+              {hasRequestedChat && !hasTerminalResult && answeredText && <span>{answeredText}</span>}
             </div>
           ) : (
             <div className="flex items-center gap-2 text-[13px] text-[var(--color-text-secondary)]">
@@ -662,6 +658,7 @@ export function AskUserQuestion({
               </span>
             </div>
           )}
+          {displayedImages.length > 0 && <AttachmentGallery attachments={displayedImages} />}
         </div>
       )}
 
@@ -676,15 +673,16 @@ export function AskUserQuestion({
             size="base"
             // `expired` is the one state where a button may work without a live
             // request: it sends the answers as a message instead of answering.
-            disabled={submitting || !allAnswered || (!expired && !pendingRequest)}
+            disabled={busy || !allAnswered || (!expired && !pendingRequest)}
             onClick={handleSubmit}
           >
             {t(expired ? 'question.sendAsMessage' : 'question.submit')}
+            {!touch && <kbd aria-hidden="true" className="ml-1 text-xs opacity-80">{shortcut}Enter</kbd>}
           </Button>
           <Button
             variant="ghost"
             size="base"
-            disabled={submitting || (!expired && !pendingRequest)}
+            disabled={busy || (!expired && !pendingRequest)}
             onClick={handleChatAboutThis}
             title={t('question.chatAboutThisHint')}
             icon={<MessagesSquare aria-hidden="true" size={14} strokeWidth={1.75} />}
@@ -700,11 +698,12 @@ export function AskUserQuestion({
               size="base"
               className="ml-auto"
               disabled={!activeAnswered}
-              onClick={() => setActiveTab(safeActiveTab + 1)}
-              icon={<ArrowRight aria-hidden="true" size={14} strokeWidth={1.75} />}
+              onClick={() => step(safeActiveTab + 1)}
+              icon={touch ? <ArrowRight aria-hidden="true" size={14} strokeWidth={1.75} /> : undefined}
               iconPosition="end"
             >
               {t('question.next')}
+              {!touch && <kbd aria-hidden="true" className="ml-1 text-xs">{shortcut}→</kbd>}
             </Button>
           )}
         </div>

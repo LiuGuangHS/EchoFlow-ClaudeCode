@@ -4,6 +4,8 @@ import { useSideChatStore } from '@/stores/sideChatStore'
 import { openSideChat } from '@/lib/workspace/openSideChat'
 import { parseSideQuestionCommand } from './composerUtils'
 import { getSessionReferences } from '@/lib/composerMentions'
+import { supportsClaudeXHigh } from '../../../../src/shared/runtimeModes'
+import { hasWorkflowKeyword } from '../../../../src/utils/workflows/keyword'
 import { normalizeSessionReferences } from '@/lib/sessionReferences'
 import { isComposerReferenceVisible, isComposerSlashCommandVisible } from '@/lib/composerCapabilityVisibility'
 import { useState, useRef, useEffect, useCallback, useMemo, useId } from 'react'
@@ -101,6 +103,8 @@ import type { PermissionMode } from '../../types/settings'
 import { getSessionWorkspaceState, getSessionSeedWorkDir } from '../../lib/sessionWorkspace'
 import { useSessionStopOffer } from '../../hooks/useSessionStopOffer'
 import { useComposerDictation } from '@/features/voiceInput/useComposerDictation'
+import { DraftActionButton } from '@/components/chat/DraftActionButton'
+import { useComposerDraftActions } from '@/components/chat/useComposerDraftActions'
 import { VoiceInputButton } from '@/features/voiceInput/VoiceInputButton'
 import { VoiceRecordingBar } from '@/features/voiceInput/VoiceRecordingBar'
 
@@ -411,7 +415,17 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   const resolvedWorkDir = activeSession?.workDir || gitInfo?.workDir || undefined
   const boundEngine = engineState === 'active' || engineState === 'pending' || engineState === 'resume'
   const showLaunchControls = !boundEngine && !isMemberSession && !sideChat && messageCount === 0
-  const sideChatAvailable = !boundEngine && !isLean && (Boolean(sideChat) || messageCount > 0)
+  const draftActions = useComposerDraftActions({
+    editor: composerRef, text: input, mentions, update: setComposerInput,
+    sessionId: activeTabId ?? null,
+    project: launchWorkDir || resolvedWorkDir,
+    projectRoot: activeSession?.projectRoot ?? undefined,
+    messages: sessionState?.messages,
+    isolated: isMemberSession || !!sideChat,
+    blocked: !visible || composerDisabled || dictationLive || !activeTabId,
+    menuOpen: slashMenuOpen || fileSearchOpen || plusMenuOpen || !!localSlashPanel,
+  })
+  const sideChatAvailable = !isLean && !isMemberSession && (Boolean(sideChat) || messageCount > 0)
   // `useCompactControls` is about room, so it asks the column how wide it is —
   // never "is a side panel open". Until a measurement lands (jsdom, first
   // paint) it defers to the caller's `compact`, which keeps the
@@ -459,12 +473,14 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   // second line on columns with hundreds of pixels to spare.
   const showLocationInToolbar = !useCompactControls && !isMemberSession
   const embedLaunchControlsInToolbar = showLocationInToolbar && showLaunchControls
-  const pendingSlashUiAction = !isMemberSession && input.trim().startsWith('/')
+  const pendingSlashUiAction = !isMemberSession && !boundEngine && input.trim().startsWith('/')
     ? resolveSlashUiAction(input.trim().slice(1))
     : null
+  const hasDraft = input.trim().length > 0 || (!isMemberSession && (attachments.length > 0 || hasWorkspaceReferences))
+  const guideLabel = t(hasDraft ? 'chat.pendingMessageGuideDraft' : 'chat.pendingMessageGuideNow')
   const canSubmit = !composerDisabled && engineState !== 'failed' &&
     (!showLaunchControls || launchReady || !!pendingSlashUiAction) &&
-    (input.trim().length > 0 || (!isMemberSession && (attachments.length > 0 || hasWorkspaceReferences)))
+    hasDraft
   const composerAttachments = useMemo(
     () => [
       ...attachments,
@@ -756,7 +772,12 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
 
   // A lean session's own list already passed the lean runtime rule.
   const listedSlashCommandNames = useMemo(() => new Set(slashCommands.map(command => command.name)), [slashCommands])
-  const allSlashCommands = useMemo(() => {
+  const allSlashCommands = useMemo<SlashCommandOption[]>(() => {
+    if (boundEngine) {
+      const commands = (sessionState?.runtimeSnapshot?.commands ?? []).filter(command => command.name !== 'btw')
+      const local = getLocalizedFallbackCommands(t).filter(command => command.name === 'btw' && sideChatAvailable)
+      return [...commands, ...local]
+    }
     if (isMemberSession) {
       if (!memberCliSessionId) return []
       // The member's CLI reports its own commands and skills; the fallback keeps
@@ -775,7 +796,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
     // `/btw` forks the conversation so far; a blank session has none to fork.
     return commands.filter(command => isComposerSlashCommandVisible(command) && (!isLean || isLeanSlashCommand(command, listedSlashCommandNames)) && (sideChatAvailable || command.name !== 'btw'))
-  }, [agentSlashCommands, slashCommands, listedSlashCommandNames, composerReferences, sideChatAvailable, isLean, isMemberSession, memberCliSessionId, memberSlashCommands, t])
+  }, [boundEngine, sessionState?.runtimeSnapshot?.commands, agentSlashCommands, slashCommands, listedSlashCommandNames, composerReferences, sideChatAvailable, isLean, isMemberSession, memberCliSessionId, memberSlashCommands, t])
 
   const filteredCommandGroups = useMemo(() => {
     return groupSlashCommands(filterSlashCommands(allSlashCommands, slashFilter))
@@ -864,6 +885,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }, [])
 
   const handleComposerChange = (text: string, nextMentions: ComposerMention[]) => {
+    draftActions.edited()
     setComposerInput(text, nextMentions)
     const cursorPos = composerRef.current?.getSelectionOffsets().start ?? text.length
     if (isMemberSession) {
@@ -969,11 +991,17 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     }
   }, [activeTabId, replaceEmptySession, t, updateRepositoryLaunchDraft])
 
-  const handleSubmit = async () => {
+  const handleSubmit = async (guideId?: string) => {
     // Belt and braces: the composer is disabled too, but every send path (Enter,
     // slash-Enter, programmatic) funnels through here.
     if (composerDisabled || engineState === 'failed') return
+    draftActions.edited()
     const text = input.trim()
+    if (boundEngine && /^\/[\p{L}\p{N}_-][\p{L}\p{N}_.:-]*(?:\s|$)/u.test(text) && text !== '/clear' &&
+        !allSlashCommands.some(command => command.name === text.split(/\s/, 1)[0]?.slice(1))) {
+      useUIStore.getState().addToast({ type: 'info', message: t('settings.runtime.antigravity.commandUnavailable') })
+      return
+    }
     if (isLean && resolvedPermissionMode === 'plan') {
       useUIStore.getState().addToast({ type: 'info', message: t('agentProfile.planUnavailable') })
       return
@@ -995,10 +1023,6 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
 
     // Immediate local command: never enter the main turn, launch flow or queue.
     const sideQuestion = !isMemberSession ? parseSideQuestionCommand(text) : null
-    if (boundEngine && sideQuestion !== null) {
-      useUIStore.getState().addToast({ type: 'info', message: t('settings.runtime.antigravity.textOnly') })
-      return
-    }
     if (sideQuestion !== null && activeTabId) {
       void openSideChat(sideChat?.parentSessionId ?? activeTabId, { question: sideQuestion || undefined, submit: true })
       setComposerInput('', [])
@@ -1045,13 +1069,25 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     // parses. Serialized from the live document — only the doc knows which
     // `@label` is a pill and which is literal text the user typed.
     const sessionReferences = getSessionReferences(input, mentions)
+    // Only an actionable keyword in the user's own draft may opt in. Never
+    // scan the assembled prompt, which can include code, quotes and files.
+    const ultracode = !boundEngine && !isMemberSession && !isLean &&
+      useSettingsStore.getState().workflowKeywordTriggerEnabled &&
+      hasWorkflowKeyword(input) &&
+      (!runtimeSelection || runtimeSelection.providerId === null) &&
+      supportsClaudeXHigh(runtimeSelection?.modelId ?? currentModel?.id ?? '')
     const serializedText = (composerRef.current?.getModelContent() ?? input).trim()
     const joinedContent = [workspaceReferencePrompt, serializedText].filter(Boolean).join('\n\n')
     // Agent Team armed in the + menu: the model gets the team instruction, the
     // bubble keeps what the user typed.
     const sendAsTeam = capabilityMenu.agentTeamArmed && !isMemberSession
-    if (engineState === 'active' && (sendAsTeam || attachments.length || sessionReferences?.length || hasWorkspaceReferences)) {
-      useUIStore.getState().addToast({ type: 'info', message: t('settings.runtime.antigravity.textOnly') })
+    if (engineState === 'active' && !sessionState?.antigravity?.image && composerAttachments.some(item =>
+      item.type === 'image' || item.mimeType?.startsWith('image/') || /\.(?:png|jpe?g|webp|gif)$/i.test(item.name ?? ''))) {
+      useUIStore.getState().addToast({ type: 'info', message: t('settings.runtime.antigravity.imageUnsupported') })
+      return
+    }
+    if (engineState === 'active' && sendAsTeam) {
+      useUIStore.getState().addToast({ type: 'info', message: t('settings.runtime.antigravity.teamUnavailable') })
       return
     }
     const contentForModel = sendAsTeam ? withAgentTeamRequest(joinedContent) : joinedContent
@@ -1101,7 +1137,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     ]
 
     const payload = [...uploadAttachmentPayload, ...workspaceAttachmentPayload]
-    if (!isMemberSession && !checkUserMessageBudget(userMessageFrame(contentForModel, payload, sessionReferences))) return
+    if (!isMemberSession && !checkUserMessageBudget(userMessageFrame(contentForModel, payload, sessionReferences, ultracode))) return
 
     let targetSessionId = activeTabId!
     // A chat can wait a long time for its first message, and the server switches
@@ -1154,21 +1190,22 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
     const targetSession = useChatStore.getState().sessions[targetSessionId]
     if (isEngineUnresolved(targetSession)) return
     const targetChatState = targetSession?.chatState ?? 'idle'
-    if (!isMemberSession && targetChatState !== 'idle') {
-      queueUserMessage(targetSessionId, {
-        content: contentForModel,
-        sessionReferences,
-        attachments: payload,
-        displayContent,
-        displayAttachments: visibleAttachmentPayload,
-      })
-    } else {
-      sendMessage(targetSessionId, contentForModel, payload, {
-        sessionReferences,
-        displayContent,
-        displayAttachments: visibleAttachmentPayload,
-      })
+    const draft = {
+      sessionReferences,
+      ...(ultracode ? { ultracode: true } : {}),
+      displayContent,
+      displayAttachments: visibleAttachmentPayload,
     }
+    if (guideId) {
+      if (targetSessionId !== activeTabId || !sendQueuedUserMessage(targetSessionId, guideId, {
+        ...draft, content: contentForModel, attachments: payload,
+      })) return
+    } else if (!isMemberSession && targetChatState !== 'idle') {
+      queueUserMessage(targetSessionId, { ...draft, content: contentForModel, attachments: payload })
+    } else {
+      sendMessage(targetSessionId, contentForModel, payload, draft)
+    }
+    draftActions.remember(targetSessionId, text)
     recordRecentSkills(mentions.flatMap(mention => mention.kind === 'skill' && mention.id ? [mention.id] : []))
     if (sendAsTeam) capabilityMenu.disarmAgentTeam()
     // The send can wait for the launch branch to be read again. If the user moved
@@ -1286,6 +1323,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
         return true
       }
     }
+
+    if (draftActions.onKeyDown(event)) return true
 
     if (shouldSubmitOnEnter(event, chatSendBehavior)) {
       event.preventDefault()
@@ -1433,14 +1472,14 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   }
   const mobileComposerSettings: MobileComposerSetting[] = isMobileComposer && !isMemberSession
     ? [
-      {
+      ...(!boundEngine ? [{
         key: 'permission',
         icon: <ShieldCheck size={16} strokeWidth={1.75} aria-hidden="true" />,
         label: t('permMode.executionPermissions'),
         value: t(PERMISSION_MODE_LABEL_KEYS[resolvedPermissionMode]),
         onSelect: () => openFromComposerSheet(() => permissionSelectorRef.current?.open()),
-      },
-      ...(activeTabId ? [
+      }] : []),
+      ...(activeTabId && !boundEngine ? [
         {
           key: 'model',
           icon: <Cpu size={16} strokeWidth={1.75} aria-hidden="true" />,
@@ -1449,6 +1488,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
           disabled: isActive,
           onSelect: () => openFromComposerSheet(() => modelSelectorRef.current?.open()),
         },
+      ] : []),
+      ...(activeTabId ? [
         {
           key: 'context',
           icon: <Gauge size={16} strokeWidth={1.75} aria-hidden="true" />,
@@ -1472,7 +1513,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
   // Desktop: the quiet glyph (or, once writes run unattended, the named chip)
   // sits first in the trailing group. A phone keeps it after the chips, where
   // it only appears when some writes run unattended.
-  const permissionSelector = isMemberSession ? null : (
+  const permissionSelector = isMemberSession || boundEngine ? null : (
     <PermissionModeSelector
       lean={isLean}
       ref={permissionSelectorRef}
@@ -1774,10 +1815,10 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                         <Button
                           variant="ghost"
                           size="sm"
-                          disabled={questionPending}
-                          onClick={() => sendQueuedUserMessage(activeTabId, message.id)}
-                          aria-label={t('chat.pendingMessageGuideNow')}
-                          title={t('chat.pendingMessageGuideNow')}
+                          disabled={composerDisabled || engineState === 'failed'}
+                          onClick={() => hasDraft ? void handleSubmit(message.id) : sendQueuedUserMessage(activeTabId, message.id)}
+                          aria-label={guideLabel}
+                          title={guideLabel}
                           className="shrink-0"
                           icon={<CornerDownRight size={14} strokeWidth={1.75} aria-hidden="true" />}
                         >
@@ -2032,7 +2073,8 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                   messageCount={messageCount}
                   contentRevision={sessionState?.historyMutationEpoch ?? 0}
                   runtimeSelectionKey={isMemberSession ? memberRuntimeKey : runtimeSelectionKey}
-                  fallbackModelLabel={isMemberSession ? memberModel : runtimeModelLabel}
+                  fallbackModelLabel={isMemberSession ? memberModel : sessionState?.antigravity?.modelId ?? runtimeModelLabel}
+                  runtimeUsage={sessionState?.runtimeSnapshot}
                   compact={useCompactControls}
                   refreshNonce={
                     (sessionState?.compactCount ?? 0) +
@@ -2065,6 +2107,9 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                   compact={useCompactControls}
                   fluid={isMobileComposer}
                 />
+              )}
+              {input.trim() && !composerDisabled && !isMemberSession && (
+                <DraftActionButton actions={draftActions} mobile={isMobileComposer} />
               )}
               <VoiceInputButton dictation={dictation} blocked={composerDisabled} mobile={isMobileComposer} />
               {stopOffer === 'background' ? (
@@ -2102,7 +2147,7 @@ export function ChatInput({ variant = 'default', compact = false, sessionId, vis
                 variant={stopOffer === 'turn' ? 'primary' : 'accent'}
                 size="base"
                 shape="circle"
-                onClick={stopOffer === 'turn' ? () => stopGeneration(activeTabId!) : handleSubmit}
+                onClick={stopOffer === 'turn' ? () => stopGeneration(activeTabId!) : () => void handleSubmit()}
                 disabled={stopOffer === 'turn' ? false : !canSubmit}
                 aria-label={stopOffer === 'turn' ? t('common.stop') : isMemberSession ? t('common.send') : t('common.run')}
                 title={

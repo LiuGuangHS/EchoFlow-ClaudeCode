@@ -29,6 +29,8 @@ import {
   httpToWebSocketUrl,
   HOST_DIAGNOSTICS_BYTE_LIMIT,
   HOST_DIAGNOSTICS_LINE_LIMIT,
+  installRemoteImHost,
+  installWorkspaceBrowserSidecar,
   killSidecar,
   parseH5FixedPort,
   preferredServerPorts,
@@ -54,6 +56,8 @@ import {
   type SidecarChild,
 } from './sidecarManager'
 
+import { installAntigravityRuntime } from './antigravityRuntimeChannel'
+
 function fakeChild(pid = 4321) {
   return { pid, kill: vi.fn() } as unknown as SidecarChild & { kill: ReturnType<typeof vi.fn> }
 }
@@ -77,6 +81,41 @@ function close(server: http.Server): Promise<void> {
 }
 
 describe('Electron sidecar manager', () => {
+  it.each(['browser', 'im', 'both', 'none'])('limits the Antigravity marker and attachment to existing server IPC (%s)', mode => {
+    const inherited = { ECHOFLOW_AGY_IPC: '1', ECHOFLOW_WORKSPACE_BROWSER_IPC: '1', KEEP: 'value' }
+    const env = buildSidecarEnv(inherited, 'dist')
+    expect(env.ECHOFLOW_AGY_IPC).toBeUndefined()
+    expect(env.ECHOFLOW_WORKSPACE_BROWSER_IPC).toBeUndefined()
+    expect(inherited.ECHOFLOW_AGY_IPC).toBe('1')
+    const stopBrowser = mode === 'browser' || mode === 'both' ? installWorkspaceBrowserSidecar(vi.fn()) : undefined
+    const stopIm = mode === 'im' || mode === 'both' ? installRemoteImHost(vi.fn()) : undefined
+    const snapshot = { epoch: 3, executablePath: null, acpFlag: '--stdio', accountState: 'unknown' } as const
+    const source = vi.fn(() => snapshot)
+    const stopRuntime = installAntigravityRuntime(source)
+    try {
+      for (const action of ['adapters', 'cli', 'server']) {
+        const child = Object.assign(new EventEmitter(), { connected: true, send: vi.fn(() => true) })
+        const spawnFn = vi.fn((_command: string, _args: string[], _options: import('node:child_process').SpawnOptions) => child)
+        spawnSidecar({ command: 'fixture', args: [action], env: inherited }, { existsSyncFn: () => true, spawnFn: spawnFn as never })
+        const options = spawnFn.mock.calls[0]![2]
+        const ipc = action === 'server' && mode !== 'none'
+        expect(options.env?.KEEP).toBe('value')
+        expect(options.env?.ECHOFLOW_AGY_IPC).toBe(ipc ? '1' : undefined)
+        expect(options.env?.ECHOFLOW_WORKSPACE_BROWSER_IPC).toBe(ipc && stopBrowser ? '1' : undefined)
+        expect(options.stdio).toHaveLength(ipc ? 4 : 3)
+        child.emit('message', { type: 'echoflow:antigravity:ready' })
+        expect(source).toHaveBeenCalledTimes(ipc ? 1 : 0)
+        expect(child.send).toHaveBeenCalledTimes(ipc ? 1 : 0)
+        if (ipc) expect(child.send).toHaveBeenCalledWith(expect.objectContaining({
+          type: 'echoflow:antigravity:runtime', snapshot,
+        }), expect.any(Function))
+      }
+    } finally {
+      stopRuntime()
+      stopBrowser?.()
+      stopIm?.()
+    }
+  })
   it('places the Electron host log in the active server diagnostics directory', () => {
     const portableDir = path.join(tmpdir(), 'cc-haha-portable-diagnostics')
 
@@ -857,15 +896,9 @@ describe('Electron sidecar manager', () => {
 })
 
 /**
- * The adapter flag list lives in four places, in three languages: this module,
- * the launcher's `ADAPTERS` table, the Electron spawn loop and the Tauri shell.
- *
- * The first two are type-checked against `AdapterFlag`, and the spawn loop is
- * covered by the count assertions in `serverRuntime.test.ts`. The launcher
- * table is only exercised by the opt-in compiled smoke, and `lib.rs` by nothing
- * at all — a platform missing from either one simply never starts, with no
- * failing test anywhere. Reading the sources is crude, but it is the only
- * check that spans a TypeScript entrypoint and a Rust file.
+ * The launcher and Tauri shell maintain separate flag tables. Electron consumes
+ * ADAPTER_FLAGS directly. serverRuntime.test.ts checks the arguments passed to
+ * spawnSidecar for each platform with only that platform configured.
  */
 describe('adapter flag parity across the launch path', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../..')
@@ -877,7 +910,6 @@ describe('adapter flag parity across the launch path', () => {
   it.each([
     ['the sidecar launcher table', 'desktop/sidecars/claude-sidecar.ts'],
     ['the Tauri shell spawn list', 'desktop/src-tauri/src/lib.rs'],
-    ['the Electron spawn loop', 'desktop/electron/services/serverRuntime.ts'],
   ])('lists every adapter flag in %s', (_label, relativePath) => {
     const source = readFileSync(path.join(repoRoot, relativePath), 'utf8')
 

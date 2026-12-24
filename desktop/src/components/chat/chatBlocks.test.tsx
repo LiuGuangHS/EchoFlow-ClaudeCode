@@ -833,6 +833,10 @@ describe('chat blocks', () => {
     expect(container.textContent).toContain('latest')
     expect(container.textContent).toContain('line-180')
     expect(container.textContent).not.toContain('line-30')
+    fireEvent.click(screen.getByRole('button', { name: /Show all loaded lines/ }))
+    expect(container.querySelector('pre')?.textContent).toBe(lines.join('\n'))
+    fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
+    expect(container.textContent).not.toContain('line-30')
   })
 
   it('shows a collapsed error summary for failed bash commands', () => {

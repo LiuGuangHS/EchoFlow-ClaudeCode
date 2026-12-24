@@ -68,6 +68,26 @@ afterEach(() => {
 })
 
 describe('GlobalSearchModal', () => {
+  it('matches project titles and normalized paths locally and opens the project with Enter', () => {
+    const onProject = vi.fn()
+    const onClose = vi.fn()
+    const projects = [
+      { key: 'p1', title: '音频 Studio', workDir: 'C:\\work\\Foo' },
+      { key: 'p2', title: 'Studio B', workDir: 'C:\\work\\Other' },
+    ]
+    render(<GlobalSearchModal open onClose={onClose} projects={projects} onProject={onProject} />)
+    const input = screen.getByPlaceholderText(/search all chats/i)
+    fireEvent.change(input, { target: { value: 'studio work/foo' } })
+    expect(screen.getByText('音频 Studio')).toBeVisible()
+    expect(screen.queryByText('Studio B')).toBeNull()
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    expect(onProject).not.toHaveBeenCalled()
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(onProject).toHaveBeenCalledWith('p1')
+    expect(onClose).toHaveBeenCalledOnce()
+    expect(useTabStore.getState().openTab).not.toHaveBeenCalled()
+  })
+
   it('renders nothing when closed', () => {
     render(<GlobalSearchModal open={false} onClose={() => {}} />)
     expect(screen.queryByPlaceholderText(/search all chats/i)).toBeNull()

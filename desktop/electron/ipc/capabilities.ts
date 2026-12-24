@@ -1,6 +1,7 @@
 import { isIdlePowerSettings } from '../../src/lib/idlePower'
 import { PUBLIC_ACCESS_CONSENT_VERSION } from '../../src/lib/desktopHost/types'
 import { isPublicAccessConfiguration } from '../../src/lib/desktopHost/publicAccessConfiguration'
+import { isRemoteHostRequest } from '../../src/lib/desktopHost/remoteHosts'
 import { ELECTRON_IPC_CHANNELS, type ElectronIpcChannel } from './channels'
 
 type Validator = (payload: unknown) => boolean
@@ -276,6 +277,19 @@ const workspaceBrowserCreate: Validator = value =>
   && Number.isSafeInteger(value.webContentsId)
   && value.webContentsId > 0
 
+const workspaceBrowserAutomationReply: Validator = value => {
+  if (!isRecord(value)) return false
+  if (value.type === 'ready' || value.type === 'detached') return hasOnlyKeys(value, ['type'])
+  if (typeof value.requestId !== 'string' ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value.requestId)) return false
+  if (value.type === 'complete') return hasOnlyKeys(value, ['type', 'requestId', 'ok']) && typeof value.ok === 'boolean'
+  return value.type === 'register'
+    && hasOnlyKeys(value, ['type', 'requestId', 'guest'])
+    && isRecord(value.guest)
+    && !('url' in value.guest)
+    && workspaceBrowserCreate(value.guest)
+}
+
 const workspaceBrowserMenuLabelKeys = ['find', 'print', 'zoom', 'zoomIn', 'zoomOut', 'zoomReset', 'capture', 'pickElement', 'downloads', 'history', 'openExternal']
 
 const workspaceBrowserShowMenu: Validator = value =>
@@ -380,6 +394,7 @@ const localePreference: Validator = value =>
   || value === 'kr'
 
 export const ELECTRON_IPC_VALIDATORS = {
+  [ELECTRON_IPC_CHANNELS.remoteHost]: isRemoteHostRequest,
   [ELECTRON_IPC_CHANNELS.configImportTake]: noPayload,
   [ELECTRON_IPC_CHANNELS.configImportAck]: noPayload,
   [ELECTRON_IPC_CHANNELS.appGetVersion]: noPayload,
@@ -399,6 +414,11 @@ export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.publicAccessSetAutoStart]: booleanPayload,
   [ELECTRON_IPC_CHANNELS.publicAccessSetP2PEnabled]: booleanPayload,
   [ELECTRON_IPC_CHANNELS.runtimeGetServerUrl]: noPayload,
+  [ELECTRON_IPC_CHANNELS.runtimeGetLaunchAtLogin]: noPayload,
+  [ELECTRON_IPC_CHANNELS.runtimeSetLaunchAtLogin]: value => isRecord(value)
+    && hasOnlyKeys(value, ['enabled', 'hidden'])
+    && typeof value.enabled === 'boolean'
+    && typeof value.hidden === 'boolean',
   [ELECTRON_IPC_CHANNELS.runtimeGetLocalAccessToken]: noPayload,
   [ELECTRON_IPC_CHANNELS.runtimeGetPetAccessToken]: noPayload,
   [ELECTRON_IPC_CHANNELS.commandInvoke]: commandInvoke,
@@ -431,6 +451,8 @@ export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.notificationPermissionState]: noPayload,
   [ELECTRON_IPC_CHANNELS.notificationRequestPermission]: noPayload,
   [ELECTRON_IPC_CHANNELS.notificationSend]: optionalRecord,
+  [ELECTRON_IPC_CHANNELS.notificationSetBadgeCount]: value =>
+    typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
   [ELECTRON_IPC_CHANNELS.notificationActionAck]: optionalRecord,
   [ELECTRON_IPC_CHANNELS.windowMinimize]: noPayload,
   [ELECTRON_IPC_CHANNELS.windowToggleMaximize]: noPayload,
@@ -454,6 +476,7 @@ export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.previewClose]: noPayload,
   [ELECTRON_IPC_CHANNELS.previewMessage]: () => true,
   [ELECTRON_IPC_CHANNELS.workspaceBrowserCreate]: workspaceBrowserCreate,
+  [ELECTRON_IPC_CHANNELS.workspaceBrowserAutomationReply]: workspaceBrowserAutomationReply,
   [ELECTRON_IPC_CHANNELS.workspaceBrowserShowMenu]: workspaceBrowserShowMenu,
   [ELECTRON_IPC_CHANNELS.workspaceBrowserNavigate]: workspaceBrowserNavigate,
   [ELECTRON_IPC_CHANNELS.workspaceBrowserGoBack]: workspaceBrowserTab,
@@ -489,6 +512,8 @@ export const ELECTRON_IPC_VALIDATORS = {
   [ELECTRON_IPC_CHANNELS.echoFlowLoginSetBounds]: value => isRecord(value)
     && hasOnlyKeys(value, ['attemptId', 'bounds'])
     && echoFlowAttemptId(value.attemptId) && echoFlowLoginBounds(value.bounds),
+  [ELECTRON_IPC_CHANNELS.echoFlowLoginCheck]: value => isRecord(value)
+    && hasOnlyKeys(value, ['attemptId']) && echoFlowAttemptId(value.attemptId),
   [ELECTRON_IPC_CHANNELS.echoFlowLoginCancel]: value => isRecord(value)
     && hasOnlyKeys(value, ['attemptId']) && echoFlowAttemptId(value.attemptId),
   [ELECTRON_IPC_CHANNELS.echoFlowSignOut]: echoFlowLoginEndpoint,

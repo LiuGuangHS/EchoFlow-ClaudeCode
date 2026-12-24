@@ -15,7 +15,7 @@ type McpStore = {
   isLoading: boolean
   error: string | null
   fetchServers: (projectPaths?: string[], fallbackCwd?: string) => Promise<void>
-  fetchServersForKnownProjects: (currentWorkDir?: string) => Promise<void>
+  fetchServersForKnownProjects: (currentWorkDir?: string, targetPath?: string) => Promise<void>
   createServer: (name: string, payload: McpUpsertPayload, cwd?: string) => Promise<McpServerRecord>
   updateServer: (server: McpServerRecord, payload: McpUpsertPayload, cwd?: string) => Promise<McpServerRecord>
   saveProjectSharing: (name: string, payload: McpProjectSharingPayload, currentWorkDir?: string) => Promise<McpProjectSharingResult>
@@ -158,8 +158,11 @@ export const useMcpStore = create<McpStore>((set, get) => ({
     }
   },
 
-  fetchServersForKnownProjects: async (currentWorkDir) => {
+  fetchServersForKnownProjects: async (currentWorkDir, targetPath) => {
+    const requestId = ++fetchServersRequestId
     const projectPaths = await collectKnownProjectPaths(currentWorkDir)
+    if (requestId !== fetchServersRequestId) return
+    if (targetPath) projectPaths.push(targetPath)
     await get().fetchServers(
       projectPaths.length ? projectPaths : undefined,
       currentWorkDir,

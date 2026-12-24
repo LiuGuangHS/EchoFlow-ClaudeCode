@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
@@ -10,6 +11,7 @@ import {
   hideWindowSafely,
   hasMeaningfulIntersection,
   installFullScreenKey,
+  installWindowsDragRefresh,
   installWindowLifecycle,
   isPersistableWindowState,
   isWindowStateVisibleOnAnyDisplay,
@@ -29,6 +31,37 @@ const fakeApp = (home: string, userData = path.join(home, 'user-data')) => ({
 })
 
 describe('Electron window service', () => {
+  it('refreshes the Windows drag hit test once per visible transition burst and cancels on close', () => {
+    vi.useFakeTimers()
+    try {
+      const window = Object.assign(new EventEmitter(), {
+        isVisible: vi.fn(() => true), isDestroyed: () => false, isFullScreen: () => false,
+        isMinimized: () => false, isMaximized: () => false,
+        getBounds: () => ({ x: 5, y: 6, width: 800, height: 660 }), setBounds: vi.fn(),
+      })
+      installWindowsDragRefresh(window as never, 'win32')
+      for (const name of ['show', 'focus', 'restore', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen']) {
+        window.emit(name)
+        window.emit('resize')
+        window.emit(name)
+        vi.advanceTimersByTime(100)
+        expect(window.setBounds).toHaveBeenCalledTimes(2)
+        expect(window.setBounds).toHaveBeenLastCalledWith(window.getBounds())
+        window.setBounds.mockClear()
+      }
+      window.isVisible.mockReturnValue(false)
+      window.emit('focus')
+      vi.advanceTimersByTime(100)
+      window.isVisible.mockReturnValue(true)
+      window.emit('restore')
+      window.emit('closed')
+      vi.runAllTimers()
+      expect(window.setBounds).not.toHaveBeenCalled()
+      expect(window.listenerCount('restore')).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('stores default window state in the platform product root', () => {
     const tmp = mkdtempSync(path.join(tmpdir(), 'electron-window-state-system-'))
     try {

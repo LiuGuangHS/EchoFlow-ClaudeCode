@@ -53,6 +53,7 @@ import { getSessionBrowsablePath } from '../lib/sessionWorkspace'
 import {
   normalizeRuntimeSelection,
   resolveActiveProviderRuntimeSelection,
+  resolveDefaultRuntimeSelection,
 } from '../lib/runtimeSelection'
 import {
   filesToComposerAttachments,
@@ -97,6 +98,8 @@ import type { SavedProvider } from '../types/provider'
 import type { PermissionMode } from '../types/settings'
 import type { SlashCommandOption } from '../components/chat/composerUtils'
 import { useComposerDictation } from '@/features/voiceInput/useComposerDictation'
+import { DraftActionButton } from '@/components/chat/DraftActionButton'
+import { useComposerDraftActions } from '@/components/chat/useComposerDraftActions'
 import { VoiceInputButton } from '@/features/voiceInput/VoiceInputButton'
 import { VoiceRecordingBar } from '@/features/voiceInput/VoiceRecordingBar'
 
@@ -340,6 +343,17 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   // While dictating, the toolbar's controls stay mounted but hidden, and the
   // recording bar takes their row.
   const dictationLive = dictation.phase !== 'idle'
+  const draftActions = useComposerDraftActions({
+    editor: composerRef, text: input, mentions,
+    sessionId: null, project: workDir, page: draftRevision,
+    selection: draftRuntimeSelection ?? resolveDefaultRuntimeSelection(activeProviderId, activeProviderName, providers, currentModel?.id),
+    blocked: !visible || isSubmitting || dictationLive,
+    menuOpen: fileSearchOpen || slashMenuOpen || plusMenuOpen,
+    update: (text, pills) => {
+      setInput(text)
+      setMentions(pills)
+    },
+  })
 
   useEffect(() => {
     if (visible) composerRef.current?.focus()
@@ -680,6 +694,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   const handleSubmit = async () => {
     const text = input.trim()
     if (!canSubmit || !visible) return
+    draftActions.edited()
     if (isLean && isUnsupportedLeanSlashInput(text, [...allSlashCommands, ...slashCommands, ...getLocalizedFallbackCommands(t)], listedLeanNames)) {
       addToast({ type: 'info', message: t('agentProfile.draftCommandUnavailable') })
       return
@@ -754,6 +769,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       // the bubble keeps what the user typed.
       const sendAsTeam = capabilityMenu.agentTeamArmed
       if (serializedText || attachmentPayload.length > 0) {
+        draftActions.remember(sessionId, text)
         sendMessage(sessionId, sendAsTeam ? withAgentTeamRequest(serializedText) : serializedText, attachmentPayload, { displayContent: text })
       }
       recordRecentSkills(mentions.flatMap(mention => mention.kind === 'skill' && mention.id ? [mention.id] : []))
@@ -861,6 +877,7 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   ])
 
   const handleComposerChange = (value: string, nextMentions: ComposerMention[]) => {
+    draftActions.edited()
     setInput(value)
     setMentions(nextMentions)
     const cursorPos = composerRef.current?.getSelectionOffsets().start ?? value.length
@@ -960,6 +977,8 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
         return true
       }
     }
+
+    if (draftActions.onKeyDown(event)) return true
 
     if (shouldSubmitOnEnter(event, chatSendBehavior)) {
       event.preventDefault()
@@ -1481,6 +1500,9 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
                   />}
                   {!isMobileComposer ? permissionSelector : null}
                   <ModelSelector ref={modelSelectorRef} runtimeKey={DRAFT_RUNTIME_SELECTION_KEY} disabled={isSubmitting} compact={isMobileComposer} />
+                  {input.trim() && !isSubmitting && (
+                    <DraftActionButton actions={draftActions} mobile={isMobileComposer} />
+                  )}
                   <VoiceInputButton dictation={dictation} blocked={isSubmitting} mobile={isMobileComposer} />
                   {/* Kept identical to ChatInput's send button — same
                       component, shape, size and icon. See the note there for

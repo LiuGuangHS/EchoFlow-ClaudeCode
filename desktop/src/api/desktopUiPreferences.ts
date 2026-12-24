@@ -4,6 +4,7 @@ import type { VoicePreferences } from './voice'
 export type SidebarProjectPreferences = {
   projectOrder: string[]
   pinnedProjects: string[]
+  pinnedSessions?: string[]
   hiddenProjects: string[]
   projectOrganization: 'project' | 'recentProject' | 'time'
   projectSortBy: 'createdAt' | 'updatedAt'

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { ChevronDown, UsersRound } from 'lucide-react'
 import { ModelSelector } from '@/components/controls/ModelSelector'
+import { TeamRuntimeControls } from '@/components/teams/TeamRuntimeControls'
 import { Badge, StatusDot, type Tone } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { Checkbox } from '@/components/ui/Checkbox'
@@ -76,10 +77,8 @@ export function AgentTeamsPlanCard({ sessionId }: { sessionId: string }) {
     if (approved) setOpen(false)
   }, [approved])
 
-  // Keep polling for failed launches and subsequent reviews, but release the
-  // composer once approval has handed control to the running team, or once the
-  // user cancelled a team's plan: nothing is left on it to decide. A cancelled
-  // addition to a running team keeps the card for that team's Stop.
+  if (plan?.state === 'running') return <TeamRuntimeControls sessionId={sessionId} />
+  // A cancelled addition to a running team keeps the card for that team's Stop.
   if (!plan || approved || (plan.state === 'cancelled' && !plan.parentPlanId)) return null
   const leaderRuntime = currentLeaderSelection ? runtimeFor(currentLeaderSelection) : plan.leaderRuntime
   const agents = Object.entries(plan.agentCatalog ?? {}).map(([agentType, definition]) => ({ agentType, ...definition }))

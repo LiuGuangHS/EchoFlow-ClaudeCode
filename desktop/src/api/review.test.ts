@@ -62,6 +62,31 @@ describe('reviewApi', () => {
     )
   })
 
+  it('compares the checkout revision while retaining Git’s original write token', async () => {
+    setBaseUrl(BASE)
+    const payload = { snapshot: 'index', viewRevision: 'index:branch-a', state: 'ok' }
+    const fetchMock = mockFetch(payload)
+      .mockResolvedValueOnce(jsonResponse(payload))
+      .mockResolvedValueOnce(jsonResponse(payload))
+      .mockResolvedValueOnce(jsonResponse({ ...payload, status: payload }))
+    const source = { kind: 'unstaged' } as const
+    expect(await reviewApi.getStatus('s', source)).toMatchObject({ snapshot: 'index:branch-a', writeSnapshot: 'index' })
+    expect((await reviewApi.getRevision('s', source)).snapshot).toBe('index:branch-a')
+    expect((await reviewApi.getDiff('s', source, 'file')).snapshot).toBe('index:branch-a')
+    expect((await reviewApi.stage('s', { paths: ['file'], snapshot: 'index' })).status)
+      .toMatchObject({ snapshot: 'index:branch-a', writeSnapshot: 'index' })
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('binds a read-only PR request to the server revision and forwards cancellation', async () => {
+    setBaseUrl(BASE)
+    const fetchMock = mockFetch({ state: 'not_git_repo' })
+    const controller = new AbortController()
+    await reviewApi.getGitStatus('s', 'revision+a', { signal: controller.signal })
+    expect(requestedUrl(fetchMock)).toBe(`${BASE}/api/sessions/s/workspace/git?pr=revision%2Ba`)
+    expect(requestedInit(fetchMock).method).toBe('GET')
+  })
+
   it('posts the snapshot token with every write so the server can reject stale edits', async () => {
     setBaseUrl(BASE)
     const fetchMock = mockFetch({ state: 'ok', snapshot: 'v2', results: [] })

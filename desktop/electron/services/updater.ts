@@ -1,16 +1,75 @@
 import type { DesktopUpdateDownloadEvent } from '../../src/lib/desktopHost/types'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { StdioOptions } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, existsSync } from 'node:fs'
+import { readFile, rm } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { NsisUpdater } from 'electron-updater'
 import { CancellationError } from 'builder-util-runtime'
+import type { DownloadExecutorTask } from 'electron-updater/out/AppUpdater'
 import type { InstallOptions } from 'electron-updater/out/BaseUpdater'
+import type { DownloadedUpdateHelper } from 'electron-updater/out/DownloadedUpdateHelper'
 import { clearAppManagedPortableEnv } from './appMode'
 import { enableFullUpdateResume } from './fullUpdateDownload'
 import { isVerifiedDifferentialDownloadFeed, type UpdateFeedConfig } from './updateFeed'
 
+function matchesWindowsInstaller(name: string | undefined, version: string): boolean {
+  if (!name || !/\.exe$/i.test(name)) return false
+  if (name.startsWith('EchoFlow-Code-')) return name === `EchoFlow-Code-${version}-win-${process.arch}.exe`
+  const architecture = /-win-([^.]+)\.exe$/i.exec(name)?.[1]
+  return !architecture || architecture === process.arch
+}
+
 export class DesktopNsisUpdater extends NsisUpdater {
   private readonly installEnvironment = new AsyncLocalStorage<NodeJS.ProcessEnv>()
+  private installerInfo?: ElectronUpdateFileInfo
+
+  protected override async executeDownload(task: DownloadExecutorTask): Promise<string[]> {
+    // findFile in 6.8.3 falls back to the first file if the matching build
+    // is absent. Check the actual choice before looking at the cache or network.
+    const name = basename(decodeURIComponent(task.fileInfo.url.pathname))
+    const version = task.downloadUpdateOptions.updateInfoAndProvider.info.version
+    if (!matchesWindowsInstaller(name, version)) {
+      throw new Error(`Unexpected Windows installer for version ${version} and architecture ${process.arch}`)
+    }
+
+    // A warm helper only checks existence. Reopen its disk cache so the
+    // dependency rehashes any previous download, including after a feed change.
+    this.downloadedUpdateHelper = null
+    this.installerInfo = undefined
+    const cache: DownloadedUpdateHelper = await this['getOrCreateDownloadHelper']()
+    const receiptPath = join(cache.cacheDirForPendingUpdate, 'update-info.json')
+    let invalidReceipt = false
+    try {
+      const receipt = JSON.parse(await readFile(receiptPath, 'utf8'))
+      // 6.8.3 passes a missing fileName to path.join when the digest matches.
+      invalidReceipt = !receipt || (receipt.sha512 === task.fileInfo.info.sha512 && receipt.fileName !== name)
+    } catch {
+      // electron-updater handles missing, unreadable and malformed receipts.
+    }
+    if (invalidReceipt) await rm(receiptPath, { force: true })
+    const paths = await super.executeDownload(task)
+    this.installerInfo = task.fileInfo.info
+    return paths
+  }
+
+  async verifyInstaller(signal: AbortSignal): Promise<void> {
+    const file = this.installerPath
+    const info = this.installerInfo
+    const expected = info?.sha512 ?? info?.sha2
+    if (!file || !info || !expected) throw new Error('Missing Windows installer or checksum')
+    const hash = createHash(info.sha512 ? 'sha512' : 'sha256')
+    let size = 0
+    for await (const chunk of createReadStream(file, { signal })) {
+      hash.update(chunk)
+      size += chunk.length
+    }
+    const encoding = info.sha512 && expected.length !== 128 ? 'base64' : 'hex'
+    if (hash.digest(encoding) !== expected || (info.size !== undefined && size !== info.size)) {
+      throw new Error('Windows installer size or checksum mismatch')
+    }
+  }
 
   protected override doInstall(options: InstallOptions): boolean {
     // The elevation retry runs after the host has restored its own environment.
@@ -120,13 +179,13 @@ export function updaterSessionProxyConfig(proxy: string | null): UpdaterSessionP
 }
 
 export function normalizeUpdateInfo(info: ElectronUpdateInfo | undefined): ElectronUpdateMetadata | null {
-  if (!info?.version) return null
+  if (typeof info?.version !== 'string' || !info.version.trim()) return null
   const releaseNotes = Array.isArray(info.releaseNotes)
-    ? info.releaseNotes.map(note => note.note).filter(Boolean).join('\n\n')
+    ? info.releaseNotes.map(note => note?.note).filter(text => typeof text === 'string' && text).join('\n\n')
     : info.releaseNotes
   return {
     version: info.version,
-    body: info.body ?? releaseNotes ?? null,
+    body: typeof info.body === 'string' ? info.body : typeof releaseNotes === 'string' ? releaseNotes : null,
     ...(info.files ? { files: info.files } : {}),
     ...(info.path ? { path: info.path } : {}),
     ...(info.sha512 ? { sha512: info.sha512 } : {}),
@@ -151,7 +210,8 @@ function isMissingUpdateMetadataError(error: unknown): boolean {
   if (code === 'ERR_UPDATER_CHANNEL_FILE_NOT_FOUND') {
     return referencesChannelMetadata
   }
-  return referencesChannelMetadata && /cannot find|not found|404/i.test(message)
+  if (code === 'ERR_UPDATER_INVALID_UPDATE_INFO') return false
+  return referencesChannelMetadata && /cannot find|not found|\b404\b/i.test(message)
 }
 
 function getErrorMessage(error: unknown): string {
@@ -206,20 +266,30 @@ function dedupeFeedUrls(urls: Array<string | undefined | null>): string[] {
 // Compares the release identity advertised by a metadata feed with the bytes a
 // download feed is about to serve. Version, file names, hashes, and sizes must
 // all agree so a mixed/partial artifact from two different sources is refused.
-function updateMetadataFingerprint(update: ElectronUpdateMetadata | null): string | null {
-  if (!update) return null
-  const validHash = (sha512?: string, sha2?: string) =>
-    (typeof sha512 === 'string' && (/^[a-f\d]{128}$/i.test(sha512) || /^[A-Za-z0-9+/]{85}[AQgw]==$/.test(sha512)))
-    || (typeof sha2 === 'string' && /^[a-f\d]{64}$/i.test(sha2))
+function updateMetadataFingerprint(update: ElectronUpdateMetadata, requireInstaller = false): string | null {
+  if (update.files !== undefined && !Array.isArray(update.files)) return null
+  if (update.path !== undefined && typeof update.path !== 'string') return null
+  // The executor uses sha2 only when sha512 is absent.
+  const validHash = (sha512?: string, sha2?: string) => sha512 != null
+    ? typeof sha512 === 'string' && (/^[a-f\d]{128}$/i.test(sha512) || /^[A-Za-z0-9+/]{85}[AQgw]==$/.test(sha512))
+    : typeof sha2 === 'string' && /^[a-f\d]{64}$/i.test(sha2)
   const fileName = (url: unknown) => typeof url === 'string' ? url.split(/[?#]/, 1)[0]?.split('/').at(-1)?.trim() : ''
-  const entries = update.files?.length ? update.files : [{ url: update.path, sha512: update.sha512, sha2: update.sha2 }]
-  if (entries.some(file => !fileName(file.url) || !validHash(file.sha512, file.sha2))) return null
+  if (update.files?.length) {
+    for (const file of update.files) {
+      if (!fileName(file?.url) || !validHash(file.sha512, file.sha2)) return null
+      if (file.size !== undefined && (!Number.isSafeInteger(file.size) || file.size <= 0)) return null
+    }
+  } else if (!fileName(update.path) || !validHash(update.sha512, update.sha2)) return null
   const files = (update.files ?? []).map(file => ({
     name: fileName(file.url),
     sha512: file.sha512 ?? null,
     sha2: file.sha2 ?? null,
     size: file.size ?? null,
   }))
+  if (requireInstaller) {
+    const names = files.length ? files.map(file => file.name) : [fileName(update.path)]
+    if (!names.some(name => matchesWindowsInstaller(name, update.version))) return null
+  }
   return JSON.stringify({
     version: update.version,
     files,
@@ -243,6 +313,7 @@ export class ElectronUpdaterService {
   private lastFeedAttempts: ElectronUpdateFeedAttempt[] = []
   private downloaded = false
   private installRequested = false
+  private installVerification?: AbortController
   private busy = false
   private proxyKey: string | null = null
 
@@ -380,11 +451,17 @@ export class ElectronUpdaterService {
           attempts.push({ feedUrl, result: 'no-update' })
           continue
         }
+        if (this.downloadFeedUrls.length && !updateMetadataFingerprint(update, this.updater instanceof DesktopNsisUpdater)) {
+          attempts.push({ feedUrl, result: 'mismatched-metadata' })
+          firstError ??= new Error('Invalid update metadata')
+          continue
+        }
         const metadata = withFeedDiagnostics(update, feedUrl ?? 'default feed', attempts)
         this.lastFeedAttempts = metadata.feedAttempts ?? []
         this.pendingUpdate = metadata
         return metadata
       } catch (error) {
+        if (error instanceof CancellationError) throw error
         const missing = isMissingUpdateMetadataError(error)
         attempts.push({
           feedUrl,
@@ -417,73 +494,74 @@ export class ElectronUpdaterService {
 
     let lastTransferred = 0
     let started = false
+    let progressError: Error | undefined
+    const notifyProgress = (event: DesktopUpdateDownloadEvent) => {
+      if (progressError) return
+      try {
+        emit(event)
+      } catch (error) {
+        // Throwing into the executor would abort the transfer and retry it.
+        progressError = error instanceof Error ? error : new Error(String(error))
+      }
+    }
     const onProgress = (progress: { transferred?: number, total?: number }) => {
       const transferred = Math.max(0, progress.transferred ?? 0)
       if (!started || transferred < lastTransferred) {
         lastTransferred = 0
         started = true
-        emit({ event: 'Started', data: { contentLength: progress.total ?? null } })
+        notifyProgress({ event: 'Started', data: { contentLength: progress.total ?? null } })
       }
       const chunkLength = Math.max(0, transferred - lastTransferred)
       lastTransferred = transferred
       if (chunkLength > 0) {
-        emit({ event: 'Progress', data: { chunkLength } })
+        notifyProgress({ event: 'Progress', data: { chunkLength } })
       }
     }
 
     this.updater.on('download-progress', onProgress)
     try {
-      // Single-source download: keep the plain progress/finished contract.
-      if (this.downloadFeedUrls.length === 0) {
-        await this.updater.downloadUpdate()
-        if (!started) {
-          emit({ event: 'Started', data: { contentLength: null } })
-        }
-        emit({ event: 'Finished' })
-        this.downloaded = true
-        return
-      }
-
-      // Multi-source download: each feed must serve metadata whose release
-      // fingerprint matches the one selected during the metadata check.
-      const expectedFingerprint = updateMetadataFingerprint(this.pendingUpdate)
+      // A null feed keeps the provider already selected by electron-updater.
+      const feeds = this.downloadFeedUrls.length ? this.downloadFeedUrls : [null]
+      const expectedFingerprint = this.downloadFeedUrls.length ? updateMetadataFingerprint(this.pendingUpdate) : null
       const attempts = this.lastFeedAttempts
       let lastError: unknown = null
-      for (const feedUrl of this.downloadFeedUrls) {
+      for (const feedUrl of feeds) {
         try {
-          this.updater.disableDifferentialDownload = !(this.differentialDownload
-            && isVerifiedDifferentialDownloadFeed(feedUrl, this.differentialFeedConfig))
-          this.setFeedUrl(feedUrl)
-          const candidate = await this.checkForUpdatesOnCurrentFeed()
-          if (!candidate) {
-            attempts.push({ feedUrl, result: 'no-update' })
-            continue
-          }
-          if (!expectedFingerprint || updateMetadataFingerprint(candidate) !== expectedFingerprint) {
-            attempts.push({ feedUrl, result: 'mismatched-metadata' })
-            continue
+          if (feedUrl) {
+            this.updater.disableDifferentialDownload = !(this.differentialDownload
+              && isVerifiedDifferentialDownloadFeed(feedUrl, this.differentialFeedConfig))
+            this.setFeedUrl(feedUrl)
+            const candidate = await this.checkForUpdatesOnCurrentFeed()
+            if (!candidate) {
+              attempts.push({ feedUrl, result: 'no-update' })
+              continue
+            }
+            if (!expectedFingerprint || updateMetadataFingerprint(candidate) !== expectedFingerprint) {
+              attempts.push({ feedUrl, result: 'mismatched-metadata' })
+              continue
+            }
           }
           started = false
           lastTransferred = 0
           await this.updater.downloadUpdate()
-          if (!started) {
-            emit({ event: 'Started', data: { contentLength: null } })
-          }
-          emit({ event: 'Finished' })
-          this.downloaded = true
-          this.lastFeedAttempts = attempts
-          return
         } catch (error) {
-          if (error instanceof CancellationError) throw error
+          if (!feedUrl || error instanceof CancellationError) throw error
           lastError = error
           attempts.push({
             feedUrl,
             result: isMissingUpdateMetadataError(error) ? 'missing-metadata' : 'error',
             error: getErrorMessage(error),
           })
+          continue
         }
+        // Delivery to a closing window can fail after the updater committed
+        // the file. Keep the successful download available for a retry.
+        this.downloaded = true
+        if (progressError) throw progressError
+        if (!started) emit({ event: 'Started', data: { contentLength: null } })
+        emit({ event: 'Finished' })
+        return
       }
-      this.lastFeedAttempts = attempts
       throw withFeedAttemptErrorMessage(lastError ?? new Error('Update download failed'), attempts)
     } finally {
       this.updater.off('download-progress', onProgress)
@@ -494,6 +572,7 @@ export class ElectronUpdaterService {
     // The renderer retains the downloaded update on an install/relaunch
     // failure. Revoke the install request, but keep the download retryable.
     this.installRequested = false
+    this.installVerification?.abort()
   }
 
   stageDownloadedUpdate() {
@@ -502,6 +581,26 @@ export class ElectronUpdaterService {
     }
     if (!this.downloaded) {
       throw new Error('Electron update has not finished downloading')
+    }
+    const updater = this.updater
+    if (updater instanceof DesktopNsisUpdater) {
+      return this.exclusive(async () => {
+        this.installRequested = false
+        const verification = new AbortController()
+        this.installVerification = verification
+        try {
+          await updater.verifyInstaller(verification.signal)
+          verification.signal.throwIfAborted()
+          this.installRequested = true
+        } catch (error) {
+          if (verification.signal.aborted) throw error
+          this.downloaded = false
+          // Electron invoke preserves the error message across IPC, including this retry signal.
+          throw new Error(`[UPDATE_CACHE_INVALID] ${getErrorMessage(error)}`, { cause: error })
+        } finally {
+          this.installVerification = undefined
+        }
+      })
     }
     this.installRequested = true
   }

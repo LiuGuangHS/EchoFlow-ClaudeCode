@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { teamsApi } from '../api/teams'
 import { ApiError } from '../api/client'
 import type { TeamTaskAnchor } from '../api/teams'
+import type { SessionHistoryPage } from '../api/sessions'
 import type {
   TeamSummary,
   TeamDetail,
@@ -344,6 +345,10 @@ function teamIsDeleted(team: TeamDetail): boolean {
   )
 }
 
+function workbenchStopped(snapshot?: TeamWorkbenchSnapshot): boolean {
+  return Boolean(snapshot?.deletedAt) || snapshot?.native?.state === 'stopped'
+}
+
 export function teamTaskWindowsForSnapshot(
   snapshot: TeamWorkbenchSnapshot | undefined,
   activeStartedAt: number | undefined,
@@ -390,7 +395,12 @@ function appendWorkbenchSnapshot(
   snapshot: TeamWorkbenchSnapshot,
 ): TeamWorkbenchTimeline {
   if (timeline?.snapshots.at(-1)?.version === snapshot.version) {
-    return { ...timeline, loading: false, error: null }
+    const latest = timeline.snapshots.at(-1)!
+    return { ...timeline, loading: false, error: null,
+      snapshots: [...timeline.snapshots.slice(0, -1), {
+        ...latest, team: snapshot.team, ...(snapshot.native ? { native: snapshot.native } : {}),
+      }],
+    }
   }
   const snapshots = [...(timeline?.snapshots ?? []), snapshot].slice(-WORKBENCH_HISTORY_LIMIT)
   return {
@@ -589,7 +599,7 @@ function memberIsWorking(
   member: TeamMember,
   snapshot: TeamWorkbenchSnapshot | undefined,
 ): boolean {
-  if (member.status === 'completed' || snapshot?.deletedAt) {
+  if (member.status === 'completed' || workbenchStopped(snapshot)) {
     return false
   }
   return member.activity === 'active'
@@ -895,8 +905,9 @@ function syncMemberSessionMessages(
   requestedMutationEpoch?: number,
   requestedTaskUpdatedAt?: Map<string, number>,
   requestedStreamRevision?: number,
+  history?: { page: SessionHistoryPage['page'] },
 ) {
-  const isTerminal = member.status === 'completed' || Boolean(snapshot?.deletedAt)
+  const isTerminal = member.status === 'completed' || workbenchStopped(snapshot)
   const failure = member.status === 'error' ? member.lastError ?? null : undefined
   const awaitingReplies = awaitingMemberReplies.get(sessionId) ?? []
   const unsettledReplies: AwaitingMemberReply[] = []
@@ -984,6 +995,10 @@ function syncMemberSessionMessages(
         ...state.sessions,
         [sessionId]: {
           ...nextState,
+          ...(history ? {
+            historyPage: history.page, historyWindowed: Boolean(history.page && !history.page.historyComplete),
+            historyPageLoading: false, historyError: null,
+          } : {}),
           messages: preserveLiveConversation
             ? mergeDurableMemberTranscriptWithLive(messages, nextState.messages)
             : messages,
@@ -992,14 +1007,14 @@ function syncMemberSessionMessages(
             backgroundAgentTasks: mergedActivity!.backgroundAgentTasks,
           } : {}),
           connectionState: 'connected',
-          chatState: preserveLiveConversation
+          chatState: preserveLiveConversation && !isTerminal
             ? nextState.chatState
             : isActive
               ? 'thinking'
               : 'idle',
-          ...(preserveLiveConversation ? { streamingText } : {}),
-          ...(!preserveLiveConversation ? {
-            agentStreamRevision: 0,
+          ...(preserveLiveConversation && !isTerminal ? { streamingText } : {}),
+          ...(!preserveLiveConversation || isTerminal ? {
+            agentStreamRevision: preserveLiveConversation ? currentStreamRevision : 0,
             streamingText: '',
             streamingToolInput: '',
             activeToolUseId: null,
@@ -1022,6 +1037,18 @@ function syncTeamMemberSessions(
     const session = sessions[sessionId]
     if (!session) continue
     syncMemberSessionMessages(sessionId, member, snapshot, session.messages)
+    if (snapshot?.native?.state === 'stopped' && polledMemberSessionId === sessionId) {
+      useTeamStore.getState().stopMemberPolling()
+      // The last notification may have arrived during an earlier page read.
+      // Drain its tail once, including any split pages, without a new timer.
+      const inFlight = memberRefreshRequests.get(sessionId)?.promise
+      void Promise.resolve(inFlight).then(() => {
+        const state = useTeamStore.getState()
+        if (latestWorkbenchSnapshotForTeam(state.workbenchesBySession, team)?.native?.state === 'stopped') {
+          return state.refreshMemberSession(sessionId)
+        }
+      })
+    }
   }
 }
 
@@ -1091,7 +1118,8 @@ type TeamStore = {
   setWorkbenchHistoryIndex: (sessionId: string, index: number | null) => void
   getTeamByMemberSessionId: (sessionId: string) => TeamDetail | null
   getMemberBySessionId: (sessionId: string) => TeamMember | null
-  refreshMemberSession: (sessionId: string) => Promise<void>
+  refreshMemberSession: (sessionId: string, olderCursor?: string) => Promise<void>
+  loadOlderMemberHistory: (sessionId: string) => Promise<void>
   ensureMemberSession: (sessionId: string) => Promise<void>
   openMemberFromActivity: (
     leadSessionId: string,
@@ -1447,7 +1475,22 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
     return team.members.find((member) => memberSessionIdForTeam(team, member) === sessionId) ?? null
   },
 
-  refreshMemberSession: (sessionId) => {
+  loadOlderMemberHistory: async sessionId => {
+    const before = useChatStore.getState().sessions[sessionId]
+    const cursor = before?.historyPage?.nextCursor
+    if (!cursor || before.historyPageLoading) return
+    await memberRefreshRequests.get(sessionId)?.promise
+    const chat = useChatStore.getState()
+    const current = chat.sessions[sessionId]
+    if (!current || current.historyPage?.nextCursor !== cursor || current.historyPageLoading ||
+        !get().getTeamByMemberSessionId(sessionId) || !get().getMemberBySessionId(sessionId)) return
+    chat.applyBoundedUpdate(state => ({
+      sessions: { ...state.sessions, [sessionId]: { ...current, historyPageLoading: true } },
+    }))
+    await get().refreshMemberSession(sessionId, cursor)
+  },
+
+  refreshMemberSession: (sessionId, olderCursor) => {
     const team = get().getTeamByMemberSessionId(sessionId)
     const member = get().getMemberBySessionId(sessionId)
     if (!team || !member) return Promise.resolve()
@@ -1478,13 +1521,14 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
       previousCursor.agentId === member.agentId &&
       previousCursor.incarnationId === teamIdentityKey(team)
 
+    let followTail = false
     const operation = (async () => {
       try {
         const response = await teamsApi.getMemberTranscript(
           team.name,
           member.agentId,
           {
-            ...(cursorMatchesMember ? previousCursor : {}),
+            ...(olderCursor ? { olderCursor } : cursorMatchesMember ? previousCursor : {}),
             ...(team.leadSessionId ? { leadSessionId: team.leadSessionId } : {}),
             ...(team.incarnationId ? { incarnationId: team.incarnationId } : {}),
           },
@@ -1517,12 +1561,14 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
           response.afterOrdinal !== undefined
         const existingEntries = memberTranscriptEntries.get(sessionId) ?? []
         const existingNotifications = memberTranscriptNotifications.get(sessionId) ?? []
-        const mergedEntries = cursorMatchesMember && !response.reset && hasIncrementalMetadata
-          ? mergeTranscriptEntries(existingEntries, asEntries)
-          : mergeTranscriptEntries([], asEntries)
-        const mergedNotifications = cursorMatchesMember && !response.reset && hasIncrementalMetadata
-          ? mergeTranscriptNotifications(existingNotifications, response.taskNotifications ?? [])
-          : mergeTranscriptNotifications([], response.taskNotifications ?? [])
+        const incremental = cursorMatchesMember && !response.reset && hasIncrementalMetadata
+        const prepend = Boolean(olderCursor && incremental && response.page)
+        const mergedEntries = prepend
+          ? mergeTranscriptEntries(asEntries, existingEntries)
+          : mergeTranscriptEntries(incremental ? existingEntries : [], asEntries)
+        const mergedNotifications = prepend
+          ? mergeTranscriptNotifications(response.taskNotifications ?? [], existingNotifications)
+          : mergeTranscriptNotifications(incremental ? existingNotifications : [], response.taskNotifications ?? [])
         memberTranscriptEntries.set(sessionId, mergedEntries)
         memberTranscriptNotifications.set(sessionId, mergedNotifications)
         const incomingOwnerAgentIds = response.ownerAgentIds ?? []
@@ -1541,12 +1587,9 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
           // transcript does and a reset replaces the whole run.
           memberTaskAnchorsBySession: {
             ...state.memberTaskAnchorsBySession,
-            [sessionId]: mergeTaskAnchors(
-              response.reset || !cursorMatchesMember
-                ? []
-                : state.memberTaskAnchorsBySession[sessionId] ?? [],
-              incomingTaskAnchors,
-            ),
+            [sessionId]: prepend
+              ? mergeTaskAnchors(incomingTaskAnchors, state.memberTaskAnchorsBySession[sessionId] ?? [])
+              : mergeTaskAnchors(incremental ? state.memberTaskAnchorsBySession[sessionId] ?? [] : [], incomingTaskAnchors),
           },
         }))
         // Mapping the complete durable transcript keeps state that spans entries
@@ -1562,7 +1605,7 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
           ? mergeMemberTranscriptDelta(existingMessages, transcriptMessages)
           : mergeMemberTranscriptMessages(existingMessages, transcriptMessages)
         const activity = reconstructRunActivityFromTranscript(mergedEntries, mergedNotifications)
-        if (hasIncrementalMetadata) {
+        if (hasIncrementalMetadata && !prepend) {
           memberTranscriptCursors.set(sessionId, {
             teamName: team.name,
             agentId: member.agentId,
@@ -1571,8 +1614,23 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
             cursor: response.cursor!,
             afterOrdinal: response.afterOrdinal!,
           })
-        } else {
+        } else if (!hasIncrementalMetadata) {
           memberTranscriptCursors.delete(sessionId)
+        }
+        // Older pages are anchored to the initial snapshot. The tail follows
+        // new complete lines and must never advance the older-page boundary.
+        let page = response.page
+        const prior = requestedSession?.historyPage
+        if (incremental && page && prior) {
+          const boundary = prepend ? page : prior
+          const omitted = prior.omittedOversizedEntries + page.omittedOversizedEntries
+          const truncated = Boolean(page.contentTruncated || prior.contentTruncated)
+          page = {
+            ...(prepend ? prior : page),
+            nextCursor: boundary.nextCursor, hasMore: boundary.hasMore,
+            omittedOversizedEntries: omitted, contentTruncated: truncated,
+            historyComplete: !boundary.hasMore && !omitted && !truncated && page.tailComplete !== false,
+          }
         }
         const snapshot = latestWorkbenchSnapshotForTeam(
           get().workbenchesBySession,
@@ -1587,8 +1645,10 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
           requestedMutationEpoch,
           requestedTaskUpdatedAt,
           requestedStreamRevision,
+          { page },
         )
-      } catch {
+        followTail = !olderCursor && page?.tailComplete === false && !!response.cursor && response.cursor !== previousCursor?.cursor
+      } catch (error) {
         const currentTeam = get().getTeamByMemberSessionId(sessionId)
         const currentMember = get().getMemberBySessionId(sessionId)
         if (
@@ -1600,6 +1660,17 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
           memberIncarnationKey(currentTeam, currentMember) !== incarnationKey
         ) return
         const existingMessages = useChatStore.getState().sessions[sessionId]?.messages ?? []
+        if (olderCursor) {
+          useChatStore.getState().applyBoundedUpdate(state => {
+            const current = state.sessions[sessionId]
+            if (!current) return {}
+            return { sessions: { ...state.sessions, [sessionId]: {
+              ...current, historyPageLoading: false,
+              historyError: error instanceof Error ? error.message : String(error),
+            } } }
+          })
+          return
+        }
         const snapshot = latestWorkbenchSnapshotForTeam(
           get().workbenchesBySession,
           currentTeam,
@@ -1617,9 +1688,16 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
       }
     })()
     const token = {}
-    const request = operation.finally(() => {
+    const request: Promise<void> = operation.finally(() => {
       if (memberRefreshRequests.get(sessionId)?.token === token) {
         memberRefreshRequests.delete(sessionId)
+      }
+    }).then(() => {
+      // A stopped member has no next polling tick. Drain complete lines while
+      // this tab still owns the same generation and the cursor keeps advancing.
+      if (followTail && memberRefreshGenerations.get(sessionId) === generation &&
+          teamStoreGeneration === storeGeneration && (teamLifecycleGenerations.get(team.name) ?? 0) === lifecycleGeneration) {
+        return get().refreshMemberSession(sessionId)
       }
     })
     memberRefreshRequests.set(sessionId, {
@@ -1763,7 +1841,13 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
     ])
 
     try {
-      await teamsApi.sendMemberMessage(team.name, member.agentId, content)
+      if (team.incarnationId || member.sessionId) {
+        await teamsApi.sendMemberMessage(team.name, member.agentId, content, {
+          incarnationId: team.incarnationId, sessionId: member.sessionId,
+        })
+      } else {
+        await teamsApi.sendMemberMessage(team.name, member.agentId, content)
+      }
       const currentTeam = get().getTeamByMemberSessionId(sessionId)
       const currentMember = get().getMemberBySessionId(sessionId)
       const snapshot = currentTeam
@@ -1776,7 +1860,7 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
         memberIncarnationKey(currentTeam!, currentMember!) === incarnationKey &&
         currentMember?.agentId === member.agentId &&
         currentMember.status !== 'completed' &&
-        !snapshot?.deletedAt
+        !workbenchStopped(snapshot)
       if (!sessionIsAvailable) {
         removeAwaitingMemberReply(sessionId, awaitingReply)
         return
@@ -1796,6 +1880,8 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
       throw new Error('Team member session is no longer available')
     }
     const { member: updated } = await teamsApi.updateMemberRuntime(team.name, member.agentId, {
+      ...(team.incarnationId ? { incarnationId: team.incarnationId } : {}),
+      ...(member.sessionId ? { sessionId: member.sessionId } : {}),
       providerId: selection.providerId,
       modelId: selection.modelId,
       ...(selection.effortLevel ? { effortLevel: selection.effortLevel } : {}),
@@ -1835,8 +1921,11 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
   },
 
   startMemberPolling: (sessionId, force = false) => {
-    const member = get().getMemberBySessionId(sessionId)
-    if (!member) return
+    const team = get().getTeamByMemberSessionId(sessionId)
+    if (!team || teamIsDeleted(team)) return
+    const snapshot = latestWorkbenchSnapshotForTeam(get().workbenchesBySession, team) ??
+      get().memberSnapshotBySession[sessionId]
+    if (workbenchStopped(snapshot)) return
 
     if (!force && polledMemberSessionId === sessionId && memberPollTimer) {
       return
@@ -2008,6 +2097,7 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
 
   handleTeamUpdate: (teamName, members, identity) => {
     if (members.length === 0) return
+    if (identity?.incarnationId && deletedTeamIncarnations.has(identity.incarnationId)) return
     const state = get()
     const knownTeams = [
       state.activeTeam,
@@ -2017,6 +2107,8 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
     ].filter((team): team is TeamDetail => Boolean(
       team && teamMatchesLifecycle(team, teamName, team.leadSessionId, identity),
     ))
+    if (knownTeams.length && knownTeams.every(team => teamIsDeleted(team) ||
+        workbenchStopped(latestWorkbenchSnapshotForTeam(state.workbenchesBySession, team)))) return
     if (knownTeams.length === 0) {
       void get().fetchTeamDetail(teamName)
       void get().fetchWorkbench(teamName)
@@ -2059,6 +2151,7 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
           const latestTeam = timeline?.snapshots.at(-1)?.team
           if (
             !timeline ||
+            timeline.snapshots.at(-1)?.deletedAt ||
             !latestTeam ||
             !teamMatchesLifecycle(latestTeam, teamName, latestTeam.leadSessionId, identity)
           ) {
@@ -2125,6 +2218,7 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
       team && teamMatchesLifecycle(team, teamName, team.leadSessionId, identity),
     ))
     if (identity?.incarnationId && !knownTeam) return
+    if (knownTeam && teamIsDeleted(knownTeam)) return
     void get().fetchTeamDetail(teamName)
     void get().fetchWorkbench(teamName)
   },
@@ -2227,6 +2321,8 @@ export const useTeamStore = create<TeamStore>((set, get) => ({
             members: latest.team.members.map((member) => ({
               ...member,
               status: 'completed' as const,
+              activity: 'exited' as const,
+              autoRetry: undefined,
             })),
           },
         }

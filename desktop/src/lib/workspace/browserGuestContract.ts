@@ -1,3 +1,33 @@
+import type { BrowserOwner } from '../../../../src/server/services/browserPage'
+
+export type WorkspaceBrowserGuestIdentity = {
+  tabId: string
+  storageId: string
+  webContentsId: number
+}
+
+export type WorkspaceBrowserRegistration = WorkspaceBrowserGuestIdentity & { owner: BrowserOwner }
+
+export function sameWorkspaceBrowserOwner(actual: BrowserOwner, expected: BrowserOwner): boolean {
+  return actual.hostId === expected.hostId && actual.sessionId === expected.sessionId &&
+    actual.turnId === expected.turnId && actual.messageId === expected.messageId && actual.runId === expected.runId
+}
+
+export type WorkspaceBrowserControl = 'takeover' | 'resume' | 'close' | 'watch' | 'unwatch'
+
+/** Only main initiates an allocation. URLs and browser commands stay on the private sidecar pipe. */
+export type WorkspaceBrowserAutomationEvent =
+  | { type: 'open'; requestId: string; owner: BrowserOwner; serverUrl: string }
+  | { type: 'cancel'; requestId: string }
+  | { type: 'control'; registration: WorkspaceBrowserRegistration; action: WorkspaceBrowserControl }
+  | { type: 'close'; registration: WorkspaceBrowserRegistration }
+
+export type WorkspaceBrowserAutomationReply =
+  | { type: 'ready' }
+  | { type: 'detached' }
+  | { type: 'register'; requestId: string; guest: WorkspaceBrowserGuestIdentity }
+  | { type: 'complete'; requestId: string; ok: boolean }
+
 /**
  * Shared between the renderer, which creates each page's `<webview>`, and the
  * Electron host, which only adopts guests that match this contract.

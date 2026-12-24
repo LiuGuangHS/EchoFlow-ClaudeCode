@@ -38,6 +38,13 @@ describe('Claude official model catalog', () => {
     expect(ids.indexOf('claude-haiku-5-5')).toBeLessThan(ids.indexOf('claude-haiku-4-5'))
   })
 
+  it('exposes the 1M Fable 5.2 model with a 128K output ceiling alongside both earlier versions', () => {
+    expect(OFFICIAL_MODELS.find(model => model.id === 'claude-fable-5-2')).toMatchObject({
+      name: 'Fable 5.2', context: '1m', maxOutputTokens: 128000,
+    })
+    expect(OFFICIAL_MODELS.map(model => model.id)).toEqual(expect.arrayContaining(['claude-fable-5', 'claude-fable-5-1']))
+  })
+
   it('keeps older explicit model selections available', () => {
     expect(OFFICIAL_MODELS.map(model => model.id)).toEqual(expect.arrayContaining([
       'claude-opus-5', 'claude-opus-4-8', 'claude-fable-5-1', 'claude-sonnet-5', 'claude-haiku-4-5',

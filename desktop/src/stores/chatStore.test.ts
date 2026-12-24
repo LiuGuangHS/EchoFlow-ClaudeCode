@@ -268,6 +268,24 @@ describe('chatStore session CLI runtime', () => {
     expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.repositoryLaunchDraft).toEqual(draft)
   })
 
+  it.each([
+    { branch: 'stale', branchAutomatic: true, useWorktree: true, expected: { worktree: true } },
+    { branch: 'topic', branchAutomatic: false, useWorktree: false, expected: { branch: 'topic', worktree: false } },
+  ])('forwards explicit repository intent only after server capability confirmation: %o', ({ expected, ...choice }) => {
+    const store = useChatStore.getState()
+    const draft = { workDir: '/repo', ...choice }
+    receive({ type: 'antigravity_session', state: 'available', repositoryLaunch: true })
+    store.setRepositoryLaunchDraft(TEST_SESSION_ID, draft)
+    store.openAntigravity(TEST_SESSION_ID)
+    expect(sendMock).toHaveBeenCalledWith(TEST_SESSION_ID, { type: 'open_antigravity', repository: expected })
+    receive({ type: 'antigravity_session', state: 'failed', repositoryLaunch: true })
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.repositoryLaunchDraft).toEqual(draft)
+    store.openAntigravity(TEST_SESSION_ID)
+    expect(sendMock).toHaveBeenCalledTimes(2)
+    receive({ type: 'antigravity_session', state: 'active' })
+    expect(useChatStore.getState().sessions[TEST_SESSION_ID]?.repositoryLaunchDraft).toBeNull()
+  })
+
   it.each(['bundled', 'installed'] as const)('settles a late Antigravity open with the other window’s %s CLI', cliRuntimeId => {
     receive({ type: 'antigravity_session', state: 'available' })
     useChatStore.getState().openAntigravity(TEST_SESSION_ID)
@@ -278,6 +296,52 @@ describe('chatStore session CLI runtime', () => {
     expect(useSessionCliRuntimeStore.getState().effectiveBySessionId[TEST_SESSION_ID]).toBe(cliRuntimeId)
     useChatStore.getState().sendMessage(TEST_SESSION_ID, 'continue')
     expect(sendMock).toHaveBeenLastCalledWith(TEST_SESSION_ID, expect.objectContaining({ type: 'user_message', content: 'continue' }))
+  })
+
+  it('associates browser activity with the persisted user turn and drops stale frames on reconnect', () => {
+    const state = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    const activity = {
+      hostId: 'local', sessionId: TEST_SESSION_ID, runId: 'r', turnId: 't', tabId: 'tab',
+      messageId: 'request', sequence: 1, revision: 1, action: 'open', driver: 'builtin',
+      state: 'active', timestamp: 1,
+    } as const
+    receive({ type: 'user_message_replay', content: 'open page', messageUuid: 'request' })
+    receive({ type: 'user_message_replay', content: 'open page', messageUuid: 'request' })
+    receive({ type: 'browser_activity', sessionId: 'other', activities: [activity] })
+    expect(state().browserActivities).toBeUndefined()
+    receive({ type: 'browser_activity', sessionId: TEST_SESSION_ID, activities: [activity, { ...activity, sessionId: 'other' }] })
+    expect(state().browserActivities).toEqual([activity])
+    expect(state().messages.filter(message => message.type === 'user_text')).toMatchObject([{ transcriptMessageId: 'request' }])
+    receive({ type: 'connected', sessionId: TEST_SESSION_ID })
+    expect(state().browserActivities).toBeUndefined()
+  })
+
+  it('replaces ACP catalogs and session totals only for newer events of the bound session and run', () => {
+    const state = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    const snapshot = { runId: 'first', seq: 3, commands: [{ name: 'review', description: 'Review' }] }
+    receive({ type: 'antigravity_session', state: 'active', snapshot })
+    const envelope = { sessionId: TEST_SESSION_ID, runId: 'first', turnId: 'one', eventId: 'event', at: 500,
+      origin: 'user' as const, source: 'engine' as const, kind: 'usage' as const, seq: 4, contextSize: 100, contextUsed: 83 }
+    receive({ type: 'runtime_turn', runtime: envelope })
+    receive({ type: 'runtime_turn', runtime: { ...envelope, contextUsed: 1 } })
+    receive({ type: 'runtime_turn', runtime: { ...envelope, seq: 5, contextUsed: 2, sessionId: 'other' } })
+    receive({ type: 'runtime_turn', runtime: { ...envelope, seq: 6, kind: 'turn.completed', sessionUsage: { inputTokens: 21, outputTokens: 5 } } })
+    const before = state().tokenUsage
+    receive({ type: 'message_complete', usageScope: 'unavailable', usage: { input_tokens: 0, output_tokens: 0 } })
+    expect(state().tokenUsage).toBe(before)
+    expect(state().runtimeSnapshot).toMatchObject({
+      ...snapshot, seq: 6, contextUsed: 83, contextSize: 100, sessionUsage: { inputTokens: 21, outputTokens: 5 },
+    })
+    receive({ type: 'runtime_turn', runtime: { ...envelope, seq: 7, kind: 'commands.changed', commands: [] } })
+    expect(state().runtimeSnapshot?.commands).toEqual([])
+    receive({ type: 'runtime_turn', runtime: { ...envelope, seq: 8, kind: 'plan', planId: 'new', plan: [{ content: 'Review', status: 'pending' }] } })
+    receive({ type: 'runtime_turn', runtime: { ...envelope, seq: 9, kind: 'plan', removed: true, planId: 'old', plan: [] } })
+    expect(state().runtimeSnapshot?.plan).toHaveLength(1)
+    receive({ type: 'antigravity_session', state: 'active', snapshot: { runId: 'second', seq: 0 } })
+    receive({ type: 'runtime_turn', runtime: { ...envelope, seq: 12 } })
+    expect(state().runtimeSnapshot).toEqual({ runId: 'second', seq: 0 })
+    receive({ type: 'antigravity_session', state: 'resume' })
+    expect(state().runtimeSnapshot).toBeUndefined()
   })
 
   it.each(['active', 'resume'] as const)('keeps Antigravity %s on a late CLI receipt', state => {
@@ -329,6 +393,89 @@ describe('chatStore session CLI runtime', () => {
     receive({ type: 'antigravity_session', state: 'active', modelId: 'large' })
     expect(current()).toMatchObject({ state: 'active', modelId: 'large' })
     expect(useSessionCliRuntimeStore.getState().effectiveBySessionId[TEST_SESSION_ID]).toBeUndefined()
+  })
+
+  it('keeps the live ACP transcript id before a tool and after completion so either reply can be branched', () => {
+    const state = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    receive({ type: 'antigravity_session', state: 'active' })
+    receive({ type: 'content_start', blockType: 'text', messageUuid: 'first' })
+    receive({ type: 'content_delta', text: 'First' })
+    receive({ type: 'tool_use_complete', toolName: 'Read', toolUseId: 'file', input: { file_path: 'a.txt' } })
+    receive({ type: 'tool_result', toolUseId: 'file', content: 'ok', isError: false })
+    receive({ type: 'content_start', blockType: 'text', messageUuid: 'second' })
+    receive({ type: 'content_delta', text: 'Second' })
+    receive({ type: 'message_complete', usageScope: 'unavailable', usage: { input_tokens: 0, output_tokens: 0 } })
+    expect(state().messages.filter(row => row.type === 'assistant_text')).toMatchObject([
+      { content: 'First', transcriptMessageId: 'first' }, { content: 'Second', transcriptMessageId: 'second' },
+    ])
+    expect(state().streamingMessageUuid).toBeUndefined()
+  })
+
+  it('restores only the refused guide without ending the active ACP turn or clearing its approval', () => {
+    const state = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    receive({ type: 'antigravity_session', state: 'active' })
+    receive({ type: 'content_start', blockType: 'text', messageUuid: 'answer' })
+    receive({ type: 'content_delta', text: 'Before' })
+    const store = useChatStore.getState()
+    const original = { content: 'draft', displayContent: 'draft' }
+    const id = store.queueUserMessage(TEST_SESSION_ID, original)
+    const edit = { content: 'revised', displayContent: 'revised', sessionReferences: [{ sessionId: 'reference' }] }
+    expect(store.sendQueuedUserMessage(TEST_SESSION_ID, id, edit)).toBe(true)
+    expect(sendMock).toHaveBeenCalledWith(TEST_SESSION_ID, expect.objectContaining({ guideId: id, content: 'revised' }))
+    receive({ type: 'permission_request', requestId: 'request', toolName: 'Read', input: {} })
+    receive({ type: 'error', code: 'RUNTIME_BUSY', guideId: id, message: 'Busy' })
+    expect(state().queuedUserMessages).toMatchObject([{ id, ...edit }])
+    expect(state().pendingPermission?.requestId).toBe('request')
+    expect(state().chatState).toBe('permission_pending')
+    expect(state().messages.filter(message => message.type === 'user_text')).toEqual([])
+    expect(state().messages[0]).toMatchObject({ content: 'Before', transcriptMessageId: 'answer' })
+    expect(store.sendQueuedUserMessage(TEST_SESSION_ID, id)).toBe(false)
+    expect(sendMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('matches repeated guide text by id, and ignores a late rejection for an accepted guide', () => {
+    const state = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    receive({ type: 'antigravity_session', state: 'active' })
+    receive({ type: 'status', state: 'thinking' })
+    const store = useChatStore.getState()
+    const guide = { content: 'now', displayContent: 'now' }
+    const first = store.queueUserMessage(TEST_SESSION_ID, guide)
+    const second = store.queueUserMessage(TEST_SESSION_ID, guide)
+    expect(store.sendQueuedUserMessage(TEST_SESSION_ID, first)).toBe(true)
+    expect(store.sendQueuedUserMessage(TEST_SESSION_ID, second)).toBe(true)
+    receive({ type: 'user_message_replay', content: 'now', guideId: first, messageUuid: 'consumed' })
+    receive({ type: 'error', code: 'RUNTIME_BUSY', guideId: first, message: 'Busy' })
+    receive({ type: 'error', code: 'RUNTIME_BUSY', guideId: second, message: 'Busy' })
+    expect(state().queuedUserMessages?.map(item => item.id)).toEqual([second])
+    expect(state().messages).toMatchObject([{ type: 'user_text', transcriptMessageId: 'consumed', content: 'now' }])
+    expect(state().chatState).toBe('thinking')
+  })
+
+  it('sends the confirmed ACP revision and ignores configuration receipts from a retired connection', () => {
+    const store = useChatStore.getState()
+    const current = () => useChatStore.getState().sessions[TEST_SESSION_ID]!
+    const configuration = { revision: 'v1', model: { current: 'small', options: [
+      { value: 'small', name: 'Small' }, { value: 'large', name: 'Large' },
+    ] }, permissionMode: 'plan' as const, permissionModes: ['plan' as const] }
+    const snapshot = { runId: 'current', seq: 2, configuration }
+    const active = { type: 'antigravity_session' as const, state: 'active' as const, canConfigure: true, modelId: 'small', snapshot }
+    receive(active)
+    expect(current().permissionMode).toBe('plan')
+    store.setAntigravityConfig(TEST_SESSION_ID, 'effort', 'high')
+    expect(sendMock).not.toHaveBeenCalled()
+    store.setAntigravityConfig(TEST_SESSION_ID, 'model', 'large')
+    expect(sendMock).toHaveBeenCalledWith(TEST_SESSION_ID, {
+      type: 'set_antigravity_config', key: 'model', value: 'large', revision: 'v1',
+    })
+    receive({ ...active, configStatus: 'deferred' })
+    expect(current().antigravity).toMatchObject({ modelId: 'small', configStatus: 'deferred' })
+    receive({ ...active, modelId: 'large', snapshot: { ...snapshot, runId: 'old' }, configStatus: 'applied' })
+    expect(current().runtimeSnapshot?.runId).toBe('current')
+    receive({ ...active, configStatus: 'failed' })
+    expect(current().antigravity).toMatchObject({ state: 'active', modelId: 'small', configStatus: 'failed' })
+    receive({ ...active, canConfigure: false })
+    store.setAntigravityConfig(TEST_SESSION_ID, 'model', 'large')
+    expect(sendMock).toHaveBeenCalledTimes(1)
   })
 
   it('sends the session CLI runtime and waits for its matching server receipt', () => {
@@ -9967,6 +10114,23 @@ describe('chatStore history mapping', () => {
       ])
     },
   )
+
+  it('adopts newer runtime changes from another window but protects pending local mode choices', () => {
+    useChatStore.setState({ sessions: { [TEST_SESSION_ID]: makeSession() } })
+    const runtime = useSessionRuntimeStore.getState()
+    const local = { providerId: null, modelId: 'claude-opus-4-8', claudeFastMode: true, ultracode: true }
+    const remote = { ...local, claudeFastMode: false }
+    runtime.setSelection(TEST_SESSION_ID, local)
+    const receive = (selection: typeof local, configVersion: number) =>
+      useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'runtime_config_applied', ...selection, configVersion })
+    receive(remote, 1)
+    expect(useSessionRuntimeStore.getState().selections[TEST_SESSION_ID]).toEqual(local)
+    receive(local, 2)
+    receive(remote, 3)
+    expect(useSessionRuntimeStore.getState().selections[TEST_SESSION_ID]).toEqual(remote)
+    receive(local, 2)
+    expect(useSessionRuntimeStore.getState().selections[TEST_SESSION_ID]).toEqual(remote)
+  })
 
   it('sends explicit runtime overrides over websocket', () => {
     useChatStore.getState().setSessionRuntime(TEST_SESSION_ID, {

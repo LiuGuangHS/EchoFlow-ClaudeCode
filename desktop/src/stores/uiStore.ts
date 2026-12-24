@@ -52,6 +52,7 @@ const SETTINGS_TABS = [
   'network',
   'data',
   'voice',
+  'remoteHosts',
   'h5Access',
   'adapters',
   'terminal',
@@ -62,6 +63,7 @@ const SETTINGS_TABS = [
   'plugins',
   'pets',
   'computerUse',
+  'browserUse',
   'diagnostics',
   'trace',
   'about',
@@ -199,6 +201,7 @@ export type SettingsTab =
   | 'activity'
   | 'general'
   | 'voice'
+  | 'remoteHosts'
   | 'h5Access'
   | 'adapters'
   | 'terminal'
@@ -209,6 +212,7 @@ export type SettingsTab =
   | 'plugins'
   | 'pets'
   | 'computerUse'
+  | 'browserUse'
   | 'network'
   | 'runtime'
   | 'data'

@@ -230,7 +230,7 @@ export class PublicAccessManager {
   private async connect(generation: number, onRouteWait: () => void) {
     const controller = new AbortController()
     this.controller = controller
-    this.update({ state: this.retryCount ? 'reconnecting' : 'connecting', error: null, phase: 'preparing', publicUrl: null })
+    this.update({ state: this.retryCount ? 'reconnecting' : 'connecting', error: null, phase: 'preparing', publicUrl: null, diagnostic: undefined })
     try {
       const { port } = await this.options.backend.request<{ port: number }>('/enable', 'POST', { port: this.settings.localPort })
       if (!this.current(generation)) return this.getStatus()
@@ -242,6 +242,7 @@ export class PublicAccessManager {
         token: this.settings.mode === 'named' ? this.settings.tunnelToken : undefined,
         proxyUrl: proxyUrl || undefined, signal: controller.signal,
         onPhase: () => { if (this.current(generation)) this.update({ phase: 'connecting' }) },
+        onDiagnostic: diagnostic => { if (this.current(generation)) this.update({ diagnostic }) },
       }, { desktopRoot: this.options.desktopRoot })
       if (!this.current(generation)) {
         this.stoppingTunnels.add(tunnel)

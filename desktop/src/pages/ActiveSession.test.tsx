@@ -674,8 +674,15 @@ describe('ActiveSession task polling', () => {
       workDir: '/repo', branch: 'main', branchAutomatic: true, useWorktree: true,
     }))
     expect(screen.queryByRole('button', { name: 'Antigravity CLI' })).toBeNull()
+    act(() => useChatStore.getState().handleServerMessage(sessionId, {
+      type: 'antigravity_session', state: 'available', repositoryLaunch: true,
+    }))
+    expect(screen.getByRole('button', { name: 'Antigravity CLI' })).toBeEnabled()
     act(() => useChatStore.getState().clearRepositoryLaunchDraft(sessionId))
     expect(screen.getByRole('button', { name: 'Antigravity CLI' })).toBeEnabled()
+    const workDir = '/workspace/project/.claude/worktrees/desktop-main-12345678'
+    act(() => useChatStore.getState().handleServerMessage(sessionId, { type: 'antigravity_session', state: 'active', workDir }))
+    expect(useSessionStore.getState().sessions.find(row => row.id === sessionId)?.workDir).toBe(workDir)
 
     act(() => {
       useChatStore.getState().setPreparingTurn(sessionId, true)

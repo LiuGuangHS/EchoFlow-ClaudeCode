@@ -1,4 +1,5 @@
 import { classifyPreviewLink, type PreviewLinkTarget } from './previewLinkRouter'
+import { workspaceMediaKind } from './fileCapabilities'
 import { shouldOfferStaticHtmlPreview } from './htmlPreviewPolicy'
 
 export type PreviewLinkReveal = { line: number; column?: number }
@@ -107,7 +108,8 @@ export function handlePreviewLink(href: PreviewLinkTarget, deps: PreviewLinkDeps
       deps.openFilePreview(deps.sessionId, cls.path!, reveal)
       return true
     case 'system-file':
-      deps.openSystemFile(cls.path!)
+      if (workspaceMediaKind(cls.path!)) deps.openFilePreview(deps.sessionId, cls.path!, reveal)
+      else deps.openSystemFile(cls.path!)
       return true
     case 'remote':
       deps.openExternal(cls.url!)

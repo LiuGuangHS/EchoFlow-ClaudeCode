@@ -17,6 +17,30 @@ function usage(overrides: Partial<Parameters<typeof deriveSessionUsageMetrics>[0
 }
 
 describe('deriveSessionUsageMetrics', () => {
+  it('averages first-token latency across API requests including tool continuations', () => {
+    expect(deriveSessionUsageMetrics(usage({
+      totalTtftDuration: 3600, totalTtftCount: 3, lastTtftDuration: 920,
+    }))).toMatchObject({ averageTtftMs: 1200, lastTtftMs: 920, ttftCount: 3 })
+    expect(deriveSessionUsageMetrics(usage({
+      totalTtftDuration: 0, totalTtftCount: 1, lastTtftDuration: 0,
+    }))).toMatchObject({ averageTtftMs: 0, lastTtftMs: 0, ttftCount: 1 })
+  })
+
+  it.each([undefined, 0, -1, 1.5, NaN, Infinity])('leaves legacy or invalid TTFT counts (%s) unmeasured', count => {
+    expect(deriveSessionUsageMetrics(usage({
+      totalTtftDuration: 3600, totalTtftCount: count, lastTtftDuration: 920,
+    }))).toMatchObject({ averageTtftMs: null, lastTtftMs: null, ttftCount: 0 })
+  })
+
+  it('does not manufacture zero latency from missing or invalid durations', () => {
+    expect(deriveSessionUsageMetrics(usage({
+      totalTtftCount: 2, lastTtftDuration: -1,
+    }))).toMatchObject({ averageTtftMs: null, lastTtftMs: null })
+    expect(deriveSessionUsageMetrics(usage({
+      totalTtftCount: 1, totalTtftDuration: 640,
+    }))).toMatchObject({ averageTtftMs: 640, lastTtftMs: null })
+  })
+
   it('counts new tokens as uncached input plus output, not every cache hit', () => {
     const metrics = deriveSessionUsageMetrics(usage({
       totalInputTokens: 1_000,

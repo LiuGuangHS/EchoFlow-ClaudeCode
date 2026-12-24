@@ -1,6 +1,6 @@
 import { getDesktopHost } from '../desktopHost'
 import { usePreviewSelectionStore } from '../../stores/previewSelectionStore'
-import { disposeWorkspaceBrowserGuest } from './browserGuests'
+import { disposeWorkspaceBrowserGuest, liveAutomationGuests } from './browserGuests'
 import type {
   WorkspaceBrowserCaptureKind,
   WorkspaceBrowserEvent,
@@ -92,5 +92,13 @@ export async function subscribeWorkspaceBrowserEvents(
 ): Promise<() => void> {
   const api = host()
   if (!api) return () => {}
-  return api.onEvent(handler)
+  const stop = await api.onEvent(handler)
+  // An automated page can navigate while no session surface is listening.
+  // Re-registering its live identity emits the current state without a load.
+  for (const { tabId, storageId, webContentsId } of liveAutomationGuests()) {
+    void api.create(tabId, { storageId, webContentsId }).catch(() => {
+      // The guest may have closed between the subscription and the IPC reply.
+    })
+  }
+  return stop
 }

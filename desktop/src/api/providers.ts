@@ -11,6 +11,8 @@ import type {
   CcSwitchImportResult,
   ProviderModelsInput,
   ProviderModelsResult,
+  ProviderQuota,
+  QuotaProviderId,
   ModelMapping,
   MagpieState,
   OpenMagpieResult,
@@ -75,6 +77,10 @@ export const providersApi = {
     return api.post<{ ok: true }>('/api/providers/official')
   },
 
+  quota(id: QuotaProviderId, refresh = false) {
+    return api.get<ProviderQuota>(`/api/providers/${id}/quota${refresh ? '?refresh=1' : ''}`)
+  },
+
   getOfficialModels(id: string) {
     return api.get<OfficialProviderModelsResponse>(`/api/providers/${id}/models`)
   },
@@ -100,8 +106,11 @@ export const providersApi = {
   },
 
   /** The local Magpie gateway and its catalog; `refresh` skips the server's short cache. */
-  magpie(refresh = false) {
-    return api.get<MagpieState>(`/api/providers/magpie${refresh ? '?refresh=1' : ''}`)
+  magpie(refresh = false, providerId?: string) {
+    const query = new URLSearchParams()
+    if (refresh) query.set('refresh', '1')
+    if (providerId) query.set('providerId', providerId)
+    return api.get<MagpieState>('/api/providers/magpie' + (query.size ? '?' + query : ''))
   },
 
   openMagpie() {

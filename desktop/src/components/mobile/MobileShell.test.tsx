@@ -10,6 +10,7 @@ import type { SessionListItem } from '../../types/session'
 import { LONG_PRESS_DELAY_MS } from '../../hooks/useLongPress'
 
 const mocks = vi.hoisted(() => ({
+  pinSession: vi.fn(async (id: string, pin: boolean) => ({ pinnedSessions: pin ? [id] : [] })),
   live: [] as Array<{ id: string; activityState: 'running' | 'waiting' }>,
 }))
 
@@ -19,6 +20,7 @@ vi.mock('../../api/sessions', async (importOriginal) => {
     ...actual,
     sessionsApi: {
       ...actual.sessionsApi,
+      pinSession: mocks.pinSession,
       getLiveStatus: vi.fn(async () => ({ sessions: mocks.live })),
     },
   }
@@ -326,6 +328,21 @@ describe('MobileShell', () => {
     fireEvent.click(pill)
     expect(useActivityPanelStore.getState().isOpen('s-login')).toBe(true)
     act(() => useActivityPanelStore.getState().close())
+  })
+
+  it('pins from the long-press menu and keeps each row in one group', async () => {
+    renderShell()
+    const row = (await screen.findByText('Draft release notes')).closest('button')!
+    vi.useFakeTimers()
+    fireEvent.pointerDown(row, { pointerType: 'touch', isPrimary: true, clientX: 1, clientY: 1 })
+    act(() => { vi.advanceTimersByTime(LONG_PRESS_DELAY_MS) })
+    fireEvent.pointerUp(row)
+    vi.useRealTimers()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'sidebar.pinSession' }))
+    await waitFor(() => expect(mocks.pinSession).toHaveBeenCalledWith('s-release', true))
+    const list = screen.getByTestId('mobile-session-list')
+    expect(within(list).getAllByRole('heading')[0]).toHaveTextContent('mobile.group.pinned')
+    expect(within(list).getAllByText('Draft release notes')).toHaveLength(1)
   })
 
   it('renames a session from the press-and-hold sheet', async () => {

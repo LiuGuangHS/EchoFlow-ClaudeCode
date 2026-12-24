@@ -7,6 +7,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { SearchField } from '@/components/ui/SearchField'
 import { SkeletonRows } from '@/components/ui/Skeleton'
 import type { DesktopUiPreferencesResponse } from '../../api/desktopUiPreferences'
+import { useSessionPins } from '../layout/useSessionPins'
 import { useSessionListAutoRefresh } from '../../hooks/useSessionListAutoRefresh'
 import { useChatStore } from '../../stores/chatStore'
 import {
@@ -64,6 +65,7 @@ export function MobileSessionBrowser({ variant, selectedSessionId = null, prefer
     indexStatus?.mode === 'on' && indexStatus.state === 'building',
   )
   const hiddenProjectKeys = useHiddenProjectKeys(preferencesRequest)
+  const pins = useSessionPins(preferencesRequest)
   const live = useLiveSessionActivity()
   const { runningIds, attentionIds } = useMobileSessionStatus(tabs, chatSessions, live)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -93,8 +95,8 @@ export function MobileSessionBrowser({ variant, selectedSessionId = null, prefer
     [effectiveProjectKey, query, visibleSessions],
   )
   const groups = useMemo(
-    () => buildMobileSessionGroups(filteredSessions, runningIds, attentionIds, Date.now()),
-    [attentionIds, filteredSessions, runningIds],
+    () => buildMobileSessionGroups(filteredSessions, runningIds, attentionIds, Date.now(), pins.ids),
+    [attentionIds, filteredSessions, runningIds, pins.ids],
   )
 
   useEffect(() => {
@@ -195,6 +197,7 @@ export function MobileSessionBrowser({ variant, selectedSessionId = null, prefer
         ) : (
           <MobileSessionList
             groups={groups}
+            pins={pins}
             runningIds={runningIds}
             attentionIds={attentionIds}
             selectedSessionId={variant === 'pane' ? selectedSessionId : null}

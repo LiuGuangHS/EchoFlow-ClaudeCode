@@ -31,6 +31,62 @@ function visibleMathText(container: HTMLElement): string {
 }
 
 describe('MarkdownRenderer', () => {
+  it('keeps raw audio inert unless an allowed URL survives, ignoring portal claims and media events', () => {
+    const content = [
+      '<audio autoplay src="https://tracker.test/a.mp3"></audio>',
+      '<span data-md-audio="https://tracker.test/claim.mp3"></span>',
+      '<audio controls><source src="./secret.mp3"></audio>',
+      '<video src="https://tracker.test/b.mp4" poster="https://tracker.test/a.png"></video>',
+      '<audio src="data:audio/wav;base64,QUJD" onplay="alert(1)" autoplay></audio>',
+    ].join('\n\n')
+    const { container } = render(<MarkdownRenderer content={content} />)
+    const players = container.querySelectorAll('audio')
+    expect(players).toHaveLength(1)
+    expect(players[0]).toHaveAttribute('src', 'data:audio/wav;base64,QUJD')
+    expect(players[0]).toHaveAttribute('controls')
+    expect(container.querySelector('source, video, [onplay], [autoplay], [data-md-audio]')).toBeNull()
+  })
+
+  it('handles audio in Markdown and source tags, normalizes local paths and prevents linked audio clicks from navigating', () => {
+    const onLinkClick = vi.fn()
+    const resolveAudioSrc = (path: string) => path.startsWith('https:') ? null : 'http://127.0.0.1:3456/preview-fs/test/' + path
+    const content = [
+      '[![**Listen**](audio/sample.mp3)](https://example.test)',
+      '<audio autoplay><source src="file:///work/voice.wav"></audio>',
+      '<audio src="C:\\music\\song.m4a"></audio>',
+      '![dropped](https://tracker.test/spam.mp3)',
+    ].join('\n\n')
+    const { container } = render(<MarkdownRenderer content={content} resolveAudioSrc={resolveAudioSrc} onLinkClick={onLinkClick} />)
+    const players = container.querySelectorAll('audio')
+    expect(Array.from(players, node => node.getAttribute('src')?.split('/test/')[1])).toEqual([
+      'audio/sample.mp3', '/work/voice.wav', '/C:/music/song.m4a',
+    ])
+    expect(players[0]).toHaveAccessibleName('Listen')
+    expect(container.querySelector('img, [autoplay]')).toBeNull()
+    fireEvent.click(players[0]!)
+    expect(onLinkClick).not.toHaveBeenCalled()
+  })
+
+  it('retains settled DOM while a long reply grows and keeps one table through finalization', () => {
+    const intro = 'Intro ' + 'word '.repeat(600)
+    const table = '| A | B |\n|---|---|\n' + '| value | input |\n'.repeat(410)
+    const content = intro + '\n\n' + table
+    const view = render(<MarkdownRenderer content={content} streaming />)
+    const settled = view.container.querySelector('p')
+    view.rerender(<MarkdownRenderer content={content + '| last | row |'} streaming />)
+    expect(view.container.querySelector('p')).toBe(settled)
+    expect(view.container.querySelectorAll('table')).toHaveLength(1)
+    expect(view.container.querySelectorAll('tbody tr')).toHaveLength(411)
+    view.rerender(<MarkdownRenderer content={content + '| last | row |'} />)
+    expect(view.container.querySelectorAll('tbody tr')).toHaveLength(411)
+  })
+
+  it('keeps math markers literal inside a longer fence containing shorter and info-bearing markers', () => {
+    const literal = '```\n$x$\n````js\n$y$'
+    render(<MarkdownRenderer content={'````txt\n' + literal + '\n````\n'} />)
+    expect(screen.getByTestId('code-viewer').textContent).toBe(literal)
+  })
+
   it('applies document prose classes and custom width classes', () => {
     const { container } = render(
       <MarkdownRenderer

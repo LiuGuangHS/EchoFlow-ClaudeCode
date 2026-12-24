@@ -186,6 +186,8 @@ export function restoreWindowMaximized(window: BrowserWindow, state: StoredWindo
 }
 
 export function saveWindowState(app: App, window: BrowserWindow) {
+  // A never-shown login window has not restored its maximized state yet.
+  if (window.isDestroyed() || window.isVisible?.() === false) return
   const state = captureWindowState(window)
   if (state) writeWindowState(app, state)
 }
@@ -232,7 +234,7 @@ type MacOsWindowVisibilityApp = {
 }
 
 export function showMainWindow(window: BrowserWindow | null, app?: MacOsWindowVisibilityApp) {
-  if (!window) return
+  if (!window || window.isDestroyed?.()) return
   app?.show?.()
   if (!window.isVisible()) window.show()
   if (window.isMinimized()) window.restore()
@@ -249,6 +251,7 @@ export function refreshWindowsDragHitTest(
   const timer = setTimeout(() => {
     if (
       window.isDestroyed()
+      || window.isVisible?.() === false
       || window.isMinimized()
       || window.isMaximized()
       || window.isFullScreen()
@@ -262,6 +265,24 @@ export function refreshWindowsDragHitTest(
   }, delayMs)
 
   return () => clearTimeout(timer)
+}
+
+export function installWindowsDragRefresh(window: BrowserWindow, platform = process.platform) {
+  if (platform !== 'win32') return
+  // Rebuild Chromium's non-client hit test after native frame changes. Resize
+  // itself is deliberately excluded since the refresh adjusts the bounds.
+  const events = ['show', 'focus', 'restore', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen'] as const
+  let cancel: (() => void) | undefined
+  const schedule = () => {
+    cancel?.()
+    cancel = refreshWindowsDragHitTest(window, platform)
+  }
+  const emitter: NodeJS.EventEmitter = window
+  for (const event of events) emitter.on(event, schedule)
+  window.once('closed', () => {
+    cancel?.()
+    for (const event of events) emitter.off(event, schedule)
+  })
 }
 
 export function installWindowLifecycle({

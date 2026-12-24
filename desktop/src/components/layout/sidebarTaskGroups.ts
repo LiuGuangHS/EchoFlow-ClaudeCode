@@ -5,6 +5,7 @@ import type { SessionListItem } from '../../types/session'
  * 顺序即渲染顺序。
  */
 export type SidebarTaskGroupId =
+  | 'pinned'
   | 'running'
   | 'today'
   | 'yesterday'

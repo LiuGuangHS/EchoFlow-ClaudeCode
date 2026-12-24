@@ -5,6 +5,8 @@ export type TurnCompletion = {
   completedAt: number
   /** 用户提示词发出到该轮结束的耗时；起止时间不可信时缺省。 */
   durationMs?: number
+  /** Only needed when the closing reply is one of multiple text blocks. */
+  replyText?: string
 }
 
 /**
@@ -17,6 +19,7 @@ type OpenTurn = {
   startedAt: number
   completedAt: number
   lastAssistantTextId: string | null
+  replies: string[]
   /** 最后一条助手文本之后是否还有实质内容（有的话这轮不是以回复收尾的）。 */
   hasWorkAfterLastReply: boolean
 }
@@ -64,6 +67,7 @@ export function buildTurnCompletionByMessageId(
         startedAt,
         completedAt: startedAt,
         lastAssistantTextId: null,
+        replies: [],
         hasWorkAfterLastReply: false,
       }
       turns.push(current)
@@ -80,6 +84,8 @@ export function buildTurnCompletionByMessageId(
         : message.timestamp
     }
     if (message.type === 'assistant_text') {
+      if (!message.content.trim()) continue
+      current.replies.push(message.content)
       current.lastAssistantTextId = message.id
       current.hasWorkAfterLastReply = false
     } else {
@@ -97,6 +103,7 @@ export function buildTurnCompletionByMessageId(
     const plausible = Number.isFinite(durationMs) && durationMs >= 0 && durationMs <= MAX_PLAUSIBLE_TURN_MS
     completions.set(turn.lastAssistantTextId, {
       completedAt: turn.completedAt,
+      ...(turn.replies.length > 1 ? { replyText: turn.replies.join('\n\n') } : {}),
       ...(plausible ? { durationMs } : {}),
     })
   })

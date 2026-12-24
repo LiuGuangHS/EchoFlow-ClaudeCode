@@ -13,6 +13,7 @@ export type ContextUsageRevision = {
 type RefreshMode = 'restore' | 'auto' | 'manual' | 'force'
 
 type ContextUsageEntry = {
+  runtimeUsage?: import('../api/sessions').SessionInspectionResponse['runtimeUsage']
   context: SessionContextSnapshot | null
   source: 'live' | 'estimate' | null
   model: string | null
@@ -110,6 +111,14 @@ export const useContextUsageStore = create<ContextUsageStore>((set, get) => {
         const current = get().bySession[sessionId]
         if (current?.inFlight !== request) return false
         const context = inspection.context ?? inspection.contextEstimate ?? null
+        if (!context && inspection.runtimeUsage) {
+          update(sessionId, {
+            ...current, context: null, runtimeUsage: inspection.runtimeUsage,
+            model: inspection.status?.model ?? null, updatedAt: inspection.runtimeUsage.usageUpdatedAt ?? null,
+            snapshotRevision: revision, error: null, source: null,
+          })
+          return true
+        }
         if (!context) {
           update(sessionId, { ...current, error: inspection.errors?.context ?? null })
           return false
@@ -120,9 +129,10 @@ export const useContextUsageStore = create<ContextUsageStore>((set, get) => {
         update(sessionId, {
           ...current,
           context,
+          runtimeUsage: inspection.runtimeUsage,
           source: inspection.context ? 'live' : 'estimate',
           model,
-          updatedAt: Date.now(),
+          updatedAt: inspection.runtimeUsage?.usageUpdatedAt ?? Date.now(),
           error: null,
           snapshotRevision: revision,
         })

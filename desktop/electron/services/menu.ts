@@ -1,5 +1,6 @@
 import type { App, BrowserWindow, MenuItemConstructorOptions } from 'electron'
-import type { Locale } from '../../src/i18n/locale'
+import { resolveSupportedLocale, type Locale } from '../../src/i18n/locale'
+import { readLocalePreference } from './localePreference'
 import { PRODUCT_NAME } from '../../src/lib/productIdentity.generated'
 import { ELECTRON_EVENT_CHANNELS } from '../ipc/channels'
 import { hideWindowSafely, toggleWindowFullScreen } from './windows'
@@ -22,12 +23,46 @@ export function createNativeMenuNavigation(show: () => void, notify: () => void)
   }
 }
 
-const COPY_IMAGE_LABEL: Record<Locale, string> = {
-  en: 'Copy Image',
-  zh: '复制图片',
-  'zh-TW': '複製圖片',
-  jp: '画像をコピー',
-  kr: '이미지 복사',
+const labels = {
+  en: {
+    about: 'About {app}', settings: 'Settings...', services: 'Services', hide: 'Hide {app}',
+    hideOthers: 'Hide Others', unhide: 'Show All', quit: 'Quit {app}',
+    file: 'File', edit: 'Edit', view: 'View', window: 'Window', fullScreen: 'Toggle Full Screen',
+    minimize: 'Minimize', zoom: 'Zoom', closeTab: 'Close Tab', close: 'Close Window',
+    undo: 'Undo', redo: 'Redo', cut: 'Cut', copy: 'Copy', paste: 'Paste', selectAll: 'Select All', copyImage: 'Copy Image',
+  },
+  zh: {
+    about: '关于 {app}', settings: '设置…', services: '服务', hide: '隐藏 {app}',
+    hideOthers: '隐藏其他应用', unhide: '全部显示', quit: '退出 {app}',
+    file: '文件', edit: '编辑', view: '显示', window: '窗口', fullScreen: '切换全屏',
+    minimize: '最小化', zoom: '缩放', closeTab: '关闭标签页', close: '关闭窗口',
+    undo: '撤销', redo: '重做', cut: '剪切', copy: '复制', paste: '粘贴', selectAll: '全选', copyImage: '复制图片',
+  },
+  'zh-TW': {
+    about: '關於 {app}', settings: '設定…', services: '服務', hide: '隱藏 {app}',
+    hideOthers: '隱藏其他應用程式', unhide: '全部顯示', quit: '結束 {app}',
+    file: '檔案', edit: '編輯', view: '顯示', window: '視窗', fullScreen: '切換全螢幕',
+    minimize: '最小化', zoom: '縮放', closeTab: '關閉分頁', close: '關閉視窗',
+    undo: '還原', redo: '重做', cut: '剪下', copy: '複製', paste: '貼上', selectAll: '全選', copyImage: '複製圖片',
+  },
+  jp: {
+    about: '{app} について', settings: '設定…', services: 'サービス', hide: '{app} を隠す',
+    hideOthers: 'ほかを隠す', unhide: 'すべてを表示', quit: '{app} を終了',
+    file: 'ファイル', edit: '編集', view: '表示', window: 'ウインドウ', fullScreen: 'フルスクリーンを切り替える',
+    minimize: 'しまう', zoom: '拡大／縮小', closeTab: 'タブを閉じる', close: 'ウインドウを閉じる',
+    undo: '取り消す', redo: 'やり直す', cut: 'カット', copy: 'コピー', paste: 'ペースト', selectAll: 'すべてを選択', copyImage: '画像をコピー',
+  },
+  kr: {
+    about: '{app} 정보', settings: '설정…', services: '서비스', hide: '{app} 가리기',
+    hideOthers: '기타 가리기', unhide: '모두 보기', quit: '{app} 종료',
+    file: '파일', edit: '편집', view: '보기', window: '윈도우', fullScreen: '전체 화면 전환',
+    minimize: '최소화', zoom: '확대/축소', closeTab: '탭 닫기', close: '윈도우 닫기',
+    undo: '실행 취소', redo: '다시 실행', cut: '오려두기', copy: '복사', paste: '붙여넣기', selectAll: '모두 선택', copyImage: '이미지 복사',
+  },
+} satisfies Record<Locale, Record<string, string>>
+
+function editItem(role: 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'selectAll', locale?: Locale, enabled?: boolean): MenuItemConstructorOptions {
+  return { role, ...(locale && { label: labels[locale][role] }), ...(enabled !== undefined && { enabled }) }
 }
 
 type RendererContextMenuParams = {
@@ -58,64 +93,67 @@ export function buildApplicationMenuTemplate(
   onNavigate: (destination: NativeMenuDestination) => void,
   platform = process.platform,
   actions: ApplicationMenuActions = {},
+  locale: Locale = 'en',
 ): MenuItemConstructorOptions[] {
+  const text = labels[locale]
+  const quit: MenuItemConstructorOptions = { role: 'quit', label: text.quit.replace('{app}', appName) }
   const appMenu: MenuItemConstructorOptions[] = platform === 'darwin'
     ? [{
         label: appName,
         submenu: [
-          { label: `About ${appName}`, click: () => onNavigate('about') },
+          { label: text.about.replace('{app}', appName), click: () => onNavigate('about') },
           { type: 'separator' },
-          { label: 'Settings...', accelerator: 'CmdOrCtrl+,', click: () => onNavigate('settings') },
+          { label: text.settings, accelerator: 'CmdOrCtrl+,', click: () => onNavigate('settings') },
           { type: 'separator' },
-          { role: 'services' },
+          { role: 'services', label: text.services },
           { type: 'separator' },
-          { label: `Hide ${appName}`, accelerator: 'Command+H', click: () => actions.hide?.() },
-          { role: 'hideOthers' },
-          { role: 'unhide' },
+          { label: text.hide.replace('{app}', appName), accelerator: 'Command+H', click: () => actions.hide?.() },
+          { role: 'hideOthers', label: text.hideOthers },
+          { role: 'unhide', label: text.unhide },
           { type: 'separator' },
-          { role: 'quit' },
+          quit,
         ],
       }]
     : [{
-        label: 'File',
+        label: text.file,
         submenu: [
-          { label: 'Settings...', accelerator: 'Ctrl+,', click: () => onNavigate('settings') },
+          { label: text.settings, accelerator: 'Ctrl+,', click: () => onNavigate('settings') },
           { type: 'separator' },
-          { role: 'quit' },
+          quit,
         ],
       }]
 
   return [
     ...appMenu,
     {
-      label: 'Edit',
+      label: text.edit,
       submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
+        editItem('undo', locale),
+        editItem('redo', locale),
         { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        { role: 'selectAll' },
+        editItem('cut', locale),
+        editItem('copy', locale),
+        editItem('paste', locale),
+        editItem('selectAll', locale),
       ],
     },
     {
-      label: 'View',
+      label: text.view,
       submenu: [
         {
-          label: 'Toggle Full Screen',
+          label: text.fullScreen,
           accelerator: platform === 'darwin' ? 'Ctrl+Command+F' : 'F11',
           click: () => actions.toggleFullScreen?.(),
         },
       ],
     },
     {
-      label: 'Window',
+      label: text.window,
       submenu: [
-        { role: 'minimize' },
-        { role: 'zoom' },
-        { label: 'Close Tab', accelerator: 'CmdOrCtrl+W', click: () => actions.closeTab?.() },
-        { label: 'Close Window', click: () => actions.close?.() },
+        { role: 'minimize', label: text.minimize },
+        { role: 'zoom', label: text.zoom },
+        { label: text.closeTab, accelerator: 'CmdOrCtrl+W', click: () => actions.closeTab?.() },
+        { label: text.close, click: () => actions.close?.() },
       ],
     },
   ]
@@ -127,19 +165,19 @@ export function buildRendererContextMenuTemplate(
 ): MenuItemConstructorOptions[] {
   if (params.isEditable) {
     return [
-      { role: 'undo', enabled: params.editFlags.canUndo },
-      { role: 'redo', enabled: params.editFlags.canRedo },
+      editItem('undo', options.locale, params.editFlags.canUndo),
+      editItem('redo', options.locale, params.editFlags.canRedo),
       { type: 'separator' },
-      { role: 'cut', enabled: params.editFlags.canCut },
-      { role: 'copy', enabled: params.editFlags.canCopy },
-      { role: 'paste', enabled: params.editFlags.canPaste },
+      editItem('cut', options.locale, params.editFlags.canCut),
+      editItem('copy', options.locale, params.editFlags.canCopy),
+      editItem('paste', options.locale, params.editFlags.canPaste),
       { type: 'separator' },
-      { role: 'selectAll', enabled: params.editFlags.canSelectAll },
+      editItem('selectAll', options.locale, params.editFlags.canSelectAll),
     ]
   }
 
   if (params.selectionText.length > 0) {
-    return [{ role: 'copy', enabled: params.editFlags.canCopy }]
+    return [editItem('copy', options.locale, params.editFlags.canCopy)]
   }
 
   // Chromium offers no image copy of its own in Electron; `copyImageAt` hit-tests
@@ -148,7 +186,7 @@ export function buildRendererContextMenuTemplate(
     const { x = 0, y = 0 } = params
     const copyImageAt = options.copyImageAt
     return [{
-      label: COPY_IMAGE_LABEL[options.locale ?? 'en'],
+      label: labels[options.locale ?? 'en'].copyImage,
       click: () => copyImageAt(x, y),
     }]
   }
@@ -185,6 +223,7 @@ export async function installApplicationMenu(
   getMainWindow: () => BrowserWindow | null,
   platform: NodeJS.Platform = process.platform,
   onNavigate: (destination: NativeMenuDestination) => void,
+  locale = readLocalePreference(app) ?? resolveSupportedLocale(app.getPreferredSystemLanguages?.() ?? []),
 ) {
   const { Menu } = await import('electron')
   if (platform === 'win32') {
@@ -213,6 +252,6 @@ export async function installApplicationMenu(
       const window = getMainWindow()
       if (window) toggleWindowFullScreen(window)
     },
-  })
+  }, locale)
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
 }

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
 import { MemorySettings } from '../pages/MemorySettings'
+import { ApiError } from '../api/client'
 import { useMemoryStore } from '../stores/memoryStore'
 import { useSessionStore } from '../stores/sessionStore'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -53,7 +54,7 @@ vi.mock('../components/markdown/MarkdownRenderer', async () => {
 
 describe('MemorySettings', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    for (const method of Object.values(memoryApiMock)) method.mockReset()
     useSettingsStore.setState({ locale: 'en' })
     useSessionStore.setState({
       sessions: [
@@ -195,6 +196,105 @@ describe('MemorySettings', () => {
     expect(screen.queryByText(/HUAWEI/)).not.toBeInTheDocument()
     expect(memoryApiMock.listFiles).not.toHaveBeenCalled()
     expect(useMemoryStore.getState().selectedProjectId).toBeNull()
+  })
+
+  it.each(['Refresh', 'MEMORY.md'])('reloads the current body and revision on %s', async (button) => {
+    render(<MemorySettings />)
+    await screen.findByTestId('markdown-preview')
+    const file = {
+      path: 'MEMORY.md', content: '# Edited on disk', updatedAt: '2026-05-01T01:00:00.000Z',
+      bytes: 16, revision: 'disk-revision',
+    }
+    memoryApiMock.readFile.mockResolvedValueOnce({ file })
+    fireEvent.click(screen.getByRole('button', { name: button }))
+    expect(memoryApiMock.readFile).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(screen.getByTestId('markdown-preview')).toHaveTextContent('Edited on disk'))
+    expect(useMemoryStore.getState().selectedFile).toEqual(file)
+    if (button === 'Refresh') {
+      expect(memoryApiMock.listProjects).toHaveBeenCalledTimes(2)
+      expect(memoryApiMock.listFiles).toHaveBeenCalledTimes(2)
+    }
+  })
+
+  it.each(['Refresh', 'MEMORY.md'])('discards a draft only after confirmation and a successful %s read', async button => {
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValue(true)
+    try {
+      render(<MemorySettings />)
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      const editor = screen.getByLabelText('Editor')
+      fireEvent.change(editor, { target: { value: 'keep this draft' } })
+      fireEvent.click(screen.getByRole('button', { name: button }))
+      expect(confirm).toHaveBeenCalledWith('Discard unsaved memory changes?')
+      expect(memoryApiMock.readFile).toHaveBeenCalledTimes(1)
+      expect(memoryApiMock.listProjects).toHaveBeenCalledTimes(1)
+      expect(editor).toHaveValue('keep this draft')
+
+      memoryApiMock.readFile.mockRejectedValueOnce(new ApiError(404, { error: 'NOT_FOUND' }))
+      fireEvent.click(screen.getByRole('button', { name: button }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('File not found.')
+      expect(editor).toHaveValue('keep this draft')
+      fireEvent.click(screen.getByRole('button', { name: button }))
+      await waitFor(() => expect(screen.queryByText('Unsaved')).not.toBeInTheDocument())
+      expect(useMemoryStore.getState().draftContent).toBe('# Project Memory\n')
+      expect(memoryApiMock.saveFile).not.toHaveBeenCalled()
+    } finally {
+      confirm.mockRestore()
+    }
+  })
+
+  it('leaves an initial missing file visible as an error until a manual retry', async () => {
+    memoryApiMock.readFile.mockRejectedValueOnce(new ApiError(404, { error: 'NOT_FOUND' }))
+    render(<MemorySettings />)
+    expect(await screen.findByRole('alert')).toHaveTextContent('File not found.')
+    expect(memoryApiMock.readFile).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByTestId('markdown-preview')).toHaveTextContent('Project Memory')
+    expect(memoryApiMock.readFile).toHaveBeenCalledTimes(2)
+  })
+
+  it('honors a chat request to reread the current file and protects a draft from a second request', async () => {
+    const path = '/tmp/claude/projects/-workspace-demo/memory/MEMORY.md'
+    render(<MemorySettings />)
+    await screen.findByTestId('markdown-preview')
+    memoryApiMock.readFile.mockResolvedValueOnce({
+      file: { path: 'MEMORY.md', content: '# From chat', bytes: 11, updatedAt: '2026-05-01T01:00:00.000Z' },
+    })
+    await act(async () => useUIStore.getState().setPendingMemoryPath(path))
+    expect(screen.getByTestId('markdown-preview')).toHaveTextContent('From chat')
+    expect(memoryApiMock.readFile).toHaveBeenCalledTimes(2)
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+      fireEvent.change(screen.getByLabelText('Editor'), { target: { value: 'draft' } })
+      await act(async () => useUIStore.getState().setPendingMemoryPath(path))
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(useUIStore.getState().pendingMemoryPath).toBeNull()
+      expect(memoryApiMock.readFile).toHaveBeenCalledTimes(2)
+      expect(screen.getByLabelText('Editor')).toHaveValue('draft')
+    } finally {
+      confirm.mockRestore()
+    }
+  })
+
+  it('keeps the newly opened file when a refresh of the previous body completes late', async () => {
+    const base = { bytes: 18, updatedAt: '2026-05-01T00:00:00.000Z' }
+    memoryApiMock.listFiles.mockResolvedValue({ files: [
+      { ...base, path: 'MEMORY.md', name: 'MEMORY.md', title: 'MEMORY.md', isIndex: true },
+      { ...base, path: 'manual.md', name: 'manual.md', title: 'Manual', isIndex: false },
+    ] })
+    render(<MemorySettings />)
+    await screen.findByTestId('markdown-preview')
+    let finish!: () => void
+    memoryApiMock.readFile.mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ file: { ...base, path: 'MEMORY.md', content: 'late reply' } })
+    })).mockResolvedValueOnce({ file: { ...base, path: 'manual.md', content: '# New selection' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(memoryApiMock.readFile).toHaveBeenCalledTimes(2)
+    fireEvent.click(await screen.findByRole('button', { name: 'Manual' }))
+    await waitFor(() => expect(screen.getByTestId('markdown-preview')).toHaveTextContent('New selection'))
+    await act(async () => finish())
+    expect(screen.getByTestId('markdown-preview')).toHaveTextContent('New selection')
+    expect(useMemoryStore.getState().selectedFile?.path).toBe('manual.md')
   })
 
   it('lets the markdown editor fill the remaining detail pane height', async () => {

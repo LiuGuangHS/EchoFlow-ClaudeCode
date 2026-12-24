@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { CodeViewer } from './CodeViewer'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -32,6 +32,19 @@ describe('CodeViewer', () => {
     expect(copy.className.split(/\s+/)).not.toContain('border')
     // The card is a code block, so it takes the 8px block radius.
     expect((container.firstElementChild as HTMLElement).className).toContain('rounded-[var(--radius-md)]')
+  })
+
+  it('bounds highlighting on oversized single lines, labels truncation and preserves the full Unicode text', () => {
+    const code = 'x' + '🎨'.repeat(30000) + 'end'
+    const { container } = render(<CodeViewer code={code} language="js" />)
+    const preview = container.querySelector('[data-code-viewer-content]')?.textContent ?? ''
+    expect(preview.length).toBeLessThanOrEqual(30000)
+    expect(preview.endsWith('🎨')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /truncated/ }))
+    expect(container.querySelector('[data-code-viewer-content]')?.textContent).toBe(code)
+    expect(container.querySelector('[data-highlight-engine="shiki"]')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse' }))
+    expect(container.querySelector('[data-code-viewer-content]')?.textContent).toBe(preview)
   })
 
   it('counts a single line in the singular', () => {

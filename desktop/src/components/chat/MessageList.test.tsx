@@ -360,6 +360,28 @@ describe('MessageList nested tool calls', () => {
     vi.useRealTimers()
   })
 
+  it('shows the live browser by the active turn and moves the closed replay to its own prompt', async () => {
+    const activity = {
+      hostId: 'local', sessionId: ACTIVE_TAB, turnId: 'turn', messageId: 'saved-id', tabId: 'tab',
+      runId: 'run', driver: 'builtin', sequence: 1, revision: 1, action: 'open', state: 'active', timestamp: 1,
+    } as const
+    const state = makeSessionState({
+      messages: [{ id: 'ui-id', type: 'user_text', content: 'open the site', transcriptMessageId: 'saved-id', timestamp: 1 }],
+      browserActivities: [activity],
+    })
+    useChatStore.setState({ sessions: { [ACTIVE_TAB]: state } })
+    render(<MessageList sessionId={ACTIVE_TAB} />)
+    expect(screen.getByRole('button', { name: 'Watch live' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show message' })).toBeTruthy()
+    act(() => useChatStore.getState().handleServerMessage(ACTIVE_TAB, {
+      type: 'browser_activity', sessionId: ACTIVE_TAB,
+      activities: [{ ...activity, sequence: 2, revision: 2, action: 'close', state: 'closed' }],
+    }))
+    expect(screen.queryByRole('button', { name: 'Watch live' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Replay' })).toBeTruthy()
+    expect(screen.queryByRole('img')).toBeNull()
+  })
+
   it('does not load checkpoints from stale cached rows before history hydration completes', async () => {
     const messages: UIMessage[] = [
       { id: 'cached-user', type: 'user_text', content: 'Cached prompt', timestamp: 1 },
@@ -3856,7 +3878,31 @@ describe('MessageList nested tool calls', () => {
     expect(within(dialog).queryByText(/\{"results"/)).toBeNull()
   })
 
-  it('renders copy controls for user messages and scopes assistant copy to a single reply', async () => {
+  it('copies only this turn’s assistant prose through the closing reply across internal activity', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.assign(navigator, { clipboard: { writeText } })
+    useChatStore.setState({
+      sessions: {
+        [ACTIVE_TAB]: makeSessionState({
+          messages: [
+            { id: 'first', type: 'user_text', content: 'earlier question', timestamp: 1 },
+            { id: 'previous', type: 'assistant_text', content: 'unrelated reply', timestamp: 2 },
+            { id: 'request', type: 'user_text', content: 'new question', timestamp: 3 },
+            { id: 'begin', type: 'assistant_text', content: 'First **paragraph**', timestamp: 4 },
+            { id: 'inner', type: 'thinking', content: 'private reasoning', timestamp: 5 },
+            { id: 'tool', type: 'tool_use', toolName: 'Read', toolUseId: 'call', input: { file_path: 'other' }, timestamp: 6 },
+            { id: 'output', type: 'tool_result', toolUseId: 'call', content: 'tool result', isError: false, timestamp: 6 },
+            { id: 'end', type: 'assistant_text', content: 'Final paragraph', timestamp: 7 },
+          ],
+        }),
+      },
+    })
+    render(<MessageList />)
+    fireEvent.click(screen.getAllByRole('button', { name: 'Copy reply' }).at(-1)!)
+    await waitFor(() => expect(writeText.mock.calls).toEqual([['First **paragraph**\n\nFinal paragraph']]))
+  })
+
+  it('copies a single reply when the preceding turn ended with work', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.assign(navigator, {
       clipboard: {
@@ -3880,6 +3926,8 @@ describe('MessageList nested tool calls', () => {
               content: '先看 CLI 和服务端入口。',
               timestamp: 2,
             },
+            { id: 'prior-work', type: 'thinking', content: 'working', timestamp: 2 },
+            { id: 'new-request', type: 'user_text', content: '还有呢？', timestamp: 3 },
             {
               id: 'assistant-2',
               type: 'assistant_text',
@@ -3893,11 +3941,9 @@ describe('MessageList nested tool calls', () => {
 
     render(<MessageList />)
 
-    expect(screen.getByRole('button', { name: 'Copy prompt' })).toBeTruthy()
+    expect(screen.getAllByRole('button', { name: 'Copy prompt' })).toHaveLength(2)
 
-    // One copy per turn, on the reply that closes it. The intermediate reply
-    // ("先看 CLI 和服务端入口。") carries no action bar at all — nobody copies a
-    // step, and reserving its 36px on every one outweighed the text itself.
+    // The interrupted turn has no closing reply.
     const replyCopies = screen.getAllByRole('button', { name: 'Copy reply' })
     expect(replyCopies).toHaveLength(1)
 
@@ -3906,7 +3952,7 @@ describe('MessageList nested tool calls', () => {
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('再看 desktop 前后端边界。')
     })
-    // Still that reply alone, never the turn's replies glued together.
+    // Text from another turn never enters the clipboard.
     expect(writeText).not.toHaveBeenCalledWith(
       '先看 CLI 和服务端入口。\n再看 desktop 前后端边界。'
     )

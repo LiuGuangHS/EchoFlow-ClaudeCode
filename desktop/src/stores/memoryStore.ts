@@ -1,9 +1,23 @@
 import { create } from 'zustand'
-import { memoryApi } from '../api/memory'
-import type { MemoryFile, MemoryFileDetail, MemoryProject } from '../types/memory'
+import { ApiError } from '../api/client'
+import { memoryApi, type MemoryFileSnapshot } from '../api/memory'
+import { t } from '../i18n'
+import type { MemoryFile, MemoryProject } from '../types/memory'
 
 function canSelectMemoryProject(project: MemoryProject): boolean {
   return project.exists || project.fileCount > 0
+}
+
+function hasDraft(state: MemoryStore): boolean {
+  return !!state.selectedFile && state.draftContent !== state.selectedFile.content
+}
+
+function fileError(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.status === 404) return t('workspace.previewState.missing')
+    if (error.status === 409) return t('workspace.review.stale')
+  }
+  return error instanceof Error ? error.message : String(error)
 }
 
 let projectsRequest = 0
@@ -21,7 +35,7 @@ type MemoryStore = {
   projects: MemoryProject[]
   files: MemoryFile[]
   selectedProjectId: string | null
-  selectedFile: MemoryFileDetail | null
+  selectedFile: MemoryFileSnapshot | null
   draftContent: string
   isLoadingProjects: boolean
   isLoadingFiles: boolean
@@ -60,9 +74,20 @@ export const useMemoryStore = create<MemoryStore>((set, get) => ({
       if (request !== projectsRequest) return
       const selectableProjects = projects.filter(canSelectMemoryProject)
       const current = selectableProjects.find((project) => project.isCurrent)
-      const previousSelectedProjectId = get().selectedProjectId
+      const state = get()
+      const previousSelectedProjectId = state.selectedProjectId
+      const previous = state.projects.find(project => project.id === previousSelectedProjectId)
+      const stillExists = selectableProjects.some(project => project.id === previousSelectedProjectId)
+      if (!stillExists && previousSelectedProjectId && (hasDraft(state) || state.isSaving)) {
+        const missing = previous && !projects.some(project => project.id === previous.id)
+        set({
+          projects: missing ? [{ ...previous, exists: false, fileCount: 0 }, ...projects] : projects,
+          isLoadingProjects: false,
+        })
+        return
+      }
       const selectedProjectId =
-        previousSelectedProjectId && selectableProjects.some((project) => project.id === previousSelectedProjectId)
+        previousSelectedProjectId && stillExists
           ? previousSelectedProjectId
           : current?.id ?? selectableProjects[0]?.id ?? null
       if (selectedProjectId !== previousSelectedProjectId) {
@@ -92,9 +117,11 @@ export const useMemoryStore = create<MemoryStore>((set, get) => ({
 
   selectProject: (projectId) => {
     if (get().selectedProjectId === projectId) return
+    projectsRequest += 1
     invalidateProjectContext()
     set({
       selectedProjectId: projectId,
+      isLoadingProjects: false,
       files: [],
       selectedFile: null,
       draftContent: '',
@@ -107,17 +134,20 @@ export const useMemoryStore = create<MemoryStore>((set, get) => ({
   },
 
   fetchFiles: async (projectId) => {
+    if (get().selectedProjectId !== projectId) return
     const request = ++filesRequest
+    const selection = get().selectedFile
     set({ isLoadingFiles: true, error: null })
     try {
       const { files } = await memoryApi.listFiles(projectId)
       if (request !== filesRequest || get().selectedProjectId !== projectId) return
       set((state) => {
-        const stillSelected = state.selectedFile && files.some((file) => file.path === state.selectedFile?.path)
+        const removed = selection && selection === state.selectedFile &&
+          !state.isLoadingFile && !state.isSaving && !hasDraft(state) &&
+          !files.some(file => file.path === selection.path)
         return {
           files,
-          selectedFile: stillSelected ? state.selectedFile : null,
-          draftContent: stillSelected ? state.draftContent : '',
+          ...(removed && { selectedFile: null, draftContent: '', lastSavedAt: null }),
           isLoadingFiles: false,
         }
       })
@@ -128,6 +158,7 @@ export const useMemoryStore = create<MemoryStore>((set, get) => ({
   },
 
   openFile: async (projectId, path) => {
+    if (get().selectedProjectId !== projectId) return false
     const request = ++fileRequest
     set({ isLoadingFile: true, error: null })
     try {
@@ -152,19 +183,30 @@ export const useMemoryStore = create<MemoryStore>((set, get) => ({
       ) {
         return false
       }
-      set({ error: (err as Error).message, isLoadingFile: false })
+      const state = get()
+      const missing = err instanceof ApiError && err.status === 404 &&
+        state.selectedFile?.path === path && !hasDraft(state)
+      set({
+        error: fileError(err),
+        isLoadingFile: false,
+        ...(missing && { selectedFile: null, draftContent: '', lastSavedAt: null }),
+      })
       return false
     }
   },
 
-  updateDraft: (content) => set({ draftContent: content }),
+  updateDraft: (content) => {
+    // A read may only replace the draft that was confirmed when it started.
+    fileRequest += 1
+    set({ draftContent: content, isLoadingFile: false })
+  },
 
   saveFile: async () => {
     const { selectedProjectId, selectedFile, draftContent, isSaving } = get()
     if (!selectedProjectId || !selectedFile || isSaving) return false
     const request = ++saveRequest
-    const identity = `${selectedProjectId}\0${selectedFile.path}`
-    set({ isSaving: true, error: null })
+    fileRequest += 1
+    set({ isSaving: true, isLoadingFile: false, error: null })
     try {
       const { file } = await memoryApi.saveFile({
         projectId: selectedProjectId,
@@ -172,21 +214,15 @@ export const useMemoryStore = create<MemoryStore>((set, get) => ({
         content: draftContent,
         expectedUpdatedAt: selectedFile.updatedAt,
         expectedBytes: selectedFile.bytes,
+        ...(selectedFile.revision && { expectedRevision: selectedFile.revision }),
       })
-      const current = get()
-      if (
-        request !== saveRequest ||
-        !current.selectedFile ||
-        `${current.selectedProjectId}\0${current.selectedFile.path}` !== identity
-      ) {
+      if (request !== saveRequest || get().selectedFile !== selectedFile) {
         if (request === saveRequest) set({ isSaving: false })
         return false
       }
       set({
         selectedFile: {
-          ...current.selectedFile,
-          updatedAt: file.updatedAt,
-          bytes: file.bytes,
+          ...file,
           content: draftContent,
         },
         isSaving: false,
@@ -196,7 +232,10 @@ export const useMemoryStore = create<MemoryStore>((set, get) => ({
       return true
     } catch (err) {
       if (request !== saveRequest) return false
-      set({ error: (err as Error).message, isSaving: false })
+      set({
+        isSaving: false,
+        ...(get().selectedFile === selectedFile && { error: fileError(err) }),
+      })
       return false
     }
   },
@@ -204,16 +243,18 @@ export const useMemoryStore = create<MemoryStore>((set, get) => ({
   createFile: async (projectId, path, content) => {
     if (get().isSaving) return
     const request = ++saveRequest
+    const selection = fileRequest
     set({ isSaving: true, error: null })
     try {
-      await memoryApi.saveFile({ projectId, path, content })
+      await memoryApi.saveFile({ projectId, path, content, createOnly: true })
       if (request !== saveRequest) return
       set({ isSaving: false })
       await get().fetchFiles(projectId)
+      if (request !== saveRequest || selection !== fileRequest || hasDraft(get())) return
       await get().openFile(projectId, path)
     } catch (err) {
       if (request !== saveRequest) return
-      set({ error: (err as Error).message, isSaving: false })
+      set({ error: fileError(err), isSaving: false })
     }
   },
 }))

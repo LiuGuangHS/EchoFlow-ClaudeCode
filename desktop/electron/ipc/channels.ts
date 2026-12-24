@@ -1,7 +1,9 @@
 export const ELECTRON_IPC_CHANNELS = {
+  remoteHost: 'desktop:remote-host:request',
   echoFlowLoginOpen: 'desktop:echoflow:login-open',
   echoFlowLoginSetBounds: 'desktop:echoflow:login-set-bounds',
   echoFlowLoginCancel: 'desktop:echoflow:login-cancel',
+  echoFlowLoginCheck: 'desktop:echoflow:login-check',
   echoFlowSignOut: 'desktop:echoflow:sign-out',
   echoFlowWhenRestored: 'desktop:echoflow:when-restored',
   configImportTake: 'desktop:config-import:take',
@@ -21,6 +23,8 @@ export const ELECTRON_IPC_CHANNELS = {
   appSetLocalePreference: 'desktop:app:set-locale-preference',
   appGetPreferredSystemLanguages: 'desktop:app:get-preferred-system-languages',
   runtimeGetServerUrl: 'desktop:runtime:get-server-url',
+  runtimeGetLaunchAtLogin: 'desktop:runtime:get-launch-at-login',
+  runtimeSetLaunchAtLogin: 'desktop:runtime:set-launch-at-login',
   runtimeGetLocalAccessToken: 'desktop:runtime:get-local-access-token',
   runtimeGetPetAccessToken: 'desktop:runtime:get-pet-access-token',
   runtimeGetClaudeCode: 'desktop:runtime:get-claude-code',
@@ -67,6 +71,7 @@ export const ELECTRON_IPC_CHANNELS = {
   notificationPermissionState: 'desktop:notification:permission-state',
   notificationRequestPermission: 'desktop:notification:request-permission',
   notificationSend: 'desktop:notification:send',
+  notificationSetBadgeCount: 'desktop:notification:set-badge-count',
   notificationActionAck: 'desktop:notification:action-ack',
   windowMinimize: 'desktop:window:minimize',
   windowToggleMaximize: 'desktop:window:toggle-maximize',
@@ -90,6 +95,7 @@ export const ELECTRON_IPC_CHANNELS = {
   previewClose: 'desktop:preview:close',
   previewMessage: 'desktop:preview:message',
   workspaceBrowserCreate: 'desktop:workspace-browser:create',
+  workspaceBrowserAutomationReply: 'desktop:workspace-browser:automation-reply',
   workspaceBrowserShowMenu: 'desktop:workspace-browser:show-menu',
   workspaceBrowserNavigate: 'desktop:workspace-browser:navigate',
   workspaceBrowserGoBack: 'desktop:workspace-browser:go-back',
@@ -123,6 +129,8 @@ export const ELECTRON_IPC_CHANNELS = {
 } as const
 
 export const ELECTRON_EVENT_CHANNELS = {
+  remoteHostChanged: 'desktop:remote-host:changed',
+  echoflowsihubSyncFailed: 'desktop:echoflowsihub:sync-failed',
   deepLink: 'desktop:deep-link',
   powerIdleActionState: 'desktop:power:idle-action-state',
   event: 'desktop:event',
@@ -136,6 +144,7 @@ export const ELECTRON_EVENT_CHANNELS = {
   terminalExit: 'desktop:terminal:exit',
   previewEvent: 'desktop:preview:event',
   workspaceBrowserEvent: 'desktop:workspace-browser:event',
+  workspaceBrowserAutomation: 'desktop:workspace-browser:automation',
   petNavigateSession: 'desktop:pets:navigate-session',
   petVisibilityChanged: 'desktop:pets:visibility-changed',
   petPanelPlacementChanged: 'desktop:pets:panel-placement-changed',

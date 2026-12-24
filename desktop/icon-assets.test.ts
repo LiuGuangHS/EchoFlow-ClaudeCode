@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
+import sharp from 'sharp'
 import { describe, expect, it } from 'vitest'
 
 /**
@@ -12,10 +13,28 @@ import { describe, expect, it } from 'vitest'
  */
 const desktopRoot = __dirname
 const icons = path.join(desktopRoot, 'src-tauri', 'icons')
+const brandSvg = path.resolve(desktopRoot, '..', 'brand', 'echoflow-logo.svg')
 
 const sha = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex')
 
 describe('icon assets', () => {
+  it('keeps the desktop and native vector marks generated from the canonical SVG', () => {
+    const source = readFileSync(brandSvg)
+    for (const file of [
+      'public/app-icon.svg',
+      'src-tauri/app-icon.svg',
+      'src-tauri/app-icon-macos.svg',
+      'src-tauri/icons/tray/tray.svg',
+    ]) {
+      expect(readFileSync(path.join(desktopRoot, file))).toEqual(source)
+    }
+  })
+
+  it('renders the desktop application icon from the canonical SVG source', async () => {
+    const expected = await sharp(brandSvg).resize(1024, 1024, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer()
+    expect(readFileSync(path.join(desktopRoot, 'public/app-icon.png'))).toEqual(expected)
+  })
+
   it('keeps src-tauri/app-icon.png byte-identical to public/app-icon.png', () => {
     // src-tauri/app-icon.png is the canonical 1024 RGBA source the platform
     // icon set gets regenerated from — a directive that lived only in a commit

@@ -139,14 +139,16 @@ export function MobileApprovalDock({ sessionId }: { sessionId: string }) {
             <Button variant="ghost" size="md" onClick={() => setDetailOpen(true)}>
               {t('mobile.approval.viewDetails')}
             </Button>
-            <Button
-              variant="ghost"
-              size="md"
-              disabled={current.submitting}
-              onClick={() => respondToPermission(sessionId, current.requestId, true, { rule: 'always' })}
-            >
-              {t('permission.allowForSession')}
-            </Button>
+            {current.allowAlwaysLabel !== null && (
+              <Button
+                variant="ghost"
+                size="md"
+                disabled={current.submitting}
+                onClick={() => respondToPermission(sessionId, current.requestId, true, { rule: 'always' })}
+              >
+                {current.allowAlwaysLabel ?? t('permission.allowForSession')}
+              </Button>
+            )}
           </div>
           {reasonOpen ? (
             <form onSubmit={submitReason} className="flex items-center gap-2">

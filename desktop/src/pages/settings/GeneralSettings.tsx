@@ -32,6 +32,9 @@ import { SelectField } from '@/components/ui/SelectField'
 import { PermissionModeSelector } from '../../components/controls/PermissionModeSelector'
 import { ReasoningEffortPopover } from '../../components/controls/ReasoningEffortPopover'
 import { isDarkThemeMode, isLightThemeMode, isMaxConcurrentSubagents } from '../../types/settings'
+import { useTheme } from '@/features/theme/useTheme'
+import { WorkbenchSettings } from './WorkbenchSettings'
+import { ThemeSettings } from './ThemeSettings'
 import type { ThemeMode, NetworkProxyMode, WebSearchMode, ChatSendBehavior, OutputStyleSource, ReasoningEffortLevel } from '../../types/settings'
 import type { Locale } from '../../i18n'
 import { useSessionStore } from '../../stores/sessionStore'
@@ -106,7 +109,6 @@ export function GeneralSettings() {
     setAutoQuestion,
     locale,
     setLocale,
-    setTheme,
     chatSendBehavior,
     setChatSendBehavior,
     outputStyle,
@@ -137,15 +139,10 @@ export function GeneralSettings() {
     setUiZoom,
     proxyManagedSettingsWarning,
   } = useSettingsStore()
-  // Read the theme from the store that owns it. settingsStore keeps a copy for
-  // its own consumers, but that copy is only refreshed on an explicit setTheme
-  // — an OS flip updates uiStore alone and would leave this picker highlighting
-  // a theme that is no longer on screen.
-  const theme = useUIStore((s) => s.theme)
+  const { theme, custom, pending: themePending, setTheme, setFollowSystemTheme } = useTheme()
   const followSystemTheme = useUIStore((s) => s.followSystemTheme)
   const lightTheme = useUIStore((s) => s.lightTheme)
   const darkTheme = useUIStore((s) => s.darkTheme)
-  const setFollowSystemTheme = useUIStore((s) => s.setFollowSystemTheme)
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const sessions = useSessionStore((s) => s.sessions)
   const t = useTranslation()
@@ -836,7 +833,7 @@ export function GeneralSettings() {
                         key={value}
                         theme={value}
                         label={label}
-                        selected={lightTheme === value}
+                        selected={!custom && lightTheme === value}
                         onSelect={() => void setTheme(value)}
                       />
                     ))}
@@ -852,7 +849,7 @@ export function GeneralSettings() {
                         key={value}
                         theme={value}
                         label={label}
-                        selected={darkTheme === value}
+                        selected={!custom && darkTheme === value}
                         onSelect={() => void setTheme(value)}
                       />
                     ))}
@@ -866,7 +863,7 @@ export function GeneralSettings() {
                     key={value}
                     theme={value}
                     label={label}
-                    selected={theme === value}
+                    selected={!custom && theme === value}
                     onSelect={() => void setTheme(value)}
                   />
                 ))}
@@ -877,10 +874,14 @@ export function GeneralSettings() {
             title={t('settings.general.appearance.followSystem')}
             description={t('settings.general.appearance.followSystemHint')}
             checked={followSystemTheme}
+            disabled={themePending}
             onChange={setFollowSystemTheme}
           />
+          <WorkbenchSettings />
         </SettingsGroup>
       </SettingsSection>
+
+      <ThemeSettings embedded />
 
       <SettingsSection title={t('settings.general.languageTitle')}>
         <SettingsGroup>

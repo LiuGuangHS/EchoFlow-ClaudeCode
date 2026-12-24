@@ -1,4 +1,6 @@
 import { ContentRouter } from './ContentRouter'
+import { useSessionPins } from './useSessionPins'
+import { endConnection } from '@/api/connectionLifetime'
 vi.mock('../../pages/ActiveSession', () => ({ ActiveSession: () => null }))
 vi.mock('../../pages/Settings', () => ({ Settings: () => null }))
 vi.mock('../../pages/ScheduledTasks', () => ({ ScheduledTasks: () => null }))
@@ -9,7 +11,7 @@ vi.mock('../../pages/EmptySession', () => ({
 }))
 import { Profiler, useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { resolveAppRegion } from '../../test/appRegion'
 import type {
@@ -29,6 +31,9 @@ vi.mock('../../api/desktopUiPreferences', () => ({
 }))
 
 const sessionsApiMock = vi.hoisted(() => ({
+  pinSession: vi.fn(),
+  getSummary: vi.fn(),
+  getFullHistory: vi.fn(),
   create: vi.fn(),
   list: vi.fn(),
   listProjectHistory: vi.fn(),
@@ -622,6 +627,7 @@ describe('Sidebar', () => {
     fireEvent.contextMenu(screen.getByText('Archive target'))
     const menu = screen.getByRole('menu')
     expect(within(menu).getAllByRole('menuitem').map((item) => item.textContent)).toEqual([
+      'sidebar.pinSession', 'sidebar.copyMarkdown', 'sidebar.exportMarkdown',
       'Rename', 'sidebar.archiveSession', 'Delete',
     ])
     expect(within(menu).getByRole('separator')).toBeInTheDocument()
@@ -1961,6 +1967,78 @@ describe('Sidebar', () => {
 
     expect(screen.getByRole('menuitem', { name: actionName })).toBeInTheDocument()
     expect(screen.queryByRole('menuitem', { name: 'Open in Finder' })).not.toBeInTheDocument()
+  })
+
+  it('keeps restored pins separate from live session data and aborts old reads after changing hosts', async () => {
+    const loaded = makeSession('loaded', 'Newer', '/a', '2026-02-01')
+    const waiting = createDeferred<SessionListItem>()
+    sessionsApiMock.getSummary.mockReturnValueOnce(waiting.promise)
+    useSessionStore.setState({ sessions: [loaded] })
+    const response = makeDesktopUiPreferencesResponse()
+    response.preferences.sidebar.pinnedSessions = ['loaded', 'older']
+    const preferences = Promise.resolve(response)
+    const { result } = renderHook(() => useSessionPins(preferences))
+    await waitFor(() => expect(result.current.ids).toEqual(['loaded', 'older']))
+    expect(sessionsApiMock.getSummary).toHaveBeenCalledWith('older', { signal: expect.any(AbortSignal) })
+    const { signal } = sessionsApiMock.getSummary.mock.calls.at(-1)![1]
+    act(() => endConnection())
+    expect(signal.aborted).toBe(true)
+    expect(result.current.ids).toEqual([])
+    await act(async () => waiting.resolve(makeSession('older', 'Stale', '/a', '2026-01-01')))
+    expect(useSessionStore.getState().sessions).toEqual([loaded])
+    expect(useSessionStore.getState().historicalSessionIds).toEqual(new Set())
+  })
+
+  it('rolls back a failed pin and clears persisted pins only for confirmed deletions', async () => {
+    useSessionStore.setState({ sessions: [makeSession('a', 'A', '/a', '2026-01-01')] })
+    const { result } = renderHook(() => useSessionPins(null))
+    sessionsApiMock.pinSession.mockRejectedValueOnce(new Error('denied'))
+    await act(async () => result.current.toggle('a'))
+    expect(result.current.ids).toEqual([])
+    expect(result.current.saving).toBe(false)
+    sessionsApiMock.pinSession.mockResolvedValueOnce({ pinnedSessions: ['a'] })
+    await act(async () => result.current.toggle('a'))
+    expect(result.current.ids).toEqual(['a'])
+    expect(useSessionStore.getState().historicalSessionIds.has('a')).toBe(false)
+    sessionsApiMock.pinSession.mockResolvedValueOnce({ pinnedSessions: [] })
+    await act(async () => result.current.forget(['b', 'a']))
+    expect(result.current.ids).toEqual([])
+    expect(sessionsApiMock.pinSession).toHaveBeenLastCalledWith('a', false)
+    expect(sessionsApiMock.pinSession).not.toHaveBeenCalledWith('b', false)
+  })
+
+  it('pins a session above projects without duplicating it and exports the original history', async () => {
+    const item = makeSession('abc', 'Ready', '/workspace/alpha', '2026-01-01')
+    useSessionStore.setState({ sessions: [item] })
+    sessionsApiMock.pinSession.mockResolvedValueOnce({ pinnedSessions: ['abc'] })
+    sessionsApiMock.getFullHistory.mockResolvedValueOnce({ messages: [], page: { historyComplete: false } })
+    render(<Sidebar />)
+    const menu = () => fireEvent.contextMenu(screen.getByRole('button', { name: /Ready/ }))
+    menu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'sidebar.pinSession' }))
+    const pins = await screen.findByTestId('sidebar-task-group-pinned')
+    expect(sessionsApiMock.pinSession).toHaveBeenCalledWith('abc', true)
+    expect(within(pins).getByText('Ready')).toBeVisible()
+    expect(screen.getAllByText('Ready')).toHaveLength(1)
+    menu()
+    fireEvent.click(screen.getByRole('menuitem', { name: 'sidebar.exportMarkdown' }))
+    await waitFor(() => expect(sessionsApiMock.getFullHistory).toHaveBeenCalledWith('abc', { signal: expect.any(AbortSignal) }))
+    await waitFor(() => expect(addToast).toHaveBeenCalledWith({ type: 'error', message: 'sidebar.incompleteHistory' }))
+  })
+
+  it('keeps pins in newest-pin order while sessions change, including across sort changes', () => {
+    const first = makeSession('a', 'A session', '/workspace/alpha', '2026-01-01')
+    const second = makeSession('b', 'B session', '/workspace/beta', '2025-01-01')
+    useSessionStore.setState({ sessions: [first, second] })
+    render(<Sidebar />)
+    for (const project of ['alpha', 'beta']) {
+      fireEvent.click(screen.getByRole('button', { name: 'Project actions for ' + project }))
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Pin Project' }))
+    }
+    expect(projectGroupNames()).toEqual(['beta', 'alpha'])
+    act(() => useSessionStore.setState({ sessions: [{ ...first, modifiedAt: '2026-03-01' }, second] }))
+    expect(projectGroupNames()).toEqual(['beta', 'alpha'])
+    expect(JSON.parse(localStorage.getItem(PROJECT_PINNED_STORAGE_KEY)!)).toEqual(['/workspace/beta', '/workspace/alpha'])
   })
 
   it('pins a project above the rest of the project list', async () => {

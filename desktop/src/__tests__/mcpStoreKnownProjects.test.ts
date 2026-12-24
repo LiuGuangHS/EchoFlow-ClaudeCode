@@ -66,6 +66,19 @@ describe('fetchServersForKnownProjects', () => {
     vi.mocked(mcpApi.status).mockReset()
   })
 
+  it('ignores an older project discovery that resolves after a newer readback', async () => {
+    let finish!: (result: { projectPaths: string[] }) => void
+    vi.mocked(sessionsApi.getRecentProjects).mockResolvedValue({ projects: [] })
+    vi.mocked(mcpApi.projectPaths).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      .mockResolvedValue({ projectPaths: [] })
+    vi.mocked(mcpApi.list).mockImplementation(async cwd => ({ servers: [record(cwd!, 'project')] }))
+    const first = useMcpStore.getState().fetchServersForKnownProjects('/previous')
+    await useMcpStore.getState().fetchServersForKnownProjects('/current')
+    finish({ projectPaths: [] })
+    await first
+    expect(useMcpStore.getState().servers.map(server => server.name)).toEqual(['/current'])
+  })
+
   it('queries the union of current cwd, recent projects, and configured MCP paths', async () => {
     vi.mocked(sessionsApi.getRecentProjects).mockResolvedValue({
       projects: [{ realPath: '/proj/recent' }],

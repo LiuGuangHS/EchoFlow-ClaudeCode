@@ -1067,6 +1067,21 @@ describe('ContextUsageIndicator presentation', () => {
 })
 
 describe('ContextUsageIndicator session usage', () => {
+  it('uses ACP context and totals with their reported currency, without treating them as CLI usage', async () => {
+    render(<ContextUsageIndicator sessionId="agy-context" chatState="idle" messageCount={2} fallbackModelLabel="AGY"
+      runtimeUsage={{ contextSize: 200, contextUsed: 82, cost: { amount: 0.005, currency: 'JPY' },
+        sessionUsage: { inputTokens: 345, outputTokens: 67 } }} />)
+    const indicator = screen.getByTestId('context-usage-indicator')
+    expect(indicator.getAttribute('aria-label')).toContain('41%')
+    fireEvent.click(indicator)
+    expect(await screen.findByText('345')).toBeTruthy()
+    expect(screen.getByText('67')).toBeTruthy()
+    expect(screen.getByTestId('session-cost').textContent).toContain('JPY')
+    expect(screen.getByTestId('session-cost').textContent).toContain('0.005')
+    expect(sessionsApiMock.getSessionUsage).not.toHaveBeenCalled()
+    expect(sessionsApiMock.getInspection).not.toHaveBeenCalled()
+  })
+
   const usageInspection = (usage: Record<string, unknown>) => ({
     active: true,
     status: baseInspection.status,
@@ -1137,6 +1152,60 @@ describe('ContextUsageIndicator session usage', () => {
     expect(screen.getByTestId('session-speed')).toHaveTextContent('tok/s')
     expect(screen.getByTestId('session-cost')).toHaveTextContent('$1.23')
     expect(sessionsApiMock.getSessionUsage).toHaveBeenCalledWith('session-1', expect.anything())
+  })
+
+  it.each([
+    { total: 640, count: 1, last: 640, label: '640ms', latest: '640ms' },
+    { total: 3000, count: 2, last: 1200, label: '1.5s', latest: '1.2s' },
+    { total: 0, count: 1, last: 0, label: '0ms', latest: '0ms' },
+  ])('shows request TTFT ($label) before any output is billed', async ({ total, count, last, label, latest }) => {
+    sessionsApiMock.getSessionUsage.mockResolvedValue(usageInspection({
+      ...baseUsage, totalInputTokens: 0, totalOutputTokens: 0, totalCacheReadInputTokens: 0,
+      totalTtftDuration: total, totalTtftCount: count, lastTtftDuration: last,
+    }))
+    render(<ContextUsageIndicator sessionId="session-1" chatState="streaming" messageCount={1} />)
+    fireEvent.click(screen.getByTestId('context-usage-indicator'))
+    const ttft = await screen.findByTestId('session-ttft')
+    expect(ttft).toHaveTextContent(label)
+    expect(ttft.title).toContain(latest)
+    expect(ttft.title).toContain(String(count))
+  })
+
+  it('keeps a legacy duration without its sample count unavailable', async () => {
+    render(<ContextUsageIndicator sessionId="session-1" chatState="idle" messageCount={1} />)
+    fireEvent.click(screen.getByTestId('context-usage-indicator'))
+    const ttft = await screen.findByTestId('session-ttft')
+    expect(ttft).toHaveTextContent('--')
+    expect(ttft).not.toHaveAttribute('title')
+  })
+
+  it('restarts usage inspection at runtime boundaries and discards the previous reply', async () => {
+    const previous = deferred<ReturnType<typeof usageInspection>>()
+    sessionsApiMock.getSessionUsage.mockImplementationOnce(() => previous.promise)
+    const panel = (runtimeSelectionKey: string) => (
+      <ContextUsageIndicator sessionId="session-1" runtimeSelectionKey={runtimeSelectionKey}
+        chatState="idle" messageCount={1} />
+    )
+    const { rerender } = render(panel('old'))
+    fireEvent.click(screen.getByTestId('context-usage-indicator'))
+    expect(sessionsApiMock.getSessionUsage).toHaveBeenCalledTimes(1)
+    rerender(panel('new'))
+    expect(sessionsApiMock.getSessionUsage).toHaveBeenCalledTimes(2)
+    await act(async () => previous.resolve(usageInspection({ ...baseUsage, costDisplay: '$99.00' })))
+    expect(await screen.findByTestId('session-cost')).toHaveTextContent('$1.23')
+  })
+
+  it('uses ACP request measurements alongside cumulative tokens and the original currency', async () => {
+    const runtimeUsage = {
+      contextSize: 200, contextUsed: 82, cost: { amount: 7, currency: 'EUR' },
+      sessionUsage: { inputTokens: 345, outputTokens: 67 },
+      totalTtftDuration: 1400, totalTtftCount: 2, lastTtftDuration: 800,
+    }
+    render(<ContextUsageIndicator sessionId="acy" chatState="idle" messageCount={1} runtimeUsage={runtimeUsage} />)
+    fireEvent.click(screen.getByTestId('context-usage-indicator'))
+    expect(screen.getByTestId('session-ttft')).toHaveTextContent('700ms')
+    expect(screen.getByTestId('session-cost')).toHaveTextContent('7 EUR')
+    expect(sessionsApiMock.getSessionUsage).not.toHaveBeenCalled()
   })
 
   it('never reports a partial cache as a perfect one', async () => {

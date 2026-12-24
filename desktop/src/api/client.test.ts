@@ -13,6 +13,33 @@ import {
 import { browserHost } from '../lib/desktopHost/browserHost'
 
 describe('api diagnostics reporting', () => {
+  it.each([
+    [502, 'upstream outage', 'upstream outage'],
+    [503, '{"detail":"partial', '{"detail":"partial'],
+    [504, '', 'API error 504'],
+    [404, '{"message":"absent"}', 'absent'],
+  ] as const)('consumes the %i response once and records the raw read cost', async (status, raw, message) => {
+    const response = new Response(raw, { status })
+    const read = vi.spyOn(response, 'text')
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(response).mockResolvedValue(new Response())
+    await expect(api.get('/api/single-read-' + status)).rejects.toMatchObject({ status, message })
+    expect(read).toHaveBeenCalledOnce()
+    const details = JSON.parse(String(fetchMock.mock.calls[1]![1]?.body)).details
+    expect(details).toMatchObject({ status, responseChars: raw.length, responseReadMs: expect.any(Number) })
+  })
+
+  it('redacts a bearer and the request credential from a broken text response', async () => {
+    setAuthToken('fixture-h5-token')
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response('error fixture-h5-token Authorization: Bearer fixture-bearer', { status: 503 }))
+      .mockResolvedValue(new Response())
+    const error = await api.get('/api/invalid-text').catch(reason => reason)
+    expect(error).toBeInstanceOf(ApiError)
+    if (!(error instanceof ApiError)) throw error
+    expect(error.body).toContain('error')
+    expect(JSON.stringify([error.body, fetchMock.mock.calls[1]![1]?.body])).not.toMatch(/fixture-h5-token|fixture-bearer/)
+  })
+
   it('passes cache bypass to fetch for an explicit image retry while keeping authentication', async () => {
     setBaseUrl('http://127.0.0.1:3456')
     setAuthToken('fixture-image-token')

@@ -35,6 +35,37 @@ describe('scoreTraceCall', () => {
     expect(close).toBeLessThan(far)
   })
 
+  it('keeps parallel main, workflow and agent exchanges scoped to the selected transcript', async () => {
+    const main = { ...call('main', 100, 110), querySource: 'sdk' }
+    const worker = { ...call('worker', 100, 108), querySource: 'agent:builtin', agentId: 'agent-child' }
+    const workflow = { ...call('workflow', 100, 110), querySource: 'workflow_agent' }
+    const options = { agentId: 'child' }
+    expect(scoreTraceCall(worker, row)).toBeNull()
+    expect(scoreTraceCall(workflow, row)).toBeNull()
+    expect(scoreTraceCall(main, row, options)).toBeNull()
+    expect(scoreTraceCall(worker, row, { agentId: 'other' })).toBeNull()
+    expect(scoreTraceCall(call('old', 100, 101), row, options)).toBeNull()
+    expect(scoreTraceCall(workflow, row, options)!).toBeLessThan(scoreTraceCall(call('legacy', 100, 110), row, options)!)
+    const result = await findTraceCallForRow(row, async () => ({
+      captured: true, calls: [main, workflow, { ...worker, status: 'error' }], locs: { worker: '20-80' },
+    }), options)
+    expect(result).toMatchObject({ status: 'matched', call: { id: 'worker' }, at: '20-80' })
+  })
+
+  it('uses an explicit request id before time proximity for overlapping tool rounds', async () => {
+    const near = { ...call('unrelated', 100, 110), metadata: { requestId: 'req-b' } }
+    const exact = { ...call('round', 100, 109), metadata: { requestId: 'req-a' } }
+    const result = await findTraceCallForRow({ ...row, requestId: 'req-a' },
+      async () => ({ captured: true, calls: [near, exact] }))
+    expect(result).toMatchObject({ status: 'matched', call: { id: 'round' } })
+  })
+
+  it('leaves equally plausible parallel worker requests unmatched without an owner', async () => {
+    const calls = ['first', 'second'].map(id => ({ ...call(id, 100, 110), querySource: 'workflow_agent' }))
+    const lookup = () => Promise.resolve({ captured: true, calls })
+    expect(await findTraceCallForRow(row, lookup, { agentId: 'nested' })).toEqual({ status: 'unmatched' })
+  })
+
   it('penalizes a different model, so a parallel side query does not win', () => {
     const same = scoreTraceCall(call('same', 100, 111, 'm'), row)!
     const other = scoreTraceCall(call('other', 100, 110, 'haiku'), row)!

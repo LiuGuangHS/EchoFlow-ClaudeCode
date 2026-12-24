@@ -1,3 +1,4 @@
+import { supportsClaudeFast, supportsClaudeXHigh } from '../../../src/shared/runtimeModes'
 import { OFFICIAL_DEFAULT_MODEL_ID } from '../constants/modelCatalog'
 import {
   OPENAI_OFFICIAL_DEFAULT_MODEL_ID,
@@ -187,6 +188,18 @@ export function normalizeRuntimeSelection(
   apiFormat?: ModelReasoningApiFormat,
   providerKind?: ModelReasoningProviderKind,
 ): RuntimeSelection {
+  if (selection.claudeFastMode !== undefined && (
+    selection.providerId !== null || typeof selection.claudeFastMode !== 'boolean' || !supportsClaudeFast(selection.modelId)
+  )) {
+    const { claudeFastMode: _ignored, ...runtime } = selection
+    selection = runtime
+  }
+  if (selection.ultracode !== undefined && (
+    selection.providerId !== null || typeof selection.ultracode !== 'boolean' || !supportsClaudeXHigh(selection.modelId)
+  )) {
+    const { ultracode: _ignored, ...runtime } = selection
+    selection = runtime
+  }
   if (selection.openAIFastMode !== undefined && (
     selection.providerId !== OPENAI_OFFICIAL_PROVIDER_ID ||
     typeof selection.openAIFastMode !== 'boolean'

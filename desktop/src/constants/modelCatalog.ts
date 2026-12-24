@@ -4,6 +4,15 @@ export const OFFICIAL_DEFAULT_MODEL_ID = 'claude-opus-5-5'
 
 export const OFFICIAL_MODELS: ModelInfo[] = [
   {
+    id: 'claude-fable-5-2',
+    name: 'Fable 5.2',
+    description: 'Highest capability for long-running tasks',
+    context: '1m',
+    maxOutputTokens: 128_000,
+    defaultReasoningEffort: 'medium',
+    supportedReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+  },
+  {
     id: 'claude-fable-5-1',
     name: 'Fable 5.1',
     description: 'Highest capability for long-running tasks',

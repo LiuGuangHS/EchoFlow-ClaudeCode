@@ -15,8 +15,10 @@ import type {
 
 type PluginStore = {
   plugins: PluginSummary[]
+  pluginsContext: string | null
   marketplacePresets: MarketplacePreset[]
   registeredMarketplaces: RegisteredMarketplace[]
+  marketplaceContext?: string
   discoveredMarketplace: MarketplaceDiscovery | null
   selectedMarketplacePlugin: MarketplacePlugin | null
   isMarketplaceLoading: boolean
@@ -33,9 +35,9 @@ type PluginStore = {
   isApplying: boolean
   error: string | null
   fetchPlugins: (cwd?: string) => Promise<void>
-  fetchMarketplaceCatalog: () => Promise<void>
-  discoverMarketplace: (name: string) => Promise<void>
-  fetchMarketplacePluginDetail: (marketplace: string, plugin: string) => Promise<void>
+  fetchMarketplaceCatalog: (cwd?: string) => Promise<void>
+  discoverMarketplace: (name: string, cwd?: string) => Promise<void>
+  fetchMarketplacePluginDetail: (marketplace: string, plugin: string, cwd?: string) => Promise<void>
   clearMarketplaceSelection: () => void
   fetchPluginDetail: (id: string, cwd?: string) => Promise<void>
   reloadPlugins: (cwd?: string, sessionId?: string) => Promise<PluginReloadSummary>
@@ -55,6 +57,7 @@ export type PluginActionTarget = {
 
 export const usePluginStore = create<PluginStore>((set, get) => ({
   plugins: [],
+  pluginsContext: null,
   marketplacePresets: [],
   registeredMarketplaces: [],
   discoveredMarketplace: null,
@@ -75,7 +78,15 @@ export const usePluginStore = create<PluginStore>((set, get) => ({
 
   fetchPlugins: async (cwd) => {
     const requestVersion = ++listRequestVersion
-    set({ isLoading: true, error: null })
+    const context = cwd ?? ''
+    const { selectedPluginContext, pluginsContext } = get()
+    if (selectedPluginContext !== null && selectedPluginContext !== context) get().clearSelection()
+    set({
+      isLoading: true, error: null, pluginsContext: context,
+      ...(pluginsContext !== null && pluginsContext !== context && {
+        plugins: [], marketplaces: [], summary: null, lastReloadSummary: null, lastSessionReload: null, refreshWarning: null,
+      }),
+    })
     try {
       const data = await pluginsApi.list(cwd)
       if (requestVersion !== listRequestVersion) return
@@ -94,27 +105,35 @@ export const usePluginStore = create<PluginStore>((set, get) => ({
     }
   },
 
-  fetchMarketplaceCatalog: async () => {
+  fetchMarketplaceCatalog: async (cwd) => {
     const requestVersion = ++marketplaceCatalogRequestVersion
-    set({ isMarketplaceLoading: true, marketplaceError: null })
+    marketplaceBrowseRequestVersion++
+    marketplaceDetailRequestVersion++
+    set({
+      marketplaceContext: cwd, registeredMarketplaces: [], discoveredMarketplace: null,
+      selectedMarketplacePlugin: null, isMarketplaceLoading: true, marketplaceError: null,
+    })
     try {
       const [{ presets }, { marketplaces }] = await Promise.all([
         pluginsApi.marketplacePresets(),
-        pluginsApi.registeredMarketplaces(),
+        pluginsApi.registeredMarketplaces(cwd),
       ])
       if (requestVersion !== marketplaceCatalogRequestVersion) return
       set({ marketplacePresets: presets, registeredMarketplaces: marketplaces, isMarketplaceLoading: false })
+      const first = marketplaces.find(source => source.allowedByPolicy !== false)
+      if (first) await get().discoverMarketplace(first.name, cwd)
     } catch (err) {
       if (requestVersion !== marketplaceCatalogRequestVersion) return
       set({ isMarketplaceLoading: false, marketplaceError: err instanceof Error ? err.message : String(err) })
     }
   },
 
-  discoverMarketplace: async (name) => {
+  discoverMarketplace: async (name, cwd) => {
     const requestVersion = ++marketplaceBrowseRequestVersion
+    marketplaceDetailRequestVersion++
     set({ isMarketplaceLoading: true, marketplaceError: null, discoveredMarketplace: null, selectedMarketplacePlugin: null })
     try {
-      const discovery = await pluginsApi.discoverMarketplace(name)
+      const discovery = await pluginsApi.discoverMarketplace(name, cwd)
       if (requestVersion !== marketplaceBrowseRequestVersion) return
       set({ discoveredMarketplace: discovery, isMarketplaceLoading: false })
     } catch (err) {
@@ -123,11 +142,11 @@ export const usePluginStore = create<PluginStore>((set, get) => ({
     }
   },
 
-  fetchMarketplacePluginDetail: async (marketplace, plugin) => {
+  fetchMarketplacePluginDetail: async (marketplace, plugin, cwd) => {
     const requestVersion = ++marketplaceDetailRequestVersion
     set({ isMarketplaceLoading: true, marketplaceError: null, selectedMarketplacePlugin: null })
     try {
-      const { detail } = await pluginsApi.marketplacePluginDetail(marketplace, plugin)
+      const { detail } = await pluginsApi.marketplacePluginDetail(marketplace, plugin, cwd)
       if (requestVersion !== marketplaceDetailRequestVersion) return
       set({ selectedMarketplacePlugin: detail, isMarketplaceLoading: false })
     } catch (err) {
@@ -138,7 +157,7 @@ export const usePluginStore = create<PluginStore>((set, get) => ({
 
   clearMarketplaceSelection: () => {
     marketplaceDetailRequestVersion += 1
-    set({ selectedMarketplacePlugin: null, marketplaceError: null })
+    set({ selectedMarketplacePlugin: null, marketplaceError: null, isMarketplaceLoading: false })
   },
 
 
@@ -171,23 +190,7 @@ export const usePluginStore = create<PluginStore>((set, get) => ({
   },
 
   reloadPlugins: async (cwd, sessionId) => {
-    return enqueuePluginMutation(async () => {
-      try {
-        const { summary, session } = await pluginsApi.reload(cwd, sessionId)
-        await get().fetchPlugins(cwd)
-        const selected = get().selectedPlugin
-        if (selected) {
-          await get().fetchPluginDetail(selected.id, cwd)
-        }
-        set({
-          lastReloadSummary: summary,
-          lastSessionReload: session ?? null,
-        })
-        return summary
-      } catch (err) {
-        throw err
-      }
-    }, set)
+    return enqueuePluginMutation(() => reloadForProject(set, get, cwd, sessionId), set)
   },
 
   enablePlugin: async (id, scope, cwd, sessionId) => {
@@ -329,6 +332,30 @@ async function enqueuePluginMutation<T>(
   }
 }
 
+function inProject(state: PluginStore, cwd?: string) {
+  const context = cwd ?? ''
+  return (state.pluginsContext === null || state.pluginsContext === context)
+    && (state.selectedPluginContext === null || state.selectedPluginContext === context)
+}
+
+async function reloadForProject(
+  set: (updater: Partial<PluginStore>) => void,
+  get: () => PluginStore,
+  cwd?: string,
+  sessionId?: string,
+) {
+  // Always reload the session that accepted the change. Only refresh the
+  // visible list and detail if they still belong to that project.
+  const { summary, session } = await pluginsApi.reload(cwd, sessionId)
+  if (!inProject(get(), cwd)) return summary
+  await get().fetchPlugins(cwd)
+  if (!inProject(get(), cwd)) return summary
+  const { selectedPlugin } = get()
+  if (selectedPlugin) await get().fetchPluginDetail(selectedPlugin.id, cwd)
+  if (inProject(get(), cwd)) set({ lastReloadSummary: summary, lastSessionReload: session ?? null })
+  return summary
+}
+
 async function runAction(
   action: () => Promise<{ ok: true; message: string }>,
   set: (updater: Partial<PluginStore>) => void,
@@ -337,30 +364,14 @@ async function runAction(
   sessionId?: string,
   clearSelection = false,
 ): Promise<string> {
-  const { message } = await action()
-
   const selected = get().selectedPlugin
-  if (clearSelection) {
-    detailRequestVersion += 1
-    set({
-      selectedPlugin: null,
-      selectedPluginContext: null,
-      isDetailLoading: false,
-    })
-  }
+  const { message } = await action()
+  if (clearSelection && get().selectedPlugin === selected && inProject(get(), cwd)) get().clearSelection()
 
   try {
-    const { summary, session } = await pluginsApi.reload(cwd, sessionId)
-    await get().fetchPlugins(cwd)
-    if (!clearSelection && selected) {
-      await get().fetchPluginDetail(selected.id, cwd)
-    }
-    set({
-      lastReloadSummary: summary,
-      lastSessionReload: session ?? null,
-    })
+    await reloadForProject(set, get, cwd, sessionId)
   } catch (err) {
-    set({
+    if (inProject(get(), cwd)) set({
       refreshWarning: err instanceof Error ? err.message : String(err),
     })
   }
@@ -386,12 +397,7 @@ async function runBulkAction(
   } catch (err) {
     if (appliedCount > 0) {
       try {
-        const { summary, session } = await pluginsApi.reload(cwd, sessionId)
-        await get().fetchPlugins(cwd)
-        set({
-          lastReloadSummary: summary,
-          lastSessionReload: session ?? null,
-        })
+        await reloadForProject(set, get, cwd, sessionId)
       } catch {
         // Preserve the original mutation failure while best-effort reconciliation runs.
       }
@@ -400,18 +406,9 @@ async function runBulkAction(
   }
 
   try {
-    const { summary, session } = await pluginsApi.reload(cwd, sessionId)
-    await get().fetchPlugins(cwd)
-    const selected = get().selectedPlugin
-    if (selected) {
-      await get().fetchPluginDetail(selected.id, cwd)
-    }
-    set({
-      lastReloadSummary: summary,
-      lastSessionReload: session ?? null,
-    })
+    await reloadForProject(set, get, cwd, sessionId)
   } catch (err) {
-    set({
+    if (inProject(get(), cwd)) set({
       refreshWarning: err instanceof Error ? err.message : String(err),
     })
   }

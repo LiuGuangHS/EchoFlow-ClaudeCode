@@ -2,6 +2,10 @@ import './storageBootstrap'
 import { getEchoFlowInternalDir } from '../../src/utils/echoFlowConfigRoot'
 import { desktopRelaunchArgs } from './storageBootstrap'
 import { PublicAccessManager, readPublicAccessControlResponse } from './services/publicAccess'
+import { RemoteHostManager } from './services/remoteHostManager'
+import { RemoteHostProfiles } from './services/remoteHostProfiles'
+import { openRemoteWorkspace } from './services/remoteWorkspaceView'
+import type { RemoteHostRequest } from '../src/lib/desktopHost/remoteHosts'
 import {
   EchoFlowLoginSession,
   ECHOFLOW_LOGIN_PROFILES,
@@ -22,8 +26,8 @@ import { readStoredDedicatedCredential } from './services/echoFlowDedicatedResto
 import { readSiteRestoreIdentity, readStoredSiteCredential } from './services/echoFlowSiteRestore'
 import { startSiteNetworkBridge, SITE_NETWORK_FORWARD_TIMEOUT_MS, type SiteNetworkBridge } from './services/siteNetworkBridge'
 import { configureP2PSessionPermissions, P2P_PARTITION, p2pEndpointUrl, p2pHostWanted, P2PTerminator } from './services/p2pTerminator'
-import type { AntigravityRequest, DesktopPublicAccessConfiguration, DesktopPublicAccessStatus } from '../src/lib/desktopHost/types'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, screen, session, systemPreferences, WebContentsView, webContents } from 'electron'
+import type { AntigravityRequest, DesktopLaunchAtLogin, DesktopPublicAccessConfiguration, DesktopPublicAccessStatus } from '../src/lib/desktopHost/types'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, nativeTheme, Notification, powerMonitor, powerSaveBlocker, safeStorage, screen, session, systemPreferences, WebContentsView, webContents } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import path from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -44,6 +48,7 @@ import {
 } from './services/claudeCodeRuntime'
 import { DeepSeekHarnessRuntime } from './services/deepseekHarnessRuntime'
 import { AntigravityCli } from './services/antigravityCli'
+import { installAntigravityRuntime, publishAntigravityRuntime } from './services/antigravityRuntimeChannel'
 import { discoverRuntimes, probeRuntimePath } from './services/runtimeDiscovery'
 import { DataMigration } from './services/dataMigration'
 import { desktopMoveRelaunchArgs } from './services/desktopStorageMove'
@@ -52,7 +57,7 @@ import { formatBytes } from '../src/lib/formatBytes'
 import { clearDesktopStorageInjections, restoreDesktopLaunchEnvironment } from './services/desktopStorageProvenance'
 import { areStorageWritesFrozen, setStorageWritesFrozen } from './services/storageMaintenance'
 import { resolveRelocatedAttachmentPath } from '../../src/utils/storageRelocations'
-import { appendHostDiagnostic, electronHostDiagnosticsFile, sanitizeHostDiagnostic } from './services/sidecarManager'
+import { appendHostDiagnostic, electronHostDiagnosticsFile, installRemoteImHost, installWorkspaceBrowserSidecar, sanitizeHostDiagnostic } from './services/sidecarManager'
 import { openDialog, saveDialog } from './services/dialogs'
 import { openExternalUrl, openSystemPath, openSystemSettingsUrl, showItemInFolder } from './services/shell'
 import {
@@ -63,6 +68,9 @@ import {
 import { createNativeMenuNavigation, installApplicationMenu, installRendererContextMenu } from './services/menu'
 import { saveWorkspaceBrowserPdf } from './services/workspaceBrowserPdf'
 import { workspaceBrowserMenuPosition } from './services/workspaceBrowserMenu'
+import { WorkspaceBrowserAutomation } from './services/workspaceBrowserAutomation'
+import { bindWorkspaceBrowserChannel } from './services/workspaceBrowserChannel'
+import type { WorkspaceBrowserAutomationReply } from '../src/lib/workspace/browserGuestContract'
 import type { WorkspaceBrowserMenuOptions } from '../src/lib/desktopHost/types'
 import { DeepLinkHandler, extractDeepLinkFromArgs } from './services/deepLinkHandler'
 import { acquireSingleInstanceLock } from './services/singleInstance'
@@ -119,6 +127,8 @@ import { createIdlePowerHost, installIdlePowerLifecycle } from './services/idleP
 import { installPreventSleepLifecycle, PreventSleepService, readPreventSleepActivity } from './services/preventSleep'
 import { writeWindowSmokeSnapshot } from './services/windowSmoke'
 import { loadAndRevealMainWindow } from './services/windowStartup'
+import { createLaunchAtLogin, withoutLoginSwitch } from './services/launchAtLogin'
+import { setNotificationBadge } from './services/notificationBadge'
 import {
   PetWindowController,
   readPetWindowPosition,
@@ -144,7 +154,7 @@ import {
   installFullScreenKey,
   installWindowLifecycle,
   readWindowState,
-  refreshWindowsDragHitTest,
+  installWindowsDragRefresh,
   restoreWindowMaximized,
   saveWindowState,
   showMainWindow,
@@ -157,6 +167,12 @@ import {
 // storageBootstrap completes the cold storage barrier before these imports execute.
 
 let mainWindow: BrowserWindow | null = null
+const launchAtLogin = createLaunchAtLogin(app)
+let mainWindowRequested = false
+function requestMainWindow() {
+  mainWindowRequested = true
+  showMainWindow(mainWindow, app)
+}
 let serverRuntime: ElectronServerRuntime | null = null
 let dataMigration: DataMigration | null = null
 const hostOperations = new Set<Promise<unknown>>()
@@ -165,11 +181,13 @@ let siteNetworkBridge: SiteNetworkBridge | null = null
 let deepSeekHarnessRuntime: DeepSeekHarnessRuntime | null = null
 const antigravityCli = new AntigravityCli({
   appVersion: app.getVersion(),
+  onIdentityChange: publishAntigravityRuntime,
   openExternal: openExternalUrl,
   fetchManifest: (url, signal) => session.defaultSession.fetch(url, { signal, credentials: 'omit', redirect: 'error' }),
 })
 let deepSeekHarnessWindow: BrowserWindow | null = null
 let publicAccessManager: PublicAccessManager | null = null
+let remoteHosts: RemoteHostManager | undefined
 /** The WebRTC endpoint phones upgrade to; runs only while remote access is wanted (see p2pHostWanted). */
 let p2pTerminator: P2PTerminator | null = null
 let p2pSessionConfigured = false
@@ -177,6 +195,8 @@ let updaterService: ElectronUpdaterService | null = null
 let terminalService: ElectronTerminalService | null = null
 let previewService: ElectronPreviewService | null = null
 let workspaceBrowserService: ElectronWorkspaceBrowserService | null = null
+let workspaceBrowserAutomation: WorkspaceBrowserAutomation | undefined
+let reportBrowserAvailability: ((ready: boolean) => void) | undefined
 let boundWorkspaceBrowserSession: Electron.Session | undefined
 let petWindowController: PetWindowController | null = null
 const traceWindows = new Map<string, BrowserWindow>()
@@ -190,14 +210,18 @@ function updateTrayServiceStatus(serviceStatus: typeof trayServiceStatus) {
   trayController?.update({ serviceStatus })
 }
 const nativeMenuNavigation = createNativeMenuNavigation(
-  () => showMainWindow(mainWindow, app),
+  requestMainWindow,
   () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(ELECTRON_EVENT_CHANNELS.nativeMenuNavigate)
     }
   },
 )
-const deepLinkHandler = new DeepLinkHandler(() => mainWindow?.webContents.send(ELECTRON_EVENT_CHANNELS.deepLink))
+let echoflowsihubAttempt: { id: string; check: () => void } | undefined
+const deepLinkHandler = new DeepLinkHandler(
+  () => mainWindow?.webContents.send(ELECTRON_EVENT_CHANNELS.deepLink),
+  () => echoflowsihubAttempt?.check(),
+)
 let idlePowerRendererGeneration = 0
 let idlePowerService: IdlePowerService | null = null
 let idlePowerInitialization: Promise<IdlePowerService> | null = null
@@ -355,6 +379,7 @@ async function openTraceWindow(sessionId: string) {
     openExternal: openExternalUrl,
     rendererEntry: rendererEntry(),
   })
+  await installRendererContextMenu(traceWindow, () => readLocalePreference(app) ?? resolveSupportedLocale(app.getPreferredSystemLanguages()))
   await loadRendererEntry(traceWindow, {
     traceWindow: '1',
     traceSessionId: sessionId,
@@ -669,7 +694,7 @@ function getServerRuntime() {
 
 function relaunchDesktop(args = desktopRelaunchArgs) {
   const restore = restoreDesktopLaunchEnvironment(app.getPath('userData'))
-  try { app.relaunch({ args }) } finally { restore() }
+  try { app.relaunch({ args: withoutLoginSwitch(args) }) } finally { restore() }
 }
 
 function restartDesktop() {
@@ -705,7 +730,7 @@ function getDataMigration() {
         if (!root || request.source !== app.getPath('userData')) throw new Error('Cold move does not match the active complete root')
         const restore = clearDesktopStorageInjections(request.source)
         try {
-          app.relaunch({ args: desktopMoveRelaunchArgs(process.argv.slice(1), root, request) })
+          app.relaunch({ args: desktopMoveRelaunchArgs(withoutLoginSwitch(process.argv.slice(1)), root, request) })
           isQuitting = true
           app.quit()
         } catch (error) { restore(); isQuitting = false; throw error }
@@ -752,6 +777,37 @@ function getP2PTerminator() {
 /** What the settings page reads: the connection, plus the direct-connection host's own state. */
 function publicAccessStatus(status: DesktopPublicAccessStatus): DesktopPublicAccessStatus {
   return { ...status, p2pState: p2pTerminator?.state ?? 'off' }
+}
+
+function getRemoteHosts() {
+  remoteHosts ??= new RemoteHostManager({
+    store: () => new RemoteHostProfiles(getEchoFlowInternalDir(), {
+      isEncryptionAvailable: () => safeStorage.isEncryptionAvailable() &&
+        (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend() !== 'basic_text'),
+      encryptString: value => safeStorage.encryptString(value),
+      decryptString: value => safeStorage.decryptString(value),
+    }),
+    transport: (url, init) => fetch(url, init),
+    local: async () => {
+      const runtime = getServerRuntime()
+      return { baseUrl: await runtime.getServerUrl(), token: runtime.getLocalAccessToken() }
+    },
+    open: openExternalUrl,
+    view: (url, token, expired, offline) => {
+      if (!mainWindow || mainWindow.isDestroyed()) throw new Error('Desktop window unavailable')
+      return openRemoteWorkspace(mainWindow, partition => new WebContentsView({
+        webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false, webviewTag: false },
+      }), url, token, expired, offline)
+    },
+    changed: connection => {
+      if (connection.activeId !== 'local') {
+        workspaceBrowserAutomation?.reset()
+        workspaceBrowserService?.closeAll()
+      }
+      if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(ELECTRON_EVENT_CHANNELS.remoteHostChanged, connection)
+    },
+  })
+  return remoteHosts
 }
 
 function getPublicAccessManager() {
@@ -915,6 +971,12 @@ const loadCustomPetCatalog = createCustomPetCatalogLoader(() => loadCustomPets({
     inspectImageSize: ({ data }) => nativeImage.createFromBuffer(data).getSize(),
   }))
 
+function activeWorkspaceBrowserUrl() {
+  if (isQuitting || remoteHosts?.activeId !== 'local' || dataMigration?.running || areStorageWritesFrozen() ||
+      !mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return null
+  return serverRuntime?.getActiveServerUrl() ?? null
+}
+
 function workspaceBrowserDownloadsDir() {
   return app.getPath('downloads')
 }
@@ -996,6 +1058,12 @@ function requireMainWindow(event: Electron.IpcMainInvokeEvent) {
   }
 }
 
+function desktopSettingsWindow(event: Electron.IpcMainInvokeEvent) {
+  if (isQuitting || !mainWindow || mainWindow.isDestroyed() || event.sender !== mainWindow.webContents ||
+      event.senderFrame !== event.sender.mainFrame) throw new Error('Main desktop frame required')
+  return mainWindow
+}
+
 function registerHandler<T>(
   channel: ElectronIpcChannel,
   handler: (event: Electron.IpcMainInvokeEvent, payload: unknown) => T | Promise<T>,
@@ -1039,12 +1107,14 @@ function unsupported(name: string): never {
 }
 
 function emitNotificationAction(payload: unknown) {
-  showMainWindow(mainWindow, app)
+  requestMainWindow()
   mainWindow?.webContents.send(ELECTRON_EVENT_CHANNELS.notificationAction, payload)
 }
 
 function broadcastLocaleChanged(locale: Locale) {
   trayController?.update({ locale })
+  void installApplicationMenu(app, () => mainWindow, process.platform, nativeMenuNavigation.navigate, locale)
+    .catch(error => console.error('[desktop] failed to refresh application menu', error))
   for (const window of BrowserWindow.getAllWindows()) {
     if (window.isDestroyed()) continue
     window.webContents.send(ELECTRON_EVENT_CHANNELS.appLocaleChanged, locale)
@@ -1078,6 +1148,11 @@ async function handleCommandInvoke(payload: unknown): Promise<unknown> {
 }
 
 function registerIpcHandlers() {
+  registerHandler(ELECTRON_IPC_CHANNELS.remoteHost, (event, payload) => {
+    requireMainWindow(event)
+    if (event.senderFrame !== event.sender.mainFrame || isQuitting) throw new Error('Main desktop frame required')
+    return getRemoteHosts().request(payload as RemoteHostRequest)
+  })
   registerHandler(ELECTRON_IPC_CHANNELS.windowTakeNativeMenuNavigation, event => {
     requireMainWindow(event)
     if (event.senderFrame !== event.sender.mainFrame) throw new Error('Native navigation requires the main frame')
@@ -1093,7 +1168,19 @@ function registerIpcHandlers() {
         return openEchoFlowSiHubLogin({
           serverUrl: await runtime.getServerUrl(), localAccessToken: runtime.getLocalAccessToken(),
           bridgeToken: echoFlowSiteBridgeToken, signal,
-          createWindow: partition => echoFlowLoginView.createWindow(partition),
+          openExternal: openExternalUrl,
+          onSyncFailed() {
+            if (!event.sender.isDestroyed()) event.sender.send(ELECTRON_EVENT_CHANNELS.echoflowsihubSyncFailed, attemptId)
+          },
+          onCheck(check) {
+            const owner = currentWindow(event)
+            echoflowsihubAttempt = { id: attemptId, check }
+            owner.on('focus', check)
+            return () => {
+              owner.off('focus', check)
+              echoflowsihubAttempt = undefined
+            }
+          },
         })
       }, 'dedicated')
     }
@@ -1102,6 +1189,11 @@ function registerIpcHandlers() {
   registerHandler(ELECTRON_IPC_CHANNELS.echoFlowLoginSetBounds, (_event, payload) => {
     const { attemptId, bounds } = payload as { attemptId: string; bounds: PreviewBounds | null }
     echoFlowLoginView.setBounds(attemptId, bounds)
+  })
+  registerHandler(ELECTRON_IPC_CHANNELS.echoFlowLoginCheck, (_event, payload) => {
+    if (echoflowsihubAttempt && echoflowsihubAttempt.id === (payload as { attemptId: string }).attemptId) {
+      echoflowsihubAttempt.check()
+    }
   })
   registerHandler(ELECTRON_IPC_CHANNELS.echoFlowLoginCancel, (_event, payload) => {
     echoFlowLoginView.cancel((payload as { attemptId: string }).attemptId)
@@ -1134,6 +1226,17 @@ function registerIpcHandlers() {
   registerHandler(ELECTRON_IPC_CHANNELS.publicAccessSetAutoStart, (_event, payload) => publicAccessStatus(getPublicAccessManager().setAutoStart(payload as boolean)))
   registerHandler(ELECTRON_IPC_CHANNELS.publicAccessSetP2PEnabled, (_event, payload) => publicAccessStatus(getPublicAccessManager().setP2PEnabled(payload as boolean)))
   registerHandler(ELECTRON_IPC_CHANNELS.appGetVersion, () => app.getVersion())
+  registerHandler(ELECTRON_IPC_CHANNELS.runtimeGetLaunchAtLogin, event => {
+    desktopSettingsWindow(event)
+    return launchAtLogin.get()
+  })
+  registerHandler(ELECTRON_IPC_CHANNELS.runtimeSetLaunchAtLogin, (event, payload) => {
+    desktopSettingsWindow(event)
+    return launchAtLogin.set(payload as DesktopLaunchAtLogin)
+  })
+  registerHandler(ELECTRON_IPC_CHANNELS.notificationSetBadgeCount, (event, payload) => {
+    setNotificationBadge(app, desktopSettingsWindow(event), nativeImage, payload as number)
+  })
   registerHandler(ELECTRON_IPC_CHANNELS.powerGetIdleActionState, async () => (await getIdlePowerService()).getState())
   registerHandler(ELECTRON_IPC_CHANNELS.powerConfigureIdleAction, async (_event, payload) => (await getIdlePowerService()).configure(payload as IdlePowerSettings))
   registerHandler(ELECTRON_IPC_CHANNELS.powerCancelIdleAction, async () => { (await getIdlePowerService()).cancel() })
@@ -1444,6 +1547,11 @@ function registerIpcHandlers() {
   registerHandler(ELECTRON_IPC_CHANNELS.previewSetZoom, (_event, payload) => getPreviewService().setZoomFactor(payload))
   registerHandler(ELECTRON_IPC_CHANNELS.previewClose, () => getPreviewService().close())
   registerHandler(ELECTRON_IPC_CHANNELS.previewMessage, (event, payload) => getPreviewService().message(payload, event.sender))
+  registerHandler(ELECTRON_IPC_CHANNELS.workspaceBrowserAutomationReply, (event, payload) => {
+    requireMainWindow(event)
+    if (isQuitting || remoteHosts?.activeId !== 'local' || event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) return false
+    return workspaceBrowserAutomation?.reply(payload as WorkspaceBrowserAutomationReply) ?? false
+  })
   registerHandler(ELECTRON_IPC_CHANNELS.workspaceBrowserCreate, (event, payload) => {
     // Pages are guests of the main window's renderer. Trace and pet windows
     // load the same preload, so without this a secondary window could register
@@ -1626,6 +1734,7 @@ function registerIpcHandlers() {
 }
 
 async function createMainWindow() {
+  const hiddenLogin = !mainWindowRequested && launchAtLogin.shouldHide(process.argv, !!trayController)
   const restoredState = readWindowState(app, screen.getAllDisplays())
   const bounds = windowOptionsFromState(restoredState)
   const identityPaths = { desktopRoot: appRoot(), resourcesPath: process.resourcesPath }
@@ -1641,6 +1750,7 @@ async function createMainWindow() {
     ...windowChromeOptionsForPlatform(process.platform),
     webPreferences: {
       preload: preloadPath(),
+      additionalArguments: launchAtLogin.supported ? ['--echoflow-supports-login-item'] : [],
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -1689,22 +1799,56 @@ async function createMainWindow() {
   )
   mainWindow.webContents.on('render-process-gone', () => antigravityCli.cancelLogin())
   mainWindow.webContents.once('destroyed', () => antigravityCli.cancelLogin())
+  const browserOwner = mainWindow
+  const browserContents = browserOwner.webContents
+  const clearBadge = () => {
+    if (mainWindow === browserOwner) setNotificationBadge(app, browserOwner, nativeImage, 0)
+  }
+  browserContents.on('render-process-gone', clearBadge)
+  browserContents.once('destroyed', clearBadge)
+  const releaseRemoteHost = () => { if (mainWindow === browserOwner) remoteHosts?.reset() }
+  browserContents.on('render-process-gone', releaseRemoteHost)
+  browserContents.once('destroyed', releaseRemoteHost)
+  const automation = new WorkspaceBrowserAutomation(
+    mainWindow, getWorkspaceBrowserService(), activeWorkspaceBrowserUrl,
+    event => browserContents.send(ELECTRON_EVENT_CHANNELS.workspaceBrowserAutomation, event),
+    ready => reportBrowserAvailability?.(ready),
+  )
+  workspaceBrowserAutomation = automation
+  const resetWorkspaceBrowser = () => {
+    if (workspaceBrowserAutomation !== automation) return
+    automation.reset()
+    workspaceBrowserService?.closeAll()
+  }
+  browserContents.on('render-process-gone', resetWorkspaceBrowser)
+  browserContents.once('destroyed', () => {
+    resetWorkspaceBrowser()
+    if (workspaceBrowserAutomation === automation) workspaceBrowserAutomation = undefined
+  })
   installPreviewCleanupOnRendererNavigation(mainWindow.webContents, () => {
+    clearBadge()
+    releaseRemoteHost()
     antigravityCli.cancelLogin()
     previewService?.close()
     // A renderer reload discards every workspace tab, so the pages behind them
     // have to go too rather than linger as orphaned webContents.
-    workspaceBrowserService?.closeAll()
+    resetWorkspaceBrowser()
   })
 
   installWindowLifecycle({
     app,
     window: mainWindow,
-    shouldQuit: () => isQuitting,
+    shouldQuit: () => isQuitting || (process.platform !== 'darwin' && !trayController),
   })
   installFullScreenKey(mainWindow, process.platform)
+  installWindowsDragRefresh(mainWindow)
 
   const window = mainWindow
+  window.once('closed', () => {
+    if (mainWindow !== window) return
+    mainWindow = null
+    if (!isQuitting && process.platform !== 'darwin' && !trayController) app.quit()
+  })
   const diagnosticsFile = electronHostDiagnosticsFile(process.env)
   const recordRendererDiagnostic = (detail: string) => {
     const sanitized = sanitizeHostDiagnostic(detail)
@@ -1734,8 +1878,11 @@ async function createMainWindow() {
 
   await loadAndRevealMainWindow({
     load: () => loadRendererEntry(mainWindow!),
-    beforeReveal: () => restoreWindowMaximized(mainWindow!, restoredState),
-    reveal: () => showMainWindow(mainWindow, app),
+    stayHidden: () => hiddenLogin && !mainWindowRequested && !window.isDestroyed() && !window.isVisible(),
+    beforeReveal: () => {
+      if (!isQuitting && !window.isDestroyed()) restoreWindowMaximized(window, restoredState)
+    },
+    reveal: () => { if (!isQuitting) showMainWindow(window, app) },
     onLoadFailure: (error) => {
       const detail = sanitizeHostDiagnostic(error instanceof Error ? error.message : String(error))
       console.error(`[desktop] failed to load Electron renderer: ${detail}`)
@@ -1746,13 +1893,16 @@ async function createMainWindow() {
       )
     },
   })
-  refreshWindowsDragHitTest(mainWindow, process.platform)
+  if (hiddenLogin && !window.isDestroyed() && !window.isVisible()) {
+    window.once('show', () => restoreWindowMaximized(window, restoredState))
+  }
   writeWindowSmokeSnapshot(mainWindow, 'after-final-show')
 }
 
 if (!acquireSingleInstanceLock(app, () => mainWindow, url => deepLinkHandler.handle(url))) {
   process.exit(0)
 }
+app.on('second-instance', () => { mainWindowRequested = true })
 
 if (process.defaultApp) {
   if (process.argv.length >= 2 && process.argv[1]) {
@@ -1764,15 +1914,45 @@ if (process.defaultApp) {
 app.on('open-url', (event, url) => {
   event.preventDefault()
   deepLinkHandler.handle(url)
-  showMainWindow(mainWindow, app)
+  requestMainWindow()
 })
 const deepLinkUrl = extractDeepLinkFromArgs(process.argv)
-if (deepLinkUrl) deepLinkHandler.handle(deepLinkUrl)
+if (deepLinkUrl) {
+  mainWindowRequested = true
+  deepLinkHandler.handle(deepLinkUrl)
+}
+
+const disposeBrowserSidecar = installWorkspaceBrowserSidecar((channel, hostId) => {
+  const binding = bindWorkspaceBrowserChannel(channel, async (owner, signal, changed) => {
+    // The sidecar starts before the main window and can survive renderer reloads.
+    if (!workspaceBrowserAutomation) throw new Error('Workspace browser unavailable')
+    return workspaceBrowserAutomation.driver(owner, signal, changed)
+  }, owner => owner.hostId === hostId && !!activeWorkspaceBrowserUrl(), workspaceBrowserAutomation?.available ?? false)
+  if (channel.signal.aborted) return
+  reportBrowserAvailability = binding.setAvailable
+  channel.signal.addEventListener('abort', () => {
+    if (reportBrowserAvailability === binding.setAvailable) reportBrowserAvailability = undefined
+  }, { once: true })
+})
+app.once('will-quit', disposeBrowserSidecar)
+app.once('will-quit', installAntigravityRuntime(() => antigravityCli.refreshRuntime()))
+app.once('will-quit', installRemoteImHost(async () => {
+  if (isQuitting || dataMigration?.running || areStorageWritesFrozen() || !serverRuntime?.getActiveServerUrl()) {
+    throw new Error('IM host unavailable')
+  }
+  await serverRuntime.restartAdaptersSidecars()
+}))
 
 registerIpcHandlers()
 
 app.whenReady().then(async () => {
   applyWindowsAppUserModelId(app)
+  let starting = true
+  app.on('activate', () => {
+    if (isQuitting) return
+    requestMainWindow()
+    if (!starting && !mainWindow) void createMainWindow()
+  })
   powerMonitor.on('suspend', () => idlePowerService?.stop())
   powerMonitor.on('resume', () => { if (!isQuitting) idlePowerService?.start() })
   powerMonitor.on('lock-screen', () => { if (idlePowerService?.getState().countdown) idlePowerService.cancel('user-activity') })
@@ -1800,7 +1980,9 @@ app.whenReady().then(async () => {
     console.error('[desktop] failed to start the site network bridge', error)
   }
   try {
-    await getServerRuntime().startServer()
+    if (getRemoteHosts().activeId === 'local' || getPublicAccessManager().getStatus().autoStart) {
+      await getServerRuntime().startServer()
+    }
   } catch (error) {
     console.error('[desktop] failed to start Electron server sidecar', error)
   }
@@ -1812,7 +1994,7 @@ app.whenReady().then(async () => {
       serviceStatus: trayServiceStatus,
       openSettings: () => nativeMenuNavigation.navigate('settings'),
       openMobileConnection: () => nativeMenuNavigation.navigate('mobile-connection'),
-      show: () => showMainWindow(mainWindow, app),
+      show: requestMainWindow,
       quit: () => {
         isQuitting = true
         app.quit()
@@ -1824,18 +2006,11 @@ app.whenReady().then(async () => {
     trayController?.update({ serviceStatus: trayServiceStatus })
   }
   await createMainWindow()
+  starting = false
   scheduleNotificationSmoke({
     env: process.env,
     NotificationClass: Notification,
     onAction: emitNotificationAction,
-  })
-
-  app.on('activate', () => {
-    if (mainWindow) {
-      showMainWindow(mainWindow, app)
-      return
-    }
-    void createMainWindow()
   })
 
   // A saved tunnel can wait on cloudflared and public network verification.
@@ -1868,6 +2043,7 @@ app.on('before-quit', event => {
     antigravity: () => antigravityCli.dispose(),
     preview: () => { previewService?.close() },
     workspaceBrowser: () => { workspaceBrowserService?.closeAll() },
+    remoteHosts: () => remoteHosts?.reset(),
     pet: () => { petWindowController?.dispose() },
     deepSeekHarness: () => {
       deepSeekHarnessWindow?.close()

@@ -1,7 +1,29 @@
-import { describe, expect, it } from 'vitest'
-import { resolveMobileShellLayout } from './mobileShellLayout'
+import { act, renderHook } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { resolveMobileShellLayout, useMobileShellLayout } from './mobileShellLayout'
 
 describe('resolveMobileShellLayout', () => {
+  it('changes shell when the primary pointer changes at the same width', () => {
+    const listeners = new Set<() => void>()
+    let coarse = false
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      get matches() { return query === '(pointer: coarse)' && coarse },
+      addEventListener: (_: string, cb: () => void) => listeners.add(cb),
+      removeEventListener: (_: string, cb: () => void) => listeners.delete(cb),
+    }))
+    const hook = renderHook(() => useMobileShellLayout(false))
+    try {
+      expect(hook.result.current).toBe('desktop')
+      coarse = true
+      act(() => { listeners.forEach(listener => listener()) })
+      expect(hook.result.current).toBe('tablet')
+    } finally {
+      hook.unmount()
+      vi.unstubAllGlobals()
+    }
+    expect(listeners.size).toBe(0)
+  })
+
   it('keeps Electron on the desktop shell at any size', () => {
     expect(resolveMobileShellLayout({ desktopRuntime: true, coarsePointer: true, narrow: true })).toBe('desktop')
   })

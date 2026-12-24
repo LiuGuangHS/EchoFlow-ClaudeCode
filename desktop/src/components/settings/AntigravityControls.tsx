@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { isModelReasoningEffort } from '../../../../src/shared/modelReasoning'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { useTranslation } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
 import type { AntigravityRequest, AntigravityResult } from '@/lib/desktopHost/types'
+import type { AntigravityAccount } from '@/types/antigravity'
 
-type Account = Extract<AntigravityResult, { state: 'signed-in' | 'signed-out' }>
+type Account = AntigravityAccount | Extract<AntigravityResult, { state: 'signed-out' }>
 type Release = Extract<AntigravityResult, { version: string }>
 type Failure = Extract<AntigravityResult, { state: 'error' }>['reason']
 
@@ -60,13 +62,18 @@ export function AntigravityControls({ onUpdated }: { onUpdated: () => void }) {
     if (result.state === 'error') {
       if (attempt.current && result.reason !== 'invalidCode') dismiss(result.reason)
       else setError(result.reason)
-      if (request.action === 'check' || request.action === 'update') setRelease(undefined)
-      if (request.action === 'inspect' || request.action === 'logout') setAccount(undefined)
+      if (request.action === 'check' || request.action === 'update' || result.reason === 'missing') setRelease(undefined)
+      if (request.action === 'inspect' || request.action === 'logout' || request.action === 'update' || result.reason === 'missing' ||
+          (request.action === 'submit' && result.reason !== 'invalidCode')) setAccount(undefined)
       return
     }
     attempt.current = undefined
     setExpiresAt(undefined)
-    if (result.state === 'cancelled') return
+    if (result.state === 'cancelled') {
+      setAccount(undefined)
+      setRelease(current => current?.state === 'updated' ? current : undefined)
+      return
+    }
     if (result.state === 'signed-in' || result.state === 'signed-out') {
       setAccount(result)
       if (request.action === 'submit' && result.state === 'signed-out') setError('authFailed')
@@ -75,18 +82,39 @@ export function AntigravityControls({ onUpdated }: { onUpdated: () => void }) {
       if (request.action === 'update') {
         setAccount(undefined)
         onUpdated()
+        if (account) void run({ action: 'inspect' })
       }
     }
   }
 
   const busy = Boolean(pending)
+  const signedIn = account?.state === 'signed-in' ? account : undefined
+  const currentModel = signedIn?.models?.find(model => model.id === signedIn.currentModelId)
+  const effort = signedIn?.currentEffortLevel
+  const effortLabel = effort && isModelReasoningEffort(effort) ? t(`settings.general.effort.${effort}`) : effort
+  const details = [signedIn?.tierName, signedIn?.version].filter(Boolean).join(' · ')
   return (
-    <div className="mt-2 grid gap-2 text-xs text-[var(--color-text-secondary)]">
+    <div className="mt-2 grid min-w-0 gap-2 text-xs text-[var(--color-text-secondary)]">
       {account && <p role="status" className="break-words">
         {account.state === 'signed-in'
           ? account.account ?? t('settings.runtime.antigravity.signedIn')
           : t('settings.runtime.antigravity.signedOut')}
       </p>}
+      {details && <p className="break-words">{details}</p>}
+      {signedIn?.models?.length ? (
+        <details className="min-w-0">
+          <summary className="cursor-pointer break-words">{[t('trace.models'), currentModel?.name].filter(Boolean).join(' · ')}</summary>
+          {effortLabel && <p className="mt-1 break-words">{t('model.effort')} · {effortLabel}</p>}
+          <ul className="mt-1 grid max-h-40 gap-1 overflow-auto">
+            {signedIn.models.map(model => (
+              <li key={model.id} aria-current={model.id === signedIn.currentModelId || undefined} className="break-words">
+                <span>{model.name}</span>
+                {model.id !== model.name && <code className="ml-1 break-all text-[var(--color-text-tertiary)]">{model.id}</code>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       {expiresAt ? (
         <form className="grid gap-2" onSubmit={event => {
           event.preventDefault()
@@ -105,8 +133,8 @@ export function AntigravityControls({ onUpdated }: { onUpdated: () => void }) {
           <Button size="sm" variant="secondary" disabled={busy} loading={pending === 'inspect'} onClick={() => void run({ action: 'inspect' })}>
             {t('settings.runtime.antigravity.inspect')}
           </Button>
-          {account?.state === 'signed-out' && (
-            <Button size="sm" disabled={busy} loading={pending === 'login'} onClick={() => void run({ action: 'login', attemptId: crypto.randomUUID() })}>
+          {account && (
+            <Button size="sm" variant={signedIn ? 'secondary' : 'primary'} disabled={busy} loading={pending === 'login'} onClick={() => void run({ action: 'login', attemptId: crypto.randomUUID() })}>
               {t('settings.runtime.antigravity.login')}
             </Button>
           )}

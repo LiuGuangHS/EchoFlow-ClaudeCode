@@ -15,15 +15,18 @@ import { useIdlePowerStore } from './stores/idlePowerStore'
 import { IdlePowerStatus } from './components/power/IdlePowerStatus'
 import { getTraceLaunchRequest } from '@/lib/traceLaunch'
 import { TraceSession } from '@/pages/TraceSession'
+import { RemoteHostBoundary } from '@/components/remote/RemoteHostBoundary'
+import { ThemeHost } from '@/features/theme/ThemeHost'
 
 export function App() {
   const launch = getTraceLaunchRequest()
-  const content = launch.windowMode && launch.sessionId
+  const standalone = launch.windowMode && !!launch.sessionId
+  const page = launch.windowMode && launch.sessionId
     ? <div className="flex h-screen min-h-0 flex-col overflow-hidden"><TraceSession sessionId={launch.sessionId} standalone /></div>
     : <ConnectedApp />
-  return isPublicAccessRuntime()
-    ? <RemoteAccessGate>{content}</RemoteAccessGate>
-    : content
+  const content = <><ThemeHost standalone={standalone} />{page}</>
+  if (isPublicAccessRuntime()) return <RemoteAccessGate>{content}</RemoteAccessGate>
+  return standalone ? content : <RemoteHostBoundary>{content}</RemoteHostBoundary>
 }
 
 function ConnectedApp() {

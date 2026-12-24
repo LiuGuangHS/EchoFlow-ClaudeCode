@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useReducer, useState } from 'react'
+import { subscribeConnection } from '../api/connectionLifetime'
 import { ChartNoAxesColumn, CircleAlert, Share2 } from 'lucide-react'
 
-import { activityStatsApi, type ActivityStatsResponse } from '../api/activityStats'
+import { activityStatsApi, type ActivityStatsResponse, type ActivityStatsSource, type RollingStats } from '../api/activityStats'
 import { SettingsPageHeader } from '@/components/settings/SettingsSection'
 import { Button } from '@/components/ui/Button'
+import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { type Locale, useTranslation } from '../i18n'
 import { useSettingsStore } from '../stores/settingsStore'
@@ -15,11 +17,51 @@ import { TokenHero } from '../features/tokenUsage/TokenHero'
 import { TokenSkills } from '../features/tokenUsage/TokenSkills'
 import { TokenStreamChart } from '../features/tokenUsage/TokenStreamChart'
 import { formatTokenAmount } from '../features/tokenUsage/formatTokenUnits'
-import { getDailyTokenMap } from '../features/tokenUsage/heatmapModel'
+import { DATE_LOCALES, getDailyTokenMap } from '../features/tokenUsage/heatmapModel'
 import { getProfileAvatarSource, useActivityProfile } from '../features/tokenUsage/useActivityProfile'
 import { buildDailyModelSeries, rankModels } from '../features/tokenUsage/usageModel'
 
 const STREAM_DAYS = 90
+
+function RollingUsage({ source, locale }: { source: ActivityStatsSource; locale: Locale }) {
+  const t = useTranslation()
+  const [usage, setUsage] = useState<RollingStats | null>(null)
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let controller: AbortController | undefined
+    const cancel = () => {
+      clearTimeout(timer)
+      controller?.abort()
+    }
+    const refresh = async () => {
+      cancel()
+      if (document.visibilityState === 'hidden') return
+      controller = new AbortController()
+      const { signal } = controller
+      try {
+        const next = await activityStatsApi.getRolling(source, signal)
+        if (!signal.aborted) setUsage(next)
+      } catch {
+        if (!signal.aborted) setUsage(null)
+      }
+      if (!signal.aborted) timer = setTimeout(refresh, 30_000)
+    }
+    void refresh()
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      cancel()
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [source])
+  if (!usage) return null
+  const relative = new Intl.RelativeTimeFormat(DATE_LOCALES[locale], { numeric: 'auto' })
+  const range = `${relative.format(-usage.windowHours, 'hour')} – ${relative.format(0, 'second')}`
+  return (
+    <output aria-label={range} className="text-xs tabular-nums text-[var(--color-text-secondary)]">
+      {range} · {t('settings.activity.tokenValue', { tokens: formatTokenAmount(usage.totalTokens, locale).text })}
+    </output>
+  )
+}
 
 function formatTaskDuration(duration: number | undefined, locale: Locale, t: ReturnType<typeof useTranslation>) {
   if (!duration || duration <= 0) return t('settings.activity.noDuration')
@@ -78,10 +120,17 @@ function LoadingSkeleton() {
 }
 
 export function ActivitySettings({ browserMode = false }: { browserMode?: boolean }) {
+  const [connection, refresh] = useReducer((version: number) => version + 1, 0)
+  useLayoutEffect(() => subscribeConnection(refresh), [connection])
+  return <ActivityReport key={connection} browserMode={browserMode} />
+}
+
+function ActivityReport({ browserMode }: { browserMode: boolean }) {
   const t = useTranslation()
   const locale = useSettingsStore((state) => state.locale)
   const profile = useActivityProfile(browserMode)
   const [stats, setStats] = useState<ActivityStatsResponse | null>(null)
+  const [source, setSource] = useState<ActivityStatsSource>('all')
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [shareOpen, setShareOpen] = useState(false)
@@ -90,8 +139,11 @@ export function ActivitySettings({ browserMode = false }: { browserMode?: boolea
     let cancelled = false
     setIsLoading(true)
     setError(null)
+    setStats(null)
+    setShareOpen(false)
 
-    activityStatsApi.getStats('all')
+    const request = source === 'all' ? activityStatsApi.getStats('all') : activityStatsApi.getStats('all', source)
+    request
       .then((nextStats) => {
         if (!cancelled) setStats(nextStats)
       })
@@ -105,7 +157,7 @@ export function ActivitySettings({ browserMode = false }: { browserMode?: boolea
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [source])
 
   const otherLabel = t('settings.activity.otherModels')
   const models = useMemo(() => rankModels(stats, otherLabel), [stats, otherLabel])
@@ -166,6 +218,21 @@ export function ActivitySettings({ browserMode = false }: { browserMode?: boolea
         }
       />
 
+      <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+        <SegmentedControl<ActivityStatsSource>
+          className="max-w-full"
+          appearance="chip"
+          label={t('session.activity.section.sources')}
+          value={source}
+          onChange={setSource}
+          items={[
+            { value: 'all', label: t('trace.filter.all') },
+            { value: 'claude', label: 'Claude' },
+            { value: 'antigravity', label: 'Antigravity' },
+          ]}
+        />
+        {!browserMode && <RollingUsage key={source} source={source} locale={locale} />}
+      </div>
       {isLoading ? (
         <LoadingSkeleton />
       ) : error ? (

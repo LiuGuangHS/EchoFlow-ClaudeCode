@@ -379,7 +379,19 @@ export async function installDesktopNotificationClickListener(
   }
 }
 
+type Completion = (sessionId: string, key: string) => void
+const completionListeners = new Set<Completion>()
+
+export function onCompletion(listener: Completion) {
+  completionListeners.add(listener)
+  return () => { completionListeners.delete(listener) }
+}
+
 export async function notifyDesktop(options: DesktopNotificationOptions): Promise<boolean> {
+  // A local chime and unread state are independent of OS notification permission.
+  if (options.cooldownScope === 'agent-completion' && options.target?.type === 'session' && options.dedupeKey) {
+    for (const listener of completionListeners) listener(options.target.sessionId, options.dedupeKey)
+  }
   if (!useSettingsStore.getState().desktopNotificationsEnabled) {
     return false
   }

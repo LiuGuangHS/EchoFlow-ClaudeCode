@@ -1,9 +1,12 @@
+import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MenuItemConstructorOptions } from 'electron'
 import type { WorkspaceBrowserMenuFactory } from './workspaceBrowserMenu'
+import { WorkspaceBrowserAutomation } from './workspaceBrowserAutomation'
+import type { WorkspaceBrowserAutomationEvent } from '../../src/lib/workspace/browserGuestContract'
 import type { WorkspaceBrowserEvent, WorkspaceBrowserMenuOptions } from '../../src/lib/desktopHost/types'
 import {
   ElectronWorkspaceBrowserService,
@@ -14,32 +17,21 @@ import {
   type WorkspaceBrowserWebContentsLike,
 } from './workspaceBrowser'
 
-type AnyHandler = (...args: never[]) => void
-
-class FakeSession implements WorkspaceBrowserSessionLike {
-  downloadHandlers: Array<
-    (event: unknown, item: WorkspaceBrowserDownloadItemLike, webContents: unknown) => void
-  > = []
-
-  on(
-    _event: 'will-download',
-    handler: (event: unknown, item: WorkspaceBrowserDownloadItemLike, webContents: unknown) => void,
-  ) {
-    this.downloadHandlers.push(handler)
-    return this
-  }
+class FakeSession extends EventEmitter implements WorkspaceBrowserSessionLike {
+  cookies = { flushStore: vi.fn(async () => {}) }
 
   startDownload(item: WorkspaceBrowserDownloadItemLike, webContents: unknown) {
-    for (const handler of this.downloadHandlers) handler({}, item, webContents)
+    this.emit('will-download', {}, item, webContents)
   }
 }
 
-class FakeDownloadItem implements WorkspaceBrowserDownloadItemLike {
+class FakeDownloadItem extends EventEmitter implements WorkspaceBrowserDownloadItemLike {
   received = 0
   state = 'progressing'
-  private handlers = new Map<string, Array<(event: unknown, state: string) => void>>()
 
-  constructor(private readonly filename: string, private readonly total: number) {}
+  constructor(private readonly filename: string, private readonly total: number) {
+    super()
+  }
 
   getFilename() {
     return this.filename
@@ -61,23 +53,28 @@ class FakeDownloadItem implements WorkspaceBrowserDownloadItemLike {
     return this.state
   }
 
-  on(event: 'updated' | 'done', handler: (event: unknown, state: string) => void) {
-    const existing = this.handlers.get(event) ?? []
-    existing.push(handler)
-    this.handlers.set(event, existing)
-    return this
-  }
-
   advance(received: number, state: string) {
     this.received = received
     this.state = state
-    for (const handler of this.handlers.get(state === 'progressing' ? 'updated' : 'done') ?? []) {
-      handler({}, state)
-    }
+    this.emit(state === 'progressing' ? 'updated' : 'done', {}, state)
   }
 }
 
-class FakeWebContents implements WorkspaceBrowserWebContentsLike {
+class FakeDebugger extends EventEmitter {
+  attached = false
+  isAttached() { return this.attached }
+  attach() { this.attached = true }
+  detach = vi.fn(() => {
+    this.attached = false
+    this.emit('detach')
+  })
+  sendCommand = vi.fn(async (method: string): Promise<unknown> => {
+    if (method === 'Page.getLayoutMetrics') return { cssContentSize: { width: 640, height: 480 } }
+    return { data: 'FRESH' }
+  })
+}
+
+class FakeWebContents extends EventEmitter implements WorkspaceBrowserWebContentsLike {
   id = 0
   loadedUrls: string[] = []
   scripts: string[] = []
@@ -115,7 +112,7 @@ class FakeWebContents implements WorkspaceBrowserWebContentsLike {
   forwardEntries = 0
   session = new FakeSession()
   windowOpenHandler: ((details: { url: string }) => { action: 'deny' }) | null = null
-  capturePage = vi.fn(async () => ({ toDataURL: () => 'data:image/png;base64,VIEWPORT' }))
+  capturePage = vi.fn(async () => ({ toDataURL: (): string => 'data:image/png;base64,VIEWPORT' }))
   debugger: {
     isAttached(): boolean
     attach(protocolVersion?: string): void
@@ -123,7 +120,6 @@ class FakeWebContents implements WorkspaceBrowserWebContentsLike {
     sendCommand(method: string, commandParams?: Record<string, unknown>): Promise<unknown>
   } | undefined = undefined
   printToPDF = vi.fn(async () => new Uint8Array([1, 2, 3, 4]))
-  private handlers = new Map<string, AnyHandler[]>()
 
   get navigationHistory() {
     return this.history
@@ -177,13 +173,6 @@ class FakeWebContents implements WorkspaceBrowserWebContentsLike {
     this.windowOpenHandler = handler
   }
 
-  on(event: string, handler: AnyHandler) {
-    const existing = this.handlers.get(event) ?? []
-    existing.push(handler)
-    this.handlers.set(event, existing)
-    return this
-  }
-
   setZoomFactor(factor: number) {
     this.zoomFactors.push(factor)
     this.zoomFactor = factor
@@ -211,12 +200,6 @@ class FakeWebContents implements WorkspaceBrowserWebContentsLike {
 
   isFocused() {
     return this.focused
-  }
-
-  emit(event: string, ...args: unknown[]) {
-    for (const handler of this.handlers.get(event) ?? []) {
-      (handler as (...input: unknown[]) => void)(...args)
-    }
   }
 }
 
@@ -1149,6 +1132,352 @@ describe('Electron workspace browser service', () => {
 
 
 describe('browser recovery boundaries', () => {
+  const owner = { hostId: 'local', sessionId: 'session', turnId: 'turn', messageId: 'message', runId: 'run' }
+
+  it('refuses to reassign a user-created blank guest or a tab already registered to another owner', async () => {
+    const h = createHarness()
+    const existing = await h.open('manual')
+    const events: WorkspaceBrowserAutomationEvent[] = []
+    const host = new WorkspaceBrowserAutomation(h.parent, h.service, () => 'http://127.0.0.1:3456',
+      event => events.push(event), vi.fn())
+    host.reply({ type: 'ready' })
+    for (const tabId of ['manual', 'claimed']) {
+      const pending = host.driver(owner, new AbortController().signal, vi.fn())
+      const open = events.at(-1)
+      if (open?.type !== 'open') throw new Error('Expected an allocation request')
+      const guest = { tabId, webContentsId: existing.id, storageId: 'store-manual' }
+      expect(host.reply({ type: 'register', requestId: open.requestId, guest })).toBe(false)
+      await expect(pending).rejects.toThrow('cancelled')
+      expect(existing.closed).toBe(0)
+    }
+    await h.service.navigate('manual', 'http://127.0.0.1/')
+    expect(existing.loadedUrls).toEqual(['http://127.0.0.1/'])
+    h.service.closeAll()
+  })
+
+  it.each(['abort', 'reset', 'changed host'] as const)(
+    'drops a late guest completion after %s and destroys only that allocation',
+    async reason => {
+      const h = createHarness()
+      const existing = await h.open('manual')
+      const fresh = h.newGuest()
+      const events: WorkspaceBrowserAutomationEvent[] = []
+      let url = 'http://127.0.0.1:3456'
+      const host = new WorkspaceBrowserAutomation(h.parent, h.service, () => url, event => events.push(event), vi.fn())
+      const controller = new AbortController()
+      const pending = host.driver(owner, controller.signal, vi.fn())
+      expect(events).toEqual([])
+      host.reply({ type: 'ready' })
+      host.reply({ type: 'ready' })
+      expect(events).toHaveLength(1)
+      const open = events[0]
+      if (open?.type !== 'open') throw new Error('Expected an allocation request')
+      const requestId = open.requestId
+      const guest = { tabId: 'new', webContentsId: fresh.id, storageId: 'store-new' }
+      expect(host.reply({ type: 'register', requestId, guest })).toBe(true)
+      expect(host.reply({ type: 'register', requestId, guest })).toBe(false)
+      if (reason === 'abort') controller.abort()
+      if (reason === 'reset') host.reset()
+      if (reason === 'changed host') url = 'http://127.0.0.1:3457'
+      expect(host.reply({ type: 'complete', requestId, ok: true })).toBe(false)
+      await expect(pending).rejects.toThrow('cancelled')
+      expect(events.at(-1)).toEqual({ type: 'cancel', requestId })
+      expect(fresh.closed).toBe(1)
+      expect(existing.closed).toBe(0)
+      h.service.closeAll()
+    },
+  )
+
+  it.each(['manual', 'navigate', 'crash', 'close'] as const)(
+    'ends only the bound automation command on %s and detaches before returning',
+    async reason => {
+      const h = createHarness()
+      const changed = vi.fn()
+      const driver = h.service.automationDriver(h.parent, async scope => {
+        const guest = await h.open(scope.sessionId)
+        guest.debugger = new FakeDebugger()
+        return { owner: scope, tabId: scope.sessionId, storageId: 'store-' + scope.sessionId, webContentsId: guest.id }
+      }, ({ tabId }) => h.service.close(tabId))
+      const signal = new AbortController().signal
+      const [first, other] = await Promise.all([
+        driver(owner, signal, changed), driver({ ...owner, sessionId: 'other' }, signal, vi.fn()),
+      ])
+      const url = 'http://127.0.0.1/'
+      await first.run({ action: 'navigate', url }, signal)
+      await other.run({ action: 'navigate', url }, signal)
+      const guest = requireGuest(h, 0)
+      const cdp = guest.debugger as FakeDebugger
+      cdp.sendCommand.mockReturnValueOnce(new Promise(() => {}))
+      const request = new AbortController()
+      const pending = first.run({ action: 'observe' }, request.signal)
+      expect(cdp.attached).toBe(true)
+      if (reason === 'manual') request.abort()
+      if (reason === 'navigate') guest.emit('did-start-navigation', {}, url, false, true)
+      if (reason === 'crash') guest.emit('render-process-gone', {}, { reason: 'crashed' })
+      if (reason === 'close') h.service.close(first.tabId)
+      expect(cdp.attached).toBe(false)
+      await expect(pending).rejects.toThrow()
+      expect(cdp.detach).toHaveBeenCalledOnce()
+      expect(cdp.listenerCount('detach')).toBe(0)
+      expect(first.closed.aborted).toBe(reason === 'crash' || reason === 'close')
+      if (reason === 'navigate') {
+        expect(changed).toHaveBeenCalledOnce()
+        guest.emit('did-navigate', {}, url)
+        guest.emit('did-finish-load')
+        await expect(first.run({ action: 'type', text: 'obsolete', documentId: 0 }, signal)).rejects.toThrow('changed')
+        expect(cdp.sendCommand).toHaveBeenCalledOnce()
+      }
+      await other.run({ action: 'type', documentId: 0, text: 'ok' }, signal)
+      expect(requireGuest(h, 1).debugger?.sendCommand).toHaveBeenCalledWith('Input.insertText', { text: 'ok' })
+      other.dispose(true)
+      expect(requireGuest(h, 1).closed).toBe(1)
+      h.service.closeAll()
+      expect(h.sharedSession.cookies.flushStore).toHaveBeenCalledOnce()
+    },
+  )
+
+  it('checks the live window, registration and guest before granting automation', async () => {
+    const h = createHarness()
+    const page = await h.open('a')
+    const registration = { tabId: 'a', owner, storageId: 'store-a', webContentsId: page.id }
+    const signal = new AbortController().signal
+    const driver = h.service.automationDriver(h.parent, async () => registration, vi.fn())
+    const foreign = h.service.automationDriver(fakeParent(), async () => registration, vi.fn())
+    await expect(foreign(owner, signal, vi.fn())).rejects.toThrow('owner')
+    await expect(driver({ ...owner, hostId: 'remote' }, signal, vi.fn())).rejects.toThrow('owner')
+    const bound = await driver(owner, signal, vi.fn())
+    await expect(driver(owner, signal, vi.fn())).rejects.toThrow('fresh')
+    const cdp = new FakeDebugger()
+    cdp.attach()
+    page.debugger = cdp
+    await expect(bound.run({ action: 'observe' }, signal)).rejects.toThrow('in use')
+    expect(cdp.detach).not.toHaveBeenCalled()
+    h.parent.isDestroyed.mockReturnValue(true)
+    await expect(bound.run({ action: 'navigate', url: 'http://127.0.0.1/' }, signal)).rejects.toThrow('owner')
+    expect(page.loadedUrls).toHaveLength(0)
+    h.service.closeAll()
+  })
+
+  it('can revalidate the still-visible document after manual cancellation of provisional navigation', async () => {
+    const h = createHarness()
+    const guest = await h.open('a')
+    const driver = h.service.automationDriver(h.parent, async () => ({
+      tabId: 'a', owner, storageId: 'store-a', webContentsId: guest.id,
+    }), vi.fn())
+    const signal = new AbortController().signal
+    const page = await driver(owner, signal, vi.fn())
+    const original = 'http://127.0.0.1/'
+    const next = original + 'next'
+    await page.run({ action: 'navigate', url: original }, signal)
+    const cdp = new FakeDebugger()
+    guest.debugger = cdp
+    guest.loadResult = new Promise(() => {})
+    const cancel = new AbortController()
+    const pending = page.run({ action: 'navigate', url: next }, cancel.signal)
+    guest.emit('did-start-navigation', {}, next, false, true)
+    guest.url = original
+    cancel.abort()
+    await expect(pending).rejects.toThrow()
+    expect(guest.stops).toBe(1)
+    guest.emit('did-fail-load', {}, -3, 'ERR_ABORTED', next, true)
+    guest.emit('did-stop-loading')
+    cdp.sendCommand.mockResolvedValueOnce({ result: { value: 'original page' } })
+    await expect(page.run({ action: 'observe' }, signal)).resolves.toMatchObject({ url: original, documentId: 1 })
+    h.service.closeAll()
+  })
+
+  it('invalidates a pending capture on a main-frame history change without a start event', async () => {
+    const h = createHarness()
+    const page = await h.open('history', { url: 'https://example.test/' })
+    let captured!: () => void
+    const started = new Promise<void>(resolve => { captured = resolve })
+    let finish!: () => void
+    page.capturePage.mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ toDataURL: () => 'data:image/png;base64,OLD' })
+      captured()
+    }))
+    const pending = h.service.capture('history', 'viewport')
+    await started
+    expect(page.capturePage).toHaveBeenCalledOnce()
+    page.emit('did-navigate-in-page', {}, 'https://example.test/#new', true)
+    finish()
+    await pending
+    expect(h.events.filter(event => event.type === 'screenshot')).toEqual([])
+    h.service.closeAll()
+  })
+
+  it('keeps same-URL sessions separate when a lost guest remounts and old callbacks arrive', async () => {
+    const h = createHarness()
+    const url = 'https://same.test/'
+    const [old, neighbour] = await Promise.all([h.open('session-a', { url }), h.open('session-b', { url })])
+    for (const guest of [old, neighbour]) {
+      guest.emit('did-start-navigation', {}, url, false, true)
+      guest.emit('did-navigate', {}, url)
+    }
+    old.emit('did-start-navigation', {}, url, false, true)
+    const previous = h.events.filter(event => event.type === 'state' && event.tabId === 'session-a').at(-1)
+    old.destroy()
+    await expect(h.service.create(h.parent, 'session-a', {
+      url, webContentsId: h.newGuest().id, storageId: 'store-session-b',
+    })).rejects.toThrow()
+    const [fresh] = await Promise.all([
+      h.open('session-a', { url }),
+      h.service.create(h.parent, 'session-b', { url, webContentsId: neighbour.id, storageId: 'store-session-b' }),
+    ])
+    fresh.emit('did-start-navigation', {}, url, false, true)
+    fresh.emit('did-navigate', {}, url)
+    fresh.emit('did-finish-load')
+    const latest = h.events.filter(event => event.type === 'state' && event.tabId === 'session-a').at(-1)
+    expect(latest?.type === 'state' && latest.navigationId).toBeGreaterThan(
+      previous?.type === 'state' ? previous.navigationId! : 0,
+    )
+    expect(old.listenerCount('did-start-navigation')).toBe(0)
+    const before = fresh.scripts.length
+    old.emit('did-start-navigation', {}, url, true, true)
+    expect(fresh.scripts).toHaveLength(before)
+    expect(h.service.handleMessageFromView(old, '{}')).toBe(false)
+    h.service.stop('session-a')
+    expect([old.stops, fresh.stops, neighbour.stops]).toEqual([0, 1, 0])
+    expect(neighbour.loadedUrls).toEqual([url])
+    h.service.close('session-a')
+    expect(h.sharedSession.listenerCount('will-download')).toBe(1)
+    h.service.closeAll()
+    expect(h.sharedSession.listenerCount('will-download')).toBe(0)
+    expect(h.sharedSession.cookies.flushStore).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['navigate', 'crash', 'destroy', 'close'] as const)(
+    'releases an owned CDP capture on %s before a delayed command can touch the next document',
+    async action => {
+      const h = createHarness()
+      const url = 'https://same.test/'
+      const guest = await h.open('a', { url })
+      const cdp = new FakeDebugger()
+      guest.debugger = cdp
+      let finish!: (value: unknown) => void
+      cdp.sendCommand.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+      const settled = vi.fn()
+      const old = h.service.capture('a', 'full').then(settled)
+      await new Promise(resolve => setImmediate(resolve))
+      expect(cdp.attached).toBe(true)
+      if (action === 'crash') guest.emit('render-process-gone', {}, { reason: 'crashed' })
+      if (action === 'destroy') guest.destroy()
+      if (action === 'close') h.service.close('a')
+      if (action === 'navigate') guest.emit('did-start-navigation', {}, url, false, true)
+      await new Promise(resolve => setImmediate(resolve))
+      expect(cdp.detach).toHaveBeenCalledTimes(1)
+      expect(cdp.listenerCount('detach')).toBe(0)
+      expect(settled).toHaveBeenCalledTimes(1)
+      if (action === 'crash') {
+        h.service.reload('a')
+        guest.emit('did-start-navigation', {}, url, false, true)
+      }
+      if (action === 'navigate' || action === 'crash') {
+        guest.emit('did-navigate', {}, url)
+        await h.service.capture('a', 'full')
+        expect(h.events.filter(event => event.type === 'screenshot')).toMatchObject([
+          { tabId: 'a', dataUrl: 'data:image/png;base64,FRESH' },
+        ])
+      }
+      const before = [h.events.length, guest.scripts.length, cdp.sendCommand.mock.calls.length]
+      finish({ cssContentSize: { width: 10, height: 10 } })
+      await old
+      await new Promise(resolve => setImmediate(resolve))
+      expect([h.events.length, guest.scripts.length, cdp.sendCommand.mock.calls.length]).toEqual(before)
+    },
+  )
+
+  it('bounds a stalled full capture and never detaches a borrowed debugger', async () => {
+    const h = createHarness({ captureTimeoutMs: 10 })
+    const guest = await h.open('a')
+    const cdp = new FakeDebugger()
+    guest.debugger = cdp
+    cdp.sendCommand.mockReturnValueOnce(new Promise(() => {}))
+    await expect(h.service.capture('a', 'full')).rejects.toThrow('timed out')
+    expect(cdp.detach).toHaveBeenCalledTimes(1)
+    cdp.attached = true
+    await h.service.capture('a', 'full')
+    expect(cdp.detach).toHaveBeenCalledTimes(1)
+    expect(cdp.listenerCount('detach')).toBe(0)
+  })
+
+  it('leaves a replacement debugger attached after the original lease is revoked', async () => {
+    const h = createHarness()
+    const guest = await h.open('a')
+    const cdp = new FakeDebugger()
+    guest.debugger = cdp
+    let finish!: (value: unknown) => void
+    cdp.sendCommand.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    const pending = h.service.capture('a', 'full')
+    await new Promise(resolve => setImmediate(resolve))
+    cdp.attached = false
+    cdp.emit('detach')
+    cdp.attach()
+    finish({ cssContentSize: { width: 10, height: 10 } })
+    await expect(pending).rejects.toThrow()
+    expect(cdp.sendCommand).toHaveBeenCalledTimes(1)
+    expect(cdp.attached).toBe(true)
+    expect(cdp.listenerCount('detach')).toBe(0)
+    expect(h.events.some(event => event.type === 'screenshot')).toBe(false)
+  })
+
+  it('drops a viewport screenshot and pending PDF when the same URL reloads', async () => {
+    const h = createHarness()
+    const url = 'https://same.test/'
+    const guest = await h.open('a', { url })
+    let finish!: () => void
+    const gate = new Promise<void>(resolve => { finish = resolve })
+    guest.capturePage.mockReturnValueOnce(gate.then(() => ({ toDataURL: () => 'old' })))
+    guest.printToPDF.mockReturnValueOnce(gate.then(() => new Uint8Array([123])))
+    const capture = h.service.capture('a', 'viewport')
+    const pdf = h.service.printToPdf('a')
+    await new Promise(resolve => setImmediate(resolve))
+    guest.emit('did-start-navigation', {}, url, false, true)
+    guest.emit('did-navigate', {}, url)
+    const before = guest.scripts.length
+    finish()
+    await Promise.all([capture, pdf])
+    expect(h.events.filter(event => event.type === 'screenshot')).toEqual([])
+    expect(h.pdfWrites).toEqual([])
+    expect(guest.scripts).toHaveLength(before)
+  })
+
+  it('ignores late find results across documents and after stop, but keeps the current request', async () => {
+    const h = createHarness()
+    const url = 'https://same.test/'
+    const guest = await h.open('a', { url })
+    const result = (requestId: number) => guest.emit('found-in-page', {}, {
+      requestId, activeMatchOrdinal: 1, matches: requestId,
+    })
+    h.service.find('a', 'old')
+    guest.emit('did-start-navigation', { url, isMainFrame: true, isSameDocument: false })
+    result(1)
+    guest.emit('did-navigate', {}, url)
+    h.service.find('a', 'new')
+    guest.emit('did-start-navigation', { url, isMainFrame: false, isSameDocument: false })
+    result(2)
+    result(1)
+    h.service.stopFind('a')
+    result(2)
+    expect(h.events.filter(event => event.type === 'found')).toEqual([
+      { type: 'found', tabId: 'a', activeMatchOrdinal: 1, matches: 2 },
+    ])
+  })
+
+  it('restores hidden capture controls when a provisional navigation is cancelled', async () => {
+    const h = createHarness()
+    const guest = await h.open('a')
+    guest.capturePage.mockReturnValueOnce(new Promise(() => {}))
+    const pending = h.service.capture('a', 'viewport')
+    await new Promise(resolve => setImmediate(resolve))
+    const url = 'https://cancelled.test/'
+    guest.emit('did-start-navigation', {}, url, false, true)
+    guest.emit('did-fail-load', {}, -3, 'ERR_ABORTED', url, true)
+    await pending
+    expect(guest.scripts.at(-1)).toBe('globalThis.__PREVIEW_AGENT_SET_CHROME_HIDDEN__?.(false)')
+    expect(h.events.some(event => event.type === 'screenshot')).toBe(false)
+  })
+
   it.each(['completed', 'cancelled', 'interrupted'])('reports %s after closing the source page or session', async (state) => {
     for (const closeAll of [false, true]) {
       const h = createHarness()
@@ -1167,6 +1496,8 @@ describe('browser recovery boundaries', () => {
       expect(new Set(reports.map(event => event.download.id)).size).toBe(1)
       expect(reports.at(-1)?.download.state).toBe(state)
       expect(contents.closed).toBe(1)
+      expect(item.listenerCount('updated')).toBe(0)
+      expect(item.listenerCount('done')).toBe(0)
     }
   })
 
@@ -1341,6 +1672,18 @@ describe('native browser popup lifetime', () => {
     expect(h.menus[0]!.template.find(item => item.id === 'zoomIn')?.enabled).toBe(false)
     expect(h.menus[0]!.template.find(item => item.id === 'zoom')?.label).toContain('200%')
     h.menus[0]!.popup.mock.calls[0]![0].callback()
+    await expect(pending).resolves.toBeNull()
+  })
+
+  it('keeps the original window and storage owner when a duplicate registration is rejected', async () => {
+    const h = menuHarness()
+    const guest = await h.open('wb-menu', { storageId: 'menu' })
+    const options = { storageId: 'menu', webContentsId: guest.id }
+    await expect(h.service.create(fakeParent(), 'wb-menu', options)).rejects.toThrow()
+    await expect(h.service.create(h.parent, 'wb-menu', { ...options, storageId: 'other' })).rejects.toThrow()
+    const pending = h.service.showMenu(h.parent, 'wb-menu', menuOptions)
+    guest.emit('render-process-gone', {}, { reason: 'crashed' })
+    expect(h.menus[0]!.closePopup).toHaveBeenCalledTimes(1)
     await expect(pending).resolves.toBeNull()
   })
 

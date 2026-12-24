@@ -85,6 +85,7 @@ type SessionStore = {
   setSessionsArchived: (ids: string[], archived: boolean) => Promise<ArchiveSessionsResult>
   updateSessionTitle: (id: string, title: string) => void
   updateSessionMessageCount: (id: string, messageCount: number) => void
+  updateSessionWorkDir: (id: string, workDir: string) => void
   updateSessionPermissionMode: (id: string, mode: PermissionMode) => void
   setActiveSession: (id: string | null) => void
 }
@@ -104,6 +105,7 @@ const pendingCreatedSessionIds = new Set<string>()
 // those authoritative names so a later stale `Untitled Session` row cannot
 // erase them while the local index reconciles.
 const pendingSessionTitles = new Map<string, string>()
+const pendingSessionWorkDirs = new Map<string, string>()
 
 export const useSessionStore = create<SessionStore>((set, get) => ({
   sessions: [],
@@ -403,6 +405,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     useTabStore.getState().markSessionsDeleted([id])
     pendingCreatedSessionIds.delete(id)
     pendingSessionTitles.delete(id)
+    pendingSessionWorkDirs.delete(id)
     invalidateRecentProjectsCache()
     useSessionRuntimeStore.getState().clearSelection(id)
     excludeDeletedProjectSessions([id])
@@ -428,6 +431,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
       releaseWorkspaceSession(id)
       pendingCreatedSessionIds.delete(id)
       pendingSessionTitles.delete(id)
+      pendingSessionWorkDirs.delete(id)
       useSessionRuntimeStore.getState().clearSelection(id)
     }
     excludeDeletedProjectSessions(result.successes)
@@ -573,6 +577,15 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
     }))
   },
 
+  updateSessionWorkDir: (id, workDir) => {
+    const current = get().sessions.find(session => session.id === id)
+    if (current?.workDir === workDir && current.workDirExists) return
+    pendingSessionWorkDirs.set(id, workDir)
+    set(state => ({
+      sessions: state.sessions.map(session => session.id === id ? withActiveWorkDir(session, workDir) : session),
+    }))
+  },
+
   updateSessionPermissionMode: (id, mode) => {
     set((s) => ({
       sessions: s.sessions.map((session) =>
@@ -674,6 +687,10 @@ export function reconcileSessionSnapshots(
   })
 }
 
+function withActiveWorkDir(session: SessionListItem, workDir: string): SessionListItem {
+  return { ...session, workDir, workDirExists: true, workspaceState: 'available' }
+}
+
 function mergeSessionList(
   incoming: SessionListItem[],
   currentForTitle: SessionListItem[],
@@ -683,7 +700,10 @@ function mergeSessionList(
 
   for (const item of incoming) {
     const current = currentById.get(item.id)
-    const candidate = applyPendingSessionTitle(preserveLocalTitle(current, item))
+    const titled = applyPendingSessionTitle(preserveLocalTitle(current, item))
+    const pendingDir = pendingSessionWorkDirs.get(item.id)
+    if (item !== current && pendingDir && item.workDir === pendingDir) pendingSessionWorkDirs.delete(item.id)
+    const candidate = pendingDir && item.workDir !== pendingDir ? withActiveWorkDir(titled, pendingDir) : titled
     const existing = byId.get(candidate.id)
     if (!existing || sessionModifiedTime(candidate) > sessionModifiedTime(existing)) {
       byId.set(candidate.id, candidate)

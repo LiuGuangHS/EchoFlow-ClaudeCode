@@ -22,11 +22,15 @@ export function buildMobileSessionGroups(
   runningIds: ReadonlySet<string>,
   attentionIds: ReadonlySet<string>,
   now: number,
+  pinnedIds: readonly string[] = [],
 ): MobileSessionGroup[] {
+  const pins = new Set(pinnedIds)
+  const pinned = new Map<string, SessionListItem>()
   const attention: SessionListItem[] = []
   const rest: SessionListItem[] = []
   for (const session of sessions) {
     if (attentionIds.has(session.id)) attention.push(session)
+    else if (pins.has(session.id)) pinned.set(session.id, session)
     else rest.push(session)
   }
 
@@ -37,6 +41,7 @@ export function buildMobileSessionGroups(
       sessions: [...attention].sort((a, b) => Date.parse(b.modifiedAt) - Date.parse(a.modifiedAt)),
     })
   }
+  if (pinned.size) groups.push({ id: 'pinned', sessions: [...pins].flatMap(id => pinned.get(id) ?? []) })
   return [...groups, ...buildSidebarTaskGroups(rest, runningIds, now)]
 }
 

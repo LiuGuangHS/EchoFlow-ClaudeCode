@@ -17,6 +17,43 @@ const config: ShareableConfig = {
 }
 
 describe('deep link handler', () => {
+  it('passes the complete authorized callback to login without disturbing a pending import', () => {
+    const check = vi.fn()
+    const handler = new DeepLinkHandler(vi.fn(), check)
+    handler.handle('echoflowcode://config/import?v=1&data=' + encodeConfigPayload(config))
+    const callback = 'echoflowcode://oauth/callback?code=fixture%2Dcode&state=' + 's'.repeat(43)
+    handler.handle(callback)
+    expect(handler.take()).toEqual({ config })
+    expect(check).toHaveBeenCalledOnce()
+    expect(check).toHaveBeenCalledWith(callback)
+  })
+
+  it('accepts the single access-denied result and rejects malformed OAuth callbacks without logging their URL', () => {
+    const check = vi.fn()
+    const handler = new DeepLinkHandler(vi.fn(), check)
+    const state = 's'.repeat(43)
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const denied = 'echoflowcode://oauth/callback?error=access_denied&state=' + state
+    handler.handle(denied)
+    expect(check).toHaveBeenCalledOnce()
+    expect(check).toHaveBeenCalledWith(denied)
+
+    const invalid = [
+      'echoflowcode://oauth/callback?code=x&state=' + state + '&state=' + state,
+      'echoflowcode://oauth/callback?code=x&code=y&state=' + state,
+      'echoflowcode://oauth/callback?code=x&state=' + state + '&extra=y',
+      'echoflowcode://oauth/callback?error=server_error&state=' + state,
+      'echoflowcode://oauth/callback?code=x&error=access_denied&state=' + state,
+      'echoflowcode://oauth/callback?code=x&state=invalid',
+      'echoflowcode://other/callback?code=x&state=' + state,
+      'echoflowcode:/oauth/callback?code=x&state=' + state,
+    ]
+    for (const url of invalid) handler.handle(url)
+    expect(check).toHaveBeenCalledOnce()
+    expect(warning.mock.calls.flat().join(' ')).not.toContain('fixture')
+    warning.mockRestore()
+  })
+
   it('accepts only a payload-free app launch and preserves a pending import', () => {
     const notify = vi.fn()
     const handler = new DeepLinkHandler(notify)

@@ -111,6 +111,23 @@ function isInsideWorkDir(path: LocalImagePath, workDir: string): boolean {
   return root.segments.every((segment, index) => same(segment, path.segments[index]!))
 }
 
+/** Resolve a literal, already decoded link against the document. Relative links
+ * can reach siblings, but a leading parent cannot select another workspace. */
+export function workspaceMarkdownPath(ref: string, filePath: string, workDir?: string | null): string | null {
+  if (!ref || /[\0\r\n]/.test(ref) || /^[\\/]{2}/.test(ref)) return null
+  if (isAbsoluteLocalPath(ref) || /^~[\\/]/.test(ref)) return ref
+  const document = parseLocalImagePath(filePath)
+  if (!document) return null
+  const directory = document.segments.slice(0, -1)
+  if (document.root !== 'relative') {
+    const workspace = workDir && parseLocalImagePath(workDir)
+    if (!workDir || !workspace || !isInsideWorkDir(document, workDir)) return null
+    directory.splice(0, workspace.segments.length)
+  }
+  const target = parseLocalImagePath([...directory, ref].join('/'))
+  return target?.root === 'relative' ? localImagePathString(target) : null
+}
+
 /** What the Markdown parser takes out of `\x`: a backslash before punctuation or a symbol. */
 const MARKDOWN_ESCAPE = /\\([\p{P}\p{S}])/gu
 
@@ -304,7 +321,7 @@ export function createWorkspaceMarkdownImageResolver(
     // Fragments-only refs and any remaining scheme (DOMPurify already strips
     // the dangerous ones; this is defense in depth) cannot be local files.
     if (trimmed.startsWith('#')) return null
-    if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null
+    if (!/^[a-z]:[\\/]/i.test(trimmed) && /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null
 
     // A query string or fragment on a local path is meaningless to the file
     // server — and would otherwise land inside the last encoded path segment.
@@ -316,10 +333,13 @@ export function createWorkspaceMarkdownImageResolver(
       // Keep the raw path; a malformed escape simply 404s on the server.
     }
 
+    localPath = localPath.replace(/^\/(?=[a-z]:[\\/])/i, '')
     if (isAbsoluteLocalPath(localPath)) {
       return localFileUrl(context.baseUrl, localPath)
     }
 
+    const relative = workspaceMarkdownPath(localPath, context.filePath, context.workDir)
+    if (relative) return previewFsUrl(context.baseUrl, context.sessionId, relative)
     const mdDir = splitPathSegments(context.filePath).slice(0, -1)
     const stack: string[] = []
     let escapes = 0

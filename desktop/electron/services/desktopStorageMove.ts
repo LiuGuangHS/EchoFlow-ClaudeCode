@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { hostname } from 'node:os'
 import path from 'node:path'
-import { assertMigrationDirectory, assertUnlinkedDirectoryPath, isWithin, readStorageMigrationStatus, type MigrationDirectoryIdentity, type StorageHandoffLaunch, type StorageHandoffPreview, type StorageHandoffRequest } from '../../../src/services/storageMigration'
+import { assertMigrationDirectory, assertUnlinkedDirectoryPath, inspectStorageCopyLink, isWithin, readStorageMigrationStatus, type MigrationDirectoryIdentity, type StorageHandoffLaunch, type StorageHandoffPreview, type StorageHandoffRequest } from '../../../src/services/storageMigration'
 export { prepareStorageHandoff as desktopMovePreview, assertStorageHandoffPreview as assertDesktopMovePreview, armStorageHandoff as armDesktopMove, cancelStorageHandoff as cancelDesktopMove } from '../../../src/services/storageMigration'
 import { resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
 
@@ -86,7 +86,8 @@ export async function inspectDesktopMove(launch: DesktopMoveLaunch, target: stri
   let evidence: IndependentFile | undefined
   if (await exists(home)) for (const id of await fs.readdir(home)) {
     if (!uuid.test(id)) continue
-    const journalFile = await read(path.join(home, id, 'journal.json'))
+    const directory = path.join(home, id)
+    const journalFile = await read(path.join(directory, 'journal.json'))
     const journal = JSON.parse(journalFile.bytes) as { sources: { directory: string; layout?: string; destination?: string; archive?: boolean; handoff?: { relative: string } }[]; entries: { source: number; relative: string; destination: string; original: { digest: string; dev: string; ino: string } }[]; phase: string }
     const entry = journal.entries.find(item => {
       const source = journal.sources[item.source]
@@ -97,8 +98,12 @@ export async function inspectDesktopMove(launch: DesktopMoveLaunch, target: stri
     if (!entry) continue
     if (`${entry.original.digest}:${entry.original.dev}:${entry.original.ino}` !== launch.proof || transaction) throw new Error('Conflicting desktop move transaction evidence')
     transaction = { id, phase: journal.phase }
-    const backup = path.join(home, id, 'sources', String(entry.source), entry.relative)
-    if (await exists(backup)) evidence = await read(backup)
+    const backup = path.join(directory, 'sources', String(entry.source), entry.relative)
+    if (await exists(backup)) {
+      // Use the original request until recovery finishes the verified scratch unlink under lock.
+      const interrupted = journal.phase === 'copying' && (await inspectStorageCopyLink(directory, backup, entry.original.digest)).linked
+      if (!interrupted) evidence = await read(backup)
+    }
   }
   if (status && status.state !== 'ready' && status.id !== transaction?.id) throw new Error('Conflicting active storage transaction and desktop move request')
   const original = path.join(launch.source, relativeRequest(launch.id))

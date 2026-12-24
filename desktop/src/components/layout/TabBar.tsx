@@ -14,6 +14,7 @@ import {
 } from '../../stores/tabClose'
 import { useChatStore } from '../../stores/chatStore'
 import { useSessionStore } from '../../stores/sessionStore'
+import { useWorkbenchPreferences } from '@/stores/workbenchPreferences'
 import { useUIStore } from '../../stores/uiStore'
 import type { UIMessage } from '../../types/chat'
 import { useWorkspaceStore } from '../../stores/workspaceStore'
@@ -110,6 +111,10 @@ type PendingCloseRequest = {
 }
 
 export function TabBar() {
+  const right = useWorkbenchPreferences(state => state.sidebarPosition === 'right')
+  const sidebarOpen = useUIStore(state => state.sidebarOpen)
+  const pan = useRef<{ x: number; left: number } | null>(null)
+  const panned = useRef(false)
   const tabs = useTabStore((s) => s.tabs)
   const activeTabId = useTabStore((s) => s.activeTabId)
   const setActiveTab = useTabStore((s) => s.setActiveTab)
@@ -499,6 +504,16 @@ export function TabBar() {
   }, [moveTab])
 
   const handlePointerMove = useCallback((event: MouseEvent) => {
+    const strip = scrollRef.current
+    if (pan.current && strip) {
+      const distance = pan.current.x - event.clientX
+      if (Math.abs(distance) >= DRAG_START_THRESHOLD) panned.current = true
+      if (panned.current) {
+        userScrolledRef.current = true
+        strip.scrollLeft = pan.current.left + distance
+      }
+      return
+    }
     const pending = pendingDragRef.current
     if (!pending) return
 
@@ -523,16 +538,19 @@ export function TabBar() {
     updateDragOverIndex(targetIndex)
   }, [getTargetIndexFromClientX, updateDragOverIndex])
 
-  const handlePointerUp = useCallback(() => {
-    finalizeDrag(dragOverIndexRef.current)
+  const handlePointerUp = useCallback((event: Event) => {
+    pan.current = null
+    finalizeDrag(event.type === 'blur' ? null : dragOverIndexRef.current)
   }, [finalizeDrag])
 
   useEffect(() => {
     window.addEventListener('mousemove', handlePointerMove)
     window.addEventListener('mouseup', handlePointerUp)
+    window.addEventListener('blur', handlePointerUp)
     return () => {
       window.removeEventListener('mousemove', handlePointerMove)
       window.removeEventListener('mouseup', handlePointerUp)
+      window.removeEventListener('blur', handlePointerUp)
     }
   }, [handlePointerMove, handlePointerUp])
 
@@ -624,6 +642,10 @@ export function TabBar() {
         the content below it, and a rule across the whole strip cuts through it.
       */
       className="flex min-h-[52px] items-stretch bg-[var(--color-surface-sidebar)] select-none"
+      style={right ? {
+        paddingLeft: isDesktopRuntime && /Mac/.test(navigator.platform) ? 80 : undefined,
+        paddingRight: showWindowControls && !sidebarOpen ? 'calc(138px - var(--sidebar-rail-width))' : undefined,
+      } : undefined}
     >
 
       <div data-testid="workspace-session-header" className={hasWorkspaceHeader ? 'flex min-w-0 flex-1 overflow-hidden' : 'contents'}>
@@ -638,6 +660,23 @@ export function TabBar() {
       <div
         ref={scrollRef}
         data-testid="tab-bar-scroll-region"
+        onMouseDownCapture={event => {
+          if (event.button !== 1) return
+          event.preventDefault()
+          panned.current = false
+          const strip = event.currentTarget
+          if (strip.scrollWidth > strip.clientWidth) pan.current = { x: event.clientX, left: strip.scrollLeft }
+        }}
+        onAuxClick={event => {
+          if (event.button !== 1) return
+          event.preventDefault()
+          if (panned.current) {
+            panned.current = false
+            return
+          }
+          const tab = (event.target as Element).closest<HTMLElement>('[data-session-tab]')
+          if (tab?.dataset.sessionTab) handleClose(tab.dataset.sessionTab)
+        }}
         data-desktop-drag-region={isDesktopRuntime ? true : undefined}
         /*
           The 28px chips sit centred in the 52px strip, as the workspace's
@@ -786,7 +825,7 @@ export function TabBar() {
 
 
       {!hasWorkspaceHeader ? rightScrollControl : null}
-      <WindowControls />
+      {!right && <WindowControls />}
       </div>
 
       {contextMenu && (
@@ -916,6 +955,7 @@ const TabItem = forwardRef<HTMLDivElement, {
   return (
     <div
       ref={ref}
+      data-session-tab={tab.sessionId}
       data-dragging={isDragging ? 'true' : 'false'}
       data-active={isActive ? 'true' : 'false'}
       data-attention={needsAttention ? 'true' : 'false'}

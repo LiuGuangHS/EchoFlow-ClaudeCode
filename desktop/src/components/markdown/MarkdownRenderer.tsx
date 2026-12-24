@@ -1,4 +1,5 @@
-import { memo, useMemo, useCallback } from 'react'
+import { nextFence, splitStreamingMarkdown, type StreamingMarkdownSegments } from '@/lib/streamingMarkdownSegments'
+import { memo, useMemo, useCallback, useLayoutEffect, useRef } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { LoaderCircle } from 'lucide-react'
 import DOMPurify from 'dompurify'
@@ -26,6 +27,7 @@ import { isSafeMarkdownImageSource, normalizeMarkdownImageDestination } from '@/
 import { CodeViewer } from '../chat/CodeViewer'
 import { MermaidRenderer } from '../chat/MermaidRenderer'
 import { copyTextToClipboard } from '@/lib/clipboard'
+import { normalizeAudioPaths, prepareMarkdownAudio } from './markdownAudio'
 import { MarkdownHtml, originalMarkdownImageSource } from '@/components/markdown/MarkdownHtml'
 import { t } from '../../i18n'
 
@@ -44,6 +46,7 @@ type Props = {
    * sources survive.
    */
   resolveImageSrc?: (src: string) => string | null
+  resolveAudioSrc?: (src: string) => string | null
   /**
    * Called when an image is clicked (not one inside a link, which belongs to the
    * link), with every image in the text in reading order — sources as they load,
@@ -84,7 +87,6 @@ type MarkdownPart = HtmlPart | CodePart
 const MERMAID_LANGUAGE = 'mermaid'
 const PLAINTEXT_LANGUAGES = new Set(['', 'text', 'plaintext', 'plain'])
 const MERMAID_DIAGRAM_START = /^(graph|flowchart|sequenceDiagram|classDiagram|stateDiagram(?:-v2)?|erDiagram|journey|gantt|pie|gitGraph|mindmap|timeline|requirementDiagram|quadrantChart|xychart-beta|sankey-beta|block-beta|packet-beta|architecture|kanban)\b/i
-const CODE_FENCE_START = /^ {0,3}(`{3,}|~{3,})/
 const MATH_RENDER_CACHE_LIMIT = 200
 const mathRenderCache = new Map<string, string>()
 const MARKDOWN_SANITIZE_CONFIG = {
@@ -300,20 +302,10 @@ function extractMath(content: string): { markdown: string; mathBlocks: MathBlock
   }
 
   for (const line of lines) {
-    const fenceMatch = CODE_FENCE_START.exec(line)
-    if (fenceMatch) {
-      const marker = fenceMatch[1]!.charAt(0)
-      if (!inFence) {
-        flushPendingMarkdown()
-        inFence = marker
-      } else if (inFence === marker) {
-        inFence = null
-      }
-      output += line
-      continue
-    }
-
-    if (inFence) {
+    const next = nextFence(inFence, line)
+    if (inFence || next) {
+      if (!inFence) flushPendingMarkdown()
+      inFence = next
       output += line
     } else {
       pendingMarkdown += line
@@ -373,8 +365,9 @@ function enhanceMarkdownHtml(
   mathBlocks: MathBlock[],
   references: ReferenceLinking,
   resolveImageSrc?: (src: string) => string | null,
+  resolveAudioSrc?: (src: string) => string | null,
 ): HtmlPart {
-  const cleanHtml = DOMPurify.sanitize(html, MARKDOWN_SANITIZE_CONFIG)
+  const cleanHtml = DOMPurify.sanitize(normalizeAudioPaths(html), MARKDOWN_SANITIZE_CONFIG)
 
   const wantsFilePathLinks = references.bare && REFERENCE_HINT_RE.test(cleanHtml)
   // renderCodespan runs on marked's shared renderer and cannot know whether this
@@ -383,7 +376,7 @@ function enhanceMarkdownHtml(
   const needsDomEnhancement = mathBlocks.length > 0
     || wantsFilePathLinks
     || wantsFileLinkStripping
-    || /<(?:a|table|img|source)\b/i.test(cleanHtml)
+    || /<(?:a|table|img|source|audio|video|track)\b/i.test(cleanHtml)
   if (!needsDomEnhancement) {
     return { type: 'html', content: cleanHtml, guessedFilePaths: [] }
   }
@@ -401,6 +394,7 @@ function enhanceMarkdownHtml(
   const container = template.content
   const mathById = new Map(mathBlocks.map((block) => [block.id, block]))
 
+  prepareMarkdownAudio(container, resolveAudioSrc)
   container.querySelectorAll<HTMLImageElement | HTMLSourceElement>('img, source').forEach((image) => {
     const src = image.getAttribute('src')
     if (resolveImageSrc) {
@@ -676,7 +670,22 @@ function reportImageClick(
   })
 }
 
-export const MarkdownRenderer = memo(function MarkdownRenderer({ content, variant = 'default', className, cache = true, streaming = false, onLinkClick, resolveImageSrc, onImageClick, fileLinkVerifier }: Props) {
+export const MarkdownRenderer = memo(function MarkdownRenderer(props: Props) {
+  const previous = useRef<StreamingMarkdownSegments>()
+  const parts = props.streaming && props.content.length >= 2000
+    ? splitStreamingMarkdown(props.content, previous.current)
+    : undefined
+  useLayoutEffect(() => { previous.current = parts }, [parts])
+  // Final output is parsed as one document so reference links and block
+  // structure always agree with the transcript after a reload.
+  if (!parts?.settled.length) return <MarkdownSegment {...props} />
+  return <>
+    {parts.settled.map((content, index) => <MarkdownSegment key={index} {...props} content={content} />)}
+    <MarkdownSegment {...props} content={parts.live} />
+  </>
+})
+
+const MarkdownSegment = memo(function MarkdownSegment({ content, variant = 'default', className, cache = true, streaming = false, onLinkClick, resolveImageSrc, resolveAudioSrc, onImageClick, fileLinkVerifier }: Props) {
   const { html, codeBlocks, mathBlocks } = useMemo(
     () => cache ? getCachedMarkdownParse(content, streaming) : parseMarkdown(content),
     [cache, content, streaming],
@@ -706,7 +715,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, varian
     }
 
     if (codeBlocks.length === 0) {
-      return [enhanceMarkdownHtml(html, mathBlocks, references, resolveImageSrc)]
+      return [enhanceMarkdownHtml(html, mathBlocks, references, resolveImageSrc, resolveAudioSrc)]
     }
 
     const result: MarkdownPart[] = []
@@ -719,18 +728,18 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, varian
 
       const before = remaining.slice(0, idx)
       if (before) {
-        result.push(enhanceMarkdownHtml(before, mathBlocks, references, resolveImageSrc))
+        result.push(enhanceMarkdownHtml(before, mathBlocks, references, resolveImageSrc, resolveAudioSrc))
       }
       result.push({ type: 'code', block })
       remaining = remaining.slice(idx + marker.length)
     }
 
     if (remaining) {
-      result.push(enhanceMarkdownHtml(remaining, mathBlocks, references, resolveImageSrc))
+      result.push(enhanceMarkdownHtml(remaining, mathBlocks, references, resolveImageSrc, resolveAudioSrc))
     }
 
     return result
-  }, [html, codeBlocks, mathBlocks, streaming, onLinkClick, resolveImageSrc])
+  }, [html, codeBlocks, mathBlocks, streaming, onLinkClick, resolveImageSrc, resolveAudioSrc])
 
   // A guessed link is a promise the file is there. Ask once the markup is final;
   // the guesses look like plain code until then, and stay so if the file is not.

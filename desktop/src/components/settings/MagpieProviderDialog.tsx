@@ -57,8 +57,10 @@ export function MagpieProviderDialog({
 }) {
   const t = useTranslation()
   const editing = provider !== undefined
-  const state = useMagpieStore((store) => store.state)
-  const loading = useMagpieStore((store) => store.loading)
+  const state = useMagpieStore(store => provider
+    ? store.editor?.providerId === provider.id ? store.editor.state : null
+    : store.state)
+  const loading = useMagpieStore(store => provider ? store.editor?.loading : store.loading)
   const refresh = useMagpieStore((store) => store.refresh)
   const openApp = useMagpieStore((store) => store.open)
   const createProvider = useProviderStore((store) => store.createProvider)
@@ -81,8 +83,8 @@ export function MagpieProviderDialog({
   const [openUnsupported, setOpenUnsupported] = useState(false)
 
   useEffect(() => {
-    if (open) void refresh({ force: true })
-  }, [open, refresh])
+    if (open) void refresh({ force: true, providerId: provider?.id })
+  }, [open, refresh, provider?.id])
 
   const status = state?.status
   const running = status?.running === true
@@ -99,7 +101,7 @@ export function MagpieProviderDialog({
   const handleOpenApp = async () => {
     const result = await openApp()
     if (result.unsupported) setOpenUnsupported(true)
-    else void refresh({ force: true })
+    else void refresh({ force: true, providerId: provider?.id })
   }
 
   const handleSave = async () => {
@@ -128,7 +130,7 @@ export function MagpieProviderDialog({
         // The server writes each model's window and reply limit onto the new
         // provider when it reads the catalog; do that before it becomes the
         // default so the settings it syncs already carry them.
-        await refresh({ force: true })
+        await refresh({ force: true, providerId: created.id })
         await activateProvider(created.id)
         await fetchSettings()
       }
@@ -194,7 +196,7 @@ export function MagpieProviderDialog({
               {!openUnsupported && (
                 <Button variant="secondary" size="sm" onClick={() => void handleOpenApp()}>{t('settings.providers.magpie.openApp')}</Button>
               )}
-              <Button variant="ghost" size="sm" loading={loading} onClick={() => void refresh({ force: true })}>
+              <Button variant="ghost" size="sm" loading={loading} onClick={() => void refresh({ force: true, providerId: provider?.id })}>
                 {t('settings.providers.magpie.recheck')}
               </Button>
             </div>

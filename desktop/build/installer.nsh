@@ -1,4 +1,5 @@
 !include "LogicLib.nsh"
+!include "x64.nsh"
 !include "getProcessInfo.nsh"
 !include "${BUILD_RESOURCES_DIR}\check-install-processes.nsh"
 !include "${BUILD_RESOURCES_DIR}\product-identity.generated.nsh"
@@ -10,6 +11,7 @@ Var ccHahaProcessHelperWriteBlocked
 
 !ifndef BUILD_UNINSTALLER
 Var ccHahaRecoveryDone
+Var echoFlowInstallerMutex
 Var ccHahaPerUserInstallLocation
 Var ccHahaPerMachineInstallLocation
 Var ccHahaPerUserUninstallString
@@ -403,18 +405,25 @@ Function CcHahaRecoverLegacy
 
   InitPluginsDir
   File /oname=$PLUGINSDIR\recover-legacy-install-data.ps1 "${BUILD_RESOURCES_DIR}\recover-legacy-install-data.ps1"
+  File /oname=$PLUGINSDIR\windows-installer-binary.ps1 "${BUILD_RESOURCES_DIR}\windows-installer-binary.ps1"
   ; Extract from this package, never the old installation the uninstaller may delete.
-  !ifndef ECHOFLOW_INSTALLER_RECOVERY_BINARY
+  StrCpy $R3 "x64"
+  !ifdef ECHOFLOW_INSTALLER_RECOVERY_BINARY
+    File /oname=$PLUGINSDIR\installer-storage-recovery.exe "${ECHOFLOW_INSTALLER_RECOVERY_BINARY}"
+  !else
     !ifdef APP_ARM64
-      !ifndef APP_64
-        !define ECHOFLOW_INSTALLER_RECOVERY_BINARY "${BUILD_RESOURCES_DIR}\..\src-tauri\binaries\installer-storage-recovery-aarch64-pc-windows-msvc.exe"
-      !endif
+      ${If} ${IsNativeARM64}
+        StrCpy $R3 "arm64"
+        File /oname=$PLUGINSDIR\installer-storage-recovery.exe "${BUILD_RESOURCES_DIR}\..\src-tauri\binaries\installer-storage-recovery-aarch64-pc-windows-msvc.exe"
+      ${Else}
+    !endif
+    !ifdef APP_64
+      File /oname=$PLUGINSDIR\installer-storage-recovery.exe "${BUILD_RESOURCES_DIR}\..\src-tauri\binaries\installer-storage-recovery-x86_64-pc-windows-msvc.exe"
+    !endif
+    !ifdef APP_ARM64
+      ${EndIf}
     !endif
   !endif
-  !ifndef ECHOFLOW_INSTALLER_RECOVERY_BINARY
-    !define ECHOFLOW_INSTALLER_RECOVERY_BINARY "${BUILD_RESOURCES_DIR}\..\src-tauri\binaries\installer-storage-recovery-x86_64-pc-windows-msvc.exe"
-  !endif
-  File /oname=$PLUGINSDIR\installer-storage-recovery.exe "${ECHOFLOW_INSTALLER_RECOVERY_BINARY}"
 
   ReadEnvStr $2 APPDATA
   ReadEnvStr $R2 LOCALAPPDATA
@@ -438,7 +447,7 @@ Function CcHahaRecoverLegacy
   ${EndIf}
 
   DetailPrint "Checking registered installations for legacy ${ECHOFLOW_PRODUCT_NAME} data..."
-  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\recover-legacy-install-data.ps1" -PerUserInstallDir "$4" -PerMachineInstallDir "$5" -CandidateInstallDir "$9" -UserDataDir "$2\${ECHOFLOW_PRODUCT_NAME}" -LocalUserDataDir "$R2\${ECHOFLOW_PRODUCT_NAME}" -DesktopPackageName "${ECHOFLOW_PRODUCT_SLUG}" -LegacyDesktopPackageName "${ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME}" -RecoveryBridge "$PLUGINSDIR\installer-storage-recovery.exe" -ProcessName "${PRODUCT_FILENAME}.exe" -ActiveConfigDir "$6" -ActiveConfigManaged "$7" -InstallerIdentitySafety "$8"'
+  nsExec::ExecToStack '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\recover-legacy-install-data.ps1" -PerUserInstallDir "$4" -PerMachineInstallDir "$5" -CandidateInstallDir "$9" -UserDataDir "$2\${ECHOFLOW_PRODUCT_NAME}" -LocalUserDataDir "$R2\${ECHOFLOW_PRODUCT_NAME}" -DesktopPackageName "${ECHOFLOW_PRODUCT_SLUG}" -LegacyDesktopPackageName "${ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME}" -RecoveryBridge "$PLUGINSDIR\installer-storage-recovery.exe" -RecoveryArchitecture "$R3" -ProcessName "${PRODUCT_FILENAME}.exe" -ActiveConfigDir "$6" -ActiveConfigManaged "$7" -InstallerIdentitySafety "$8"'
   Pop $0
   Pop $1
 FunctionEnd
@@ -699,6 +708,29 @@ FunctionEnd
 !macroend
 
 !macro customInit
+  ; An ARM64-only archive has no payload on x64. Stop before the old uninstall.
+  !ifdef APP_ARM64
+    !ifndef APP_64
+      ${IfNot} ${IsNativeARM64}
+        MessageBox MB_ICONSTOP|MB_OK "This installer requires Windows ARM64." /SD IDOK
+        SetErrorLevel 20
+        Quit
+      ${EndIf}
+    !endif
+  !endif
+  ; The builder mutex is per session. Keep the outer setup's cross-session
+  ; handle until process exit, including the gap between recovery and uninstall.
+  ${IfNot} ${UAC_IsInnerInstance}
+    System::Call 'kernel32::CreateMutexW(p 0, i 1, w "Global\${APP_GUID}-install") p.s ?e'
+    Pop $0
+    Pop $echoFlowInstallerMutex
+    ${If} $echoFlowInstallerMutex == 0
+    ${OrIf} $0 == 183
+      MessageBox MB_ICONSTOP|MB_OK "Another installation is active or the installer lock is unavailable." /SD IDOK
+      SetErrorLevel 20
+      Quit
+    ${EndIf}
+  ${EndIf}
   StrCpy $ccHahaRecoveryDone "0"
   ${If} ${UAC_IsInnerInstance}
   ${AndIf} ${Silent}

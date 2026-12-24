@@ -4,14 +4,14 @@ import { publicAssetPath } from '@/lib/publicAsset'
 /**
  * The EchoFlow Code brand mark.
  *
- * This is the *self-owned* app icon shipped in `public/app-icon.png` — the blue
+ * This is the self-owned app icon shipped in public/app-icon.svg, the blue
  * cloud with the `</>` glyph — not the upstream "cc-haha" double-C. The old
  * component rebuilt that upstream mark from inline `<path>` geometry, so
  * restoring the binary icon assets could not change what the app actually
- * showed. Pointing at the asset is what makes the in-app brand match the
+ * showed. Pointing at the source SVG is what makes the in-app brand match the
  * packaged icon.
  *
- * The PNG has its own colours on a transparent ground, so it reads on every
+ * The mark has its own colours on a transparent ground, so it reads on every
  * palette without theme-specific code. `object-contain` keeps the square mark
  * undistorted inside the (slightly wider) legacy boxes, which are preserved so
  * the sidebar rail and the About header keep their exact footprint.
@@ -39,7 +39,7 @@ export function BrandSeal({ size = 'md', className }: BrandSealProps) {
       aria-hidden="true"
       alt=""
       draggable={false}
-      src={publicAssetPath('app-icon.png')}
+      src={publicAssetPath('app-icon.svg')}
       className={cx('flex-shrink-0 object-contain', SIZES[size], className)}
     />
   )

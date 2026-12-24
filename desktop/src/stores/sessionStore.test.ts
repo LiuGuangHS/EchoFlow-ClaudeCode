@@ -114,6 +114,20 @@ describe('sessionStore', () => {
     useSessionRuntimeStore.setState({ selections: {} })
   })
 
+  it('keeps the runtime checkout through a stale index refresh and honors subsequent removal', async () => {
+    const item = makeSession('runtime-worktree', '2026-10-01T00:00:00Z')
+    const workDir = '/workspace/project/.claude/worktrees/desktop-main-abc12345'
+    useSessionStore.setState({ sessions: [item] })
+    const store = useSessionStore.getState()
+    store.updateSessionWorkDir(item.id, workDir)
+    listMock.mockResolvedValueOnce({ sessions: [item], total: 1 })
+    await store.fetchSessions()
+    expect(useSessionStore.getState().sessions[0]).toMatchObject({ workDir, projectRoot: item.projectRoot })
+    listMock.mockResolvedValueOnce({ sessions: [{ ...item, workDir, workDirExists: false, workspaceState: 'worktree_removed' }], total: 1 })
+    await store.fetchSessions()
+    expect(useSessionStore.getState().sessions[0]?.workspaceState).toBe('worktree_removed')
+  })
+
   it('archives a loaded session without releasing its open tab or runtime selection, and rejects a stale list', async () => {
     const item = makeSession('archive-open', '2026-10-01T00:00:00Z')
     useSessionStore.getState().openHistoricalSession(item)

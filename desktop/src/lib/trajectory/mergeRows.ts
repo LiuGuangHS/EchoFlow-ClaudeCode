@@ -60,7 +60,7 @@ export function mergeRowPieces(a: TrajectoryRow, b: TrajectoryRow): TrajectoryRo
   const first = a.ts <= b.ts ? a : b
   const second = first === a ? b : a
   const loc = mergeLoc(a.loc, b.loc)
-  return {
+  const merged: TrajectoryRow = {
     ...second,
     ...first,
     turn: minTurn(a.turn, b.turn),
@@ -87,12 +87,32 @@ export function mergeRowPieces(a: TrajectoryRow, b: TrajectoryRow): TrajectoryRo
     hasThinking: a.hasThinking || b.hasThinking || undefined,
     stopReason: second.stopReason ?? first.stopReason,
   }
+  if (merged.kind === 'assistant' && merged.isError) {
+    delete merged.ttftMs
+    delete merged.durationMs
+    delete merged.tokensPerSecond
+  }
+  return merged
 }
 
 /** Returns a new map with `incoming` merged by id; `current` is not mutated. */
 export function mergeRows(current: ReadonlyMap<string, TrajectoryRow>, incoming: readonly TrajectoryRow[]): Map<string, TrajectoryRow> {
   const next = new Map(current)
-  for (const row of incoming) {
+  // Each page may start with a different request for the same message id.
+  // Preserve the first loaded id and remap its siblings and their tool links.
+  const parents = new Map<string, string>()
+  for (const piece of incoming) {
+    let row = piece
+    if (piece.kind === 'assistant' && piece.messageId) {
+      const base = `a:${piece.messageId}`
+      const previous = next.get(base)
+      const id = previous && previous.requestId !== piece.requestId
+        ? `r:${JSON.stringify([piece.messageId, piece.requestId])}` : base
+      parents.set(piece.id, id)
+      if (id !== piece.id) row = { ...piece, id }
+    } else if (piece.parentId && parents.has(piece.parentId)) {
+      row = { ...piece, parentId: parents.get(piece.parentId) }
+    }
     const existing = next.get(row.id)
     next.set(row.id, existing ? mergeRowPieces(existing, row) : row)
   }

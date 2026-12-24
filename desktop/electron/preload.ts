@@ -4,6 +4,7 @@ import type { DesktopHostUnlisten } from '../src/lib/desktopHost/types'
 import type { ElectronEventChannel, ElectronIpcChannel } from './ipc/channels'
 
 const electronHost = createElectronHost({
+  supportsLaunchAtLogin: process.argv.includes('--echoflow-supports-login-item'),
   getPathForFile(file) {
     return webUtils.getPathForFile(file)
   },

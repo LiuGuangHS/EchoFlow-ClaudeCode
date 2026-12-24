@@ -1,5 +1,5 @@
 import '@testing-library/jest-dom'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { loadFile, loadStatus } = vi.hoisted(() => ({
@@ -201,6 +201,42 @@ afterEach(() => {
 })
 
 describe('content states', () => {
+  it.each([
+    ['demo/声音 #1.mp3', 'binary', 'audio'],
+    ['demo/movie.mov', 'too_large', 'video'],
+  ] as const)('streams %s, shows metadata and releases the player when hidden', (path, state, tag) => {
+    seedEntry(path, { state, size: 3 * 1024 * 1024, version: 'v 1' })
+    const view = renderTab(path)
+    const media = view.container.querySelector(tag)!
+    expect(media).toHaveAttribute('controls')
+    expect(media).not.toHaveAttribute('autoplay')
+    expect(media).toHaveAttribute('preload', 'metadata')
+    const source = new URL(media.getAttribute('src')!)
+    expect(source.pathname).toBe('/preview-fs/session-a/demo/' + encodeURIComponent(path.split('/')[1]!))
+    expect(source.searchParams.get('v')).toBe('v 1')
+    Object.defineProperties(media, {
+      duration: { value: 125.3 }, videoWidth: { value: 1920 }, videoHeight: { value: 1080 },
+    })
+    fireEvent.loadedMetadata(media)
+    expect(view.container).toHaveTextContent('2:05')
+    expect(view.container).toHaveTextContent('3 MB')
+    if (tag === 'video') expect(view.container).toHaveTextContent('1920 × 1080')
+    fireEvent.click(screen.getByRole('button', { name: 'Hide preview' }))
+    expect(view.container.querySelector(tag)).toBeNull()
+  })
+
+  it('honors missing files and retries failed media with a fresh read', () => {
+    seedEntry('clip.mp4', { state: 'missing' })
+    const view = renderTab('clip.mp4')
+    expect(view.container.querySelector('video')).toBeNull()
+    act(() => seedEntry('clip.mp4', { state: 'binary' }))
+    view.rerender(<WorkspaceFileTab sessionId={SESSION} tab={fileTab('clip.mp4')} />)
+    fireEvent.error(view.container.querySelector('video')!)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(loadFile).toHaveBeenCalledWith(SESSION, 'clip.mp4', { force: true })
+    expect(view.container.querySelector('video')).toBeVisible()
+  })
+
   it('gives the empty file picker all the space instead of reserving a blank preview', () => {
     renderTab('')
     expect(screen.queryByTestId('workspace-file-preview')).toBeNull()

@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react'
+import { useWorkbenchPreferences } from '@/stores/workbenchPreferences'
 import { getDisclosure, setDisclosure } from '../../lib/disclosureMemory'
 import { Brain, ChevronRight } from 'lucide-react'
 import { useTranslation } from '../../i18n'
@@ -27,8 +28,10 @@ export function ThinkingBlock({
   disclosureKey?: string
 }) {
   const t = useTranslation()
-  const [localExpanded, setLocalExpanded] = useState(false)
-  const expanded = disclosureKey ? (getDisclosure(disclosureKey) ?? localExpanded) : localExpanded
+  const detailed = useWorkbenchPreferences(state => state.activityDisplay === 'detailed')
+  const [localExpanded, setLocalExpanded] = useState<boolean | undefined>(undefined)
+  const choice = disclosureKey ? getDisclosure(disclosureKey) : undefined
+  const expanded = choice ?? localExpanded ?? detailed
   const contentRef = useRef<HTMLDivElement>(null)
   const displayContent = useMemo(() => content.replace(/\r\n?/g, '\n').trimEnd(), [content])
   const hasDisplayContent = displayContent.trim().length > 0
@@ -151,7 +154,7 @@ export function thinkingPreview(content: string, options: { streaming?: boolean 
     : pickSettledPreviewLine(lines)
 
   return picked.length > THINKING_PREVIEW_MAX_CHARS
-    ? `${picked.slice(0, THINKING_PREVIEW_MAX_CHARS)}…`
+    ? `${picked.slice(0, THINKING_PREVIEW_MAX_CHARS).replace(/[\uD800-\uDBFF]$/, '')}…`
     : picked
 }
 

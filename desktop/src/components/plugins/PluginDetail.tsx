@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
   Bot,
@@ -33,6 +33,7 @@ const CAPABILITY_ORDER: PluginCapabilityKey[] = [
 export function PluginDetail() {
   const {
     selectedPlugin,
+    selectedPluginContext,
     isDetailLoading,
     isApplying,
     clearSelection,
@@ -56,6 +57,10 @@ export function PluginDetail() {
 
   const activeSession = sessions.find((session) => session.id === activeSessionId)
   const currentWorkDir = activeSession?.workDir || undefined
+  const stale = selectedPluginContext != null && selectedPluginContext !== (currentWorkDir ?? '')
+  useEffect(() => {
+    if (stale) clearSelection()
+  }, [clearSelection, stale])
 
   const otherCapabilityItems = useMemo(
     () =>
@@ -66,6 +71,7 @@ export function PluginDetail() {
     [selectedPlugin],
   )
 
+  if (stale) return null
   if (isDetailLoading) {
     return <LoadingState label={t('common.loading')} labelHidden />
   }

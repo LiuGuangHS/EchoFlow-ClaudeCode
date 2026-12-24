@@ -173,7 +173,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   // On a phone any finished reply can be held for copy and select; branching
   // stays with the reply that closes a turn, as on the desktop bar.
   const actionMenu = useMessageActionMenu({
-    copyText: isStreaming ? undefined : content,
+    copyText: isStreaming ? undefined : turnCompletion?.replyText ?? content,
     branchAction: showTurnCompletion ? branchAction : undefined,
   })
 
@@ -211,6 +211,7 @@ export const AssistantMessage = memo(function AssistantMessage({
             streaming={isStreaming}
             onLinkClick={sessionId ? handleLinkClick : undefined}
             resolveImageSrc={resolveAssistantImageSrc}
+            resolveAudioSrc={resolveAssistantImageSrc}
             onImageClick={resolveAssistantImageSrc ? handleImageClick : undefined}
             fileLinkVerifier={fileLinkVerifier}
           />
@@ -279,7 +280,7 @@ export const AssistantMessage = memo(function AssistantMessage({
         */}
         {showTurnCompletion && (
           <MessageActionBar
-            copyText={actionMenu.enabled ? undefined : content}
+            copyText={actionMenu.enabled ? undefined : turnCompletion?.replyText ?? content}
             copyLabel={t('chat.copyReply')}
             branchAction={actionMenu.enabled ? undefined : branchAction}
             align="start"

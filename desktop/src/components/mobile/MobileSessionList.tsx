@@ -1,6 +1,6 @@
 import { SessionScheduleMark } from '@/components/tasks/SessionScheduleMark'
 import { useCallback, useId, useState, type FormEvent, type ReactNode } from 'react'
-import { ChevronRight, PencilLine, Trash2 } from 'lucide-react'
+import { ChevronRight, PencilLine, Pin, PinOff, Trash2 } from 'lucide-react'
 import { useTranslation, type TranslationKey } from '../../i18n'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -16,11 +16,13 @@ import { useChatStore } from '../../stores/chatStore'
 import { useTabStore } from '../../stores/tabStore'
 import { useUIStore } from '../../stores/uiStore'
 import type { SessionListItem } from '../../types/session'
+import type { useSessionPins } from '../layout/useSessionPins'
 import { SessionAttentionMark } from '../layout/SessionAttentionMark'
 import type { MobileSessionGroup, MobileSessionGroupId } from './mobileSessionGroups'
 
 const GROUP_LABEL_KEYS: Record<MobileSessionGroupId, TranslationKey> = {
   attention: 'mobile.group.attention',
+  pinned: 'mobile.group.pinned',
   running: 'sidebar.taskGroup.running',
   today: 'sidebar.taskGroup.today',
   yesterday: 'sidebar.taskGroup.yesterday',
@@ -31,6 +33,7 @@ const GROUP_LABEL_KEYS: Record<MobileSessionGroupId, TranslationKey> = {
 
 type Props = {
   groups: MobileSessionGroup[]
+  pins: ReturnType<typeof useSessionPins>
   runningIds: ReadonlySet<string>
   attentionIds: ReadonlySet<string>
   /** Highlighted row, for the tablet pane where the open session sits beside the list. */
@@ -46,6 +49,7 @@ type Props = {
  */
 export function MobileSessionList({
   groups,
+  pins,
   runningIds,
   attentionIds,
   selectedSessionId = null,
@@ -54,6 +58,8 @@ export function MobileSessionList({
 }: Props) {
   const t = useTranslation()
   const [actionSession, setActionSession] = useState<SessionListItem | null>(null)
+  const pinned = !!actionSession && pins.ids.includes(actionSession.id)
+  const PinIcon = pinned ? PinOff : Pin
   const [renaming, setRenaming] = useState<SessionListItem | null>(null)
   const [renameValue, setRenameValue] = useState('')
   const [pendingDelete, setPendingDelete] = useState<SessionListItem | null>(null)
@@ -95,6 +101,7 @@ export function MobileSessionList({
       addToast({ type: 'error', message: t('mobile.session.deleteFailed') })
       return
     }
+    pins.forget([sessionId])
     useChatStore.getState().disconnectSession(sessionId)
     releaseWorkspaceSession(sessionId)
     useTabStore.getState().closeTab(sessionId)
@@ -149,6 +156,16 @@ export function MobileSessionList({
         testId="mobile-session-actions"
       >
         <div className="flex flex-col p-2" role="menu">
+          {pins.canPin && <SheetAction
+            disabled={pins.saving}
+            icon={<PinIcon size={18} strokeWidth={1.75} aria-hidden="true" />}
+            onClick={() => {
+              if (actionSession) void pins.toggle(actionSession.id)
+              closeActions()
+            }}
+          >
+            {t(pinned ? 'sidebar.unpinSession' : 'sidebar.pinSession')}
+          </SheetAction>}
           <SheetAction icon={<PencilLine size={18} strokeWidth={1.75} aria-hidden="true" />} onClick={startRename}>
             {t('common.rename')}
           </SheetAction>
@@ -267,11 +284,13 @@ function MobileSessionRow({
 function SheetAction({
   icon,
   danger = false,
+  disabled,
   onClick,
   children,
 }: {
   icon: ReactNode
   danger?: boolean
+  disabled?: boolean
   onClick: () => void
   children: ReactNode
 }) {
@@ -279,6 +298,7 @@ function SheetAction({
     <button
       type="button"
       role="menuitem"
+      disabled={disabled}
       onClick={onClick}
       className={`flex min-h-12 items-center gap-3 rounded-[var(--radius-md)] px-3 text-left text-[15px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] active:bg-[var(--color-surface-hover)] ${
         danger ? 'text-[var(--color-error)]' : 'text-[var(--color-text-primary)]'

@@ -92,6 +92,7 @@ export type PluginListResponse = {
 export type RegisteredMarketplace = {
   name: string
   source: string
+  installedCount?: number
   lastUpdated?: string
   autoUpdate: boolean
   allowedByPolicy?: boolean
@@ -107,6 +108,8 @@ export type MarketplacePreset = {
 export type MarketplacePlugin = {
   id: string
   name: string
+  installed?: boolean
+  scope?: PluginScope
   description?: string
   version?: string
   category?: string

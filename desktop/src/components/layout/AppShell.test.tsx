@@ -84,6 +84,7 @@ vi.mock('../../stores/tabStore', () => {
     activeTabId: mocks.tabState.activeTabId,
     setActiveTab: mocks.setActiveTab,
   })
+  useTabStore.subscribe = vi.fn(() => vi.fn())
   useTabStore.getState = () => ({
     restoreTabs: mocks.restoreTabs,
     activeTabId: mocks.tabState.activeTabId,

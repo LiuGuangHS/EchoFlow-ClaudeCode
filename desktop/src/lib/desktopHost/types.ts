@@ -5,6 +5,7 @@ import type {
   AppModeConfig as SettingsAppModeConfig,
 } from '../../types/settings'
 import type { Locale } from '../../i18n/locale'
+import type { WorkspaceBrowserAutomationEvent, WorkspaceBrowserAutomationReply } from '../workspace/browserGuestContract'
 
 // Version 4 requires fresh consent for the Cloudflare public connection modes.
 export const PUBLIC_ACCESS_CONSENT_VERSION = 4
@@ -165,7 +166,7 @@ export type WorkspaceBrowserBounds = PreviewBounds
 
 /** An `echoflowcode://` import link received by the main process. */
 export type EchoFlowLoginEndpoint = 'main' | 'dedicated'
-export type EchoFlowLoginResult = 'authenticated' | 'cancelled' | 'failed' | 'unknown' | 'not_configured' | 'invalid_redirect_uri'
+export type EchoFlowLoginResult = 'authenticated' | 'cancelled' | 'failed' | 'unknown' | 'not_configured' | 'handoff_not_configured' | 'invalid_redirect_uri'
 
 export type DeepSeekHarnessState = 'unavailable' | 'installing' | 'starting' | 'running' | 'stopped' | 'error'
 
@@ -470,6 +471,7 @@ export type DesktopPublicAccessConfiguration = {
 }
 
 export type DesktopPublicAccessStatus = Omit<DesktopPublicAccessConfiguration, 'tunnelToken'> & {
+  diagnostic?: 'proxy-auth' | 'connect-failed' | 'edge-connected' | 'edge-tls' | 'registered'
   state: 'unconfigured' | 'disabled' | 'connecting' | 'online' | 'reconnecting' | 'failed'
   publicUrl: string | null
   /** `token`: Cloudflare refused the saved credential. `route`: while waiting, the tunnel's pushed routes send no hostname to the local gateway. */
@@ -492,7 +494,10 @@ export type DesktopPublicAccessStatus = Omit<DesktopPublicAccessConfiguration, '
   p2pState?: 'off' | 'starting' | 'ready' | 'failed'
 }
 
+export type DesktopLaunchAtLogin = { enabled: boolean; hidden: boolean }
+
 export type DesktopHost = {
+  remoteHosts?: import('./remoteHosts').RemoteHostsBridge
   configImport: {
     take(): Promise<DesktopConfigImport | null>
     ack(): Promise<void>
@@ -512,6 +517,8 @@ export type DesktopHost = {
   echoFlow: {
     openLogin(endpoint: EchoFlowLoginEndpoint | 'echoflowsihub', attemptId: string, bounds: PreviewBounds | null): Promise<EchoFlowLoginResult>
     setLoginBounds(attemptId: string, bounds: PreviewBounds | null): Promise<void>
+    checkLogin?(attemptId: string): Promise<void>
+    onEchoFlowSiHubSyncFailed?(handler: (attemptId: string) => void): Promise<DesktopHostUnlisten>
     cancelLogin(attemptId: string): Promise<void>
     signOut(endpoint?: EchoFlowLoginEndpoint): Promise<void>
     /** Waits for account work to settle and reports whether the account snapshot should be reread. */
@@ -523,6 +530,8 @@ export type DesktopHost = {
     antigravity(request: AntigravityRequest): Promise<AntigravityResult>
   }
   runtime: {
+    getLaunchAtLogin?(): Promise<DesktopLaunchAtLogin>
+    setLaunchAtLogin?(settings: DesktopLaunchAtLogin): Promise<DesktopLaunchAtLogin>
     getServerUrl(): Promise<string>
     getLocalAccessToken(): Promise<string | null>
     getClaudeCode(): Promise<ClaudeCodeRuntimeStatus>
@@ -612,6 +621,7 @@ export type DesktopHost = {
     relaunch(): Promise<void>
   }
   notifications: {
+    setBadgeCount?(count: number): Promise<void>
     permissionState(): Promise<NotificationPermissionState>
     requestPermission(): Promise<NotificationPermissionState>
     send(options: DesktopNotificationOptions): Promise<void>
@@ -652,6 +662,8 @@ export type DesktopHost = {
     onEvent(handler: (event: unknown) => void): Promise<DesktopHostUnlisten>
   }
   browser: {
+    onAutomation?(handler: (event: WorkspaceBrowserAutomationEvent) => void): Promise<DesktopHostUnlisten>
+    replyAutomation?(reply: WorkspaceBrowserAutomationReply): Promise<boolean>
     showMenu(tabId: string, options: WorkspaceBrowserMenuOptions): Promise<WorkspaceBrowserMenuAction | null>
     /** Registers the page's `<webview>` guest with the host and starts `url`. */
     create(

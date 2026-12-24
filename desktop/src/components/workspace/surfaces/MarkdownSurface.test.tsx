@@ -4,6 +4,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { MarkdownSurface } from './MarkdownSurface'
 
+const openLink = vi.hoisted(() => vi.fn(() => true))
+vi.mock('@/lib/openPreviewLink', () => ({ openPreviewLink: openLink }))
+
 function renderSurface(props: Partial<Parameters<typeof MarkdownSurface>[0]> = {}) {
   return render(
     <MarkdownSurface
@@ -23,6 +26,30 @@ function imageSources(container: HTMLElement) {
 describe('MarkdownSurface', () => {
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
+  })
+
+  it.each(['docs/guide.md', '/work/docs/guide.md', 'D:\\work\\docs\\guide.md'])('resolves sibling links once, with their line and workspace boundary from %s', path => {
+    openLink.mockClear()
+    const workDir = path.startsWith('D:') ? 'D:\\work' : '/work'
+    renderSurface({
+      path, workDir,
+      value: '[jump](../src/a%2520b.ts#L12) [clip](media/sample.mp3) [outside](../../other/private.md) [web](https://example.test/doc)',
+    })
+    fireEvent.click(screen.getByText('jump'))
+    fireEvent.click(screen.getByText('clip'))
+    fireEvent.click(screen.getByText('outside'))
+    fireEvent.click(screen.getByText('web'))
+    expect(openLink.mock.calls).toEqual([
+      [{ path: 'src/a%20b.ts', line: 12 }, 'session-1'],
+      [{ path: 'docs/media/sample.mp3' }, 'session-1'],
+      ['https://example.test/doc', 'session-1'],
+    ])
+  })
+
+  it('resolves a relative audio item against its document directory', () => {
+    const { container } = renderSurface({ value: '![listen](../assets/voice%201.wav)' })
+    expect(container.querySelector('audio')?.getAttribute('src')).toContain('/preview-fs/session-1/assets/voice%201.wav')
+    expect(container.querySelector('img')).toBeNull()
   })
 
   it('resolves a relative image against the document directory instead of leaving it raw', () => {

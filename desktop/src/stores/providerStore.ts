@@ -182,6 +182,8 @@ function refreshSessionsForProvider(provider: SavedProvider, activeId: string | 
   }
 }
 
+let providerListVersion = 0
+
 export const useProviderStore = create<ProviderStore>((set, get) => ({
   providers: [],
   providerOrder: [...BUILT_IN_PROVIDER_IDS],
@@ -193,10 +195,13 @@ export const useProviderStore = create<ProviderStore>((set, get) => ({
   error: null,
 
   fetchProviders: async () => {
+    const version = ++providerListVersion
     set({ isLoading: true, error: null })
     try {
       const firstLoad = !get().hasLoadedProviders
+      const previous = get().providers
       const { providers, activeId, providerOrder, deepSeekAccountModels } = await providersApi.list()
+      if (version !== providerListVersion) return
       set({
         providers,
         providerOrder: normalizeProviderOrder(providerOrder, providers),
@@ -207,8 +212,21 @@ export const useProviderStore = create<ProviderStore>((set, get) => ({
       })
       if (firstLoad) {
         for (const provider of providers) refreshSessionsForProvider(provider, activeId, true)
+      } else {
+        // EchoFlow account edits commit through the account API, outside updateProvider.
+        for (const provider of providers) {
+          if (!provider.credentialSource) continue
+          const before = previous.find(item => item.id === provider.id)
+          if (!before) continue
+          const modelChanged = before.models.main !== provider.models.main
+          if (modelChanged || provider.credentialSource.kind === 'echoflowsihub-app-oauth') {
+            refreshSessionsForProvider(provider, activeId, !modelChanged)
+          }
+          if (modelChanged && provider.id === activeId) await useSettingsStore.getState().fetchAll()
+        }
       }
     } catch (err) {
+      if (version !== providerListVersion) return
       set({
         isLoading: false,
         error: err instanceof Error ? err.message : String(err),

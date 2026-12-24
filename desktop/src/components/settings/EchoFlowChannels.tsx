@@ -1,0 +1,558 @@
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { Boxes, ChevronsUpDown, Ellipsis, ExternalLink, KeyRound, Layers, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import {
+  echoflowApi, ECHOFLOW_BASE_URLS, type EchoFlowAccount, type EchoFlowCatalog, type EchoFlowChannelSource,
+  type EchoFlowEndpoint, type EchoFlowSiHubStatus, type EchoFlowTokenOption, type EchoFlowTokenSource,
+} from '@/api/echoflow'
+import { BrandSeal } from '@/components/composite/BrandSeal'
+import { ActionDialog } from '@/components/ui/ActionDialog'
+import { Button } from '@/components/ui/Button'
+import { IconButton } from '@/components/ui/IconButton'
+import { Input } from '@/components/ui/Input'
+import { SearchField } from '@/components/ui/SearchField'
+import { SelectField } from '@/components/ui/SelectField'
+import { useTranslation, type TranslationKey } from '@/i18n'
+import { getDesktopHost } from '@/lib/desktopHost'
+import { useProviderStore } from '@/stores/providerStore'
+import type { ApiFormat, SavedProvider } from '@/types/provider'
+
+type Choice = {
+  id: string
+  source: EchoFlowChannelSource
+  label: string
+  group: string
+  token?: EchoFlowTokenOption
+  refreshedAt?: number
+  provider?: SavedProvider
+  issue?: string
+}
+
+type Props = {
+  endpoint: EchoFlowEndpoint
+  account?: EchoFlowAccount | null
+  oauth?: EchoFlowSiHubStatus | null
+  summary?: string
+  login?: ReactNode
+  actions?: ReactNode
+  feedback?: ReactNode
+  busy: boolean
+  refresh?: () => void
+  createToken?: (name: string) => Promise<boolean>
+  onAddFromToken: (token: EchoFlowTokenSource) => void
+  onChannelSaved?: (kind: EchoFlowChannelSource['kind']) => void
+  currency: Intl.NumberFormat
+}
+
+function sourceId(source: EchoFlowChannelSource) {
+  if (source.kind === 'personal') return 'personal:' + source.id
+  if (source.kind === 'oauth') return JSON.stringify([source.kind, source.subject, source.bindingId])
+  return JSON.stringify([source.kind, source.endpoint, source.userId, source.id])
+}
+
+function sourceMatches(provider: SavedProvider, source: EchoFlowChannelSource) {
+  const saved = provider.credentialSource
+  if (source.kind === 'oauth') {
+    return saved?.kind === 'echoflowsihub-app-oauth' && saved.subject === source.subject && saved.bindingId === source.bindingId
+  }
+  if (saved?.kind !== 'echoflow-token' || saved.tokenId !== source.id) return false
+  if (source.kind === 'personal') {
+    return saved.personal === true && saved.endpoint === 'dedicated' && saved.accountId === undefined
+      && provider.presetId === 'echoflowai' && provider.baseUrl === ECHOFLOW_BASE_URLS.dedicated
+  }
+  return !saved.personal && saved.endpoint === source.endpoint && saved.accountId === source.userId
+}
+
+const formatLabels: Record<ApiFormat, TranslationKey> = {
+  anthropic: 'settings.providers.apiFormatAnthropic',
+  openai_responses: 'settings.providers.apiFormatOpenaiResponses',
+  openai_chat: 'settings.providers.apiFormatOpenaiChat',
+  gemini: 'settings.providers.apiFormatGemini',
+  google_vertex: 'settings.providers.apiFormatGoogleVertex',
+  azure_openai: 'settings.providers.apiFormatAzureOpenai',
+  bedrock_converse: 'settings.providers.apiFormatBedrockConverse',
+}
+
+function formatFor(protocol: string, source: EchoFlowChannelSource): ApiFormat | undefined {
+  if (protocol === 'anthropic_messages') return 'anthropic'
+  if (protocol === 'openai_responses') return protocol
+  if (source.kind !== 'oauth' && (protocol === 'anthropic' || protocol === 'openai_chat')) return protocol
+}
+
+function validCatalog(result: EchoFlowCatalog) {
+  const models = new Map<string, EchoFlowCatalog['models'][number]>()
+  for (const model of result.models) {
+    if (!model.id.trim()) continue
+    const previous = models.get(model.id)
+    if (previous && previous.protocol !== model.protocol) return
+    models.set(model.id, model)
+  }
+  if (models.size) return { ...result, models: [...models.values()] }
+}
+
+function EchoFlowModelDialog({ choices, draft, setDraft, busy, close, verified, saved }: {
+  choices: Choice[]
+  draft: EchoFlowChannelSource
+  setDraft: (source: EchoFlowChannelSource) => void
+  busy: boolean
+  close: () => void
+  verified: (token: EchoFlowTokenOption, group?: string) => void
+  saved: (choice: Choice, group?: string) => void
+}) {
+  const t = useTranslation()
+  const [catalog, setCatalog] = useState<EchoFlowCatalog & { previousGroup?: string }>()
+  const [model, setModel] = useState('')
+  const [filter, setFilter] = useState('')
+  const [manual, setManual] = useState<ApiFormat | ''>('')
+  const [error, setError] = useState<TranslationKey>()
+  const [saving, setSaving] = useState(false)
+  const [retry, setRetry] = useState(0)
+  const version = useRef(0)
+  const id = sourceId(draft)
+  const choice = choices.find(entry => entry.id === id)
+  const issue = choice ? choice.issue : t('echoflowsihub.unavailable')
+  const source = busy || issue ? undefined : draft
+  const current = choice?.provider
+  const previous = current?.models.main
+  const previousFormat = current?.apiFormat
+  const accountGroup = source?.kind === 'account' ? choice?.token?.group : undefined
+  // Invalidate the old model before the new credential's controls can receive input.
+  useLayoutEffect(() => {
+    const request = ++version.current
+    setCatalog(undefined)
+    setModel('')
+    setFilter('')
+    setManual('')
+    setError(undefined)
+    if (!source) return
+    void echoflowApi.channel(source).then(result => {
+      if (request !== version.current) return
+      const next = validCatalog(result)
+      if (!next) {
+        setError('echoflowsihub.catalogFailed')
+        return
+      }
+      const token = choice?.token
+      setCatalog({ ...next, previousGroup: token?.group })
+      // Verification itself updates the local key, even when the channel draft is cancelled.
+      if (source.kind === 'personal' && token && token.group !== next.group) verified(token, next.group)
+      if (previous && next.models.some(item => item.id === previous)) {
+        setModel(previous)
+        setManual(previousFormat ?? '')
+      }
+    }).catch(() => {
+      if (request === version.current) setError('echoflowsihub.catalogFailed')
+    })
+    return () => { version.current++ }
+  }, [source, choice?.refreshedAt, choice?.token?.keyPreview, accountGroup, choice?.token?.automatic,
+    previous, previousFormat, retry, verified])
+
+  const selected = catalog?.models.find(item => item.id === model)
+  const needsFormat = selected && selected.protocol === undefined && source?.kind !== 'oauth'
+  const detected = selected?.protocol && source ? formatFor(selected.protocol, source) : undefined
+  const format = needsFormat ? manual : detected
+  const missingPrevious = !model && previous && catalog && !catalog.models.some(item => item.id === previous)
+  const modelHint = missingPrevious ? [previous, t('echoflowsihub.unavailable')].join(' · ')
+    : detected && t(formatLabels[detected])
+  const groupHint = source?.kind === 'personal' && catalog && catalog.previousGroup !== catalog.group
+    ? <>{catalog.previousGroup || t('echoflowsihub.unknown')} → <span>{catalog.group || t('echoflowsihub.unknown')}</span></>
+    : undefined
+  const visible = catalog?.models.filter(item => item.id.toLowerCase().includes(filter.trim().toLowerCase())) ?? []
+  const options = choices.map(entry => ({
+    value: entry.id,
+    label: [entry.group, entry.source.kind === 'personal' && t('echoflowsihub.personal'), entry.label, entry.issue].filter(Boolean).join(' · '),
+    disabled: !!entry.issue,
+  }))
+  if (!choice) options.unshift({ value: '', label: t('echoflowsihub.unavailable'), disabled: true })
+  const canSave = !!source && !!selected && !!format && !error && !saving
+  const save = async () => {
+    if (!canSave || !choice || !catalog) return
+    const request = version.current
+    let result: EchoFlowCatalog
+    setSaving(true)
+    try {
+      result = await echoflowApi.channel(source, { model: selected.id, apiFormat: format, group: catalog.group })
+    } catch {
+      if (request === version.current) setError('echoflowsihub.saveFailed')
+      return
+    } finally {
+      setSaving(false)
+    }
+    void useProviderStore.getState().fetchProviders()
+    if (request === version.current) saved(choice, result.group ?? catalog.group)
+  }
+  return (
+    <ActionDialog open onClose={close} title={t('echoflowsihub.configure')} width={530}
+      actions={[
+        { label: t('common.cancel'), onClick: close },
+        { label: t('common.save'), onClick: save, variant: 'primary', loading: saving,
+          disabled: !canSave },
+      ]}
+      body={<div className="flex min-w-0 flex-col gap-4">
+        <SelectField label={t('echoflowsihub.group')} value={choice?.id ?? ''} disabled={saving || busy}
+          options={options} hint={groupHint} error={issue || (error && t(error))} onChange={nextId => {
+            const next = choices.find(entry => entry.id === nextId)
+            if (next && !next.issue) setDraft(next.source)
+          }} />
+        {source && error && <Button size="sm" variant="secondary" onClick={() => setRetry(value => value + 1)}>
+          {t('echoflowApiOfficialLogin.refresh')}
+        </Button>}
+        {!issue && !error && (!catalog || !source) && <p role="status">{t('common.loading')}</p>}
+        {source && catalog && !error && <>
+          {catalog.group && catalog.group !== choice?.group && <p className="break-words text-sm">{catalog.group}</p>}
+          <SearchField label={t('echoflowsihub.searchModels')} placeholder={t('echoflowsihub.searchModels')}
+            disabled={saving} clearable={!saving} clearLabel={t('common.clearSearch')} value={filter} onChange={value => {
+              setFilter(value)
+              if (!model.toLowerCase().includes(value.trim().toLowerCase())) {
+                setModel('')
+                setManual('')
+              }
+            }} />
+          {!visible.length && <p role="status" className="text-sm">{t('echoflowsihub.noResults')}</p>}
+          <SelectField label={t('echoflowsihub.model')} value={model} disabled={saving || !visible.length}
+            error={selected && !needsFormat && !format ? t('echoflowsihub.unavailable') : undefined}
+            hint={modelHint}
+            onChange={next => {
+              setModel(next)
+              setManual('')
+            }}
+            options={[{ label: t('echoflowsihub.choose'), value: '' }, ...visible.map(item => ({ label: item.id, value: item.id }))]} />
+          {needsFormat && <SelectField<ApiFormat | ''> label={t('settings.providers.apiFormat')} value={manual} onChange={setManual} disabled={saving}
+            options={[
+              { label: t('echoflowsihub.choose'), value: '' },
+              { label: t(formatLabels.anthropic), value: 'anthropic' },
+              { label: t(formatLabels.openai_responses), value: 'openai_responses' },
+              { label: t(formatLabels.openai_chat), value: 'openai_chat' },
+            ]} />}
+          <p className="break-words text-sm text-[var(--color-text-secondary)]">{current ? t('echoflowsihub.updateChannel', { name: current.name }) : t('echoflowsihub.newChannel')}</p>
+        </>}
+      </div>} />
+  )
+}
+
+type CredentialEdit =
+  | { action: 'add' }
+  | { action: 'rename' | 'remove'; token: EchoFlowTokenOption }
+
+function CredentialDialog({ edit, dedicated, busy, createToken, close, changed }: {
+  edit: CredentialEdit
+  dedicated: boolean
+  busy: boolean
+  createToken: Props['createToken']
+  close: () => void
+  changed: (key?: EchoFlowTokenOption) => void
+}) {
+  const t = useTranslation()
+  const [alias, setAlias] = useState(edit.action === 'rename' ? edit.token.name : dedicated ? '' : 'echoflow-code')
+  const [secret, setSecret] = useState('')
+  const [pending, setPending] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const { providers, activeId, isLoading, error, hasLoadedProviders, fetchProviders } = useProviderStore()
+  const removing = edit.action === 'remove'
+  const addingKey = dedicated && edit.action === 'add'
+  const keyValue = secret.trim()
+  const invalidKey = addingKey && /[*•…\s]|\.{3}|^sk-$/i.test(keyValue)
+  const failure = failed || invalidKey ? t(dedicated ? 'echoflowsihub.keyFailed' : 'echoflowApiOfficialLogin.createTokenFailed') : undefined
+  const linked = removing
+    ? providers.filter(provider => sourceMatches(provider, { kind: 'personal', id: edit.token.id }))
+    : []
+  const active = linked.some(provider => provider.id === activeId)
+  const title = removing ? t('echoflowsihub.remove') : edit.action === 'rename'
+    ? t('common.rename') : dedicated ? t('echoflowsihub.addKey') : t('echoflowApiOfficialLogin.createToken')
+  const name = alias.trim()
+  const needsProviders = !hasLoadedProviders || !!error
+  const invalid = removing
+    ? active || isLoading || needsProviders
+    : !name || (edit.action === 'rename' && name === edit.token.name) || (addingKey && !keyValue) || invalidKey
+  const submit = async () => {
+    if (pending || busy || invalid) return
+    setPending(true)
+    setFailed(false)
+    try {
+      if (!dedicated) {
+        if (await createToken?.(name)) changed()
+        else setFailed(true)
+        return
+      }
+      const { key } = await echoflowApi.changePersonalKey(edit.action === 'add'
+        ? { action: 'add', key: keyValue, name }
+        : edit.action === 'rename' ? { action: 'rename', id: edit.token.id, name } : { action: 'remove', id: edit.token.id })
+      changed(key)
+      if (removing) void fetchProviders()
+    } catch {
+      setFailed(true)
+    } finally {
+      setPending(false)
+    }
+  }
+
+  return (
+    <ActionDialog open onClose={close} title={title}
+      body={<div className="flex flex-col gap-3 break-words text-sm">
+        {removing ? <>
+          <p>{t('echoflowsihub.removeHint', { name: [edit.token.name, edit.token.keyPreview].filter(Boolean).join(' · ') })}</p>
+          {linked.length > 0 && <ul className="list-disc pl-5">
+            {linked.map(provider => <li key={provider.id}>{provider.name}</li>)}
+          </ul>}
+          {active && <p role="alert">{t('echoflowsihub.active')}</p>}
+          {isLoading && <p role="status">{t('common.loading')}</p>}
+          {needsProviders && !isLoading && <>
+            <p role="alert">{t('echoflowsihub.unavailable')}</p>
+            <Button variant="secondary" size="sm" onClick={() => void fetchProviders()}>{t('common.retry')}</Button>
+          </>}
+        </> : <Input label={t('echoflowsihub.name')} value={alias} disabled={pending} maxLength={64}
+          hint={edit.action === 'rename' ? edit.token.keyPreview : undefined}
+          error={addingKey ? undefined : failure}
+          onChange={event => {
+            setAlias(event.target.value)
+            setFailed(false)
+          }} />}
+        {edit.action === 'add' && (dedicated
+          ? <Input label={t('echoflowsihub.personal')} type="password" autoComplete="off" value={secret} disabled={pending}
+              error={failure} onChange={event => {
+                setSecret(event.target.value)
+                setFailed(false)
+              }} />
+          : <p>{t('echoflowsihub.createHint')}</p>)}
+        {removing && failure && <p role="alert" className="text-[var(--color-error)]">{failure}</p>}
+      </div>}
+      actions={[
+        { label: t('common.cancel'), onClick: close },
+        { label: title, variant: removing ? 'danger' : 'primary', onClick: submit, loading: pending, disabled: busy || invalid },
+      ]} />
+  )
+}
+
+export function EchoFlowChannels({
+  endpoint, account, oauth, summary, login, actions, feedback, busy, refresh, createToken, onAddFromToken, onChannelSaved, currency,
+}: Props) {
+  const t = useTranslation()
+  const dedicated = endpoint === 'dedicated'
+  const connected = !!oauth?.loggedIn || (!!account && account.live !== false)
+  const name = dedicated ? t('echoflowApiOfficialLogin.endpointDedicated') : t('echoflowsihub.main')
+  const title = useId()
+  const panelId = useId()
+  const manageButton = useRef<HTMLButtonElement>(null)
+  const { providers, activeId } = useProviderStore()
+  const [personal, setPersonal] = useState<EchoFlowTokenOption[]>([])
+  const [keysState, setKeysState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const [retry, setRetry] = useState(0)
+  const [panel, setPanel] = useState<'manage' | 'more' | null>(null)
+  const [edit, setEdit] = useState<CredentialEdit>()
+  const [consoleFailed, setConsoleFailed] = useState(false)
+  const [query, setQuery] = useState('')
+  const [filter, setFilter] = useState('')
+  const [selected, setSelected] = useState('')
+  const [draft, setDraft] = useState<EchoFlowChannelSource>()
+  const updatePersonalGroup = useCallback((token: EchoFlowTokenOption, group?: string) => {
+    setPersonal(items => items.map(item => item.id === token.id ? { ...item, group } : item))
+    setFilter(current => current === token.group ? '' : current)
+  }, [])
+  useEffect(() => {
+    if (!dedicated) return
+    let cancelled = false
+    setKeysState('loading')
+    void echoflowApi.personalKeys().then(({ keys }) => {
+      if (cancelled) return
+      setPersonal(keys)
+      setKeysState('ready')
+    }).catch(() => {
+      if (!cancelled) setKeysState('failed')
+    })
+    return () => { cancelled = true }
+  }, [dedicated, retry])
+
+  useEffect(() => {
+    if (dedicated) return
+    setEdit(undefined)
+    setQuery('')
+    setFilter('')
+    if (!account?.userId) setPanel(current => current === 'manage' ? null : current)
+  }, [dedicated, account?.userId, account?.live])
+
+  const choices: Choice[] = []
+  const activeProvider = providers.find(provider => provider.id === activeId)
+  const providerFor = (source: EchoFlowChannelSource) => activeProvider && sourceMatches(activeProvider, source)
+    ? activeProvider : providers.find(provider => sourceMatches(provider, source))
+  if (dedicated && oauth?.loggedIn && oauth.bindingId) {
+    const source: EchoFlowChannelSource = { kind: 'oauth', subject: oauth.subject, bindingId: oauth.bindingId }
+    choices.push({ id: sourceId(source), source, label: t('echoflowsihub.auth'), group: t('echoflowsihub.authGroup'),
+      provider: providerFor(source) })
+  }
+  const addToken = (token: EchoFlowTokenOption, source: EchoFlowChannelSource) => {
+    const disabled = /^(?:0|2|3|4|disabled|inactive|revoked|expired|exhausted)$/i.test(token.status?.trim() ?? '')
+    const issue = disabled || (source.kind === 'account' && account?.live === false) ? t('echoflowsihub.unavailable')
+      : !token.keyPreview ? t('echoflowsihub.missing') : undefined
+    const group = token.automatic ? t('echoflowsihub.auto') : token.group || t('echoflowsihub.unknown')
+    choices.push({ id: sourceId(source), source, group, issue, token,
+      refreshedAt: source.kind === 'account' ? account?.refreshedAt : undefined,
+      label: [token.name, token.keyPreview].filter(Boolean).join(' · '), provider: providerFor(source) })
+  }
+  if (account) {
+    for (const token of account.tokens ?? []) addToken(token, { kind: 'account', endpoint, userId: account.userId, id: token.id })
+  }
+  if (dedicated) {
+    for (const token of personal) addToken(token, { kind: 'personal', id: token.id })
+  }
+  const tokens = choices.filter((entry): entry is Choice & { token: EchoFlowTokenOption } => !!entry.token)
+  const groups = [...new Set(tokens.filter(({ token }) => token.automatic || token.group).map(entry => entry.group))]
+  const groupFilter = groups.includes(filter) ? filter : ''
+  const visible = tokens.filter(item => (!groupFilter || item.group === groupFilter) && item.label.toLowerCase().includes(query.trim().toLowerCase()))
+  const available = choices.filter(item => !item.issue)
+  const current = available.find(item => item.id === selected) ?? available.find(item => item.provider?.id === activeId)
+    ?? available.find(item => item.provider) ?? available[0] ?? choices[0]
+  const manage = dedicated ? t('echoflowsihub.keys') : t('echoflowsihub.tokens')
+  const toggle = (next: 'manage' | 'more') => {
+    setPanel(panel === next ? null : next)
+    setConsoleFailed(false)
+    setQuery('')
+    setFilter('')
+  }
+  const credentialChanged = (key?: EchoFlowTokenOption) => {
+    if (key) {
+      setPersonal(items => {
+        if (edit?.action === 'remove') return items.filter(item => item.id !== key.id)
+        if (!items.some(item => item.id === key.id)) return [...items, key]
+        return items.map(item => item.id === key.id ? key : item)
+      })
+      if (edit?.action === 'add') setSelected(sourceId({ kind: 'personal', id: key.id }))
+      if (edit?.action === 'remove') manageButton.current?.focus()
+    } else {
+      if (panel !== 'manage') manageButton.current?.focus()
+      setPanel('manage')
+    }
+    setEdit(undefined)
+    setFilter('')
+    setQuery('')
+  }
+  const openConsole = () => {
+    const url = ECHOFLOW_BASE_URLS[endpoint] + (dedicated ? '/keys' : '/console/token')
+    setConsoleFailed(false)
+    void getDesktopHost().shell.open(url).catch(() => setConsoleFailed(true))
+  }
+
+  const consoleButton = <Button variant="ghost" size="sm" icon={<ExternalLink size={14} strokeWidth={1.75} />} onClick={openConsole}>
+    {t('echoflowApiOfficialLogin.openConsole')}
+  </Button>
+  const addButton = (dedicated || (connected && createToken)) && <Button variant="secondary" size="md"
+    disabled={busy || (dedicated && keysState !== 'ready')} aria-haspopup="dialog"
+    icon={<Plus size={14} strokeWidth={1.75} />} onClick={() => setEdit({ action: 'add' })}>
+    {dedicated ? t('echoflowsihub.addKey') : t('echoflowApiOfficialLogin.createToken')}
+  </Button>
+  const field = (kind: 'group' | 'model', value: string, hint: string | undefined, icon: ReactNode) => (
+    <div className="flex min-w-0 flex-col gap-1">
+      <span className="text-xs text-[var(--color-text-secondary)]">{t(`echoflowsihub.${kind}`)}</span>
+      <button type="button" aria-label={t(`echoflowsihub.${kind}`) + ' · ' + value} aria-haspopup="dialog"
+        aria-describedby={hint ? title + '-' + kind : undefined}
+        className="flex h-10 min-w-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-left text-sm hover:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+        disabled={busy || !!current?.issue} onClick={() => setDraft(current?.source)}>
+        {icon}<span className="min-w-0 flex-1 truncate">{value}</span><ChevronsUpDown size={14} strokeWidth={1.75} />
+      </button>
+      {hint && <span id={title + '-' + kind} className="break-words text-xs text-[var(--color-text-tertiary)]">{hint}</span>}
+    </div>
+  )
+  return (
+    <section aria-labelledby={title} className="flex min-w-0 flex-col gap-3 p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <BrandSeal size="sm" />
+        <div className="min-w-0 flex-[1_1_170px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 id={title} className="text-sm font-semibold">{name}</h3>
+            {connected && <span className="text-xs text-[var(--color-success)]">{t('echoflowsihub.connected')}</span>}
+          </div>
+          <p className="break-words text-xs leading-5 text-[var(--color-text-secondary)]">
+            {oauth?.loggedIn ? oauth.name || oauth.subject : summary || (dedicated ? t('echoflowsihub.hint') : t('echoflowsihub.mainHint'))}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-1">
+          {login}
+          {(connected || account || dedicated) && <Button ref={manageButton} variant="secondary" size="md" onClick={() => toggle('manage')}
+            icon={<KeyRound size={14} strokeWidth={1.75} />} aria-expanded={panel === 'manage'}
+            aria-controls={panel === 'manage' ? panelId : undefined}>{manage}</Button>}
+          {refresh && <IconButton label={t('echoflowApiOfficialLogin.refresh')} icon={<RefreshCw size={16} strokeWidth={1.75} />}
+            onClick={refresh} disabled={busy} />}
+          <IconButton label={t('echoflowsihub.more', { name })} icon={<Ellipsis size={16} strokeWidth={1.75} />}
+            aria-expanded={panel === 'more'} aria-controls={panel === 'more' ? panelId : undefined} onClick={() => toggle('more')} />
+        </div>
+      </div>
+      {panel === 'more' && <div id={panelId} className="flex flex-wrap items-center gap-2">
+        {consoleButton}{actions}
+      </div>}
+      {feedback}
+      {consoleFailed && <p role="alert">{t('echoflowsihub.unavailable')}</p>}
+      {dedicated && oauth?.loggedIn && !oauth.bindingId && <p className="text-sm text-[var(--color-text-secondary)]">
+        {t('echoflowsihub.auth')} · {t('echoflowsihub.unavailable')}
+      </p>}
+      {!dedicated && !current && !panel && addButton && <div className="flex flex-col items-start gap-2">
+        {addButton}
+        <p className="text-sm text-[var(--color-text-secondary)]">{t('echoflowApiOfficialLogin.noTokens')}</p>
+      </div>}
+      {current && <div className="grid min-w-0 grid-cols-[repeat(auto-fit,minmax(min(100%,210px),1fr))] gap-3">
+        {field('group', current.group, current.label, <Layers size={16} strokeWidth={1.75} />)}
+        {field('model', current.provider?.models.main || t('echoflowsihub.choose'),
+          current.issue || (current.provider && t(formatLabels[current.provider.apiFormat])), <Boxes size={16} strokeWidth={1.75} />)}
+      </div>}
+      {panel === 'manage' && <div id={panelId} className="flex min-w-0 flex-col gap-3 border-t border-[var(--color-border-separator)] pt-3">
+        <div className="flex flex-wrap items-center gap-2">
+          {tokens.length > 0 && <SearchField containerClassName="min-w-0 flex-[1_1_150px]" label={t('echoflowsihub.search')}
+            placeholder={t('echoflowsihub.search')} value={query} onChange={setQuery} clearLabel={t('common.clearSearch')} />}
+          {groups.length > 0 && <SelectField labelHidden label={t('echoflowsihub.group')} containerClassName="min-w-0 max-w-full"
+            options={[{ value: '', label: t('echoflowsihub.all') }, ...groups.map(group => ({ value: group, label: group }))]}
+            value={groupFilter} onChange={setFilter} />}
+          {addButton}
+        </div>
+        {dedicated && keysState === 'loading' && <p role="status">{t('common.loading')}</p>}
+        {dedicated && keysState === 'failed' && <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-sm text-[var(--color-error)]">{t('echoflowApiOfficialLogin.loadFailed')}</p>
+          <Button variant="secondary" size="sm" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</Button>
+        </div>}
+        {visible.map(item => {
+          const token = item.token
+          const quota = token.unlimitedQuota ? t('echoflowApiOfficialLogin.unlimitedQuota')
+            : token.remainQuota !== undefined ? currency.format(token.remainQuota) : null
+          const details = [item.group, quota, item.issue, item.provider && t('echoflowApiOfficialLogin.added'),
+            item.provider?.id === activeId && t('settings.providers.default')]
+          return <div key={item.id} role="group" aria-label={item.label} className="flex flex-wrap items-center gap-2 text-sm">
+            <div className="min-w-0 flex-[1_1_160px]">
+              <p className="break-words">{item.label}</p>
+              <p className="break-words text-xs text-[var(--color-text-secondary)]">
+                {details.filter(Boolean).join(' · ')}
+              </p>
+            </div>
+            <Button size="sm" variant="secondary" disabled={busy || !!item.issue} aria-haspopup="dialog"
+              onClick={() => setDraft(item.source)}>{item.source.kind === 'personal' ? t('echoflowsihub.verify') : t('echoflowsihub.configure')}</Button>
+            {item.source.kind === 'personal' ? <>
+              <IconButton label={t('common.rename')} icon={<Pencil size={14} strokeWidth={1.75} />} disabled={busy}
+                aria-haspopup="dialog" onClick={() => setEdit({ action: 'rename', token })} />
+              <IconButton label={t('echoflowsihub.remove')} icon={<Trash2 size={14} strokeWidth={1.75} />} disabled={busy}
+                aria-haspopup="dialog" tone="muted" hoverTone="danger" onClick={() => setEdit({ action: 'remove', token })} />
+            </> : <Button variant="secondary" size="sm" disabled={!!item.provider || !!item.issue || busy} onClick={() => onAddFromToken({
+              endpoint, userId: account?.userId, tokenId: token.id, tokenName: token.name,
+              keyPreview: token.keyPreview, remainQuota: token.remainQuota, unlimitedQuota: token.unlimitedQuota,
+            })}>{t('echoflowsihub.advanced')}</Button>}
+          </div>
+        })}
+        {!visible.length && (!dedicated || keysState === 'ready') && <p role="status" className="text-sm text-[var(--color-text-secondary)]">
+          {tokens.length ? t('echoflowsihub.noResults') : dedicated ? t('echoflowsihub.empty')
+            : connected && createToken ? t('echoflowApiOfficialLogin.noTokens') : t('echoflowsihub.unavailable')}
+        </p>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="min-w-0 flex-[1_1_200px] text-xs text-[var(--color-text-secondary)]">
+            {dedicated ? t('echoflowsihub.keyHint') : t('echoflowsihub.tokenHint')}
+          </p>{consoleButton}
+        </div>
+      </div>}
+      {draft && <EchoFlowModelDialog choices={choices} draft={draft} setDraft={setDraft} busy={busy}
+        close={() => setDraft(undefined)} verified={updatePersonalGroup}
+        saved={({ id, source, token }, group) => {
+          if (source.kind === 'personal' && token && token.group !== group) updatePersonalGroup(token, group)
+          setSelected(id)
+          setDraft(undefined)
+          if (panel === 'manage') manageButton.current?.focus()
+          setPanel(null)
+          onChannelSaved?.(source.kind)
+        }} />}
+      {edit && <CredentialDialog edit={edit} dedicated={dedicated} busy={busy} createToken={createToken}
+        close={() => setEdit(undefined)} changed={credentialChanged} />}
+    </section>
+  )
+}

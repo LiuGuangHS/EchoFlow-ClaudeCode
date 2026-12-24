@@ -34,6 +34,9 @@ const apiMocks = vi.hoisted(() => ({
   refreshAccount: vi.fn(),
   updateEndpoint: vi.fn(),
   selectToken: vi.fn(),
+  personalKeys: vi.fn(),
+  echoflowsihubStatus: vi.fn(),
+  echoflowsihubLogout: vi.fn(),
   getTokenKey: vi.fn(),
   createToken: vi.fn(),
   createProviderFromToken: vi.fn(),
@@ -48,7 +51,10 @@ vi.mock('../../api/echoflow', async (importOriginal) => {
 
 const L = (key: Parameters<typeof translate>[1]) => translate('en', key)
 const endpointTab = (endpoint: 'main' | 'dedicated') =>
-  L(endpoint === 'main' ? 'echoflowApiOfficialLogin.endpointMain' : 'echoflowApiOfficialLogin.endpointDedicated')
+  L(endpoint === 'main' ? 'echoflowsihub.main' : 'echoflowApiOfficialLogin.endpointDedicated')
+function mainMenu() {
+  fireEvent.click(screen.getByRole('button', { name: translate('en', 'echoflowsihub.more', { name: endpointTab('main') }) }))
+}
 
 const mainAccount: EchoFlowAccount = {
   userId: 'main-user',
@@ -85,6 +91,8 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     hostMocks.open.mockResolvedValue(undefined)
     hostMocks.signOut.mockResolvedValue(undefined)
 
+    apiMocks.personalKeys.mockResolvedValue({ keys: [] })
+    apiMocks.echoflowsihubStatus.mockResolvedValue({ loggedIn: false })
     apiMocks.getAccounts.mockResolvedValue(accountsResponse())
     apiMocks.refreshAccount.mockResolvedValue({ account: mainAccount })
     apiMocks.bindAccount.mockResolvedValue({ account: mainAccount })
@@ -118,12 +126,54 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     expect(screen.getByTestId('echoflow-api-official-provider')).toBeInTheDocument()
   })
 
+  it('labels and searches the main account separately and opens the authorized channel after sign-in', async () => {
+    const main = {
+      id: 'main-channel', presetId: 'echoflowai', baseUrl: 'https://api.echoflowai.cc', name: 'Daily',
+      apiKey: '', apiFormat: 'anthropic' as const, models: { main: 'Model', sonnet: 'Model', haiku: 'Model', opus: 'Model' },
+      credentialSource: { kind: 'echoflow-token' as const, endpoint: 'main' as const, tokenId: '7', accountId: 'main-user' },
+    }
+    const oauth = {
+      ...main, id: 'oauth-channel', name: 'EchoFlow SiHub', presetId: 'echoflowsihub', baseUrl: 'https://expapi.echoflowai.cc',
+      credentialSource: { kind: 'echoflowsihub-app-oauth' as const, subject: 'u', bindingId: 'b', models: [] },
+    }
+    vi.mocked(providersApi.list).mockResolvedValue({ providers: [main, oauth], activeId: main.id })
+    hostMocks.openLogin.mockImplementation(async () => {
+      apiMocks.echoflowsihubStatus.mockResolvedValue({ loggedIn: true, subject: 'u', bindingId: 'b', expiresAt: 99999 })
+      return 'authenticated'
+    })
+    render(<ProviderSettings />)
+    const card = await screen.findByTestId('provider-main-channel')
+    expect(card).toHaveTextContent(endpointTab('main'))
+    expect(card).not.toHaveTextContent('SiHub')
+    const search = screen.getByLabelText(L('settings.providers.search.label'))
+    fireEvent.change(search, { target: { value: 'SiHub' } })
+    expect(screen.queryByTestId('provider-main-channel')).not.toBeInTheDocument()
+    fireEvent.change(search, { target: { value: endpointTab('main') } })
+    expect(screen.getByTestId('provider-main-channel')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: L('echoflowsihub.signIn') }))
+    const authCard = await screen.findByTestId('provider-oauth-channel')
+    expect(authCard).toHaveTextContent(L('echoflowsihub.authGroup'))
+    expect(search).toHaveValue('')
+    expect(useProviderStore.getState().activeId).toBe(main.id)
+    const activate = within(authCard).getByRole('button', { name: L('settings.providers.setDefault') })
+    await waitFor(() => expect(activate).toBeEnabled())
+    apiMocks.echoflowsihubLogout.mockResolvedValue({ revoked: true })
+    fireEvent.click(screen.getByRole('button', { name: translate('en', 'echoflowsihub.more', { name: endpointTab('dedicated') }) }))
+    fireEvent.click(screen.getByRole('button', { name: L('echoflowsihub.logout') }))
+    await waitFor(() => expect(activate).toBeDisabled())
+    expect(authCard).toHaveTextContent(L('echoflowsihub.loginRequired'))
+    vi.mocked(providersApi.list).mockResolvedValue({ providers: [oauth], activeId: oauth.id })
+    await act(async () => useProviderStore.getState().fetchProviders())
+    fireEvent.click(screen.getByRole('tab', { name: new RegExp(L('settings.providers.tabs.apiKey')) }))
+    expect(screen.getByText(L('settings.providers.apiKeyEmpty.title'))).toBeVisible()
+  })
+
   it('exposes both main and dedicated endpoint entries inside the card', async () => {
     render(<ProviderSettings />)
     await screen.findByText(/main-user/)
     const card = within(screen.getByTestId('echoflow-api-official-provider'))
-    expect(card.getByRole('tab', { name: endpointTab('main') })).toBeInTheDocument()
-    expect(card.getByRole('tab', { name: endpointTab('dedicated') })).toBeInTheDocument()
+    expect(card.getByRole('region', { name: endpointTab('main') })).toBeInTheDocument()
+    expect(card.getByRole('region', { name: endpointTab('dedicated') })).toBeInTheDocument()
   })
 
   it('signs in with the selected endpoint and refreshes that account', async () => {
@@ -144,7 +194,7 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     hostMocks.openLogin.mockReturnValue(new Promise(() => {}))
     const { unmount } = render(<DesktopSettings />)
     await screen.findByText(/main-user/)
-    fireEvent.click(screen.getByRole('tab', { name: endpointTab('dedicated') }))
+    mainMenu()
     const scroller = screen.getByTestId('settings-page-frame').parentElement!
     scroller.scrollTop = 90
     const signIn = screen.getByRole('button', { name: L('echoflowApiOfficialLogin.signIn') })
@@ -158,7 +208,7 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     expect(hostMocks.cancelLogin).toHaveBeenCalledExactlyOnceWith(firstId)
     expect(scroller).not.toHaveAttribute('inert')
     expect(scroller.scrollTop).toBe(90)
-    expect(screen.getByRole('tab', { name: endpointTab('dedicated'), selected: true })).toBeVisible()
+    expect(screen.getByRole('region', { name: endpointTab('dedicated') })).toBeVisible()
     expect(signIn).toHaveFocus()
 
     fireEvent.click(signIn)
@@ -170,6 +220,7 @@ describe('ProviderSettings EchoFlow official account entry', () => {
 
     fireEvent.click(screen.getByRole('button', { name: L('settings.tab.providers') }))
     await screen.findByText(/main-user/)
+    mainMenu()
     fireEvent.click(screen.getByRole('button', { name: L('echoflowApiOfficialLogin.signIn') }))
     expect(hostMocks.openLogin).toHaveBeenCalledTimes(3)
     const [, thirdId] = hostMocks.openLogin.mock.calls[2]!
@@ -206,14 +257,14 @@ describe('ProviderSettings EchoFlow official account entry', () => {
 
     expect(await screen.findByText(L('echoflowApiOfficialLogin.needsRelogin'))).toBeInTheDocument()
     expect(screen.getByTestId('echoflow-account-status')).not.toHaveClass('bg-[var(--color-success)]')
-    expect(screen.getByRole('tab', { name: endpointTab('main') }).querySelector('[aria-hidden="true"]')).not.toHaveClass('bg-[var(--color-success)]')
+    expect(within(screen.getByRole('region', { name: endpointTab('main') })).queryByText(L('echoflowsihub.connected'))).not.toBeInTheDocument()
     expect(apiMocks.getAccounts).toHaveBeenCalledTimes(1)
 
     await act(async () => { resolveRestore(true) })
 
     await waitFor(() => expect(screen.queryByText(L('echoflowApiOfficialLogin.needsRelogin'))).not.toBeInTheDocument())
     expect(apiMocks.getAccounts).toHaveBeenCalledTimes(2)
-    expect(screen.getByRole('button', { name: /Main key.*sk-main…1234/ })).toBeInTheDocument()
+    expect(screen.getByText(/Main key.*sk-main…1234/)).toBeInTheDocument()
   })
 
   it('signs out and clears the bound account status', async () => {
@@ -222,7 +273,8 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     await screen.findByText(/main-user/)
     expect(screen.getByTestId('echoflow-account-status').className).toContain('bg-[var(--color-success)]')
 
-    fireEvent.click(screen.getByRole('button', { name: L('echoflowApiOfficialLogin.unbind') }))
+    mainMenu()
+        fireEvent.click(screen.getByRole('button', { name: L('echoflowApiOfficialLogin.unbind') }))
 
     await waitFor(() => expect(hostMocks.signOut).toHaveBeenCalledWith('main'))
     await waitFor(() => expect(screen.getByTestId('echoflow-account-status').className).toContain('bg-[var(--color-text-tertiary)]'))
@@ -234,7 +286,8 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     render(<ProviderSettings />)
     await screen.findByText(/main-user/)
 
-    fireEvent.click(screen.getByRole('button', { name: L('echoflowApiOfficialLogin.unbind') }))
+    mainMenu()
+        fireEvent.click(screen.getByRole('button', { name: L('echoflowApiOfficialLogin.unbind') }))
 
     await waitFor(() => expect(hostMocks.signOut).toHaveBeenCalledWith('main'))
     await waitFor(() => expect(screen.queryByText(/main-user/)).not.toBeInTheDocument())
@@ -251,7 +304,8 @@ describe('ProviderSettings EchoFlow official account entry', () => {
   it('creates a provider from the account token through the real add-from-token callback', async () => {
     render(<ProviderSettings />)
 
-    const tokenButton = await screen.findByRole('button', { name: /Main key.*sk-main…1234/ })
+    fireEvent.click(await screen.findByRole('button', { name: L('echoflowsihub.tokens') }))
+    const tokenButton = screen.getByRole('button', { name: L('echoflowsihub.advanced') })
     fireEvent.click(tokenButton)
 
     const dialog = within(await screen.findByRole('dialog'))

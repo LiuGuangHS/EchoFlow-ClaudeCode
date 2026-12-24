@@ -537,12 +537,26 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
         // bring it back the same way the relaunch watchdog does.
         void host.runtime.getServerUrl().catch(() => undefined)
       }
-      set((state) => ({
-        ...state,
+      const message = getErrorMessage(error)
+      // Electron can prepend its remote method name to the install error.
+      const cacheError = message.match(/\[UPDATE_CACHE_INVALID\] (.*)/s)?.[1]
+      if (cacheError !== undefined && pendingUpdate === update && get().status === 'installing') {
+        pendingUpdateDownloaded = false
+        set({
+          status: 'available',
+          progressPercent: 0,
+          downloadedBytes: 0,
+          totalBytes: null,
+          error: cacheError,
+          shouldPrompt: false,
+        })
+        return
+      }
+      set({
         status: pendingUpdateDownloaded ? 'downloaded' : 'available',
-        error: getErrorMessage(error),
+        error: message,
         shouldPrompt: true,
-      }))
+      })
     }
   },
 

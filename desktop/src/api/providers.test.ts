@@ -13,6 +13,15 @@ describe('providersApi.authStatus', () => {
     vi.clearAllMocks()
   })
 
+  it('only requests a forced quota refresh for a manual action', () => {
+    providersApi.quota('grok-official')
+    providersApi.quota('deepseek-account', true)
+    expect(apiGetMock.mock.calls).toEqual([
+      ['/api/providers/grok-official/quota'],
+      ['/api/providers/deepseek-account/quota?refresh=1'],
+    ])
+  })
+
   it('asks about the global default when no provider is named', () => {
     providersApi.authStatus()
     expect(apiGetMock).toHaveBeenCalledWith('/api/providers/auth-status')

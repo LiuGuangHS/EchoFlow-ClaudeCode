@@ -2,6 +2,7 @@ import http from 'node:http'
 import net from 'node:net'
 import { EventEmitter } from 'node:events'
 import { PassThrough, type Duplex } from 'node:stream'
+import { setTimeout as delay } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   parseSystemProxyRules,
@@ -204,6 +205,163 @@ describe('SystemProxyBridge', () => {
       .rejects.toThrow('407 Proxy Authentication Required')
   })
 
+  it.each([
+    ['IPv4', [1, 127, 0, 0, 1], false],
+    ['domain', [3, 3, 97, 103, 121], false],
+    ['fragmented IPv6', [4, ...Array(15).fill(0), 1], true],
+  ] as const)('keeps tunnel bytes following a SOCKS5 %s reply', async (_kind, address, fragmented) => {
+    const packets: Buffer[] = []
+    const port = await socks5Proxy(async (socket, request) => {
+      packets.push(request)
+      const reply = Buffer.concat([Buffer.from([5, 0, 0, ...address, 1, 187]), Buffer.from('ready:')])
+      if (fragmented) {
+        socket.write(reply.subarray(0, 2))
+        await delay(5)
+        socket.write(reply.subarray(2, 8))
+        await delay(5)
+        socket.write(reply.subarray(8))
+      } else {
+        socket.write(reply)
+      }
+      socket.pipe(socket)
+    }, fragmented)
+    const url = await startBridge(async () => 'SOCKS5 127.0.0.1:' + port)
+    await expect(withDeadline(exchangeTunnelData(url))).resolves.toBe('ready:hello')
+    expect(packets).toEqual([Buffer.concat([
+      Buffer.from([5, 1, 0, 3, 11]), Buffer.from('agy.invalid'), Buffer.from([1, 187]),
+    ])])
+  })
+
+  it.each(['CONNECT', 'GET', 'POST'])('stops at a SOCKS5 authentication requirement for %s', async method => {
+    const proxy = net.createServer(socket => {
+      sockets.add(socket)
+      socket.once('data', () => socket.end(Buffer.from([5, 255])))
+    })
+    servers.push(proxy)
+    const port = await listen(proxy)
+    const later = vi.fn((socket: net.Socket) => socket.destroy())
+    const fallback = net.createServer(later)
+    servers.push(fallback)
+    const next = await listen(fallback)
+    const url = await startBridge(async () => 'SOCKS5 127.0.0.1:' + port + '; PROXY 127.0.0.1:' + next)
+    const request = method === 'CONNECT'
+      ? connectAndEcho(url, 'agy.invalid:443', 'unused')
+      : requestThroughProxy(url, 'http://agy.invalid/path', method, method === 'POST' ? 'payload' : '')
+    await expect(withDeadline(request)).rejects.toThrow('407')
+    expect(later).not.toHaveBeenCalled()
+  })
+
+  it('moves past a truncated SOCKS5 reply before forwarding any POST body', async () => {
+    const port = await socks5Proxy(socket => { socket.end(Buffer.from([5, 0, 0, 3, 9, 1])) })
+    const received: string[] = []
+    const proxy = http.createServer((request, response) => {
+      let body = ''
+      request.on('data', chunk => { body += chunk })
+      request.on('end', () => {
+        received.push(body)
+        response.end('done')
+      })
+    })
+    servers.push(proxy)
+    const next = await listen(proxy)
+    const url = await startBridge(async () => 'SOCKS5 127.0.0.1:' + port + '; PROXY 127.0.0.1:' + next)
+    await expect(withDeadline(requestThroughProxy(url, 'http://agy.invalid/path', 'POST', 'data'))).resolves.toBe('done')
+    expect(received).toEqual(['data'])
+  })
+
+  it('preserves early payload delivered with HTTP CONNECT response headers', async () => {
+    const proxy = http.createServer()
+    proxy.on('connect', (_request, socket) => {
+      sockets.add(socket)
+      socket.write('HTTP/1.1 200 OK\r\n\r\nready:')
+      socket.pipe(socket)
+    })
+    servers.push(proxy)
+    const port = await listen(proxy)
+    const url = await startBridge(async () => 'PROXY 127.0.0.1:' + port)
+    await expect(withDeadline(exchangeTunnelData(url))).resolves.toBe('ready:hello')
+  })
+
+  it('rejects a malformed HTTP CONNECT status before publishing a tunnel', async () => {
+    const proxy = http.createServer()
+    proxy.on('connect', (_request, socket) => {
+      sockets.add(socket)
+      socket.write('not an HTTP response\r\n\r\n')
+      socket.pipe(socket)
+    })
+    servers.push(proxy)
+    const port = await listen(proxy)
+    const url = await startBridge(async () => 'PROXY 127.0.0.1:' + port)
+    await expect(withDeadline(connectAndEcho(url, 'agy.invalid:443', 'ping'))).rejects.toThrow('502 Bad Gateway')
+  })
+
+  it.each(['GET', 'POST'])('delivers one %s over a SOCKS5 route with a complete handshake', async method => {
+    const received: string[] = []
+    const target = http.createServer((request, response) => {
+      let body = ''
+      request.on('data', chunk => { body += chunk })
+      request.on('end', () => {
+        received.push(request.method + ' ' + request.url + ' ' + body)
+        response.end('done')
+      })
+    })
+    servers.push(target)
+    const port = await socks5Proxy(socket => {
+      socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 80]))
+      target.emit('connection', socket)
+    })
+    const url = await startBridge(async () => 'SOCKS5 127.0.0.1:' + port)
+    const body = method === 'POST' ? 'one request' : ''
+    await expect(withDeadline(requestThroughProxy(url, 'http://agy.invalid/model?q=1', method, body))).resolves.toBe('done')
+    expect(received).toEqual([method + ' /model?q=1 ' + body])
+  })
+
+  it.each(['CONNECT', 'GET', 'POST'])('releases a partial SOCKS5 %s handshake on stop without a later PAC request', async method => {
+    let accepted!: () => void
+    const ready = new Promise<void>(resolve => { accepted = resolve })
+    let closed!: () => void
+    const done = new Promise<void>(resolve => { closed = resolve })
+    const port = await socks5Proxy(socket => {
+      socket.once('close', closed)
+      socket.write(Buffer.from([5, 0, 0]))
+      accepted()
+    })
+    const later = vi.fn((socket: net.Socket) => socket.destroy())
+    const fallback = net.createServer(later)
+    servers.push(fallback)
+    const next = await listen(fallback)
+    const bridge = new SystemProxyBridge(async () => 'SOCKS5 127.0.0.1:' + port + '; PROXY 127.0.0.1:' + next)
+    bridges.push(bridge)
+    const url = await bridge.start()
+    const request = method === 'CONNECT'
+      ? exchangeTunnelData(url)
+      : requestThroughProxy(url, 'http://agy.invalid/probe', method, method === 'POST' ? 'payload' : '')
+    const outcome = request.catch(() => 'closed')
+    await withDeadline(ready)
+    await withDeadline(bridge.stop())
+    await withDeadline(done)
+    expect(await withDeadline(outcome)).toBe('closed')
+    expect(later).not.toHaveBeenCalled()
+  })
+
+  it('releases an unfinished tunnel as soon as its client disconnects', async () => {
+    let accepted!: () => void
+    const ready = new Promise<void>(resolve => { accepted = resolve })
+    let closed!: () => void
+    const done = new Promise<void>(resolve => { closed = resolve })
+    const port = await socks5Proxy(socket => {
+      socket.once('close', closed)
+      accepted()
+    })
+    const url = new URL(await startBridge(async () => 'SOCKS5 127.0.0.1:' + port))
+    const client = net.connect(Number(url.port), url.hostname)
+    sockets.add(client)
+    client.write('CONNECT agy.invalid:443 HTTP/1.1\r\nHost: agy.invalid:443\r\n\r\n')
+    await withDeadline(ready)
+    client.destroy()
+    await withDeadline(done)
+  })
+
   it('handles a client reset while CONNECT proxy resolution is pending', async () => {
     let markResolverStarted!: () => void
     const resolverStarted = new Promise<void>(resolve => { markResolverStarted = resolve })
@@ -328,6 +486,21 @@ describe('SystemProxyBridge', () => {
     expect(new URL(restartedUrl).hostname).toBe('127.0.0.1')
   })
 
+  it('allows a fresh start after a failed listen without requiring stop', async () => {
+    const pending = createPendingProxyServer(41001)
+    const createServer = vi.spyOn(http, 'createServer').mockReturnValueOnce(pending.server)
+    const bridge = new SystemProxyBridge(async () => 'DIRECT')
+    bridges.push(bridge)
+    try {
+      const startup = bridge.start()
+      pending.server.emit('error', new Error('listen failed'))
+      await expect(startup).rejects.toThrow('listen failed')
+      expect(new URL(await bridge.start()).hostname).toBe('127.0.0.1')
+    } finally {
+      createServer.mockRestore()
+    }
+  })
+
   it('waits for the listen callback before closing a pending listener', async () => {
     const pending = createPendingProxyServer(41001)
     const createServer = vi.spyOn(http, 'createServer').mockReturnValueOnce(pending.server)
@@ -411,6 +584,67 @@ describe('SystemProxyBridge', () => {
     ])).resolves.toBe('closed')
   })
 })
+
+async function withDeadline<T>(operation: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('proxy operation stalled')), 1000)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function socks5Proxy(
+  onRequest: (socket: net.Socket, bytes: Buffer) => void | Promise<void>,
+  fragmented = false,
+) {
+  const proxy = net.createServer(socket => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
+    socket.on('error', () => socket.destroy())
+    socket.once('data', async greeting => {
+      if (!Buffer.from(greeting).equals(Buffer.from([5, 1, 0]))) return socket.destroy()
+      if (fragmented) {
+        socket.write(Buffer.from([5]))
+        await delay(5)
+        socket.write(Buffer.from([0]))
+      } else {
+        socket.write(Buffer.from([5, 0]))
+      }
+      socket.once('data', bytes => { void onRequest(socket, Buffer.from(bytes)) })
+    })
+  })
+  servers.push(proxy)
+  return listen(proxy)
+}
+
+function exchangeTunnelData(proxyUrl: string): Promise<string> {
+  const url = new URL(proxyUrl)
+  return new Promise((resolve, reject) => {
+    const client = net.connect(Number(url.port), url.hostname)
+    sockets.add(client)
+    client.once('error', reject)
+    client.once('close', () => {
+      sockets.delete(client)
+      reject(new Error('tunnel closed before reply'))
+    })
+    let response = ''
+    client.on('data', bytes => {
+      response += bytes.toString()
+      if (!response.endsWith('hello')) return
+      const [header, payload] = response.split('\r\n\r\n')
+      if (header?.includes(' 200 ') && payload) resolve(payload)
+      else reject(new Error('missing CONNECT response'))
+      client.destroy()
+    })
+    client.write('CONNECT agy.invalid:443 HTTP/1.1\r\nHost: agy.invalid:443\r\n\r\nhello')
+  })
+}
 
 function createPendingProxyServer(port: number) {
   const server = new EventEmitter() as http.Server

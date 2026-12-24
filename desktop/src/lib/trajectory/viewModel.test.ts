@@ -6,6 +6,24 @@ import { makeRow } from './trajectoryFixtures'
 const NO_OPTIONS = { collapsedTurns: new Set<number>(), hideTools: false, query: '' }
 
 describe('mergeRows', () => {
+  it('keeps a reused message id distinct across appends, older pages and retries', () => {
+    const first = makeRow({ id: 'a:m', messageId: 'm', requestId: 'one', kind: 'assistant', loc: [[1, 2]] })
+    const second = makeRow({ ...first, requestId: 'two', loc: [[5, 6]], durationMs: 705, ttftMs: 0 })
+    const tool = makeRow({ id: 't:read', kind: 'tool', parentId: second.id, loc: [[5, 6]] })
+    const appended = mergeRows(mergeRows(new Map(), [first]), [second, tool])
+    const again = mergeRows(appended, [second, tool])
+    expect(again.size).toBe(3)
+    const parent = again.get(again.get(tool.id)!.parentId!)!
+    expect(parent).toMatchObject({ requestId: 'two', loc: [[5, 6]], ttftMs: 0 })
+    expect(rowDurationMs(parent)).toBe(705)
+    expect(again.get(first.id)?.loc).toEqual([[1, 2]])
+    const older = mergeRows(mergeRows(new Map(), [second, tool]), [first])
+    expect(older.size).toBe(3)
+    expect(older.get(older.get(tool.id)!.parentId!)!.requestId).toBe('two')
+    const failed = mergeRows(again, [{ ...second, isError: true }])
+    expect(failed.get(parent.id)?.ttftMs).toBeUndefined()
+  })
+
   it('pairs a tool_use piece with a later tool_result piece into one row', () => {
     const use = makeRow({ id: 't:1', kind: 'tool', ts: '2026-10-04T10:00:01.000Z', toolName: 'Bash', inputPreview: '{"command":"ls"}', loc: [[100, 150]], parentId: 'a:m1' })
     const result = makeRow({ id: 't:1', kind: 'tool', ts: '2026-10-04T10:00:04.000Z', resultTs: '2026-10-04T10:00:04.000Z', resultPreview: 'a.txt', partial: true, loc: [[300, 340]] })
@@ -70,6 +88,15 @@ describe('orderTrajectoryRows', () => {
 })
 
 describe('wallClockMs', () => {
+  it('uses explicit elapsed time without wall timestamps and leaves missing intervals unknown', () => {
+    const row = makeRow({ id: 'a:untimed', kind: 'assistant' })
+    expect(rowDurationMs(row)).toBeNull()
+    expect(rowDurationMs({ ...row, endTs: row.ts })).toBeNull()
+    expect(rowDurationMs({ ...row, ts: '', durationMs: 705 })).toBe(705)
+    expect(rowDurationMs({ ...row, ts: '', durationMs: 0 })).toBe(0)
+    expect(rowDurationMs({ ...row, durationMs: -100 })).toBeNull()
+  })
+
   it('merges overlapping calls instead of summing them', () => {
     const at = (s: number) => new Date(Date.UTC(2026, 9, 4, 10, 0, s)).toISOString()
     const parallel = [

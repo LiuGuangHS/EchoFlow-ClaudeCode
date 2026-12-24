@@ -51,6 +51,14 @@ describe('TrajectoryDetailPanel', () => {
     expect(screen.getByTestId('trajectory-detail')).toHaveStyle({ width: '400px' })
   })
 
+  it('shows measured request latency and throughput with no tool time added', async () => {
+    renderPanel({ row: { ...ROW, requestId: 'req-2', durationMs: 705, ttftMs: 0, tokensPerSecond: 12.5 } })
+    expect(await screen.findByText('0ms')).toBeInTheDocument()
+    expect(screen.getByText('705ms')).toBeInTheDocument()
+    expect(screen.getByText('req-2')).toBeInTheDocument()
+    expect(screen.getByText(/13 tok\/s/)).toBeInTheDocument()
+  })
+
   it('clamps resizing to the available room', () => {
     const { onWidthChange } = renderPanel({ width: 400, maxWidth: 420 })
     fireEvent.keyDown(screen.getByRole('separator', { name: 'Resize details panel' }), { key: 'ArrowLeft' })

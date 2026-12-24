@@ -256,6 +256,39 @@ describe('load', () => {
 })
 
 describe('snapshot invalidation', () => {
+  it('rejects writes for bounded previews and ignored snapshots, preserving normal Git write tokens', async () => {
+    const readOnly = status('view-1', { readOnly: true })
+    reviewApi.getStatus.mockResolvedValueOnce(readOnly)
+    await store().load(SESSION, UNSTAGED)
+    expect(entry().readOnly).toBe(true)
+    expect(refusalOf(await store().stage(SESSION, UNSTAGED, ['src/a.ts']))).toBe('read_only_source')
+    expect(refusalOf(await store().stageHunk(SESSION, UNSTAGED, 'patch'))).toBe('read_only_source')
+    reviewApi.getStatus.mockResolvedValueOnce(status('view-2', {
+      writeSnapshot: 'git-token',
+      files: [file('src/a.ts'), file('ignored', { sessionOnly: true })],
+    }))
+    await store().load(SESSION, UNSTAGED, { force: true })
+    expect(refusalOf(await store().stage(SESSION, UNSTAGED, ['src/a.ts', 'ignored']))).toBe('read_only_source')
+    expect(reviewApi.stage).not.toHaveBeenCalled()
+    expect(reviewApi.stageHunk).not.toHaveBeenCalled()
+    reviewApi.stage.mockResolvedValueOnce(writeResult())
+    await store().stage(SESSION, UNSTAGED, ['src/a.ts'])
+    expect(reviewApi.stage).toHaveBeenCalledWith(SESSION, { paths: ['src/a.ts'], snapshot: 'git-token', source: UNSTAGED })
+  })
+
+  it('clears an abandoned diff load after a failed refresh so the next view can fetch it', async () => {
+    reviewApi.getStatus.mockResolvedValueOnce(status('old')).mockRejectedValueOnce(new Error('offline'))
+    await store().load(SESSION, UNSTAGED)
+    const pending = deferred<ReviewDiffResult>()
+    reviewApi.getDiff.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(diff('src/a.ts', 'old'))
+    const initial = store().loadDiff(SESSION, UNSTAGED, 'src/a.ts')
+    await store().load(SESSION, UNSTAGED, { force: true })
+    pending.resolve(diff('src/a.ts', 'old'))
+    await initial
+    await store().loadDiff(SESSION, UNSTAGED, 'src/a.ts')
+    expect(reviewApi.getDiff).toHaveBeenCalledTimes(2)
+  })
+
   it('drops every cached per-file diff when the snapshot changes', async () => {
     // This is the data-integrity guard: a hunk read against an old snapshot
     // describes content the user is no longer looking at, and applying it would

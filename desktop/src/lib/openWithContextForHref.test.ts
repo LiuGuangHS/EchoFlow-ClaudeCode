@@ -12,6 +12,13 @@ const BASE = 'http://127.0.0.1:4321'
 const SESSION = 's1'
 
 describe('openWithContextForHref', () => {
+  it('offers a media preview from both chat and workspace menus', () => {
+    const opts = { sessionId: SESSION, serverBaseUrl: BASE, workDir: '/w' }
+    expect(openWithContextForHref('media/song.opus', opts)).toMatchObject({ previewable: true })
+    expect(openWithContextForWorkspaceFile('demo.MOV', '/w/demo.MOV', opts)).toMatchObject({ previewable: true })
+    expect(openWithContextForHref('media/film.mkv', opts)).toMatchObject({ previewable: false })
+  })
+
   it('localhost href → {kind:"url", url}', () => {
     const result = openWithContextForHref('http://localhost:5173/', { sessionId: SESSION, serverBaseUrl: BASE })
     expect(result).toEqual({ kind: 'url', url: 'http://localhost:5173/' })

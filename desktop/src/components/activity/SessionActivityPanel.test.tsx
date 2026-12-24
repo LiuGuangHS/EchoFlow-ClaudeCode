@@ -484,6 +484,7 @@ describe('SessionActivityPanel', () => {
     expect(screen.getByText('Task completed with a long markdown report')).toBeInTheDocument()
     expect(screen.getByText('Usage')).toBeInTheDocument()
     expect(screen.getByText('94.3k tokens · 1m 7s')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'trajectory.context.commandOutput' })).toHaveAttribute('aria-expanded', 'false')
 
     fireEvent.click(screen.getByRole('button', { name: /clear finished/i }))
 

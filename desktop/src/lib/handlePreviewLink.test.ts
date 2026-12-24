@@ -21,6 +21,15 @@ function makeDeps(overrides?: Partial<PreviewLinkDeps>): PreviewLinkDeps {
 }
 
 describe('handlePreviewLink', () => {
+  it.each(['album/song.MP3', 'out/clip.mp4', 'out/meeting.webm'])('previews playable media %s in the workspace', path => {
+    const deps = makeDeps()
+    expect(handlePreviewLink(path, deps)).toBe(true)
+    expect(deps.openFilePreview).toHaveBeenCalledWith('s1', path, undefined)
+    expect(deps.openSystemFile).not.toHaveBeenCalled()
+    expect(handlePreviewLink('out/legacy.avi', deps)).toBe(true)
+    expect(deps.openSystemFile).toHaveBeenCalledWith('out/legacy.avi')
+  })
+
   it.each([
     ['C:\\Users\\me\\page.htm', 'local-file/C%3A/Users/me/page.htm'],
     ['~/Desktop/发布清单.htm', 'local-file/~/Desktop/%E5%8F%91%E5%B8%83%E6%B8%85%E5%8D%95.htm'],

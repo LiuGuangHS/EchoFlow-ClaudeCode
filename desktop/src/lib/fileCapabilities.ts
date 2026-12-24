@@ -5,7 +5,7 @@ const SYSTEM_OPEN_EXTENSIONS: ReadonlySet<string> = new Set([
   'pdf', 'doc', 'docx', 'docm', 'odt', 'rtf', 'pages',
   'xls', 'xlsx', 'xlsm', 'ods', 'numbers',
   'ppt', 'pptx', 'pptm', 'odp', 'key',
-  // Archives and media should use the user's associated desktop application.
+  // These formats always have a system fallback, never a code editor.
   'zip', '7z', 'rar', 'tar', 'gz', 'tgz', 'bz2', 'xz',
   'mp3', 'wav', 'm4a', 'flac', 'aac', 'ogg', 'opus',
   'mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi',
@@ -95,6 +95,13 @@ export function isWorkspaceDocumentFile(path: string): boolean {
 /** Whether this path is delimited text (`.csv`, `.tsv`), which the workspace shows as a table. */
 export function isDelimitedTextFile(path: string): boolean {
   return DELIMITED_TEXT_EXTENSIONS.has(fileExtension(path))
+}
+
+/** Streamable resources use a media element, independent of the source/document viewer. */
+export function workspaceMediaKind(path: string): 'audio' | 'video' | undefined {
+  const ext = fileExtension(path)
+  if (['mp3', 'wav', 'm4a', 'flac', 'aac', 'ogg', 'opus'].includes(ext)) return 'audio'
+  if (['mp4', 'mov', 'm4v', 'webm'].includes(ext)) return 'video'
 }
 
 /** Whether the workspace can render this path as text/source, an image or a document. */

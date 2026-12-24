@@ -1,5 +1,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
+import { ScriptTarget, transpile } from 'typescript'
+import { runInNewContext } from 'node:vm'
+import { ELECTRON_IPC_CHANNELS } from './ipc/channels'
 import { describe, expect, it, vi } from 'vitest'
 import {
   configureLocalServerRequestAuth,
@@ -34,6 +37,71 @@ const workspaceBrowserServiceSource = mainSource.slice(
 )
 
 describe('Electron preview security boundary', () => {
+  it('publishes Antigravity identity changes and reads a fresh runtime snapshot for each server', () => {
+    const cli = mainSource.slice(mainSource.indexOf('const antigravityCli = new AntigravityCli('), mainSource.indexOf('let deepSeekHarnessWindow'))
+    const install = mainSource.match(/^app\.once\('will-quit', installAntigravityRuntime\(.*$/m)?.[0]
+    expect(install).toBeDefined()
+    const refreshRuntime = vi.fn().mockReturnValueOnce({ epoch: 1 }).mockReturnValueOnce({ epoch: 2 })
+    const dispose = vi.fn()
+    const context = {
+      app: { getVersion: () => 'fixture', once: vi.fn() }, openExternalUrl: vi.fn(),
+      publishAntigravityRuntime: vi.fn(),
+      AntigravityCli: vi.fn(function (_options: unknown) { return { refreshRuntime } }),
+      installAntigravityRuntime: vi.fn((_source: () => unknown) => dispose),
+    }
+    runInNewContext(cli + '\n' + install, context)
+    expect(context.AntigravityCli).toHaveBeenCalledWith(expect.objectContaining({ onIdentityChange: context.publishAntigravityRuntime }))
+    const source = context.installAntigravityRuntime.mock.calls[0]![0]
+    expect(source()).toEqual({ epoch: 1 })
+    expect(source()).toEqual({ epoch: 2 })
+    expect(context.app.once).toHaveBeenCalledWith('will-quit', dispose)
+  })
+  it('keeps packaged login and application badge actions on the live main frame', () => {
+    const start = mainSource.indexOf('function desktopSettingsWindow(')
+    const handlers = mainSource.indexOf('registerHandler(ELECTRON_IPC_CHANNELS.runtimeGetLaunchAtLogin,')
+    const source = mainSource.slice(start, mainSource.indexOf('function registerHandler', start)) +
+      mainSource.slice(handlers, mainSource.indexOf('registerHandler(ELECTRON_IPC_CHANNELS.powerGetIdleActionState', handlers))
+    const registered = new Map<string, (event: unknown, payload?: unknown) => unknown>()
+    const mainFrame = {}
+    const sender = { mainFrame }
+    const context = {
+      app: {}, nativeImage: {}, mainWindow: { webContents: sender, isDestroyed: () => false }, isQuitting: false,
+      launchAtLogin: { get: vi.fn(), set: vi.fn() }, setNotificationBadge: vi.fn(), ELECTRON_IPC_CHANNELS,
+      registerHandler: registered.set.bind(registered),
+    }
+    runInNewContext(transpile(source, { target: ScriptTarget.ES2022 }), context)
+    expect(registered.size).toBe(3)
+    for (const call of registered.values()) {
+      expect(() => call({ sender: { mainFrame }, senderFrame: mainFrame })).toThrow('Main desktop frame')
+      expect(() => call({ sender, senderFrame: {} })).toThrow('Main desktop frame')
+      context.isQuitting = true
+      expect(() => call({ sender, senderFrame: mainFrame })).toThrow('Main desktop frame')
+      context.isQuitting = false
+    }
+    const event = { sender, senderFrame: mainFrame }
+    const settings = { enabled: true, hidden: true }
+    registered.get(ELECTRON_IPC_CHANNELS.runtimeGetLaunchAtLogin)!(event)
+    registered.get(ELECTRON_IPC_CHANNELS.runtimeSetLaunchAtLogin)!(event, settings)
+    registered.get(ELECTRON_IPC_CHANNELS.notificationSetBadgeCount)!(event, 4)
+    expect(context.launchAtLogin.get).toHaveBeenCalledOnce()
+    expect(context.launchAtLogin.set).toHaveBeenCalledTimes(1)
+    expect(context.launchAtLogin.set).toHaveBeenCalledWith(settings)
+    expect(context.setNotificationBadge).toHaveBeenCalledTimes(1)
+    expect(context.setNotificationBadge).toHaveBeenCalledWith(context.app, context.mainWindow, context.nativeImage, 4)
+  })
+
+  it('rejects a still-running local sidecar as an automation target after switching to a remote workspace', () => {
+    const context = {
+      isQuitting: false, dataMigration: null, areStorageWritesFrozen: () => false, remoteHosts: { activeId: 'local' },
+      mainWindow: { isDestroyed: () => false, webContents: { isDestroyed: () => false } },
+      serverRuntime: { getActiveServerUrl: () => 'http://127.0.0.1:1' },
+    }
+    const source = mainSource.slice(mainSource.indexOf('function activeWorkspaceBrowserUrl()'), mainSource.indexOf('function workspaceBrowserDownloadsDir()'))
+    const active = runInNewContext(source + '\nactiveWorkspaceBrowserUrl', context)
+    expect(active()).toBe('http://127.0.0.1:1')
+    context.remoteHosts.activeId = 'remote'
+    expect(active()).toBeNull()
+  })
   it('blocks unsafe startup without offering alternate profile selection', () => {
     expect(mainSource.startsWith("import './storageBootstrap'")).toBe(true)
     const bootstrap = readFileSync(path.join(desktopRoot, 'electron/storageBootstrap.ts'), 'utf8')

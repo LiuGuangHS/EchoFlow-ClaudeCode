@@ -43,6 +43,8 @@ export type MentionComposerHandle = {
   /** Caret/selection as offsets in the projected plain text. */
   getSelectionOffsets: () => { start: number; end: number }
   setSelectionOffsets: (start: number, end?: number) => void
+  isSelectionAtBoundary: (direction: 'up' | 'down') => boolean
+  replaceContent: (text: string, mentions: ComposerMention[], caret: 'start' | 'end') => void
   /** Whether the editable element currently holds keyboard focus. */
   hasFocus: () => boolean
   /**
@@ -480,6 +482,26 @@ export const MentionComposer = forwardRef<MentionComposerHandle, MentionComposer
           ? TextSelection.near(view.state.doc.resolve(from))
           : TextSelection.create(view.state.doc, from, to)
         view.dispatch(view.state.tr.setSelection(selection))
+      },
+      isSelectionAtBoundary: (direction) => {
+        const view = viewRef.current
+        if (!view || view.composing || !view.state.selection.empty) return false
+        const offset = pmPosToTextOffset(view.state.doc, view.state.selection.head)
+        const text = lastProjectedRef.current.text
+        return direction === 'up' ? !text.slice(0, offset).includes('\n') : !text.slice(offset).includes('\n')
+      },
+      replaceContent: (text, mentions, caret) => {
+        const view = viewRef.current
+        if (!view) return
+        const doc = buildComposerDoc(text, mentions)
+        lastProjectedRef.current = { text, mentions }
+        view.updateState(EditorState.create({
+          schema: composerSchema,
+          doc,
+          plugins: view.state.plugins,
+          selection: caret === 'start' ? TextSelection.atStart(doc) : TextSelection.atEnd(doc),
+        }))
+        syncEmptyState(view, propsRef.current.placeholder, ghostRef.current)
       },
       hasFocus: () => viewRef.current?.hasFocus() ?? false,
       insertTextAtOffsets: (start, end, text, options) => {

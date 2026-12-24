@@ -12,6 +12,7 @@ import { mcpStatusTone } from '@/lib/mcpStatus'
 import { getMcpServerIdentityKey, mcpProjectPathKey } from '@/lib/mcpIdentity'
 import { DirectoryPicker } from '@/components/composite/DirectoryPicker'
 import { McpProjectTargets } from './mcp/McpProjectTargets'
+import { McpImportDialog } from './mcp/McpImportDialog'
 import { useMcpProjectSharing } from './mcp/useMcpProjectSharing'
 import {
   SettingsBlock,
@@ -538,6 +539,7 @@ export function McpSettings() {
   const activeSessionId = useSessionStore((s) => s.activeSessionId)
   const t = useTranslation()
   const [view, setView] = useState<EditorMode>({ type: 'list' })
+  const [importing, setImporting] = useState(false)
   const [draft, setDraft] = useState<McpDraft>(createEmptyDraft)
   const [isSaving, setIsSaving] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
@@ -1208,11 +1210,17 @@ export function McpSettings() {
         title={t('settings.mcp.title')}
         description={t('settings.mcp.description')}
         action={(
-          <Button variant="primary" size="base" onClick={beginCreate} icon={<Plus {...ICON_PROPS} />}>
-            {t('settings.mcp.addServer')}
-          </Button>
+          <>
+            <Button variant="secondary" size="base" onClick={() => setImporting(true)}>{t('configImport.import')}</Button>
+            <Button variant="primary" size="base" onClick={beginCreate} icon={<Plus {...ICON_PROPS} />}>
+              {t('settings.mcp.addServer')}
+            </Button>
+          </>
         )}
       />
+      {importing && (
+        <McpImportDialog key={currentWorkDir} currentWorkDir={currentWorkDir} onClose={() => setImporting(false)} />
+      )}
 
       {showListLoading ? (
         <LoadingState label={t('common.loading')} variant="dashed" size="lg" className="mt-6" />

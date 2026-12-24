@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { basename } from 'node:path'
+import type { BrowserCommand, BrowserDriver, BrowserOwner } from '../../../src/server/services/browserPage'
+import { browserUrl, navigationTarget, runBrowserCdp, waitForBrowser } from '../../../src/server/services/browserPage'
 import { matchWorkspaceShortcut } from '../../src/lib/workspace/shortcuts'
 import type {
   PreviewBrowserControlsMessage,
@@ -12,7 +14,9 @@ import type {
 } from '../../src/lib/desktopHost/types'
 import { parsePreviewAgentMessage, type PreviewAgentMessage } from '../ipc/previewMessage'
 import { parseHostMessage, type HostMessage } from '../../src/preview-agent/protocol'
-import { WORKSPACE_BROWSER_INITIAL_SRC } from '../../src/lib/workspace/browserGuestContract'
+import {
+  WORKSPACE_BROWSER_INITIAL_SRC, sameWorkspaceBrowserOwner, type WorkspaceBrowserGuestIdentity, type WorkspaceBrowserRegistration,
+} from '../../src/lib/workspace/browserGuestContract'
 import { isHttpUrl } from './navigationGuards'
 import { normalizePreviewUrl, resolvePreviewScriptPath } from './preview'
 import { normalizeZoomFactor } from './zoom'
@@ -30,7 +34,7 @@ const FULL_CAPTURE_MAX_PIXELS = 32_000_000
  * then waits ~30s before failing. Without a bound, a capture racing a tab
  * switch would keep the page's zoom chrome hidden for that long.
  */
-const VIEWPORT_CAPTURE_TIMEOUT_MS = 5_000
+const CAPTURE_TIMEOUT_MS = 5_000
 
 /** Visit log bound. The native back/forward stack is unaffected by this cap. */
 const MAX_HISTORY_ENTRIES = 200
@@ -39,6 +43,8 @@ type WorkspaceBrowserDebuggerLike = {
   isAttached(): boolean
   attach(protocolVersion?: string): void
   detach(): void
+  on?(event: 'detach', handler: () => void): unknown
+  removeListener?(event: 'detach', handler: () => void): unknown
   sendCommand(method: string, commandParams?: Record<string, unknown>): Promise<unknown>
 }
 
@@ -48,19 +54,16 @@ export type WorkspaceBrowserDownloadItemLike = {
   getReceivedBytes(): number
   getTotalBytes(): number
   getState(): string
-  on(event: 'updated', handler: (event: unknown, state: string) => void): unknown
-  on(event: 'done', handler: (event: unknown, state: string) => void): unknown
+  on(event: 'updated' | 'done', handler: () => void): unknown
+  removeListener(event: 'updated' | 'done', handler: () => void): unknown
 }
 
+type DownloadHandler = (event: unknown, item: WorkspaceBrowserDownloadItemLike, webContents: unknown) => void
+
 export type WorkspaceBrowserSessionLike = {
-  on(
-    event: 'will-download',
-    handler: (
-      event: unknown,
-      item: WorkspaceBrowserDownloadItemLike,
-      webContents: unknown,
-    ) => void,
-  ): unknown
+  on(event: 'will-download', handler: DownloadHandler): unknown
+  removeListener(event: 'will-download', handler: DownloadHandler): unknown
+  cookies?: { flushStore(): Promise<void> }
 }
 
 type WorkspaceBrowserNavigationHistoryLike = {
@@ -70,6 +73,31 @@ type WorkspaceBrowserNavigationHistoryLike = {
   goForward(): void
   clear?(): void
 }
+
+type GuestEvents = {
+  'did-start-loading': []
+  'did-stop-loading': []
+  'did-finish-load': []
+  'did-start-navigation': [
+    details: { url?: string, isMainFrame?: boolean, isSameDocument?: boolean },
+    url: string, isInPlace: boolean, isMainFrame: boolean,
+  ]
+  'did-redirect-navigation': GuestEvents['did-start-navigation']
+  'zoom-changed': [event: unknown, direction: string]
+  'before-input-event': [event: { preventDefault(): void }, input: {
+    type: string, key: string, code?: string, meta: boolean, control: boolean, shift: boolean, alt: boolean
+  }]
+  'did-navigate': [event: unknown, url: string]
+  'did-navigate-in-page': [event: unknown, url: string, isMainFrame?: boolean]
+  'page-title-updated': [event: unknown, title: string]
+  'did-fail-load': [event: unknown, errorCode: number, errorDescription: string, validatedURL: string, isMainFrame: boolean]
+  'render-process-gone': [event: unknown, details: { reason: string }]
+  'found-in-page': [event: unknown, result: { requestId?: number, activeMatchOrdinal: number, matches: number }]
+  'will-navigate': [event: { preventDefault(): void }, url: string]
+  destroyed: []
+}
+
+type GuestSubscription = <K extends keyof GuestEvents>(event: K, handler: (...args: GuestEvents[K]) => void) => unknown
 
 export type WorkspaceBrowserWebContentsLike = {
   loadURL(url: string): Promise<unknown>
@@ -83,40 +111,8 @@ export type WorkspaceBrowserWebContentsLike = {
   stopFindInPage(action: 'clearSelection'): void
   executeJavaScript(script: string): Promise<unknown>
   setWindowOpenHandler(handler: (details: { url: string }) => { action: 'deny' }): void
-  on(event: 'did-start-loading', handler: () => void): unknown
-  on(event: 'did-stop-loading', handler: () => void): unknown
-  on(event: 'did-finish-load', handler: () => void): unknown
-  on(event: 'did-start-navigation' | 'did-redirect-navigation', handler: (event: unknown, url: string, isInPlace: boolean, isMainFrame: boolean) => void): unknown
-  on(event: 'zoom-changed', handler: (event: unknown, direction: string) => void): unknown
-  on(event: 'before-input-event', handler: (event: { preventDefault(): void }, input: {
-    type: string, key: string, code?: string, meta: boolean, control: boolean, shift: boolean, alt: boolean
-  }) => void): unknown
-  on(event: 'did-navigate', handler: (event: unknown, url: string) => void): unknown
-  on(event: 'did-navigate-in-page', handler: (event: unknown, url: string, isMainFrame?: boolean) => void): unknown
-  on(event: 'page-title-updated', handler: (event: unknown, title: string) => void): unknown
-  on(
-    event: 'did-fail-load',
-    handler: (
-      event: unknown,
-      errorCode: number,
-      errorDescription: string,
-      validatedURL: string,
-      isMainFrame: boolean,
-    ) => void,
-  ): unknown
-  on(
-    event: 'render-process-gone',
-    handler: (event: unknown, details: { reason: string }) => void,
-  ): unknown
-  on(
-    event: 'found-in-page',
-    handler: (event: unknown, result: { activeMatchOrdinal: number, matches: number }) => void,
-  ): unknown
-  on(
-    event: 'will-navigate',
-    handler: (event: { preventDefault: () => void }, url: string) => void,
-  ): unknown
-  on(event: 'destroyed', handler: () => void): unknown
+  on: GuestSubscription
+  removeListener: GuestSubscription
   navigationHistory?: WorkspaceBrowserNavigationHistoryLike
   canGoBack?(): boolean
   canGoForward?(): boolean
@@ -165,14 +161,19 @@ export type ElectronWorkspaceBrowserServiceOptions = {
    * inside the listener would be overwritten.
    */
   defer?: (task: () => void) => void
-  /** Bounds a viewport capture; a hidden guest otherwise stalls for ~30s. */
+  /** Bounds native capture and debugger calls, including an unresponsive guest. */
   captureTimeoutMs?: number
 }
 
 type WorkspaceBrowserPage = {
   tabId: string
   storageId: string
+  parent: WorkspaceBrowserParentWindowLike
   webContents: WorkspaceBrowserWebContentsLike
+  session?: WorkspaceBrowserSessionLike
+  removeListeners: Array<() => void>
+  document: AbortController
+  automation?: { revoke: () => void; changed: () => void; busy: boolean }
   /** Whether the renderer currently shows this page. Only it can take input. */
   presented: boolean
   /** The guest starts on a blank document whose entry must not be "Back". */
@@ -188,10 +189,12 @@ type WorkspaceBrowserPage = {
   history: WorkspaceBrowserHistoryEntry[]
   fullCapture: Promise<string> | null
   captureCount: number
+  findRequestId?: number
   navigationId: number
   navigationUrl: string
   navigationOutcome: 'idle' | 'pending' | 'succeeded' | 'failed'
   navigationCommitted: boolean
+  navigationCancelled?: boolean
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
@@ -248,14 +251,15 @@ export class ElectronWorkspaceBrowserService {
   private readonly defer: (task: () => void) => void
   private readonly captureTimeoutMs: number
   private readonly pages = new Map<string, WorkspaceBrowserPage>()
-  private readonly hookedSessions = new Set<WorkspaceBrowserSessionLike>()
+  // The renderer retains the last navigation id until the tab itself closes.
+  private readonly lostTabs = new Map<string, Pick<WorkspaceBrowserPage, 'parent' | 'storageId' | 'navigationId'>>()
+  private readonly hookedSessions = new Map<WorkspaceBrowserSessionLike, DownloadHandler>()
   /**
    * Page zoom as Chromium keeps it: per host, shared by every page of the
    * partition. Electron overwrites a guest's zoom with its embedder's whenever
    * app zoom changes or the guest navigates, so this is the value to restore.
    */
   private readonly zoomByHost = new Map<string, number>()
-  private parent: WorkspaceBrowserParentWindowLike | null = null
   private downloadSequence = 0
   private readonly menu?: WorkspaceBrowserMenuController
 
@@ -266,7 +270,7 @@ export class ElectronWorkspaceBrowserService {
     this.writePdf = options.writePdf
     this.platform = options.platform ?? process.platform
     this.defer = options.defer ?? (task => { setImmediate(task) })
-    this.captureTimeoutMs = options.captureTimeoutMs ?? VIEWPORT_CAPTURE_TIMEOUT_MS
+    this.captureTimeoutMs = options.captureTimeoutMs ?? CAPTURE_TIMEOUT_MS
     if (options.menuFactory) this.menu = new WorkspaceBrowserMenuController(options.menuFactory)
   }
 
@@ -275,19 +279,36 @@ export class ElectronWorkspaceBrowserService {
     tabId: string,
     options: WorkspaceBrowserCreateOptions,
   ): Promise<void> {
+    this.registerPage(parent, tabId, options)
+  }
+
+  /** A tool allocation can never adopt an existing user tab, even if it is still blank. */
+  createAutomationGuest(parent: WorkspaceBrowserParentWindowLike, guest: WorkspaceBrowserGuestIdentity) {
+    const { tabId, storageId, webContentsId } = guest
+    if (this.pages.has(tabId) || this.lostTabs.has(tabId) ||
+        this.resolveGuest(webContentsId).getURL() !== WORKSPACE_BROWSER_INITIAL_SRC) {
+      throw new Error('Expected a fresh workspace browser tab')
+    }
+    this.registerPage(parent, tabId, { storageId, webContentsId })
+    const page = this.requirePage(tabId)
+    return () => {
+      if (this.pages.get(tabId) === page) this.close(tabId)
+    }
+  }
+
+  private registerPage(parent: WorkspaceBrowserParentWindowLike, tabId: string, options: WorkspaceBrowserCreateOptions) {
     // Validate before anything is registered: a throw after `openPage` would
     // leave a page this service can neither address nor release.
     const url = options.url ? normalizePreviewUrl(options.url) : null
     const webContents = this.resolveGuest(options.webContentsId)
 
-    this.parent = parent
     const existing = this.pages.get(tabId)
     if (existing) {
       // A live page is NEVER re-navigated from `create`. The renderer asks
       // again whenever it has to re-establish a page, and `loadURL` on a live
       // guest is a hard navigation: it would wipe the form the user filled in,
       // reset the scroll position and push a duplicate back entry.
-      if (existing.webContents !== webContents) {
+      if (existing.webContents !== webContents || existing.parent !== parent || existing.storageId !== options.storageId) {
         throw new Error(`workspace browser tab already has a live page: ${tabId}`)
       }
       this.emitState(existing)
@@ -295,8 +316,13 @@ export class ElectronWorkspaceBrowserService {
     }
     const owner = this.findPageByWebContents(webContents)
     if (owner) throw new Error(`workspace browser guest already belongs to ${owner.tabId}`)
+    const lost = this.lostTabs.get(tabId)
+    if (lost && (lost.parent !== parent || lost.storageId !== options.storageId)) {
+      throw new Error(`workspace browser tab belongs to a different owner: ${tabId}`)
+    }
 
-    const page = this.openPage(tabId, options.storageId, webContents)
+    const page = this.openPage(parent, tabId, options.storageId, webContents, lost ? lost.navigationId + 1 : 0)
+    this.lostTabs.delete(tabId)
     // Resolving means "registered": the renderer may now send visibility,
     // Stop and navigation. The first load is an ordinary navigation, so its
     // failure reaches the tab as a `failed` event like any other — answering
@@ -317,13 +343,104 @@ export class ElectronWorkspaceBrowserService {
     await page.webContents.loadURL(normalizePreviewUrl(url))
   }
 
+  /** The trusted host asks the owning renderer for a new, already registered blank tab. */
+  automationDriver(
+    parent: WorkspaceBrowserParentWindowLike,
+    open: (owner: BrowserOwner, signal: AbortSignal) => Promise<WorkspaceBrowserRegistration>,
+    close: (registration: WorkspaceBrowserRegistration) => void,
+  ): BrowserDriver {
+    return async (owner, signal, changed) => {
+      signal.throwIfAborted()
+      const registration = await open(owner, signal)
+      const { tabId, storageId, webContentsId } = registration
+      if (!sameWorkspaceBrowserOwner(registration.owner, owner)) throw new Error('Browser owner mismatch')
+      const page = this.requirePage(tabId)
+      const { webContents } = page
+      const checkOwner = () => {
+        if (page.closed || page.parent !== parent || page.storageId !== storageId ||
+            parent.isDestroyed?.() || parent.webContents?.isDestroyed?.() || page.document.signal.aborted ||
+            this.pages.get(tabId) !== page || this.resolveGuest(webContentsId) !== webContents) {
+          throw new Error('Browser page lost its owner')
+        }
+      }
+      checkOwner()
+      if (page.automation || webContents.getURL() !== WORKSPACE_BROWSER_INITIAL_SRC || page.navigationId !== 0) {
+        throw new Error('Expected a fresh workspace browser tab')
+      }
+      const lifetime = new AbortController()
+      const revoke = () => {
+        if (page.automation === binding) page.automation = undefined
+        lifetime.abort()
+      }
+      const binding = { changed, revoke, busy: false }
+      page.automation = binding
+      const dispose = (closeTab = false) => {
+        if (lifetime.signal.aborted) return
+        revoke()
+        if (closeTab && this.pages.get(tabId) === page) close(registration)
+      }
+      if (signal.aborted) {
+        dispose(true)
+        signal.throwIfAborted()
+      }
+      return {
+        tabId, closed: lifetime.signal, dispose,
+        run: async (action, request) => {
+          lifetime.signal.throwIfAborted()
+          request.throwIfAborted()
+          checkOwner()
+          if (binding.busy || page.fullCapture) throw new Error('Browser page is busy')
+          const operation = new AbortController()
+          const active = operation.signal
+          const cancel = () => operation.abort()
+          lifetime.signal.addEventListener('abort', cancel, { signal: active })
+          request.addEventListener('abort', cancel, { signal: active })
+          binding.busy = true
+          try {
+            const url = navigationTarget(action, page.navigationId)
+            if (url) {
+              const before = page.navigationId
+              const stop = () => {
+                if (!page.closed && page.navigationId <= before + 1) webContents.stop()
+              }
+              active.addEventListener('abort', stop)
+              try {
+                await waitForBrowser(this.navigate(tabId, url), active)
+              } finally {
+                active.removeEventListener('abort', stop)
+              }
+              checkOwner()
+              if (page.navigationId > before + 1 || page.navigationOutcome === 'failed') {
+                throw new Error('Browser navigation superseded or failed')
+              }
+              return { url: browserUrl(webContents.getURL()), documentId: page.navigationId }
+            }
+            if (page.navigationOutcome === 'pending' || page.navigationOutcome === 'failed') {
+              throw new Error('Browser document unavailable')
+            }
+            const current = { url: webContents.getURL(), documentId: page.navigationId }
+            page.document.signal.addEventListener('abort', cancel, { signal: active })
+            const result = await withBrowserDebugger(webContents, active, false, this.captureTimeoutMs,
+              (command, lease) => runBrowserCdp(command, action, current, lease))
+            active.throwIfAborted()
+            checkOwner()
+            return result
+          } finally {
+            operation.abort()
+            binding.busy = false
+          }
+        },
+      }
+    }
+  }
+
   async showMenu(
     parent: WorkspaceBrowserParentWindowLike,
     tabId: string,
     options: WorkspaceBrowserMenuOptions,
   ): Promise<WorkspaceBrowserMenuAction | null> {
     const page = this.requirePage(tabId)
-    if (parent !== this.parent || parent.isDestroyed?.() || parent.webContents?.isDestroyed?.()) {
+    if (parent !== page.parent || parent.isDestroyed?.() || parent.webContents?.isDestroyed?.()) {
       throw new Error('Workspace browser menu requires its live owner window')
     }
     if (!this.menu) throw new Error('Workspace browser native menu unavailable')
@@ -409,22 +526,27 @@ export class ElectronWorkspaceBrowserService {
 
   find(tabId: string, text: string, options?: WorkspaceBrowserFindOptions): void {
     const trimmed = text.trim()
+    if (!trimmed) return this.stopFind(tabId)
     const page = this.requirePage(tabId)
-    if (!trimmed) {
-      page.webContents.stopFindInPage('clearSelection')
-      return
-    }
-    page.webContents.findInPage(trimmed, options)
+    page.findRequestId = page.webContents.findInPage(trimmed, options)
   }
 
   stopFind(tabId: string): void {
-    this.requirePage(tabId).webContents.stopFindInPage('clearSelection')
+    const page = this.requirePage(tabId)
+    page.findRequestId = undefined
+    page.webContents.stopFindInPage('clearSelection')
   }
 
   async capture(tabId: string, kind: WorkspaceBrowserCaptureKind): Promise<void> {
     const page = this.requirePage(tabId)
-    const dataUrl = await this.captureDataUrl(page, kind)
-    this.emitFor(page, { type: 'screenshot', tabId: page.tabId, dataUrl, kind })
+    const { signal } = page.document
+    if (signal.aborted) return
+    try {
+      const dataUrl = await this.captureDataUrl(page, kind)
+      if (!signal.aborted) this.emitFor(page, { type: 'screenshot', tabId, dataUrl, kind })
+    } catch (error) {
+      if (!signal.aborted) throw error
+    }
   }
 
   async message(tabId: string, payload: unknown): Promise<void> {
@@ -435,6 +557,8 @@ export class ElectronWorkspaceBrowserService {
       await this.syncBrowserControls(page)
       return
     }
+    const { signal } = page.document
+    if (signal.aborted) return
     if (isHostCaptureMessage(payload)) {
       await this.capture(tabId, payload.kind)
       return
@@ -449,10 +573,11 @@ export class ElectronWorkspaceBrowserService {
     const raw = JSON.stringify(isHostPickerMessage(payload) ? { ...payload, generation: page.pickerGeneration } : payload)
     const generation = page.pickerGeneration
     try {
-      await page.webContents.executeJavaScript(
+      await waitForDocument(page.webContents.executeJavaScript(
         `globalThis.__PREVIEW_BRIDGE__?.handleHostRaw(${JSON.stringify(raw)})`,
-      )
+      ), signal)
     } catch (error) {
+      if (signal.aborted) return
       if (isHostPickerMessage(payload) && generation === page.pickerGeneration) {
         page.pickerArmed = false
         page.persistentPicker = null
@@ -465,10 +590,20 @@ export class ElectronWorkspaceBrowserService {
 
   async printToPdf(tabId: string): Promise<void> {
     const page = this.requirePage(tabId)
+    const { signal } = page.document
+    if (signal.aborted) return
     const webContents = page.webContents
     if (!webContents.printToPDF || !this.writePdf) throw new Error('pdf export unavailable')
     const filename = workspaceBrowserPdfFilename(webContents.getURL(), webContents.getTitle())
-    const data = await webContents.printToPDF({ printBackground: true })
+    let data: Uint8Array
+    try {
+      data = await waitForDocument(webContents.printToPDF({ printBackground: true }), signal)
+    } catch (error) {
+      if (signal.aborted) return
+      throw error
+    }
+    if (signal.aborted) return
+    // Once handed to the Save dialog this is a download owned by the host.
     const savePath = await this.writePdf({ data, filename })
     if (!savePath) return
     this.emit({
@@ -491,20 +626,51 @@ export class ElectronWorkspaceBrowserService {
    * even if that removal never happens.
    */
   close(tabId: string): void {
+    this.lostTabs.delete(tabId)
     const page = this.pages.get(tabId)
-    if (!page) return
-    this.pages.delete(tabId)
-    page.closed = true
-    this.menu?.cancel(page.tabId)
-    if (!page.webContents.isDestroyed?.()) {
-      page.webContents.close?.()
-    }
+    if (page) this.releasePage(page)
   }
 
   closeAll(): void {
     this.menu?.cancel()
     for (const tabId of [...this.pages.keys()]) this.close(tabId)
-    this.parent = null
+    this.lostTabs.clear()
+  }
+
+  private releasePage(page: WorkspaceBrowserPage): void {
+    this.pages.delete(page.tabId)
+    page.closed = true
+    page.automation?.revoke()
+    this.endDocument(page)
+    for (const remove of page.removeListeners) remove()
+    page.removeListeners.length = 0
+    const { webContents, session } = page
+    if (session && ![...this.pages.values()].some(current => current.session === session)) {
+      const handler = this.hookedSessions.get(session)
+      if (handler) {
+        session.removeListener('will-download', handler)
+        this.hookedSessions.delete(session)
+        void session.cookies?.flushStore().catch(error => {
+          console.error('Failed to flush workspace browser cookies', error)
+        })
+      }
+    }
+    if (!webContents.isDestroyed?.()) {
+      webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      webContents.close?.()
+    }
+  }
+
+  private endDocument(page: WorkspaceBrowserPage): void {
+    page.document.abort()
+    page.fullCapture = null
+    page.captureCount = 0
+    page.findRequestId = undefined
+    page.controlsSignature = null
+    page.pickerArmed = false
+    page.persistentPicker = null
+    page.pickerGeneration += 1
+    this.menu?.cancel(page.tabId)
   }
 
   /**
@@ -514,19 +680,25 @@ export class ElectronWorkspaceBrowserService {
   handleMessageFromView(sender: unknown, raw: unknown): boolean {
     const page = this.findPageByWebContents(sender)
     if (!page) return false
-    if (typeof raw === 'string') void this.deliverAgentMessage(page, raw)
+    if (!page.document.signal.aborted && typeof raw === 'string') void this.deliverAgentMessage(page, raw)
     return true
   }
 
   private openPage(
+    parent: WorkspaceBrowserParentWindowLike,
     tabId: string,
     storageId: string,
     webContents: WorkspaceBrowserWebContentsLike,
+    navigationId: number,
   ): WorkspaceBrowserPage {
     const page: WorkspaceBrowserPage = {
+      parent,
       tabId,
       storageId,
       webContents,
+      session: webContents.session,
+      removeListeners: [],
+      document: new AbortController(),
       presented: false,
       initialEntryCleared: false,
       zoomFactor: 1,
@@ -540,22 +712,38 @@ export class ElectronWorkspaceBrowserService {
       history: [],
       fullCapture: null,
       captureCount: 0,
-      navigationId: 0,
+      navigationId,
       navigationUrl: '',
       navigationOutcome: 'idle',
       navigationCommitted: false,
     }
     this.pages.set(tabId, page)
-    this.installPageListeners(page)
-    this.hookSession(webContents.session)
-    // The guest attached at its embedder's zoom; a page starts at 100% or at
-    // whatever its host was last zoomed to, exactly as a fresh native page did.
-    this.restoreNavigationZoom(page)
+    try {
+      this.installPageListeners(page)
+      this.hookSession(page.session)
+      // The guest attached at its embedder's zoom; restore the page's own zoom.
+      this.restoreNavigationZoom(page)
+    } catch (error) {
+      this.releasePage(page)
+      throw error
+    }
     return page
   }
 
   private installPageListeners(page: WorkspaceBrowserPage): void {
     const webContents = page.webContents
+    const on: GuestSubscription = (event, handler) => {
+      const listener: typeof handler = (...args) => {
+        if (page.closed) return
+        // A crashed guest can still reload in place. Only its lifecycle and
+        // navigation guard are live between the crash and the next document.
+        if (page.document.signal.aborted && event !== 'destroyed' &&
+            event !== 'will-navigate' && event !== 'did-start-navigation') return
+        handler(...args)
+      }
+      webContents.on(event, listener)
+      page.removeListeners.push(() => webContents.removeListener(event, listener))
+    }
 
     // Popups become tabs in this window instead of native child windows, which
     // would escape the workspace and the preload/permission boundary with it.
@@ -563,22 +751,21 @@ export class ElectronWorkspaceBrowserService {
       if (isHttpUrl(url)) this.emitFor(page, { type: 'new-window', tabId: page.tabId, url })
       return { action: 'deny' }
     })
-    webContents.on('will-navigate', (event, url) => {
+    on('will-navigate', (event, url) => {
       if (!isHttpUrl(url)) event.preventDefault()
     })
-    webContents.on('destroyed', () => {
+    on('destroyed', () => {
       // A guest dies with its element. Unless the tab closed it, the renderer
       // lost the page (its layer went away) and the tab must offer a retry
       // instead of addressing a page that no longer exists.
-      if (page.closed || this.pages.get(page.tabId) !== page) return
-      this.pages.delete(page.tabId)
-      page.closed = true
-      this.menu?.cancel(page.tabId)
+      const { parent, storageId, navigationId } = page
+      this.lostTabs.set(page.tabId, { parent, storageId, navigationId })
+      this.releasePage(page)
       this.emit({ type: 'destroyed', tabId: page.tabId, reason: 'closed' })
     })
 
-    webContents.on('before-input-event', (event, input) => {
-      if (input.type !== 'keyDown' || !page.presented || page.closed) return
+    on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || !page.presented) return
       const action = matchWorkspaceShortcut({
         key: input.key, code: input.code, metaKey: input.meta,
         ctrlKey: input.control, shiftKey: input.shift, altKey: input.alt,
@@ -589,40 +776,57 @@ export class ElectronWorkspaceBrowserService {
       event.preventDefault()
       this.emitFor(page, { type: 'shortcut', tabId: page.tabId, action })
     })
-    webContents.on('did-start-navigation', (_event, url, isInPlace, isMainFrame) => {
-      if (!isMainFrame) return
-      if (isInPlace) {
+    const startNavigation = (url: string, sameDocument: boolean) => {
+      const capturing = page.captureCount > 0
+      this.endDocument(page)
+      page.document = new AbortController()
+      // A cancelled navigation leaves the old document on screen.
+      if (capturing) void this.hideCaptureChrome(page, false).catch(() => {})
+      if (sameDocument) {
         // Hash/history navigation keeps this document (and its event handlers)
         // alive. Exit the page picker too; clearing only host state strands it.
         void this.message(page.tabId, { v: 1, type: 'exit-picker' }).catch(error => {
           if (!page.closed) console.error('Failed to exit annotation after in-page navigation', error)
         })
-      } else {
-        page.pickerArmed = false
-        page.persistentPicker = null
-        page.pickerGeneration += 1
       }
-      page.controlsSignature = null
       page.navigationId += 1
       page.navigationUrl = url
       page.navigationOutcome = 'pending'
       page.navigationCommitted = false
+      page.navigationCancelled = false
+      page.automation?.changed()
+    }
+    on('did-start-navigation', (details, url, isInPlace, isMainFrame) => {
+      if (!(details.isMainFrame ?? isMainFrame)) return
+      startNavigation(details.url ?? url, details.isSameDocument ?? isInPlace)
       this.emitState(page)
     })
-    webContents.on('did-redirect-navigation', (_event, url, _isInPlace, isMainFrame) => {
-      if (isMainFrame) page.navigationUrl = url
+    on('did-redirect-navigation', (details, url, _isInPlace, isMainFrame) => {
+      if (details.isMainFrame ?? isMainFrame) page.navigationUrl = details.url ?? url
     })
-    webContents.on('zoom-changed', () => {
+    on('zoom-changed', () => {
       for (const current of this.pages.values()) this.emitState(current)
     })
 
-    webContents.on('did-start-loading', () => this.emitState(page))
-    webContents.on('did-stop-loading', () => this.emitState(page))
-    webContents.on('page-title-updated', () => this.emitState(page))
-    webContents.on('did-navigate', (_event, url) => {
-      page.pickerArmed = false
-      page.persistentPicker = null
-      page.pickerGeneration += 1
+    on('did-start-loading', () => this.emitState(page))
+    on('did-stop-loading', () => {
+      if (page.navigationCancelled && page.navigationOutcome === 'pending' &&
+          !page.navigationCommitted && !webContents.isLoading()) {
+        page.navigationUrl = webContents.getURL()
+        page.navigationOutcome = 'idle'
+      }
+      this.emitState(page)
+    })
+    on('page-title-updated', () => this.emitState(page))
+    on('did-navigate', (_event, url) => {
+      // The old document was still visible while navigation was provisional.
+      if (page.navigationOutcome !== 'pending') {
+        page.navigationId += 1
+        page.automation?.changed()
+      }
+      this.endDocument(page)
+      page.document = new AbortController()
+      const { signal } = page.document
       page.navigationUrl = url
       page.navigationCommitted = true
       if (!page.initialEntryCleared && url !== WORKSPACE_BROWSER_INITIAL_SRC) {
@@ -635,16 +839,19 @@ export class ElectronWorkspaceBrowserService {
       this.recordVisit(page, url)
       this.emitState(page)
       // Electron re-applies the embedder's zoom once these listeners return.
-      this.defer(() => this.restoreNavigationZoom(page))
+      this.defer(() => {
+        if (!signal.aborted) this.restoreNavigationZoom(page)
+      })
     })
-    webContents.on('did-navigate-in-page', (_event, url, isMainFrame) => {
+    on('did-navigate-in-page', (_event, url, isMainFrame) => {
       if (isMainFrame === false) return
+      if (page.navigationOutcome !== 'pending' || page.navigationUrl !== url) startNavigation(url, true)
       page.navigationUrl = url
       page.navigationOutcome = 'succeeded'
       this.recordVisit(page, url)
       this.emitState(page)
     })
-    webContents.on('did-finish-load', () => {
+    on('did-finish-load', () => {
       if (page.navigationOutcome === 'pending' && page.navigationCommitted) {
         page.navigationOutcome = 'succeeded'
       }
@@ -653,11 +860,15 @@ export class ElectronWorkspaceBrowserService {
       })
       this.emitState(page)
     })
-    webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       // Subframe failures are normal on the open web and must not put the whole
       // tab into an error state.
-      if (!isMainFrame || errorCode === -3 || page.navigationOutcome === 'succeeded') return
+      if (!isMainFrame || page.navigationOutcome === 'succeeded') return
       if (page.navigationUrl && validatedURL !== page.navigationUrl) return
+      if (errorCode === -3) {
+        page.navigationCancelled = true
+        return
+      }
       page.navigationOutcome = 'failed'
       this.emitFor(page, {
         type: 'failed',
@@ -668,10 +879,13 @@ export class ElectronWorkspaceBrowserService {
         navigationId: page.navigationId,
       })
     })
-    webContents.on('render-process-gone', () => {
-      this.emitFor(page, { type: 'destroyed', tabId: page.tabId, reason: 'crashed' })
+    on('render-process-gone', () => {
+      page.automation?.revoke()
+      this.endDocument(page)
+      this.emit({ type: 'destroyed', tabId: page.tabId, reason: 'crashed' })
     })
-    webContents.on('found-in-page', (_event, result) => {
+    on('found-in-page', (_event, result) => {
+      if (result.requestId !== undefined && result.requestId !== page.findRequestId) return
       this.emitFor(page, {
         type: 'found',
         tabId: page.tabId,
@@ -683,17 +897,17 @@ export class ElectronWorkspaceBrowserService {
 
   private hookSession(session: WorkspaceBrowserSessionLike | undefined): void {
     if (!session || this.hookedSessions.has(session)) return
-    this.hookedSessions.add(session)
     // Downloads belong to the shared session, so the main process owns their
     // lifetime. Keep the source id for attribution after its page is closed.
-    session.on('will-download', (_event, item, webContents) => {
+    const handler: DownloadHandler = (_event, item, webContents) => {
       const page = this.findPageByWebContents(webContents)
-      if (!page) return
+      if (!page || page.session !== session || page.document.signal.aborted) return
+      const tabId = page.tabId
       const id = this.nextDownloadId()
       const report = () => {
         this.emit({
           type: 'download',
-          tabId: page.tabId,
+          tabId,
           download: {
             id,
             filename: item.getFilename(),
@@ -704,14 +918,21 @@ export class ElectronWorkspaceBrowserService {
           },
         })
       }
+      const done = () => {
+        item.removeListener('updated', report)
+        item.removeListener('done', done)
+        report()
+      }
       item.on('updated', report)
-      item.on('done', report)
+      item.on('done', done)
       report()
-    })
+    }
+    session.on('will-download', handler)
+    this.hookedSessions.set(session, handler)
   }
 
   private async deliverAgentMessage(page: WorkspaceBrowserPage, raw: string): Promise<void> {
-    const navigationId = page.navigationId
+    const { signal } = page.document
     const pickerGeneration = page.pickerGeneration
     const persistentPicker = page.persistentPicker
     const message = parsePreviewAgentMessage(raw)
@@ -745,7 +966,7 @@ export class ElectronWorkspaceBrowserService {
     const payload = message.type === 'selection'
       ? await this.withNativeSelectionScreenshot(page, message)
       : message
-    if (navigationId !== page.navigationId) return
+    if (signal.aborted) return
     this.emitFor(page, { type: 'agent', tabId: page.tabId, message: message.type === 'selection' && persistentPicker
       ? { ...payload, persistent: true } : payload })
     // A selection still consumes exactly one authorization. Continue only once
@@ -767,7 +988,7 @@ export class ElectronWorkspaceBrowserService {
     page: WorkspaceBrowserPage,
     message: Extract<PreviewAgentMessage, { type: 'selection' }>,
   ): Promise<PreviewAgentMessage> {
-    const navigationId = page.navigationId
+    const { signal } = page.document
     const screenshot = isPlainRecord(message.payload.screenshot) ? message.payload.screenshot : {}
     const captureId = typeof screenshot.captureId === 'number' ? screenshot.captureId : undefined
     try {
@@ -785,7 +1006,7 @@ export class ElectronWorkspaceBrowserService {
     } catch {
       return message
     } finally {
-      if (navigationId === page.navigationId) await this.clearSelectionOverlay(page, captureId)
+      if (!signal.aborted) await this.clearSelectionOverlay(page, captureId)
     }
   }
 
@@ -793,7 +1014,8 @@ export class ElectronWorkspaceBrowserService {
     const webContents = page.webContents
     if (page.closed || webContents.isDestroyed?.()) return
     try {
-      await webContents.executeJavaScript(`globalThis.__PREVIEW_AGENT_CLEAR_SELECTION_OVERLAY__?.(${captureId === undefined ? '' : JSON.stringify(captureId)})`)
+      const script = `globalThis.__PREVIEW_AGENT_CLEAR_SELECTION_OVERLAY__?.(${captureId === undefined ? '' : JSON.stringify(captureId)})`
+      await waitForDocument(webContents.executeJavaScript(script), page.document.signal, this.captureTimeoutMs)
     } catch {
       // The page may navigate while the native capture is in flight.
     }
@@ -805,25 +1027,35 @@ export class ElectronWorkspaceBrowserService {
     page.pickerArmed = false
     page.persistentPicker = null
     page.pickerGeneration += 1
-    const navigationId = page.navigationId
+    const { signal } = page.document
     const script = readFileSync(resolvePreviewScriptPath(this.previewScriptPath), 'utf8')
     await webContents.executeJavaScript(script)
-    if (navigationId !== page.navigationId) return
+    if (signal.aborted) return
     page.controlsSignature = null
     await this.syncBrowserControls(page)
   }
 
   private async syncBrowserControls(page: WorkspaceBrowserPage): Promise<void> {
-    if (!page.controls || page.closed || page.webContents.isDestroyed?.()) return
+    const { signal } = page.document
+    if (!page.controls || signal.aborted || page.webContents.isDestroyed?.()) return
     const raw = JSON.stringify({ ...page.controls, zoomFactor: page.zoomFactor })
     if (page.controlsSignature === raw) return
     page.controlsSignature = raw
     try {
-      await page.webContents.executeJavaScript(`globalThis.__PREVIEW_BRIDGE__?.handleHostRaw(${JSON.stringify(raw)})`)
+      const script = `globalThis.__PREVIEW_BRIDGE__?.handleHostRaw(${JSON.stringify(raw)})`
+      await waitForDocument(page.webContents.executeJavaScript(script), signal)
     } catch (error) {
+      if (signal.aborted) return
       if (page.controlsSignature === raw) page.controlsSignature = null
       throw error
     }
+  }
+
+  private async hideCaptureChrome(page: WorkspaceBrowserPage, hidden: boolean): Promise<void> {
+    const { signal } = page.document
+    if (signal.aborted || page.webContents.isDestroyed?.()) return
+    const script = `globalThis.__PREVIEW_AGENT_SET_CHROME_HIDDEN__?.(${hidden})`
+    await waitForDocument(page.webContents.executeJavaScript(script), signal, this.captureTimeoutMs)
   }
 
   private async captureDataUrl(
@@ -831,25 +1063,21 @@ export class ElectronWorkspaceBrowserService {
     kind: WorkspaceBrowserCaptureKind,
   ): Promise<string> {
     const webContents = page.webContents
-    const hideChrome = async (hidden: boolean) => {
-      if (page.closed || webContents.isDestroyed?.()) return
-      await webContents.executeJavaScript(`globalThis.__PREVIEW_AGENT_SET_CHROME_HIDDEN__?.(${hidden})`)
-    }
+    const { signal } = page.document
     page.captureCount += 1
     try {
-      await hideChrome(true)
+      await this.hideCaptureChrome(page, true)
+      signal.throwIfAborted()
       if (kind === 'full') return await this.captureFullPageDataUrl(page)
       if (!webContents.capturePage) throw new Error('native browser capture unavailable')
-      const image = await withTimeout(
-        webContents.capturePage(),
-        this.captureTimeoutMs,
-        'browser capture timed out',
-      )
+      const image = await waitForDocument(webContents.capturePage(), signal, this.captureTimeoutMs)
       return image.toDataURL()
     } finally {
-      page.captureCount -= 1
-      if (page.captureCount === 0) {
-        try { await hideChrome(false) } catch { /* A navigation may replace the captured document. */ }
+      if (!signal.aborted) {
+        page.captureCount -= 1
+        if (page.captureCount === 0) {
+          try { await this.hideCaptureChrome(page, false) } catch { /* The page may have navigated. */ }
+        }
       }
     }
   }
@@ -866,17 +1094,9 @@ export class ElectronWorkspaceBrowserService {
   }
 
   private async captureFullPageDataUrlOnce(page: WorkspaceBrowserPage): Promise<string> {
-    const debuggerApi = page.webContents.debugger
-    if (!debuggerApi) throw new Error('full browser capture unavailable')
-
-    let attachedHere = false
-    try {
-      if (!debuggerApi.isAttached()) {
-        debuggerApi.attach('1.3')
-        attachedHere = true
-      }
-
-      const metrics = await debuggerApi.sendCommand('Page.getLayoutMetrics')
+    if (page.automation?.busy) throw new Error('Browser page is busy')
+    return withBrowserDebugger(page.webContents, page.document.signal, true, this.captureTimeoutMs, async (command, lease) => {
+      const metrics = await command('Page.getLayoutMetrics')
       if (!isPlainRecord(metrics)) throw new Error('invalid full capture layout metrics')
       const contentSize = isPlainRecord(metrics.cssContentSize)
         ? metrics.cssContentSize
@@ -896,25 +1116,18 @@ export class ElectronWorkspaceBrowserService {
         throw new Error(`full capture exceeds safety limit: ${width}x${height}`)
       }
 
-      const screenshot = await debuggerApi.sendCommand('Page.captureScreenshot', {
+      const screenshot = await command('Page.captureScreenshot', {
         format: 'png',
         fromSurface: true,
         captureBeyondViewport: true,
         clip: { x: 0, y: 0, width, height, scale: 1 },
       })
+      lease.throwIfAborted()
       if (!isPlainRecord(screenshot) || typeof screenshot.data !== 'string' || !screenshot.data) {
         throw new Error('invalid full capture screenshot data')
       }
       return `data:image/png;base64,${screenshot.data}`
-    } finally {
-      if (attachedHere) {
-        try {
-          if (debuggerApi.isAttached()) debuggerApi.detach()
-        } catch {
-          // The page may close while a full-page capture is in flight.
-        }
-      }
-    }
+    })
   }
 
   /**
@@ -947,7 +1160,7 @@ export class ElectronWorkspaceBrowserService {
 
   private emitState(page: WorkspaceBrowserPage): void {
     const webContents = page.webContents
-    if (webContents.isDestroyed?.()) return
+    if (page.document.signal.aborted || webContents.isDestroyed?.()) return
     const actualZoom = webContents.getZoomFactor?.()
     if (actualZoom !== undefined && Number.isFinite(actualZoom) && actualZoom > 0) page.zoomFactor = actualZoom
     void this.syncBrowserControls(page).catch(error => {
@@ -977,7 +1190,7 @@ export class ElectronWorkspaceBrowserService {
    * dropped here instead of being applied to whatever took the tab's slot.
    */
   private emitFor(page: WorkspaceBrowserPage, event: WorkspaceBrowserEvent): void {
-    if (page.closed) return
+    if (page.document.signal.aborted) return
     this.emit(event)
   }
 
@@ -1014,14 +1227,68 @@ function zoomHostKey(url: string): string {
   }
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+async function withBrowserDebugger<T>(
+  webContents: WorkspaceBrowserWebContentsLike,
+  signal: AbortSignal,
+  allowBorrow: boolean,
+  timeoutMs: number,
+  run: (command: BrowserCommand, lease: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const api = webContents.debugger
+  if (!api) throw new Error('full browser capture unavailable')
+  signal.throwIfAborted()
+  const lease = new AbortController()
+  let attachedHere = false
+  const detached = () => {
+    // A different client may attach before our pending command settles.
+    attachedHere = false
+    lease.abort(new Error('browser debugger detached'))
+  }
+  const release = () => {
+    if (!lease.signal.aborted) lease.abort()
+    api.removeListener?.('detach', detached)
+    if (!attachedHere) return
+    attachedHere = false
+    try {
+      if (api.isAttached()) api.detach()
+    } catch { /* The guest closed during the command. */ }
+  }
+  try {
+    if (!api.isAttached()) {
+      api.attach('1.3')
+      attachedHere = true
+    } else if (!allowBorrow) {
+      throw new Error('Browser debugger in use')
+    }
+    api.on?.('detach', detached)
+    signal.addEventListener('abort', release)
+    return await run((method, params) => {
+      lease.signal.throwIfAborted()
+      return waitForDocument(api.sendCommand(method, params), lease.signal, timeoutMs)
+    }, lease.signal)
+  } finally {
+    signal.removeEventListener('abort', release)
+    release()
+  }
+}
+
+async function waitForDocument<T>(promise: Promise<T>, signal: AbortSignal, timeoutMs?: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(message)), ms)
-    }),
-  ]).finally(() => clearTimeout(timer))
+  let abort!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    if (signal.aborted) return abort()
+    signal.addEventListener('abort', abort)
+    if (timeoutMs !== undefined) {
+      timer = setTimeout(() => reject(new Error('browser capture timed out')), timeoutMs)
+    }
+  })
+  try {
+    return await Promise.race([promise, cancelled])
+  } finally {
+    clearTimeout(timer)
+    signal.removeEventListener('abort', abort)
+  }
 }
 
 function readCanGoBack(webContents: WorkspaceBrowserWebContentsLike): boolean {

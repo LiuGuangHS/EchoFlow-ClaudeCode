@@ -1,9 +1,12 @@
 // desktop/src/types/provider.ts
 
+export type { ProviderQuota, ProviderWallet, QuotaProviderId } from '../../../src/server/types/providerQuota'
+
 export type ApiFormat = 'anthropic' | 'openai_chat' | 'openai_responses'
+  | 'gemini' | 'google_vertex' | 'azure_openai' | 'bedrock_converse'
 
 /** Protocols a preset can route one model family to; a saved record only carries an ApiFormat. */
-export type ModelApiFormat = ApiFormat | 'gemini'
+export type ModelApiFormat = ApiFormat
 
 export type ProviderAuthStrategy =
   | 'api_key'
@@ -53,6 +56,7 @@ export type RequestCompatibility = {
   maxOutputTokens?: number
   outputTokenLimit?: number
   outputTokenField?: 'auto' | 'max_tokens' | 'max_completion_tokens' | 'omit'
+  serviceTier?: 'auto' | 'default' | 'flex' | 'priority'
   sampling?: 'auto' | 'supported' | 'unsupported'
   reasoning?: 'auto' | 'supported' | 'unsupported'
   parallelTools?: 'auto' | 'supported' | 'unsupported'
@@ -65,6 +69,8 @@ export type CredentialSource = {
   endpoint: 'main' | 'dedicated'
   tokenId: string
   tokenName?: string
+  accountId?: string
+  personal?: true
 } | {
   kind: 'echoflowsihub-app-oauth'
   subject: string
@@ -233,6 +239,9 @@ export type ProviderModelInfo = {
 }
 
 export type ProviderModelsInput = {
+  apiFormat?: ApiFormat
+  authStrategy?: ProviderAuthStrategy
+  presetId?: string
   baseUrl: string
   apiKey: string
   isFullUrl?: boolean

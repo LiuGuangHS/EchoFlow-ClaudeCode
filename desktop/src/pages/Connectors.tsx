@@ -3,6 +3,8 @@ import { useTranslation, type TranslationKey } from '@/i18n'
 import { SearchField } from '@/components/ui/SearchField'
 import { SelectField } from '@/components/ui/SelectField'
 import { Checkbox } from '@/components/ui/Checkbox'
+import { Switch } from '@/components/ui/Switch'
+import { ConnectorAuthSelect, CustomConnectorDialog } from '@/components/connectors/CustomConnectorDialog'
 import { SlidersHorizontal } from 'lucide-react'
 import { useDismissable } from '@/hooks/useDismissable'
 import { Button } from '@/components/ui/Button'
@@ -22,7 +24,7 @@ import { useChatStore } from '@/stores/chatStore'
 import { useTabStore } from '@/stores/tabStore'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { hasStoredCredentials, primaryAction, safeConnectorUrl } from '@/components/connectors/model'
-import type { ConnectorAction, ConnectorActionOptions, ConnectorDto, ConnectorId } from '@/types/connector'
+import type { ConnectorAction, ConnectorActionOptions, ConnectorAuthMode, ConnectorDto, ConnectorId } from '@/types/connector'
 
 const CATEGORIES = ['office', 'development', 'search', 'maps', 'data', 'design', 'productivity', 'finance', 'legal'] as const
 const PLATFORM_LABELS: Record<string, string> = { 'darwin-arm64': 'macOS · Apple Silicon', 'darwin-x64': 'macOS · Intel', 'win32-x64': 'Windows · x64', 'win32-arm64': 'Windows · ARM64' }
@@ -37,6 +39,11 @@ const PHASE_KEYS: Record<string, TranslationKey> = {
 }
 
 const TOOL_PLUGIN_IDS = new Set(['hyperframes', 'obsidian', 'drawio', 'remotion'])
+
+function sessionOptions(): ConnectorActionOptions {
+  const sessionId = useSessionStore.getState().activeSessionId
+  return sessionId ? { sessionId } : {}
+}
 
 export function Connectors({ mode = 'plugins', embedded = false, externalQuery, installedFilter = 'all', management = false, focusConnectorId, onFocusHandled }: { mode?: 'plugins' | 'skills', embedded?: boolean, externalQuery?: string, installedFilter?: 'all' | 'installed' | 'installable', management?: boolean, focusConnectorId?: string, onFocusHandled?: () => void } = {}) {
   const t = useTranslation()
@@ -56,6 +63,8 @@ export function Connectors({ mode = 'plugins', embedded = false, externalQuery, 
   const activeFilters = [filter === 'added' ? t('connectors.added') : '', region !== 'all' ? t(`connectors.region.${region}`) : '', category !== 'all' ? t(`connectors.category.${category}` as TranslationKey) : ''].filter(Boolean)
   const resetFilters = () => { setFilter('all'); setRegion('all'); setCategory('all') }
   const [selected, setSelected] = useState<ConnectorId | null>(null)
+  const [creating, setCreating] = useState(false)
+  const [authMode, setAuthMode] = useState<ConnectorAuthMode>()
   const [configuration, setConfiguration] = useState<Record<string, string>>({})
   const [invalidFields, setInvalidFields] = useState<string[]>([])
   const [confirmation, setConfirmation] = useState<{ item: ConnectorDto, action: ConnectorAction, options: ConnectorActionOptions } | null>(null)
@@ -105,23 +114,32 @@ export function Connectors({ mode = 'plugins', embedded = false, externalQuery, 
   }
   const phaseLabel = (phase: string) => t(PHASE_KEYS[phase] || 'connectors.waiting')
   const detail = items.find(item => item.id === selected)
+  const authChanged = !!authMode && authMode !== detail?.authMode
+  const fieldsFor = (item: ConnectorDto): ConnectorDto['setupFields'] => {
+    if (!item.custom) return item.setupFields
+    return (authMode ?? item.authMode) === 'api-key'
+      ? [{ key: 'apiKey', label: t('settings.providers.apiKey'), secret: true }]
+      : []
+  }
+  const fields = detail ? fieldsFor(detail) ?? [] : []
   const detailCapabilities = (detail?.capabilities || []).filter(capability => capability !== detail?.description)
   const showDetail = (item: ConnectorDto) => {
-    if (selected !== item.id) { setConfiguration({}); setInvalidFields([]); setLocalError(null) }
+    if (selected !== item.id) { setAuthMode(undefined); setConfiguration({}); setInvalidFields([]); setLocalError(null) }
     setSelected(item.id)
   }
-  const closeDetail = () => { setSelected(null); setConfiguration({}); setInvalidFields([]); setLocalError(null) }
+  const closeDetail = () => { setSelected(null); setAuthMode(undefined); setConfiguration({}); setInvalidFields([]); setLocalError(null) }
   // Opened from the composer at one connector: its detail shows as soon as the
   // catalog has it (the modal reads `items`, so an early id simply waits).
   useEffect(() => {
     if (!focusConnectorId) return
+    setAuthMode(undefined)
     setConfiguration({}); setInvalidFields([]); setLocalError(null)
     setSelected(focusConnectorId)
     onFocusHandled?.()
   }, [focusConnectorId, onFocusHandled])
   const requestAction = (item: ConnectorDto, action: ConnectorAction, fromDetail = false) => {
     if (!(management && action === 'remove' && !fromDetail)) showDetail(item)
-    const fields = item.setupFields || []
+    const fields = fieldsFor(item) || []
     const configAction = action === 'prepare' || action === 'authenticate'
     if (fields.length && configAction && !fromDetail) return
     const values = fromDetail && configAction ? configuration : {}
@@ -131,17 +149,23 @@ export function Connectors({ mode = 'plugins', embedded = false, externalQuery, 
       // valid when a credential is already stored; otherwise the missing
       // fields are reported instead of submitting an empty configuration.
       const entered = Object.values(values).some(value => value.trim())
-      const missing = entered || !hasStoredCredentials(item) ? fields.filter(field => !values[field.key]?.trim()).map(field => field.key) : []
+      const stored = authChanged ? item.hasStoredKey : hasStoredCredentials(item)
+      const missing = entered || !stored ? fields.filter(field => !values[field.key]?.trim()).map(field => field.key) : []
       setInvalidFields(missing)
       if (missing.length) return
     }
     const nonemptyValues = Object.fromEntries(Object.entries(values).filter(([, value]) => value.trim()))
-    const options: ConnectorActionOptions = Object.keys(nonemptyValues).length ? { configuration: nonemptyValues } : {}
+    const options: ConnectorActionOptions = {
+      ...sessionOptions(),
+      ...(Object.keys(nonemptyValues).length ? { configuration: nonemptyValues } : {}),
+      ...(authChanged && item.custom && action === 'authenticate' ? { authMode } : {}),
+    }
     if ((!isTool(item) && item.credentialMode === 'shared' && (action === 'authenticate' || action === 'check')) || action === 'remove') {
       setConfirmation({ item, action, options })
     } else {
       void act(item.id, action, options)
       setConfiguration({})
+      setAuthMode(undefined)
     }
   }
   const openUrl = async (url: string) => {
@@ -163,16 +187,20 @@ export function Connectors({ mode = 'plugins', embedded = false, externalQuery, 
     : action === 'authenticate' && item.transport === 'mcp' ? t('connectors.connectService')
       : action ? t(`connectors.action.${action}`) : t('connectors.details')
   const actions = (item: ConnectorDto) => {
-    const action = primaryAction(item)
-    const canConfigure = !isTool(item) && item.installed && !!item.setupFields?.length && !item.operation
+    const action = authChanged && !item.operation ? 'authenticate' : primaryAction(item)
+    const canConfigure = !isTool(item) && item.installed && !!fields.length && !item.operation
     const hasNewConfiguration = Object.values(configuration).some(value => value.trim())
     return <div className="flex flex-wrap gap-2">
       {action && !(action === 'authenticate' && canConfigure && hasNewConfiguration) && <Button size="sm" variant="secondary" aria-describedby={error || localError ? 'connector-error' : undefined} disabled={pending[item.id]} onClick={() => requestAction(item, action, true)}>{actionLabel(item, action)}</Button>}
       {canConfigure && (action !== 'authenticate' || hasNewConfiguration) && <Button size="sm" variant="secondary" disabled={!hasNewConfiguration || pending[item.id] || !item.supported} onClick={() => requestAction(item, 'authenticate', true)}>{t('connectors.saveAndVerify')}</Button>}
-      {(item.status === 'ready' || item.status === 'configured') && <Button size="sm" variant="secondary" disabled={starting || !item.supported} onClick={() => void start(item)}>{t('connectors.start')}</Button>}
-      {item.operation && <Button size="sm" variant="secondary" disabled={pending[item.id]} onClick={() => void act(item.id, 'cancel')}>{t('common.cancel')}</Button>}
-      {item.installed && !item.operation && <>
-        {item.enabled && <Button size="sm" variant="ghost" disabled={pending[item.id]} onClick={() => void act(item.id, 'deactivate')}>{t('connectors.action.deactivate')}</Button>}
+      {!item.operation && !authChanged && item.installed && item.transport === 'mcp' && action !== 'check' && (
+        <Button size="sm" variant="secondary" disabled={pending[item.id] || !item.supported} onClick={() => requestAction(item, 'check', true)}>{t('connectors.action.check')}</Button>
+      )}
+      {!item.operation && !authChanged && (item.status === 'ready' || item.status === 'configured') && <Button size="sm" variant="secondary" disabled={starting || !item.supported} onClick={() => void start(item)}>{t('connectors.start')}</Button>}
+      {item.operation && item.operation.kind !== 'set-tool' && <Button size="sm" variant="secondary" disabled={item.operation.phase === 'cancelling'} onClick={() => void act(item.id, 'cancel')}>{t('common.cancel')}</Button>}
+      {(item.installed || item.cleanupPending || item.custom) && !item.operation && <>
+        {item.installed && item.authMode === 'oauth' && !authChanged && <Button size="sm" variant="ghost" disabled={pending[item.id]} onClick={() => requestAction(item, 'revoke', true)}>{t('connectors.revokeOAuth')}</Button>}
+        {item.enabled && <Button size="sm" variant="ghost" disabled={pending[item.id]} onClick={() => requestAction(item, 'deactivate', true)}>{t('connectors.action.deactivate')}</Button>}
         <Button size="sm" variant="ghost" disabled={pending[item.id]} onClick={() => requestAction(item, 'remove', true)}>{t('connectors.action.remove')}</Button>
       </>}
     </div>
@@ -181,7 +209,7 @@ export function Connectors({ mode = 'plugins', embedded = false, externalQuery, 
   const availableCategories = CATEGORIES.filter(value => items.some(item => inMode(item) && (item.category || 'office') === value))
   const visible = items.filter(item => {
     const matchesQuery = `${name(item)} ${nativeText(item, 'description')} ${item.packageName} ${(item.capabilities || []).join(' ')}`.toLowerCase().includes((externalQuery ?? query).toLowerCase())
-    if (management) return matchesQuery && (item.installed || !!item.operation || !!pending[item.id])
+    if (management) return matchesQuery && (item.installed || !!item.operation || !!pending[item.id] || !!item.cleanupPending)
     return matchesQuery && inMode(item)
       && (mode === 'skills' || region === 'all' || !isTool(item) && (item.region || (['feishu', 'dingtalk', 'wecom'].includes(item.id) ? 'china' : 'global')) === region)
       && (filter === 'all' || item.installed)
@@ -196,6 +224,9 @@ export function Connectors({ mode = 'plugins', embedded = false, externalQuery, 
         {!embedded && <>
           <div className="flex items-center gap-2">
             <SearchField size="md" value={query} onChange={setQuery} label={t(mode === 'skills' ? 'extensions.searchSkills' : 'extensions.searchPlugins')} placeholder={t(mode === 'skills' ? 'extensions.searchSkills' : 'extensions.searchPlugins')} clearLabel={t('connectors.clear')} containerClassName="min-w-0 flex-1" />
+            {!management && mode === 'plugins' && (
+              <Button size="base" variant="secondary" onClick={() => setCreating(true)}>{t('connectors.custom.add')}</Button>
+            )}
             {!management && <div ref={filterRef} className="relative shrink-0">
               <Button ref={filterButtonRef} size="base" variant="secondary" icon={<SlidersHorizontal aria-hidden="true" size={14} strokeWidth={1.75} />} aria-expanded={filtersOpen} aria-controls={filterPanelId} onClick={() => setFiltersOpen(value => !value)}>
                 {t('extensions.filter')}{activeFilters.length > 0 && <span className="font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">{activeFilters.length}</span>}
@@ -216,22 +247,43 @@ export function Connectors({ mode = 'plugins', embedded = false, externalQuery, 
         : visible.length ? <div className={EXTENSION_CARD_GRID}>{visible.map(item => <ConnectorRow key={item.id} id={item.id} name={name(item)} description={nativeText(item, 'description')} kind={isTool(item) && mode !== 'skills' ? t('connectors.toolKind') : undefined} status={!item.supported ? t('connectors.unsupported') : item.installed || item.operation || item.status === 'error' ? statusLabel(item) : undefined} statusTone={statusTone(item)} added={item.installed || !!item.operation || management} actionLabel={t('connectors.details')} action={management && item.installed && !item.operation ? <Button size="sm" variant="secondary" disabled={pending[item.id]} onClick={() => requestAction(item, 'remove')}>{t('market.uninstall.action')}</Button> : undefined} onDetails={() => showDetail(item)} onAction={() => showDetail(item)} />)}</div>
           : <EmptyState variant="plain" size="md" title={t('extensions.empty')} description={t(management ? (externalQuery ?? query).trim() ? 'connectors.emptySearch' : 'connectors.emptyAdded' : filter === 'added' ? 'connectors.emptyAdded' : 'connectors.emptySearch')} action={embedded || management ? undefined : { label: t('connectors.resetFilters'), variant: 'secondary', onClick: () => { setFilter('all'); setCategory('all'); setRegion('all'); setQuery('') } }} />}
     </div>
+    {creating && <CustomConnectorDialog onClose={() => setCreating(false)} onPrepared={id => {
+      closeDetail()
+      setCreating(false)
+      setSelected(id)
+    }} />}
     <Modal open={!!detail && !confirmation} onClose={closeDetail} title={detail ? name(detail) : ''} width={600} footer={detail ? actions(detail) : undefined}>
       {detail && <div className="space-y-4 text-[13px] leading-5">
         <p className="text-[var(--color-text-secondary)]">{nativeText(detail, 'description')}</p>
         <div className="flex items-center gap-2"><Badge tone={statusTone(detail)}>{statusLabel(detail)}</Badge><span className="text-xs text-[var(--color-text-tertiary)]">{isTool(detail) ? t(mode === 'skills' ? 'extensions.skills' : 'connectors.toolKind') : detail.transport === 'mcp' ? 'MCP' : 'CLI'}</span></div>
         <p className="text-xs text-[var(--color-text-tertiary)]">{nativeText(detail, 'requirements')}</p>
         {(error || localError) && <div id="connector-error"><ErrorState size="sm" title={t('connectors.loadFailed')} detail={localError || error} /></div>}
-        {!isTool(detail) && !!detail.setupFields?.length && <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--color-border)] p-3">
+        {detail.custom && detail.authMode && detail.installed && (
+          <ConnectorAuthSelect value={authMode ?? detail.authMode} disabled={!!detail.operation || pending[detail.id]} onChange={mode => {
+            setAuthMode(mode)
+            setConfiguration({})
+            setInvalidFields([])
+          }} />
+        )}
+        {!isTool(detail) && !!fields.length && <div className="space-y-3 rounded-[var(--radius-md)] border border-[var(--color-border)] p-3">
           <div><p className="font-medium">{t('connectors.configuration')}</p>
           <p className="mt-0.5 text-xs text-[var(--color-text-tertiary)]">{t('connectors.configurationHint')}</p></div>
-          {detail.setupFields.map(field => <Input key={field.key} size="md" label={field.label} type={field.secret ? 'password' : 'text'} autoComplete="off" spellCheck={false} placeholder={field.placeholder} value={configuration[field.key] || ''} error={invalidFields.includes(field.key) ? t('connectors.fieldRequired') : undefined} onChange={event => { setConfiguration(state => ({ ...state, [field.key]: event.target.value })); setInvalidFields(state => state.filter(key => key !== field.key)) }} />)}
+          {fields.map(field => <Input key={field.key} size="md" label={field.label} type={field.secret ? 'password' : 'text'} disabled={!!detail.operation || pending[detail.id]} autoComplete="off" spellCheck={false} placeholder={field.placeholder} value={configuration[field.key] || ''} error={invalidFields.includes(field.key) ? t('connectors.fieldRequired') : undefined} onChange={event => { setConfiguration(state => ({ ...state, [field.key]: event.target.value })); setInvalidFields(state => state.filter(key => key !== field.key)) }} />)}
+        </div>}
+        {!!detail.tools?.length && !authChanged && <div className="space-y-2">
+          <h3 className="font-medium">{t('settings.activity.tools')}</h3>
+          {detail.tools.map(tool => (
+            <Switch key={tool} size="sm" label={tool} disabled={!!detail.operation || pending[detail.id]}
+              checked={!detail.disabledTools?.includes(tool)}
+              onChange={enabled => void act(detail.id, 'set-tool', { ...sessionOptions(), tool: { name: tool, enabled } })}
+            />
+          ))}
         </div>}
         {!!detailCapabilities.length && <div><h3 className="mb-1 font-medium">{t('connectors.capabilities')}</h3><p className="text-[var(--color-text-secondary)]">{detailCapabilities.join(' · ')}</p></div>}
         <dl className="grid grid-cols-[auto_1fr] items-baseline gap-x-5 gap-y-2 border-y border-[var(--color-border)] py-3 [&>dt]:text-xs [&>dt]:text-[var(--color-text-tertiary)] [&>dd]:min-w-0 [&>dd]:break-words">
           {!isTool(detail) && <><dt>{t('connectors.account')}</dt><dd>{detail.accountLabel || t(detail.connection === 'connected' ? 'connectors.currentAccount' : 'connectors.noAccount')}</dd></>}
           <dt>{t('connectors.platforms')}</dt><dd>{detail.platforms.map(platform => PLATFORM_LABELS[platform] || platform).join(', ')}</dd>
-          <dt>{t('connectors.source')}</dt><dd>{detail.transport === 'mcp' ? t('connectors.officialMcp') : detail.packageName}<Button size="xs" variant="ghost" onClick={() => void openUrl(detail.homepage)}>{t('connectors.homepage')}</Button></dd>
+          <dt>{t('connectors.source')}</dt><dd>{detail.custom?.endpoint ?? (detail.transport === 'mcp' ? t('connectors.officialMcp') : detail.packageName)}<Button size="xs" variant="ghost" onClick={() => void openUrl(detail.homepage)}>{t('connectors.homepage')}</Button></dd>
           <dt>{t('connectors.version')}</dt><dd>{detail.installedVersion || detail.version}{detail.updateAvailable && <p>{t('connectors.updateAvailable')}: {detail.version}</p>}</dd>
           <dt>{t('connectors.skills')}</dt><dd>{name(detail)} · {detail.pluginId}</dd>
         </dl>

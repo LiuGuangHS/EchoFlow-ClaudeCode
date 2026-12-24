@@ -3,10 +3,12 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
 import { ActivitySettings } from './ActivitySettings'
+import { endConnection } from '../api/connectionLifetime'
 import { useSettingsStore } from '../stores/settingsStore'
 
-const { getStatsMock } = vi.hoisted(() => ({
+const { getStatsMock, getRollingMock } = vi.hoisted(() => ({
   getStatsMock: vi.fn(),
+  getRollingMock: vi.fn(),
 }))
 
 const {
@@ -26,6 +28,7 @@ const {
 vi.mock('../api/activityStats', () => ({
   activityStatsApi: {
     getStats: getStatsMock,
+    getRolling: getRollingMock,
   },
 }))
 
@@ -102,10 +105,72 @@ async function flushActivityLoad() {
 }
 
 describe('ActivitySettings', () => {
+  it('drops previous totals and cancels rolling usage across repeated connection changes', async () => {
+    getRollingMock.mockResolvedValue({ windowHours: 5, totalTokens: 6500 })
+    render(<ActivitySettings />)
+    await flushActivityLoad()
+    expect(screen.getByTestId('token-total-value')).toBeInTheDocument()
+    for (let index = 0; index < 2; index++) {
+      let finish!: (value: typeof activityResponse) => void
+      getStatsMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      await act(async () => endConnection())
+      expect(getRollingMock.mock.calls[index]![1].aborted).toBe(true)
+      expect(screen.queryByTestId('token-total-value')).not.toBeInTheDocument()
+      await act(async () => finish(activityResponse))
+      expect(screen.getByTestId('token-total-value')).toBeInTheDocument()
+    }
+  })
+
+  it('shows a local five-hour window and releases polling when the source or host changes', async () => {
+    let finish!: (value: unknown) => void
+    getRollingMock.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      .mockResolvedValueOnce({ windowHours: 5, totalTokens: 6500 })
+      .mockResolvedValueOnce({ windowHours: 5, totalTokens: 0 })
+    const view = render(<ActivitySettings />)
+    await flushActivityLoad()
+    expect(getRollingMock).toHaveBeenCalledWith('all', expect.any(AbortSignal))
+    fireEvent.click(screen.getByRole('radio', { name: 'Antigravity' }))
+    await flushActivityLoad()
+    expect(getRollingMock.mock.calls[0]![1].aborted).toBe(true)
+    expect(getRollingMock).toHaveBeenLastCalledWith('antigravity', expect.any(AbortSignal))
+    await act(async () => finish({ windowHours: 5, totalTokens: 9999 }))
+    const rolling = screen.getByRole('status', { name: /5 hours ago/i })
+    expect(rolling).toHaveTextContent('6.5k')
+    await act(async () => vi.advanceTimersByTimeAsync(30_000))
+    expect(rolling).toHaveTextContent('0 Tokens')
+    view.rerender(<ActivitySettings browserMode />)
+    await act(async () => vi.advanceTimersByTimeAsync(60_000))
+    expect(screen.queryByRole('status', { name: /5 hours ago/i })).not.toBeInTheDocument()
+    expect(getRollingMock).toHaveBeenCalledTimes(3)
+  })
+
+  it('switches sources and discards a delayed previous response', async () => {
+    render(<ActivitySettings />)
+    await flushActivityLoad()
+    const sources = within(screen.getByRole('radiogroup', { name: 'Sources' }))
+    expect(sources.getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
+    let late!: (value: typeof activityResponse) => void
+    getStatsMock.mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
+    fireEvent.click(sources.getByRole('radio', { name: 'Claude' }))
+    expect(getStatsMock).toHaveBeenLastCalledWith('all', 'claude')
+    getStatsMock.mockResolvedValueOnce({
+      ...activityResponse, source: 'antigravity',
+      dailyModelTokens: [{ date: '2026-05-09', tokensByModel: { 'gemini-4-carbon': 5_000_000 } }],
+      modelUsage: { 'gemini-4-carbon': { inputTokens: 5_000_000 } },
+    })
+    fireEvent.click(sources.getByRole('radio', { name: 'Antigravity' }))
+    await flushActivityLoad()
+    expect(getStatsMock).toHaveBeenLastCalledWith('all', 'antigravity')
+    await act(async () => late(activityResponse))
+    expect(screen.getByTestId('token-total-value')).toHaveTextContent('5')
+    expect(screen.getAllByText('Gemini 4 Carbon').length).toBeGreaterThan(0)
+  })
+
   beforeEach(() => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date('2026-05-09T12:00:00'))
     getStatsMock.mockReset()
+    getRollingMock.mockReset().mockRejectedValue(new Error('local usage unavailable'))
     getStatsMock.mockResolvedValue(activityResponse)
     getPreferencesMock.mockReset()
     getProfileMock.mockReset()
@@ -422,6 +487,28 @@ describe('ActivitySettings', () => {
     expect(todayCell.className).toContain('activity-heat-cell')
     expect(todayCell.className).toContain('is-active')
     expect(screen.queryByText('Selected day')).not.toBeInTheDocument()
+  })
+
+  it('bounds heatmap previews by their measured width for the last and near-right weeks', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(280)
+    try {
+      render(<ActivitySettings />)
+      await flushActivityLoad()
+      const cells = screen.getAllByRole('gridcell')
+      fireEvent.focus(cells.at(-1)!)
+      const tooltip = screen.getByRole('tooltip')
+      expect(cells.at(-1)).toHaveAttribute('aria-describedby', tooltip.id)
+      expect(tooltip.style.right).toBe('0px')
+      expect(tooltip.style.left).toBe('')
+      expect(tooltip.style.maxWidth).toBe('100%')
+      fireEvent.mouseEnter(cells.at(-1 - 7 * 16)!)
+      expect(screen.getByRole('tooltip').style.right).toBe('0px')
+      fireEvent.mouseEnter(cells[0]!)
+      expect(screen.getByRole('tooltip').style.left).toBe('38px')
+      expect(screen.getByRole('tooltip').style.right).toBe('')
+    } finally {
+      width.mockRestore()
+    }
   })
 
   it('makes profile editing discoverable without requiring hover', async () => {

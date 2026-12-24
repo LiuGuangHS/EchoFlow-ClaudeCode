@@ -37,6 +37,22 @@ const sidecarMocks = {
  *  rather than a number that has to be edited whenever a platform is added. */
 const ADAPTER_COUNT = ADAPTER_FLAGS.length
 
+const adapterIdentities = {
+  telegram: { botToken: 'fixture' },
+  feishu: { appId: 'fixture', appSecret: 'fixture' },
+  wechat: { accountId: 'fixture', botToken: 'fixture' },
+  dingtalk: { clientId: 'fixture', clientSecret: 'fixture' },
+  wecom: { botId: 'fixture', secret: 'fixture' },
+  slack: { botToken: 'fixture', appToken: 'fixture' },
+  qq: { appId: 'fixture', appSecret: 'fixture' },
+}
+
+function configureWhatsApp(root: string) {
+  const dir = path.join(root, 'whatsapp-auth', 'default')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(path.join(dir, 'creds.json'), '{}')
+}
+
 /** Site-bridge values are meant only for the server sidecar. None of them
  *  should ever be published into the main process environment, where every
  *  terminal and unrelated child process would inherit them. */
@@ -48,6 +64,11 @@ const SITE_BRIDGE_ENV: NodeJS.ProcessEnv = {
 }
 
 let isolatedConfigDir = ''
+
+function adapterFlags() {
+  return sidecarMocks.spawnSidecar.mock.calls.map(([plan]) => plan)
+    .filter(plan => plan.args[0] === 'adapters').map(plan => plan.args.at(-1))
+}
 
 class FakeSidecarChild extends EventEmitter {
   exitCode: number | null = null
@@ -264,6 +285,9 @@ describe('ElectronServerRuntime', () => {
 
   beforeEach(() => {
     isolatedConfigDir = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-runtime-'))
+    // Exercise lifecycle, proxy and shutdown behavior with every platform configured.
+    writeFileSync(path.join(isolatedConfigDir, 'adapters.json'), JSON.stringify(adapterIdentities))
+    configureWhatsApp(isolatedConfigDir)
     sidecarMocks.nextPort = 49321
     sidecarMocks.spawnError = null
     sidecarMocks.serverChildren.length = 0
@@ -277,6 +301,84 @@ describe('ElectronServerRuntime', () => {
 
   afterEach(() => {
     rmSync(isolatedConfigDir, { recursive: true, force: true })
+  })
+
+  it.each(ADAPTER_FLAGS)('launches exactly one adapter with the configured %s flag', async flag => {
+    const selected = path.join(isolatedConfigDir, 'selected')
+    mkdirSync(selected)
+    if (flag === '--whatsapp') {
+      configureWhatsApp(selected)
+    } else {
+      const platform = flag.slice(2) as keyof typeof adapterIdentities
+      writeFileSync(path.join(selected, 'adapters.json'), JSON.stringify({
+        [platform]: adapterIdentities[platform],
+      }))
+    }
+    const runtime = createRuntime({ appRoot: '/isolated/app', env: { CLAUDE_CONFIG_DIR: selected } })
+    try {
+      await runtime.startServer()
+      const plans = sidecarMocks.spawnSidecar.mock.calls.map(([plan]) => plan)
+      expect(plans).toHaveLength(2)
+      expect(plans[0]!.args[0]).toBe('server')
+      expect(plans[1]!.args).toEqual(['adapters', '--app-root', '/isolated/app', flag])
+      expect(plans[1]!.env.CLAUDE_CONFIG_DIR).toBe(selected)
+      expect(plans[1]!.env.ADAPTER_SERVER_URL).toBe('ws://127.0.0.1:49321')
+    } finally {
+      runtime.stopAll()
+    }
+  })
+
+  it('starts only complete adapter identities from the selected root and child environment', async () => {
+    const selected = path.join(isolatedConfigDir, 'selected')
+    const runtime = createRuntime({
+      env: { CLAUDE_CONFIG_DIR: selected, TELEGRAM_BOT_TOKEN: 'fixture', FEISHU_APP_ID: 'other' },
+      sidecarEnv: { WECHAT_ACCOUNT_ID: 'server-only', WECHAT_BOT_TOKEN: 'server-only' },
+    })
+    await runtime.startServer()
+    expect(adapterFlags()).toEqual(['--telegram'])
+    configureWhatsApp(selected)
+    writeFileSync(path.join(selected, 'adapters.json'), JSON.stringify({
+      feishu: { appId: 'stored', appSecret: 'fixture' },
+      dingtalk: { clientId: 'incomplete' },
+      slack: { botToken: 'fixture', appToken: 'fixture' },
+    }))
+    await runtime.restartAdaptersSidecars()
+    expect(adapterFlags()).toEqual(['--telegram', '--telegram', '--whatsapp', '--slack'])
+    expect(sidecarMocks.adapterChildren[0]!.kill).toHaveBeenCalledTimes(1)
+    runtime.stopAll()
+  })
+
+  it('leaves the server running with no IM accounts and reloads additions and removals', async () => {
+    const selected = path.join(isolatedConfigDir, 'empty')
+    const runtime = createRuntime({ env: { CLAUDE_CONFIG_DIR: selected } })
+    await runtime.startServer()
+    expect(adapterFlags()).toEqual([])
+    const config = path.join(selected, 'adapters.json')
+    writeFileSync(config, JSON.stringify({ qq: { appId: 'fixture', appSecret: 'fixture' } }))
+    await runtime.restartAdaptersSidecars()
+    expect(adapterFlags()).toEqual(['--qq'])
+    writeFileSync(config, '{}')
+    await runtime.restartAdaptersSidecars()
+    expect(adapterFlags()).toEqual(['--qq'])
+    expect(sidecarMocks.adapterChildren[0]!.kill).toHaveBeenCalledTimes(1)
+    expect(sidecarMocks.serverChildren).toHaveLength(1)
+    runtime.stopAll()
+  })
+
+  it('reports a broken IM config without stopping healthy adapters or blocking a fresh server', async () => {
+    const runtime = createRuntime()
+    await runtime.startServer()
+    writeFileSync(path.join(isolatedConfigDir, 'adapters.json'), '{"token":"private-fixture"')
+    await expect(runtime.restartAdaptersSidecars()).rejects.toThrow('IM adapter configuration')
+    expect(adapterFlags()).toEqual([...ADAPTER_FLAGS])
+    for (const child of sidecarMocks.adapterChildren) expect(child.kill).not.toHaveBeenCalled()
+    runtime.stopAll()
+    await runtime.startServer()
+    expect(runtime.getActiveServerUrl()).toBeTruthy()
+    expect(sidecarMocks.adapterChildren).toHaveLength(ADAPTER_COUNT)
+    expect(sidecarMocks.appendHostDiagnostic).toHaveBeenCalledWith(undefined, expect.stringContaining('IM adapter configuration'))
+    expect(JSON.stringify(sidecarMocks.appendHostDiagnostic.mock.calls)).not.toContain('private-fixture')
+    runtime.stopAll()
   })
 
   it('shows that a main-process env write is inherited by unrelated child processes', () => {

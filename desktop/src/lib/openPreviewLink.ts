@@ -2,7 +2,7 @@ import { handlePreviewLink, isAbsoluteLocalPath, isRootedLocalPath } from './han
 import { getServerBaseUrl } from './desktopRuntime'
 import { getDesktopHost } from './desktopHost'
 import { isWithinWorkDir } from './assistantOutputTargets'
-import { isWorkspaceDocumentFile } from './fileCapabilities'
+import { isWorkspaceDocumentFile, workspaceMediaKind } from './fileCapabilities'
 import { useWorkspaceContentStore } from '../stores/workspaceContentStore'
 import { sessionsApi } from '../api/sessions'
 import { workspaceOpen } from './workspace/openTarget'
@@ -75,7 +75,7 @@ export function openPreviewLink(href: PreviewLinkTarget, sessionId: string): boo
         })
       }
       const route = () => {
-        if (!isWorkspaceDocumentFile(path) || documentReachableInWorkspace(path, currentWorkDir())) {
+        if ((!isWorkspaceDocumentFile(path) && !workspaceMediaKind(path)) || documentReachableInWorkspace(path, currentWorkDir())) {
           openInWorkspace()
           return
         }

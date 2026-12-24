@@ -119,6 +119,19 @@ describe('RawRequestTab', () => {
     expect(within(tools as HTMLElement).getByRole('button', { name: 'Bash' })).toBeInTheDocument()
   })
 
+  it('loads the selected agent exchange and re-matches when only the owner changes', async () => {
+    const worker = call('worker', 1, 7, { metadata: { agentId: 'agent-w' }, querySource: 'agent:custom' })
+    const main = call('main', 1, 8, { querySource: 'sdk' })
+    getTraceCallsNear.mockResolvedValue({ captured: true, calls: [main, worker], locs: { worker: '10-80', main: '80-160' } })
+    getTraceCall.mockImplementation(async (_sessionId, id) => ({ call: id === 'worker' ? worker : main }))
+    const view = render(<RawRequestTab sessionId="s1" row={ROW} agentId="w" />)
+    await screen.findByTestId('trajectory-request-endpoint')
+    expect(getTraceCall.mock.calls).toEqual([['s1', 'worker', '10-80']])
+    view.rerender(<RawRequestTab sessionId="s1" row={ROW} />)
+    await screen.findByTestId('trajectory-request-endpoint')
+    expect(getTraceCall.mock.calls.at(-1)).toEqual(['s1', 'main', '80-160'])
+  })
+
   it('says the response was never captured and offers the switch right here', async () => {
     useSettingsStore.setState({ traceCapture: { enabled: false, storageDir: '/tmp' } })
     getTraceCallsNear.mockResolvedValue({ captured: false, calls: [] })

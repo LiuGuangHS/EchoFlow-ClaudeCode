@@ -1,6 +1,7 @@
 import type {
   DesktopHost,
   DesktopHostUnlisten,
+  DesktopLaunchAtLogin,
   DesktopUpdate,
   DesktopUpdateDownloadEvent,
 } from './types'
@@ -13,6 +14,7 @@ import {
 import { validateElectronIpcPayload } from '../../../electron/ipc/capabilities'
 
 export type ElectronHostBridge = {
+  supportsLaunchAtLogin?: boolean
   invoke<T>(channel: ElectronIpcChannel, payload?: unknown): Promise<T>
   getPathForFile?(file: File): string
   subscribe<T>(
@@ -60,6 +62,10 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
   })
 
   return {
+    remoteHosts: {
+      request: request => invoke(ELECTRON_IPC_CHANNELS.remoteHost, request),
+      onChange: handler => subscribe(ELECTRON_EVENT_CHANNELS.remoteHostChanged, handler),
+    },
     configImport: {
       take: () => invoke(ELECTRON_IPC_CHANNELS.configImportTake),
       ack: () => invoke(ELECTRON_IPC_CHANNELS.configImportAck),
@@ -92,6 +98,8 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
     echoFlow: {
       openLogin: (endpoint, attemptId, bounds) => invoke(ELECTRON_IPC_CHANNELS.echoFlowLoginOpen, { endpoint, attemptId, bounds }),
       setLoginBounds: (attemptId, bounds) => invoke(ELECTRON_IPC_CHANNELS.echoFlowLoginSetBounds, { attemptId, bounds }),
+      checkLogin: attemptId => invoke(ELECTRON_IPC_CHANNELS.echoFlowLoginCheck, { attemptId }),
+      onEchoFlowSiHubSyncFailed: handler => subscribe(ELECTRON_EVENT_CHANNELS.echoflowsihubSyncFailed, handler),
       cancelLogin: attemptId => invoke(ELECTRON_IPC_CHANNELS.echoFlowLoginCancel, { attemptId }),
       signOut: (endpoint = 'main') => invoke(ELECTRON_IPC_CHANNELS.echoFlowSignOut, { endpoint }),
       whenAccountRestored: endpoint => invoke(ELECTRON_IPC_CHANNELS.echoFlowWhenRestored, endpoint === undefined ? undefined : { endpoint }),
@@ -102,6 +110,11 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
       antigravity: request => invoke(ELECTRON_IPC_CHANNELS.runtimeAntigravity, request),
     },
     runtime: {
+      ...(bridge.supportsLaunchAtLogin ? {
+        getLaunchAtLogin: () => invoke<DesktopLaunchAtLogin>(ELECTRON_IPC_CHANNELS.runtimeGetLaunchAtLogin),
+        setLaunchAtLogin: (settings: DesktopLaunchAtLogin) =>
+          invoke<DesktopLaunchAtLogin>(ELECTRON_IPC_CHANNELS.runtimeSetLaunchAtLogin, settings),
+      } : {}),
       getServerUrl: () => invoke(ELECTRON_IPC_CHANNELS.runtimeGetServerUrl),
       getLocalAccessToken: () => invoke(ELECTRON_IPC_CHANNELS.runtimeGetLocalAccessToken),
       getClaudeCode: () => invoke(ELECTRON_IPC_CHANNELS.runtimeGetClaudeCode),
@@ -196,6 +209,7 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
       relaunch: () => invoke(ELECTRON_IPC_CHANNELS.updateRelaunch),
     },
     notifications: {
+      setBadgeCount: count => invoke(ELECTRON_IPC_CHANNELS.notificationSetBadgeCount, count),
       permissionState: () => invoke(ELECTRON_IPC_CHANNELS.notificationPermissionState),
       requestPermission: () => invoke(ELECTRON_IPC_CHANNELS.notificationRequestPermission),
       send: options => invoke(ELECTRON_IPC_CHANNELS.notificationSend, options),
@@ -257,6 +271,8 @@ export function createElectronHost(bridge: ElectronHostBridge): DesktopHost {
       onEvent: handler => subscribe(ELECTRON_EVENT_CHANNELS.previewEvent, handler),
     },
     browser: {
+      onAutomation: handler => subscribe(ELECTRON_EVENT_CHANNELS.workspaceBrowserAutomation, handler),
+      replyAutomation: reply => invoke(ELECTRON_IPC_CHANNELS.workspaceBrowserAutomationReply, reply),
       showMenu: (tabId, options) => invoke(ELECTRON_IPC_CHANNELS.workspaceBrowserShowMenu, { ...options, tabId }),
       create: (tabId, options) => invoke(ELECTRON_IPC_CHANNELS.workspaceBrowserCreate, {
         tabId,

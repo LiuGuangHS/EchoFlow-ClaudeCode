@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { trajectoryApi } from '../../api/trajectory'
+import { createTrajectoryReader, trajectoryConnectionId } from '../../lib/trajectory/sharedRead'
 import type { TrajectoryRow, TrajectoryRowDetail, TrajectorySnapshotBlob } from '../../types/trajectory'
 
 type Loadable<T> = { status: 'idle' | 'loading' | 'ready' | 'error'; value: T | null; error: string | null }
@@ -8,7 +9,9 @@ const IDLE = { status: 'idle', value: null, error: null } as const
 
 function lru<T>(limit: number) {
   const map = new Map<string, T>()
+  const reader = createTrajectoryReader<T>()
   return {
+    read: reader.read,
     get(key: string) {
       const value = map.get(key)
       if (value !== undefined) {
@@ -22,7 +25,10 @@ function lru<T>(limit: number) {
       map.set(key, value)
       while (map.size > limit) map.delete(map.keys().next().value!)
     },
-    clear: () => map.clear(),
+    clear() {
+      reader.clear()
+      map.clear()
+    },
   }
 }
 
@@ -51,10 +57,11 @@ function useCachedFetch<T>(key: string | null, cache: ReturnType<typeof lru<T>>,
     }
     const controller = new AbortController()
     setState({ status: 'loading', value: null, error: null })
-    load(controller.signal).then(
+    cache.read(key, controller.signal, load).then(
       (value) => {
+        if (controller.signal.aborted) return
         cache.set(key, value)
-        if (!controller.signal.aborted) setState({ status: 'ready', value, error: null })
+        setState({ status: 'ready', value, error: null })
       },
       (error: unknown) => {
         if (controller.signal.aborted) return
@@ -70,12 +77,12 @@ function useCachedFetch<T>(key: string | null, cache: ReturnType<typeof lru<T>>,
 /** Full records behind one row. The locator set is part of the key, so a row that grew a result refetches. */
 export function useRowDetail(sessionId: string, agentId: string | undefined, row: TrajectoryRow | null) {
   const key = row && row.loc.length
-    ? `${sessionId}:${agentId ?? 'main'}:${row.id}:${row.loc.map(([start, end]) => `${start}-${end}`).join(',')}`
+    ? JSON.stringify([trajectoryConnectionId(), sessionId, agentId, row.id, row.requestId, row.loc])
     : null
   return useCachedFetch(key, rowCache, (signal) => trajectoryApi.getRow(sessionId, row!.id, row!.loc, agentId, { signal }))
 }
 
 export function useSnapshotBlob(sessionId: string, hash: string | undefined) {
-  const key = hash ? `${sessionId}:${hash}` : null
+  const key = hash ? JSON.stringify([trajectoryConnectionId(), sessionId, hash]) : null
   return useCachedFetch(key, snapshotCache, (signal) => trajectoryApi.getSnapshot(sessionId, hash!, { signal }))
 }

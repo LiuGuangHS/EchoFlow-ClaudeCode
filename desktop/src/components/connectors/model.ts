@@ -1,7 +1,7 @@
-import type { ConnectorAction, ConnectorDto } from '@/types/connector'
+import type { ConnectorDto } from '@/types/connector'
 
-export function primaryAction(connector: ConnectorDto): Exclude<ConnectorAction, 'cancel' | 'remove' | 'deactivate'> | null {
-  if (!connector.supported || connector.operation) return null
+export function primaryAction(connector: ConnectorDto): 'prepare' | 'check' | 'authenticate' | null {
+  if (!connector.supported || connector.operation || connector.cleanupPending) return null
   if (!connector.installed || connector.updateAvailable) return 'prepare'
   if (connector.status === 'disabled') return 'check'
   if (connector.status === 'error') {
@@ -21,7 +21,7 @@ export function primaryAction(connector: ConnectorDto): Exclude<ConnectorAction,
 // successful connection proves a credential exists, blank fields are
 // missing input instead of an implicit "use what is stored".
 export function hasStoredCredentials(connector: ConnectorDto): boolean {
-  return connector.connection === 'connected' || connector.status === 'ready' || connector.status === 'configured'
+  return connector.hasStoredKey === true || connector.connection === 'connected' || connector.status === 'ready' || connector.status === 'configured'
 }
 
 export function safeConnectorUrl(value: string): string | null {

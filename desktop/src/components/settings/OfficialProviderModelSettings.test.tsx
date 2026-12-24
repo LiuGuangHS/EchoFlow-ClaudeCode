@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { modelsApi } from '@/api/models'
 import { providersApi } from '@/api/providers'
 import { useProviderStore } from '@/stores/providerStore'
+import { useHahaDeepSeekOAuthStore } from '@/stores/hahaDeepSeekOAuthStore'
+import { useHahaGrokOAuthStore } from '@/stores/hahaGrokOAuthStore'
 import { useHahaOpenAIOAuthStore } from '@/stores/hahaOpenAIOAuthStore'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { OfficialProviderModelSettings } from './OfficialProviderModelSettings'
@@ -40,7 +42,46 @@ describe('OfficialProviderModelSettings', () => {
 
   afterEach(() => {
     cleanup()
+    useHahaGrokOAuthStore.setState({ status: null })
+    useHahaDeepSeekOAuthStore.setState({ status: null })
     vi.restoreAllMocks()
+  })
+
+  it('shows the active Grok allowance and refreshes it separately from the model catalog', async () => {
+    const getQuota = vi.spyOn(providersApi, 'quota').mockResolvedValue({
+      providerId: 'grok-official', status: 'ok', signedIn: true, planLabel: 'SuperGrok', onDemandCapCents: 5000,
+      windows: [{ id: 'seven_day', usedPercent: 25, remainingPercent: 75, resetsAt: '2026-12-28T00:00:00Z', periodMs: 604800000 }],
+    })
+    useHahaGrokOAuthStore.setState({ status: { loggedIn: true, email: 'fixture@example.invalid', expiresAt: null } })
+    render(<OfficialProviderModelSettings providerId="grok-official" />)
+    expect(await screen.findByText('SuperGrok')).toBeVisible()
+    expect(screen.getByText(/75%/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: /Refresh quota/ }))
+    await waitFor(() => expect(getQuota).toHaveBeenLastCalledWith('grok-official', true))
+    expect(modelsApi.catalog).toHaveBeenCalledTimes(1)
+    await act(async () => useHahaGrokOAuthStore.setState({ status: { loggedIn: false } }))
+    expect(screen.queryByText('SuperGrok')).toBeNull()
+  })
+
+  it('drops stale DeepSeek wallet responses on account switch', async () => {
+    let settle: (value: Awaited<ReturnType<typeof providersApi.quota>>) => void = () => {}
+    const getQuota = vi.spyOn(providersApi, 'quota').mockImplementationOnce(() => new Promise(resolve => { settle = resolve }))
+      .mockResolvedValue({
+        providerId: 'deepseek-account', status: 'ok', signedIn: true, windows: [],
+        balance: { normalWallets: [{ currency: 'CNY', balance: '45.67' }], bonusWallets: [{ currency: 'USD', balance: '0.07' }] },
+      })
+    const signIn = (name: string) => useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: true, contact: null, name } })
+    signIn('A')
+    render(<OfficialProviderModelSettings providerId="deepseek-account" />)
+    await waitFor(() => expect(getQuota).toHaveBeenCalledTimes(1))
+    act(() => signIn('B'))
+    expect(await screen.findByText(/45\.67/)).toBeVisible()
+    expect(screen.getByText(/0\.07/)).toBeVisible()
+    await act(async () => settle({
+      providerId: 'deepseek-account', status: 'ok', signedIn: true, windows: [],
+      balance: { normalWallets: [{ currency: 'USD', balance: '999.99' }], bonusWallets: [] },
+    }))
+    expect(screen.queryByText(/999\.99/)).toBeNull()
   })
 
   it('loads OAuth models, lets the user remap aliases, and persists the selection', async () => {

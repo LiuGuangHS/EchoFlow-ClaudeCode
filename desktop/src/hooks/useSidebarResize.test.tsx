@@ -15,8 +15,8 @@ import {
  * `mounted` models AppShell's startup gate: the shell is absent on the first
  * render and appears only once the workspace bootstrap resolves.
  */
-function Harness({ enabled = true, mounted = true }: { enabled?: boolean; mounted?: boolean }) {
-  const { shellRef, handleProps } = useSidebarResize(enabled)
+function Harness({ enabled = true, mounted = true, right = false }: { enabled?: boolean; mounted?: boolean; right?: boolean }) {
+  const { shellRef, handleProps } = useSidebarResize(enabled, right)
   const sidebarOpen = useUIStore((s) => s.sidebarOpen)
 
   if (!mounted) return <div>starting…</div>
@@ -160,6 +160,51 @@ describe('useSidebarResize', () => {
 
     expect(shellWidth()).toBe(SIDEBAR_DEFAULT_WIDTH)
     expect(useUIStore.getState().sidebarWidth).toBe(SIDEBAR_DEFAULT_WIDTH)
+  })
+
+  it('mirrors keyboard and scaled pointer movement from the right window edge', () => {
+    render(<Harness right />)
+    const shell = screen.getByTestId('shell')
+    const parent = shell.parentElement!
+    Object.defineProperties(parent, {
+      clientWidth: { value: 1200 },
+      getBoundingClientRect: { value: () => ({ left: 50, right: 950, width: 900 }) },
+    })
+    drag(650)
+    expect(shellWidth()).toBe(400)
+    const handle = screen.getByTestId('handle')
+    fireEvent.keyDown(handle, { key: 'ArrowRight' })
+    expect(shellWidth()).toBe(380)
+    fireEvent.keyDown(handle, { key: 'ArrowLeft' })
+    expect(shellWidth()).toBe(400)
+    fireEvent.doubleClick(handle)
+    expect(shellWidth()).toBe(SIDEBAR_DEFAULT_WIDTH)
+  })
+
+  it('keeps the initiating primary pointer in control and releases the drag on blur', () => {
+    render(<Harness />)
+    const handle = screen.getByTestId('handle')
+    const press = (id: number, primary: boolean) => {
+      const event = createEvent.pointerDown(handle)
+      Object.defineProperties(event, { button: { value: 0 }, isPrimary: { value: primary }, pointerId: { value: id } })
+      fireEvent(handle, event)
+    }
+    const move = (id: number, x: number) => {
+      const event = createEvent.pointerMove(window)
+      Object.defineProperties(event, { pointerId: { value: id }, clientX: { value: x } })
+      fireEvent(window, event)
+    }
+    press(2, false)
+    move(2, 470)
+    expect(shellWidth()).toBe(SIDEBAR_DEFAULT_WIDTH)
+    press(1, true)
+    move(1, 360)
+    move(2, 440)
+    expect(shellWidth()).toBe(360)
+    fireEvent.blur(window)
+    expect(document.body).not.toHaveClass('sidebar-resizing')
+    move(1, 315)
+    expect(shellWidth()).toBe(360)
   })
 
   it('restores the default width on a double click', () => {

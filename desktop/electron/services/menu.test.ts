@@ -93,6 +93,25 @@ vi.mock('electron', () => {
 })
 
 describe('Electron application menu service', () => {
+  it.each([
+    ['en', 'Edit', 'Copy', 'Close Tab'],
+    ['zh', '编辑', '复制', '关闭标签页'],
+    ['zh-TW', '編輯', '複製', '關閉分頁'],
+    ['jp', '編集', 'コピー', 'タブを閉じる'],
+    ['kr', '편집', '복사', '탭 닫기'],
+  ] as const)('localizes application and editable context menus for %s', (locale, edit, copy, closeTab) => {
+    const menu = buildApplicationMenuTemplate('Fixture', vi.fn(), 'darwin', {}, locale)
+    expect(menu[1]?.label).toBe(edit)
+    const items = menu.flatMap(item => item.submenu as MenuItemConstructorOptions[])
+    expect(items.find(item => item.role === 'copy')?.label).toBe(copy)
+    expect(items.find(item => item.accelerator === 'CmdOrCtrl+W')?.label).toBe(closeTab)
+    for (const isEditable of [true, false]) {
+      const context = buildRendererContextMenuTemplate(rendererContextMenuParams({
+        isEditable, selectionText: 'fixture', editFlags: { canCopy: true },
+      }), { locale })
+      expect(context.find(item => item.role === 'copy')).toMatchObject({ enabled: true, label: copy })
+    }
+  })
   afterEach(() => {
     const mocks = getElectronMenuMocks()
     mocks.buildFromTemplate.mockClear()

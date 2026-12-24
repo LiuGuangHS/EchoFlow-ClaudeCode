@@ -1,0 +1,19 @@
+/* SessionChatSurface paints its compact column on top of the outer surface. */
+[data-theme-wallpaper="app"] .app-shell,
+[data-theme-wallpaper="both"] .app-shell,
+[data-theme-wallpaper="chat"] [data-session-chat-kind] > div:first-child > div:first-child,
+[data-theme-wallpaper="both"] [data-session-chat-kind] > div:first-child > div:first-child {
+  background-image:
+    linear-gradient(
+      rgba(var(--cc-bg-rgb), var(--theme-wallpaper-tint)),
+      rgba(var(--cc-bg-rgb), var(--theme-wallpaper-tint))
+    ),
+    var(--theme-wallpaper);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: cover;
+}
+
+[data-theme-mascot="sm"] { width: 5rem; }
+[data-theme-mascot="md"] { width: 8rem; }
+[data-theme-mascot="lg"] { width: 12rem; }

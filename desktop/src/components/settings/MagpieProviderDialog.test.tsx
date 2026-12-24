@@ -42,7 +42,7 @@ beforeEach(() => {
   vi.spyOn(useSettingsStore.getState(), 'fetchAll').mockResolvedValue()
   vi.spyOn(useSettingsStore.getState(), 'setModel').mockResolvedValue()
   vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
-  useMagpieStore.setState({ state: null, loading: false })
+  useMagpieStore.setState({ state: null, editor: undefined, loading: false })
 })
 
 afterEach(() => {
@@ -51,6 +51,26 @@ afterEach(() => {
 })
 
 describe('connecting Magpie', () => {
+  it('keeps the active gateway catalog separate while a different provider is edited', async () => {
+    const manual = { ...savedMagpie, id: 'manual', baseUrl: 'https://manual.invalid' }
+    useMagpieStore.setState({ state: RUNNING })
+    vi.spyOn(providersApi, 'magpie').mockResolvedValue({
+      status: { installed: true, running: true, baseUrl: manual.baseUrl },
+      models: [RUNNING.models![0]!],
+    })
+    render(<MagpieProviderDialog open provider={manual} onClose={vi.fn()} />)
+    expect(await screen.findByText(manual.baseUrl)).toBeVisible()
+    expect(screen.queryByText('Qwen3.6 27B')).toBeNull()
+    expect(useMagpieStore.getState().state).toEqual(RUNNING)
+  })
+
+  it('probes the specific saved gateway while editing its mapping', async () => {
+    const magpie = vi.spyOn(providersApi, 'magpie').mockResolvedValue(RUNNING)
+    render(<MagpieProviderDialog open provider={savedMagpie} onClose={vi.fn()} />)
+    await screen.findByRole('radiogroup', { name: 'Main Model' })
+    expect(magpie).toHaveBeenCalledWith(true, savedMagpie.id)
+  })
+
   it('creates it with the picked model, lets the catalog limits land, then makes it the default', async () => {
     const magpie = vi.spyOn(providersApi, 'magpie').mockResolvedValue(RUNNING)
     const create = vi.spyOn(providersApi, 'create').mockImplementation(async (input) => ({

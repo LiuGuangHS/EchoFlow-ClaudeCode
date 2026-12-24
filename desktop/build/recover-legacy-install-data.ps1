@@ -8,6 +8,7 @@ param(
   [string]$DesktopPackageName = '',
   [string]$LegacyDesktopPackageName = '',
   [string]$RecoveryBridge = '',
+  [ValidateSet('x64', 'arm64')][string]$RecoveryArchitecture = 'x64',
   [string]$ProcessName = 'EchoFlow Code.exe',
   [string]$ActiveConfigDir = $env:CLAUDE_CONFIG_DIR,
   [string]$ActiveConfigManaged = $env:CC_HAHA_APP_PORTABLE_DIR,
@@ -661,12 +662,13 @@ function Assert-TreeManifestsEqual {
 }
 
 function Invoke-InstallerStorageRecovery {
-  param([string]$Bridge, [string]$Source, [string]$UserDataDir, [string[]]$InstallDirs)
+  param([string]$Bridge, [string]$Source, [string]$UserDataDir, [string[]]$InstallDirs, [string]$ExpectedRoot)
 
   if ([string]::IsNullOrWhiteSpace($Bridge) -or -not (Test-Path -LiteralPath $Bridge -PathType Leaf)) {
     throw 'Packaged installer storage recovery runtime is unavailable; the old version and source were retained.'
   }
   Assert-NoReparsePointInPath -Path $Bridge
+  . (Join-Path $PSScriptRoot 'windows-installer-binary.ps1')
   $hasSource = -not [string]::IsNullOrWhiteSpace($Source)
   if ($hasSource) {
     $arguments = @('--source', $Source, '--profile', $UserDataDir)
@@ -675,13 +677,21 @@ function Invoke-InstallerStorageRecovery {
   }
   foreach ($installDir in $InstallDirs) { $arguments += @('--install-dir', $installDir) }
   $savedErrorAction = $ErrorActionPreference
+  # Keep the inspected executable open without write/delete sharing until it exits.
+  $lockedBridge = [IO.File]::OpenRead($Bridge)
   try {
+    Assert-WindowsInstallerBinary -Path $Bridge -Arch $RecoveryArchitecture -Console
+    if ($env:ECHOFLOW_SIGNED_RECOVERY_SHA256 -and
+        (Get-FileSha256 -Path $Bridge) -ne $env:ECHOFLOW_SIGNED_RECOVERY_SHA256) {
+      throw 'Signed recovery SHA-256 mismatch in the extracted NSIS runtime'
+    }
     # Windows PowerShell 5.1 can turn redirected native stderr into a terminating error under Stop.
     $ErrorActionPreference = 'Continue'
     $output = @(& $Bridge @arguments 2>&1)
     $exitCode = $LASTEXITCODE
   } finally {
     $ErrorActionPreference = $savedErrorAction
+    $lockedBridge.Dispose()
   }
   if ($exitCode -ne 0) { throw "Shared installer storage recovery blocked (exit $exitCode): $($output -join ' ')" }
   $receiptText = $output -join [Environment]::NewLine
@@ -695,6 +705,9 @@ function Invoke-InstallerStorageRecovery {
   }
   if (-not (Test-JournalAbsoluteDirectory $receipt.root)) {
     throw 'Shared installer storage recovery returned a non-canonical root in its receipt'
+  }
+  if ($ExpectedRoot -and -not [IO.Path]::GetFullPath($ExpectedRoot).Equals($receipt.root, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'Shared installer storage recovery returned an unexpected destination'
   }
   foreach ($installDir in $InstallDirs) {
     if (Test-PathMayBeDeleted -InstallDir $installDir -Candidate $receipt.root) {
@@ -969,7 +982,7 @@ function Invoke-LegacyRecovery {
   }
 
   # Source retirement can already have removed the discovery evidence. The bridge checks the shared receipt at R.
-  $destination = Invoke-InstallerStorageRecovery -Bridge $RecoveryBridge -Source $source -UserDataDir $UserDataDir -InstallDirs $potentialInstallDirs
+  $destination = Invoke-InstallerStorageRecovery -Bridge $RecoveryBridge -Source $source -UserDataDir $UserDataDir -InstallDirs $potentialInstallDirs -ExpectedRoot $LocalUserDataDir
   if (-not $hasSource) { return $null }
   if (-not $SkipProcessCheck) {
     Assert-NoRunningApplication -InstallDirs $existingInstallDirs -ProcessName $ProcessName
@@ -1048,7 +1061,7 @@ function Run-SelfTest {
   $testFinalRoot = Join-Path $testRoot 'final R'
   $pendingRetiredRoot = $null
   function Invoke-InstallerStorageRecovery {
-    param([string]$Bridge, [string]$Source, [string]$UserDataDir, [string[]]$InstallDirs)
+    param([string]$Bridge, [string]$Source, [string]$UserDataDir, [string[]]$InstallDirs, [string]$ExpectedRoot)
     $bridgeCalls.Add([pscustomobject]@{ Source = $Source; UserDataDir = $UserDataDir; InstallDirs = $InstallDirs })
     if ($UserDataDir -eq $pendingRetiredRoot -and [string]::IsNullOrWhiteSpace($Source)) {
       throw 'Finish storage recovery in the application before upgrading (cleanup-pending)'
@@ -2038,18 +2051,33 @@ try {
     exit 0
   }
 
-  $result = Invoke-LegacyRecovery `
-    -InstallDirs @($PerUserInstallDir, $PerMachineInstallDir, $CandidateInstallDir) `
-    -SharedInstallDirs @($PerMachineInstallDir) `
-    -UserDataDir $UserDataDir `
-    -LocalUserDataDir $LocalUserDataDir `
-    -ProfileNames @($DesktopPackageName, $LegacyDesktopPackageName) `
-    -RecoveryBridge $RecoveryBridge `
-    -ProcessName $ProcessName `
-    -ActiveConfigDir $ActiveConfigDir `
-    -ActiveConfigManaged $ActiveConfigManaged `
-    -InstallerIdentitySafety $InstallerIdentitySafety `
-    -SkipProcessCheck:$SkipProcessCheck
+  # The helper can also be launched directly. Serialize discovery, bridge
+  # execution and the final process check across architectures and sessions.
+  $mutex = [Threading.Mutex]::new($false, 'Global\EchoFlowCode-InstallerStorageRecovery')
+  $owned = $false
+  try {
+    try { $owned = $mutex.WaitOne(0) }
+    catch [Threading.AbandonedMutexException] {
+      # A dead owner may have left an interrupted transaction. Re-read its receipt.
+      $owned = $true
+    }
+    if (-not $owned) { throw 'Another installer storage recovery is in progress' }
+    $result = Invoke-LegacyRecovery `
+      -InstallDirs @($PerUserInstallDir, $PerMachineInstallDir, $CandidateInstallDir) `
+      -SharedInstallDirs @($PerMachineInstallDir) `
+      -UserDataDir $UserDataDir `
+      -LocalUserDataDir $LocalUserDataDir `
+      -ProfileNames @($DesktopPackageName, $LegacyDesktopPackageName) `
+      -RecoveryBridge $RecoveryBridge `
+      -ProcessName $ProcessName `
+      -ActiveConfigDir $ActiveConfigDir `
+      -ActiveConfigManaged $ActiveConfigManaged `
+      -InstallerIdentitySafety $InstallerIdentitySafety `
+      -SkipProcessCheck:$SkipProcessCheck
+  } finally {
+    if ($owned) { $mutex.ReleaseMutex() }
+    $mutex.Dispose()
+  }
   if (-not [string]::IsNullOrWhiteSpace([string]$result)) {
     [Console]::Out.WriteLine("Recovered legacy data to $result")
   }

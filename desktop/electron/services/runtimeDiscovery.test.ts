@@ -1,4 +1,8 @@
 import { EventEmitter } from 'node:events'
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { discoverRuntimes, parseWslDistributions, probeRuntimePath, type RuntimeDiscoveryDeps } from './runtimeDiscovery'
@@ -12,13 +16,14 @@ class FakeChild extends EventEmitter {
 
 function makeDeps(overrides: Partial<RuntimeDiscoveryDeps> = {}) {
   const children: FakeChild[] = []
-  const spawn = vi.fn(() => {
+  const spawn = vi.fn<RuntimeDiscoveryDeps['spawn']>(() => {
     const child = new FakeChild()
     children.push(child)
     return child
   })
   return {
     children,
+    spawn,
     deps: {
       platform: 'linux',
       env: { PATH: '/tools' },
@@ -119,6 +124,33 @@ describe('runtime discovery', () => {
     expect(fallback.children).toHaveLength(1)
     await finish(fallback.children[0]!, 'agy 1.5.20')
     expect((await second).installations.at(-1)?.path).toBe('/fixture/.local/bin/agy')
+  })
+
+  it('discovers the Windows user install and reads the CLI version independently of diagnostics', async () => {
+    const binary = 'D:\\Local AppData\\agy\\bin\\agy.exe'
+    const { deps, children, spawn } = makeDeps({
+      platform: 'win32',
+      env: { Path: 'D:\\Tools', LocalAppData: 'D:\\Local AppData', USERPROFILE: 'D:\\User', GOOGLE_API_KEY: 'private' },
+      exists: target => target === binary,
+    })
+    const pending = discoverRuntimes({ includeAntigravity: true }, deps)
+    expect(children).toHaveLength(1)
+    const [, , options] = spawn.mock.calls[0]!
+    expect(options.env).not.toHaveProperty('GOOGLE_API_KEY')
+    children[0]!.stderr.write('other package 0.0.1 failed to update\n')
+    await finish(children[0]!, '\x1b[1mAntigravity CLI v1.5.20-beta.1+win.2\x1b[0m\n')
+    expect((await pending).installations.at(-1)).toMatchObject({
+      status: 'available', version: '1.5.20-beta.1+win.2', path: binary,
+    })
+  })
+
+  it('rejects unrelated diagnostic versions and malformed agy output', async () => {
+    for (const line of ['Could not load agy plugin 2.5.19', 'agy 1.5.20.4', 'agy 01.5.3']) {
+      const { deps, children } = makeDeps({ exists: target => target === '/tools/agy' })
+      const pending = discoverRuntimes({ includeAntigravity: true }, deps)
+      await finish(children[0]!, line)
+      expect((await pending).installations.at(-1)).toMatchObject({ status: 'error', error: 'invalid-version' })
+    }
   })
 
   it('uses Windows PATH separators and executable paths when probing Windows installs', async () => {
@@ -244,6 +276,50 @@ it('rejects control characters and non-executable selected paths before spawning
 })
 
 describe('WSL runtime discovery', () => {
+  it.skipIf(process.platform === 'win32')('runs the actual non-login discovery script against a WSL user install outside PATH', async () => {
+    const fixture = mkdtempSync(join(tmpdir(), 'agy wsl-'))
+    const bin = join(fixture, '.local/bin')
+    mkdirSync(bin, { recursive: true })
+    const installed = join(bin, 'agy')
+    writeFileSync(installed, '#!/bin/sh\nprintf "agy 1.5.21\\n"\n', { mode: 0o700 })
+    const spawn: RuntimeDiscoveryDeps['spawn'] = (_command, args) => {
+      const child = new FakeChild()
+      const output = args[0] === '--list'
+        ? 'Ubuntu-24.04\r\n'
+        : execFileSync('/bin/sh', ['-c', args.at(-1)!], {
+            env: { HOME: fixture, PATH: '/usr/bin:/bin' }, cwd: fixture, encoding: 'utf8',
+          })
+      queueMicrotask(() => {
+        child.stderr.write('Diagnostic\n')
+        void finish(child, output)
+      })
+      return child
+    }
+    try {
+      const { deps } = makeDeps({ platform: 'win32', exists: () => false, spawn })
+      const result = await discoverRuntimes({ includeWsl: true, includeAntigravity: true }, deps)
+      expect(result.installations.filter(entry => entry.productId === 'antigravity' && entry.source === 'wsl')).toEqual([
+        expect.objectContaining({ distribution: 'Ubuntu-24.04', status: 'available', version: '1.5.21', path: installed }),
+      ])
+    } finally {
+      rmSync(fixture, { recursive: true, force: true })
+    }
+  })
+
+  it('rejects invalid WSL agy paths independently from other detected tools', async () => {
+    const spawn: RuntimeDiscoveryDeps['spawn'] = (_command, args) => {
+      const child = new FakeChild()
+      const output = args[0] === '--list' ? 'Debian\n' : 'agy\t./agy\t1.5.20\ncodex\t/bin/codex\tcodex 1.0.0\n'
+      queueMicrotask(() => { void finish(child, output) })
+      return child
+    }
+    const { deps } = makeDeps({ platform: 'win32', exists: () => false, spawn })
+    const result = await discoverRuntimes({ includeWsl: true, includeAntigravity: true }, deps)
+    const wsl = result.installations.filter(entry => entry.source === 'wsl')
+    expect(wsl.find(entry => entry.productId === 'antigravity')?.status).toBe('error')
+    expect(wsl.find(entry => entry.productId === 'codex')?.status).toBe('available')
+  })
+
   it('does not run WSL commands outside Windows', async () => {
     const { deps } = makeDeps({ platform: 'linux', exists: () => false })
     const { installations } = await discoverRuntimes({ includeWsl: true }, deps)

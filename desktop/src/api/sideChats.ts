@@ -7,6 +7,7 @@ export type SideChatSession = {
   workDir: string
   title: string
   ephemeral: true
+  engine?: 'antigravity'
   permissionMode?: PermissionMode
 }
 export const sideChatsApi = {

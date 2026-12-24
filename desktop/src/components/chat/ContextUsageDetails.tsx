@@ -4,7 +4,9 @@ import { Badge } from '@/components/ui/Badge'
 import {
   formatCacheHitRate,
   formatCompactTokens,
+  formatTtft,
   formatTokensPerSecond,
+  type RequestLatency,
 } from '../../lib/sessionUsageMetrics'
 
 type ContextCategory = {
@@ -20,6 +22,8 @@ type ContextCategory = {
  * rounding a cache hit up to 100%, withholding a speed with no API duration) stay in one place.
  */
 export type ContextUsageSessionStats = {
+  latency?: RequestLatency
+  sessionTotals?: { inputTokens: number; outputTokens: number }
   cacheHitRate: number | null
   tokensPerSecond: number | null
   /** Pre-formatted by the server (unknown-model sessions included), displayed verbatim. */
@@ -56,6 +60,10 @@ export type ContextUsageDetailsProps = {
     sessionSpeed: string
     sessionCost: string
     sessionSpeedUnit: string
+    recent: string
+    request: string
+    input?: string
+    output?: string
   }
 }
 
@@ -100,10 +108,6 @@ function UsageMeter({
   )
 }
 
-/**
- * The three numbers a user watches while a session runs: how fast it is generating, how much of
- * the prompt is being served from cache, and what the session has cost so far.
- */
 function SessionStatGrid({
   stats,
   labels,
@@ -117,30 +121,61 @@ function SessionStatGrid({
   const valueClass = density === 'compact'
     ? 'mt-0.5 font-mono text-[13px] tabular-nums text-[var(--color-text-primary)]'
     : 'mt-0.5 font-mono text-sm tabular-nums text-[var(--color-text-primary)]'
+  const { latency } = stats
+  const latencyDetail = latency?.ttftCount ? [
+    latency.lastTtftMs !== null ? `${labels.recent} ${formatTtft(latency.lastTtftMs)}` : null,
+    `${labels.request} × ${formatNumber(latency.ttftCount)}`,
+  ].filter(Boolean).join(' · ') : undefined
 
   return (
     <div className="mt-3 grid grid-cols-3 gap-3 border-t border-[var(--color-border)] pt-3">
-      <div className="min-w-0">
-        <div className={labelClass}>{labels.sessionSpeed}</div>
-        <div className={valueClass} data-testid="session-speed">
-          {formatTokensPerSecond(stats.tokensPerSecond ?? 0)}
-          {stats.tokensPerSecond !== null && (
-            <span className="ml-1 text-[11px] text-[var(--color-text-tertiary)]">{labels.sessionSpeedUnit}</span>
-          )}
-        </div>
-      </div>
-      <div className="min-w-0">
-        <div className={labelClass}>{labels.sessionCacheHit}</div>
-        <div className={valueClass} data-testid="session-cache-hit">
-          {stats.cacheHitRate === null ? '--' : formatCacheHitRate(stats.cacheHitRate)}
-        </div>
-      </div>
+      {stats.sessionTotals ? (
+        <>
+          <div className="min-w-0">
+            <div className={labelClass}>{labels.input}</div>
+            <div className={valueClass}>{formatNumber(stats.sessionTotals.inputTokens)}</div>
+          </div>
+          <div className="min-w-0">
+            <div className={labelClass}>{labels.output}</div>
+            <div className={valueClass}>{formatNumber(stats.sessionTotals.outputTokens)}</div>
+          </div>
+        </>
+      ) : (
+        <>
+          <div className="min-w-0">
+            <div className={labelClass}>{labels.sessionSpeed}</div>
+            <div className={valueClass} data-testid="session-speed">
+              {formatTokensPerSecond(stats.tokensPerSecond ?? 0)}
+              {stats.tokensPerSecond !== null && (
+                <span className="ml-1 text-[11px] text-[var(--color-text-tertiary)]">{labels.sessionSpeedUnit}</span>
+              )}
+            </div>
+          </div>
+          <div className="min-w-0">
+            <div className={labelClass}>{labels.sessionCacheHit}</div>
+            <div className={valueClass} data-testid="session-cache-hit">
+              {stats.cacheHitRate === null ? '--' : formatCacheHitRate(stats.cacheHitRate)}
+            </div>
+          </div>
+        </>
+      )}
       <div className="min-w-0">
         <div className={labelClass}>{labels.sessionCost}</div>
         <div className={`${valueClass} truncate`} data-testid="session-cost" title={stats.costDisplay}>
           {stats.costDisplay}
         </div>
       </div>
+      {latency && (
+        <div className="col-span-full flex flex-wrap items-baseline gap-x-2 gap-y-1">
+          <span className={labelClass}>TTFT</span>
+          <span className={valueClass} data-testid="session-ttft" title={latencyDetail}>
+            {formatTtft(latency.averageTtftMs)}
+          </span>
+          {latencyDetail && (
+            <span className="text-xs tabular-nums text-[var(--color-text-tertiary)]">{latencyDetail}</span>
+          )}
+        </div>
+      )}
     </div>
   )
 }
@@ -322,6 +357,7 @@ export function ContextUsageDetails({
       : 'mt-3 text-[13px] leading-6 text-[var(--color-text-secondary)]'
     }>
       {statusMessage}
+      {sessionStats && <SessionStatGrid stats={sessionStats} labels={labels} density="compact" />}
     </div>
   )
 

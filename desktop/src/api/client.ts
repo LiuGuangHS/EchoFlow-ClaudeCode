@@ -1,3 +1,4 @@
+import { endConnection } from './connectionLifetime'
 import { getDesktopHost } from '../lib/desktopHost'
 import { createDiagnosticRateLimiter } from '../lib/diagnosticRateLimit'
 import { isPublicAccessRuntime } from '../lib/publicAccessRuntime'
@@ -48,7 +49,10 @@ function getErrorMessage(status: number, body: unknown) {
 }
 
 export function setBaseUrl(url: string) {
-  baseUrl = url.replace(/\/$/, '')
+  const next = url.replace(/\/$/, '')
+  if (baseUrl === next) return
+  baseUrl = next
+  endConnection()
 }
 
 export function getBaseUrl() {
@@ -66,7 +70,10 @@ export function getApiUrl(pathOrUrl: string) {
 
 export function setAuthToken(token: string | null) {
   const trimmed = token?.trim() ?? ''
-  authToken = trimmed.length > 0 ? trimmed : null
+  const next = trimmed || null
+  if (authToken === next) return
+  authToken = next
+  endConnection()
 }
 
 export function getAuthToken() {
@@ -201,21 +208,26 @@ async function request<T>(method: string, path: string, body?: unknown, options?
       timing.recovered = true
       res = await fetchOnce()
     }
-    if (!res.ok) {
-      const errorBody = await res.json().catch(() => res.text())
-      throw new ApiError(res.status, errorBody)
-    }
-
     if (res.status === 204) {
       reportSlowApiRequest(method, path, res, timing)
       return undefined as T
     }
     const responseReadStartedAt = monotonicNow()
-    const parsed = await readJsonBody<T>(res)
-    timing.responseReadMs += monotonicNow() - responseReadStartedAt
-    timing.responseChars = parsed.readChars
+    let parsed: T
+    try {
+      if (!res.ok) {
+        const raw = await res.text().catch(() => '')
+        timing.responseChars = raw.length
+        throw new ApiError(res.status, parseErrorBody(raw, headers.Authorization))
+      }
+      const body = await readJsonBody<T>(res)
+      timing.responseChars = body.readChars
+      parsed = body.value
+    } finally {
+      timing.responseReadMs += monotonicNow() - responseReadStartedAt
+    }
     reportSlowApiRequest(method, path, res, timing)
-    return parsed.value
+    return parsed
   } catch (err) {
     if (timedOut) {
       const timeoutError = new Error(`Request timed out after ${Math.round(timeoutMs / 1000)}s`)
@@ -322,6 +334,21 @@ function reportSlowApiRequest(
       suppressedSinceLast: decision.suppressedSinceLast,
     },
   })
+}
+
+function redactResponseText(value: string, authorization?: string) {
+  const token = authorization?.slice('Bearer '.length)
+  const safe = token ? value.split(token).join('[redacted]') : value
+  return safe.replace(/\bBearer\s+[^\s"',}<>]+/gi, 'Bearer [redacted]')
+    .replace(/((?:api[_-]?key|access[_-]?token|password|secret)["']?\s*[:=]\s*["']?)[^\s"',}<>]+/gi, '$1[redacted]')
+}
+
+function parseErrorBody(raw: string, authorization?: string): unknown {
+  try {
+    return JSON.parse(raw)
+  } catch {
+    return redactResponseText(raw, authorization)
+  }
 }
 
 async function readJsonBody<T>(res: Response): Promise<{ value: T; readChars: number }> {
@@ -456,10 +483,8 @@ function buildHeaders(): Record<string, string> {
 }
 
 function sanitizeDiagnosticValue(value: unknown): unknown {
-  if (!authToken) return value
-
   if (typeof value === 'string') {
-    return value.split(authToken).join('[redacted]')
+    return redactResponseText(value, authToken ? 'Bearer ' + authToken : undefined)
   }
 
   if (Array.isArray(value)) {
@@ -468,7 +493,10 @@ function sanitizeDiagnosticValue(value: unknown): unknown {
 
   if (value && typeof value === 'object') {
     return Object.fromEntries(
-      Object.entries(value).map(([key, entry]) => [key, sanitizeDiagnosticValue(entry)]),
+      Object.entries(value).map(([key, entry]) => [
+        key, /^(?:authorization|api[_-]?key|access[_-]?token|password|secret)$/i.test(key)
+          ? '[redacted]' : sanitizeDiagnosticValue(entry),
+      ]),
     )
   }
 
@@ -494,14 +522,15 @@ export async function apiGetBlob(path: string, options?: ApiRequestOptions & { c
   if (options?.signal?.aborted) abortFromCaller()
   else options?.signal?.addEventListener('abort', abortFromCaller, { once: true })
   try {
+    const headers = buildHeaders()
     const res = await fetch(`${baseUrl}${path}`, {
       method: 'GET',
-      headers: buildHeaders(),
+      headers,
       signal: controller.signal,
       ...(options?.cache ? { cache: options.cache } : {}),
     })
     if (!res.ok) {
-      throw new ApiError(res.status, await res.text().catch(() => ''))
+      throw new ApiError(res.status, redactResponseText(await res.text().catch(() => ''), headers.Authorization))
     }
     return await res.blob()
   } finally {

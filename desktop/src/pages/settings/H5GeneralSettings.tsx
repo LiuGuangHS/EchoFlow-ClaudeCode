@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useTranslation, type Locale } from '@/i18n'
 import { useSettingsStore } from '@/stores/settingsStore'
-import { useUIStore } from '@/stores/uiStore'
+import { useTheme } from '@/features/theme/useTheme'
+import { WorkbenchSettings } from './WorkbenchSettings'
+import { ThemeSettings } from './ThemeSettings'
 import { settingsApi } from '@/api/settings'
 import { modelsApi } from '@/api/models'
 import { SettingsGroup, SettingsRow, SettingsSection, SettingsSwitchRow } from '@/components/settings/SettingsSection'
@@ -12,7 +14,7 @@ import { SettingsHelpTopic } from './SettingsHelpTopic'
 export function H5GeneralSettings() {
   const t = useTranslation()
   const settings = useSettingsStore()
-  const theme = useUIStore((state) => state.theme)
+  const { theme, custom, customName, pending: themePending, setTheme } = useTheme()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   const save = async (patch: Partial<UserSettings>) => {
@@ -64,10 +66,19 @@ export function H5GeneralSettings() {
     {failed && <p role="alert" className="mb-4 text-[13px] text-[var(--color-error)]">{t('publicAccess.genericError')}</p>}
     <SettingsSection className="mt-0" title={t('settings.general.appearanceTitle')} description={t('h5Settings.browserOnly')}>
       <SettingsGroup>
-        {select<ThemeMode>(t('settings.general.appearanceTitle'), { value: theme, options: themes, onChange: (value) => void settings.setTheme(value, false) })}
+        {select<ThemeMode | ''>(t('settings.general.appearanceTitle'), {
+          value: custom ? '' : theme,
+          disabled: themePending,
+          options: custom ? [{
+            value: '', label: [t('settings.themes.title'), customName].filter(Boolean).join(' · '), disabled: true,
+          }, ...themes] : themes,
+          onChange: (value) => { if (value) void setTheme(value, false) },
+        })}
+        <WorkbenchSettings mobile />
         {select<Locale>(t('settings.general.languageTitle'), { value: settings.locale, options: languages, onChange: settings.setLocale })}
       </SettingsGroup>
     </SettingsSection>
+    <ThemeSettings embedded />
     <SettingsSection title={t('h5Settings.agentPreferences')} description={t('h5Settings.agentPreferencesHint')}>
       <SettingsGroup>
         {select(t('settings.general.responseLangTitle'), { disabled: busy, value: settings.responseLanguage, options: responseLanguages, onChange: (language) => void save({ language }) })}

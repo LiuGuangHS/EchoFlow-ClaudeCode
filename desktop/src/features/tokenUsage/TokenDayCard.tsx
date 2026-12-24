@@ -69,7 +69,7 @@ export function TokenDayCard({ day, locale, onClose, style }: Props) {
           style={{ left: `${Math.min(day.average / day.peak, 1) * 100}%` }}
         />
       </div>
-      <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[11px] text-[var(--color-text-tertiary)]">
+      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 font-mono text-[11px] text-[var(--color-text-tertiary)]">
         <span>
           {t('settings.activity.day.rankOfPeak', { rank: day.rank, percent: formatShare(day.total, day.peak, locale) })}
         </span>
@@ -87,11 +87,11 @@ export function TokenDayCard({ day, locale, onClose, style }: Props) {
           />
         ))}
       </div>
-      <ul className="mt-2.5 grid gap-1.5">
+      <ul className="mt-2.5 grid grid-cols-1 gap-1.5">
         {day.models.map((model) => (
-          <li key={model.id} className="flex items-center gap-2 text-xs leading-4">
+          <li key={model.id} className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs leading-4">
             <span aria-hidden="true" className="h-2 w-2 shrink-0 rounded-full" style={{ background: seriesColor(model.series) }} />
-            <span className="min-w-0 flex-1 truncate text-[var(--color-text-secondary)]">
+            <span title={model.foldedCount ? undefined : model.label} className="min-w-0 flex-1 basis-12 truncate text-[var(--color-text-secondary)]">
               {model.foldedCount ? t('settings.activity.moreModels', { count: model.foldedCount }) : model.label}
             </span>
             <span className="font-medium tabular-nums text-[var(--color-text-primary)]">{formatTokenAmount(model.tokens, locale).text}</span>
@@ -104,7 +104,7 @@ export function TokenDayCard({ day, locale, onClose, style }: Props) {
         {stats.map((stat) => (
           <div key={stat.label} className="min-w-0">
             <dt className="truncate text-[11px] text-[var(--color-text-tertiary)]">{stat.label}</dt>
-            <dd className="m-0 mt-0.5 text-[15px] font-medium tabular-nums text-[var(--color-text-primary)]">{count.format(stat.value)}</dd>
+            <dd className="m-0 mt-0.5 truncate text-[15px] font-medium tabular-nums text-[var(--color-text-primary)]" title={count.format(stat.value)}>{count.format(stat.value)}</dd>
           </div>
         ))}
       </dl>

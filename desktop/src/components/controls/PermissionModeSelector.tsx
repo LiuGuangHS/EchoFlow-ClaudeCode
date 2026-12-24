@@ -101,6 +101,9 @@ export const PermissionModeSelector = forwardRef<PermissionModeSelectorHandle, P
   const setSessionPermissionMode = useChatStore((s) => s.setSessionPermissionMode)
   const selectedTabId = useTabStore((s) => s.activeTabId)
   const activeTabId = sessionId ?? selectedTabId
+  const isControlled = value !== undefined
+  const engine = useChatStore(s => !isControlled && activeTabId ? s.sessions[activeTabId]?.antigravity : undefined)
+  const runtimeModes = useChatStore(s => activeTabId ? s.sessions[activeTabId]?.runtimeSnapshot?.configuration?.permissionModes : undefined)
   const sideChat = useSideChatStore(s => activeTabId ? s.entries[activeTabId] : undefined)
   const sessions = useSessionStore((s) => s.sessions)
   const [open, setOpen] = useState(false)
@@ -111,7 +114,6 @@ export const PermissionModeSelector = forwardRef<PermissionModeSelectorHandle, P
   const ref = useRef<HTMLDivElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
 
-  const isControlled = value !== undefined
   const PERMISSION_ITEMS: Array<{
     value: PermissionMode
     label: string
@@ -216,9 +218,14 @@ export const PermissionModeSelector = forwardRef<PermissionModeSelectorHandle, P
     stopEscapePropagation: true,
   })
 
+  if (engine?.state === 'active' && (!engine.canConfigure || !runtimeModes?.length)) return null
+  const availableModes = PERMISSION_ITEMS.filter(item => {
+    if ((lean || activeSession?.agentProfile === 'lean') && item.value === 'plan') return false
+    return engine?.state !== 'active' || runtimeModes?.some(mode => mode === item.value)
+  })
   const permissionItems = (
     <>
-      {PERMISSION_ITEMS.filter(item => !((lean || activeSession?.agentProfile === 'lean') && item.value === 'plan')).map((item) => (
+      {availableModes.map((item) => (
         <button
           key={item.value}
           role="menuitem"

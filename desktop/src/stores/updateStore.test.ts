@@ -1,3 +1,5 @@
+import { act, fireEvent, render } from '@testing-library/react'
+import { createElement } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { browserHost } from '../lib/desktopHost/browserHost'
 import { createElectronHost } from '../lib/desktopHost/electronHost'
@@ -747,6 +749,50 @@ describe('updateStore', () => {
     expect(useUpdateStore.getState().progressPercent).toBe(100)
     expect(useUpdateStore.getState().status).toBe('restarting')
     expect(relaunch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['corrupt', 'cancelled'] as const)('retries a %s installer from the About button', async failure => {
+    const corrupt = failure === 'corrupt'
+    const reason = corrupt ? '[UPDATE_CACHE_INVALID] Windows installer size or checksum mismatch' : 'AbortError: cancelled'
+    const install = vi.fn()
+      .mockRejectedValueOnce(new Error(`Error invoking remote method 'desktop:update:install': Error: ${reason}`))
+      .mockResolvedValueOnce(undefined)
+    const download = vi.fn(async (emit: (event: DesktopUpdateDownloadEvent) => void) => {
+      emit({ event: 'Started', data: { contentLength: 100 } })
+      emit({ event: 'Progress', data: { chunkLength: 100 } })
+      emit({ event: 'Finished' })
+    })
+    check.mockResolvedValue({ version: '0.2.0', download, install, close: vi.fn() })
+    vi.resetModules()
+    const { useSettingsStore } = await import('./settingsStore')
+    useSettingsStore.setState({ locale: 'zh', autoUpdateEnabled: false })
+    const { useUpdateStore } = await import('./updateStore')
+    const { AboutSettings } = await import('../pages/settings/AboutSettings')
+    await useUpdateStore.getState().checkForUpdates()
+    await useUpdateStore.getState().downloadUpdate()
+    const view = render(createElement(AboutSettings))
+    vi.useFakeTimers()
+    try {
+      await act(async () => { fireEvent.click(view.getByRole('button', { name: '安装并重启' })) })
+      const failed = useUpdateStore.getState()
+      expect(relaunch).not.toHaveBeenCalled()
+      const retry = view.getByRole('button', { name: /立即更新|安装并重启/ })
+      const retryLabel = retry.textContent
+      await act(async () => { fireEvent.click(retry) })
+
+      expect(download).toHaveBeenCalledTimes(corrupt ? 2 : 1)
+      expect(retryLabel).toBe(corrupt ? '立即更新' : '安装并重启')
+      expect(failed).toMatchObject(corrupt
+        ? { status: 'available', progressPercent: 0, downloadedBytes: 0, totalBytes: null, shouldPrompt: false }
+        : { status: 'downloaded', progressPercent: 100, downloadedBytes: 100, totalBytes: 100 })
+      expect(failed.error).toContain(corrupt ? 'checksum' : 'cancelled')
+      expect(install).toHaveBeenCalledTimes(2)
+      expect(relaunch).toHaveBeenCalledTimes(1)
+      expect(useUpdateStore.getState().status).toBe('restarting')
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
   })
 
   it('recovers if the relaunch request returns but the app stays alive', async () => {

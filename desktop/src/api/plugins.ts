@@ -22,16 +22,20 @@ export const pluginsApi = {
   marketplacePresets: () =>
     api.get<{ presets: MarketplacePreset[] }>('/api/plugins/marketplace/presets'),
 
-  registeredMarketplaces: () =>
-    api.get<{ marketplaces: RegisteredMarketplace[] }>('/api/plugins/marketplace/registered'),
+  registeredMarketplaces: (cwd?: string) => {
+    const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
+    return api.get<{ marketplaces: RegisteredMarketplace[] }>(`/api/plugins/marketplace/registered${query}`)
+  },
 
-  discoverMarketplace: (marketplace: string) => {
+  discoverMarketplace: (marketplace: string, cwd?: string) => {
     const query = new URLSearchParams({ marketplace })
+    if (cwd) query.set('cwd', cwd)
     return api.get<MarketplaceDiscovery>(`/api/plugins/marketplace/discover?${query.toString()}`)
   },
 
-  marketplacePluginDetail: (marketplace: string, plugin: string) => {
+  marketplacePluginDetail: (marketplace: string, plugin: string, cwd?: string) => {
     const query = new URLSearchParams({ marketplace, plugin })
+    if (cwd) query.set('cwd', cwd)
     return api.get<{ detail: MarketplacePlugin }>(`/api/plugins/marketplace/detail?${query.toString()}`)
   },
 

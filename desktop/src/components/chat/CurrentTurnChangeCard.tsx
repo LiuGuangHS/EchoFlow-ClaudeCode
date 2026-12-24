@@ -15,7 +15,7 @@ import { shouldOfferStaticHtmlPreview } from '../../lib/htmlPreviewPolicy'
 import { getServerBaseUrl } from '../../lib/desktopRuntime'
 import { useOpenTargetStore } from '../../stores/openTargetStore'
 import { workspaceOpen } from '../../lib/workspace/openTarget'
-import { isDelimitedTextFile, isWorkspaceDocumentFile, isWorkspacePreviewableFile } from '../../lib/fileCapabilities'
+import { isDelimitedTextFile, isWorkspaceDocumentFile, isWorkspacePreviewableFile, workspaceMediaKind } from '../../lib/fileCapabilities'
 import { openLocalFileWithSystem, reportOpenFailure } from '../../lib/systemFileOpen'
 import { useMobileViewport } from '../../hooks/useMobileViewport'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
@@ -90,6 +90,10 @@ export function CurrentTurnChangeCard({
     const origin = {
       sourceTurnKey: renderItem?.dataset.chatRenderItemKey ?? checkpoint.target.targetUserMessageId,
       sourceElementId: event.currentTarget.id,
+    }
+    if (workspaceMediaKind(fileEntry.displayPath)) {
+      workspaceOpen.file(sessionId, fileEntry.displayPath, { origin })
+      return
     }
     if (!isWorkspacePreviewableFile(fileEntry.displayPath)) {
       void openLocalFileWithSystem(fileEntry.apiPath).catch(() => reportOpenFailure(fileEntry.apiPath))
@@ -248,7 +252,7 @@ export function CurrentTurnChangeCard({
             const fileName = fileEntry.displayPath.split('/').pop() || fileEntry.displayPath
             const directory = fileEntry.displayPath.slice(0, fileEntry.displayPath.length - fileName.length)
             const typeInfo = describeFileType(fileEntry.displayPath)
-            const workspacePreviewable = isWorkspacePreviewableFile(fileEntry.displayPath)
+            const workspacePreviewable = isWorkspacePreviewableFile(fileEntry.displayPath) || !!workspaceMediaKind(fileEntry.displayPath)
             return (
               <div key={fileEntry.apiPath} className={`flex ${isMobile ? 'h-11' : 'h-8'} items-center gap-0.5 px-1.5`}>
                 <button

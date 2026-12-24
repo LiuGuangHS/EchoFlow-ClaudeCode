@@ -47,6 +47,8 @@ export type ReviewFileStatus =
 
 export type ReviewFile = {
   path: string
+  /** An ignored file with a session backup, outside the Git index. */
+  sessionOnly?: boolean
   oldPath?: string
   status: ReviewFileStatus
   additions: number
@@ -74,11 +76,38 @@ export type ReviewTotals = {
 
 export type ReviewState = 'ok' | 'not_git_repo' | 'missing_workdir' | 'no_head' | 'error'
 
-export type ReviewStatusResult = {
+export type GitHead = {
+  state: 'ok'
+  branch: string | null
+  headSha: string | null
+  repository: string | null
+  revision: string
+}
+
+export type GitPrStatus =
+  | { state: 'none' | 'different_head' | 'unauthenticated' | 'rate_limited' | 'offline' | 'unavailable' | 'error' }
+  | {
+      state: 'ok'
+      number: number
+      review: 'approved' | 'pending' | 'changes_requested' | 'draft' | 'merged' | 'closed'
+      merge: 'ready' | 'conflicts' | 'blocked' | 'unknown'
+      checks: { passed: number; failed: number; pending: number; unknown: number }
+    }
+
+type GitStatus = (GitHead & { pr?: GitPrStatus }) | { state: 'not_git_repo' | 'missing_workdir' | 'error' }
+
+type ReviewVersion = {
+  snapshot: string
+  viewRevision?: string
+  writeSnapshot?: string
+}
+
+export type ReviewStatusResult = ReviewVersion & {
   state: ReviewState
   source: ResolvedReviewSource
-  /** Version token to hand back with every write; changes when Git state changes. */
-  snapshot: string
+  git?: GitHead
+  partial?: boolean
+  readOnly?: boolean
   files: ReviewFile[]
   /** Untracked paths among `files`, so bulk actions can leave them alone. */
   untracked: string[]
@@ -86,10 +115,11 @@ export type ReviewStatusResult = {
   error?: string
 }
 
-export type ReviewDiffResult = {
+export type ReviewDiffResult = ReviewVersion & {
   state: ReviewState | 'missing'
+  /** Only complete hunks that fit the response budget are shown. */
+  partial?: boolean
   source: ResolvedReviewSource
-  snapshot: string
   path: string
   oldPath?: string
   diff?: string
@@ -169,13 +199,31 @@ function reviewPath(sessionId: string, suffix = '', query?: URLSearchParams): st
   return `/api/sessions/${sessionId}/review${suffix}${qs ? `?${qs}` : ''}`
 }
 
+// Existing review consumers compare snapshot for invalidation. A branch switch
+// can keep the index identical, while only the original token authorizes writes.
+function reviewVersion<T extends ReviewVersion>(value: T): T {
+  if (!value.viewRevision) return value
+  return { ...value, snapshot: value.viewRevision, writeSnapshot: value.snapshot }
+}
+
+async function writeReview(sessionId: string, suffix: string, request: ReviewPathsRequest | ReviewHunkRequest) {
+  const result = await api.post<ReviewWriteResult>(reviewPath(sessionId, suffix), request)
+  if (!result.status) return result
+  return { ...result, status: reviewVersion(result.status) }
+}
+
 export const reviewApi = {
+  getGitStatus(sessionId: string, revision: string, options?: ApiRequestOptions) {
+    const query = new URLSearchParams({ pr: revision })
+    return api.get<GitStatus>(`/api/sessions/${sessionId}/workspace/git?${query}`, options)
+  },
+
   getRevision(sessionId: string, source: GitReviewSource, options?: ApiRequestOptions) {
-    return api.get<Pick<ReviewStatusResult, 'state' | 'source' | 'snapshot' | 'error'>>(reviewPath(sessionId, '/revision', buildSourceQuery(source)), options)
+    return api.get<Pick<ReviewStatusResult, 'state' | 'source' | 'snapshot' | 'viewRevision' | 'error'>>(reviewPath(sessionId, '/revision', buildSourceQuery(source)), options).then(reviewVersion)
   },
 
   getStatus(sessionId: string, source: GitReviewSource, options?: ApiRequestOptions) {
-    return api.get<ReviewStatusResult>(reviewPath(sessionId, '', buildSourceQuery(source)), options)
+    return api.get<ReviewStatusResult>(reviewPath(sessionId, '', buildSourceQuery(source)), options).then(reviewVersion)
   },
 
   getDiff(
@@ -188,23 +236,23 @@ export const reviewApi = {
     const query = buildSourceQuery(source)
     query.set('path', filePath)
     if (oldPath) query.set('oldPath', oldPath)
-    return api.get<ReviewDiffResult>(reviewPath(sessionId, '/diff', query), options)
+    return api.get<ReviewDiffResult>(reviewPath(sessionId, '/diff', query), options).then(reviewVersion)
   },
 
   stage(sessionId: string, request: ReviewPathsRequest) {
-    return api.post<ReviewWriteResult>(reviewPath(sessionId, '/stage'), request)
+    return writeReview(sessionId, '/stage', request)
   },
 
   unstage(sessionId: string, request: ReviewPathsRequest) {
-    return api.post<ReviewWriteResult>(reviewPath(sessionId, '/unstage'), request)
+    return writeReview(sessionId, '/unstage', request)
   },
 
   stageHunk(sessionId: string, request: ReviewHunkRequest) {
-    return api.post<ReviewWriteResult>(reviewPath(sessionId, '/stage-hunk'), request)
+    return writeReview(sessionId, '/stage-hunk', request)
   },
 
   unstageHunk(sessionId: string, request: ReviewHunkRequest) {
-    return api.post<ReviewWriteResult>(reviewPath(sessionId, '/unstage-hunk'), request)
+    return writeReview(sessionId, '/unstage-hunk', request)
   },
 
   /**
@@ -213,6 +261,6 @@ export const reviewApi = {
    * `backupDir` in the result is where the content went.
    */
   revert(sessionId: string, request: ReviewPathsRequest) {
-    return api.post<ReviewWriteResult>(reviewPath(sessionId, '/revert'), request)
+    return writeReview(sessionId, '/revert', request)
   },
 }

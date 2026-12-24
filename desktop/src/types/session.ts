@@ -39,6 +39,8 @@ export type SessionListItem = {
   runtimeModelId?: string
   effortLevel?: ReasoningEffortLevel
   openAIFastMode?: boolean
+  claudeFastMode?: boolean
+  ultracode?: boolean
 }
 
 export type SessionWorkspaceState = 'available' | 'worktree_removed' | 'missing'

@@ -65,6 +65,16 @@ describe('prepareShellOutput', () => {
     expect(result.collapsible).toBe(true)
   })
 
+  it('limits a single long output line at a complete character and retains all of it for copy and expansion', () => {
+    const text = 'a' + '🍋'.repeat(24000) + 'end'
+    const preview = prepareShellOutput(text, false)
+    expect(preview.collapsible).toBe(true)
+    expect(preview.visible.length).toBeLessThanOrEqual(30000)
+    expect(preview.visible.endsWith('🍋')).toBe(true)
+    expect(preview.full).toBe(text)
+    expect(prepareShellOutput(text, true)).toMatchObject({ visible: text, collapsible: true })
+  })
+
   it('honours a custom collapsed window', () => {
     const text = 'a\nb\nc\nd\ne'
 

@@ -40,6 +40,12 @@ export type McpServerRecord = {
 
 export type McpWritableScope = 'local' | 'project' | 'user'
 
+export type McpImportItem = {
+  name: string
+  transport?: 'stdio' | 'http' | 'sse'
+  status: 'add' | 'invalid' | 'conflict' | 'added' | 'failed'
+}
+
 export type McpUpsertPayload = {
   scope: McpWritableScope
   config: McpEditableConfig

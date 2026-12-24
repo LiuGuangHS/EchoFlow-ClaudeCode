@@ -13,12 +13,17 @@ import type {
 
 /** Cap kept in sync with the CLI's own progress-row budget. */
 const MAX_PROGRESS_ROWS = 500
+const MAX_HISTORY_RUNS = 50
+
+let historyRequest: { sessionId?: string } | undefined
+// A delayed update may carry a retired task id without a workflow id.
+const retiredTaskIds = new WeakMap<WorkflowRun, ReadonlySet<string>>()
 
 /** Latest hydrate request allowed to write each session's reconstructed runs. */
-const hydrateEpochBySession = new Map<string, number>()
+const hydrateEpochBySession = new Map<string, symbol>()
 
 /** Latest owner hydrate allowed to write a given source/target tab pair. */
-const ownerHydrateEpochByScope = new Map<string, number>()
+const ownerHydrateEpochByScope = new Map<string, symbol>()
 
 /** Object identity distinguishes disk snapshots from live WebSocket runs. */
 const reconstructedRuns = new WeakSet<WorkflowRun>()
@@ -98,14 +103,12 @@ export const useWorkflowStore = create<WorkflowStore>(set => ({
         event.taskId,
       )
       const existing = state.runs[key]
-      if (!existing && event.runId) {
-        const sameRunEntries = Object.entries(state.runs).filter(
-          ([candidateKey, run]) =>
-            candidateKey !== key &&
-            run.sourceSessionId === event.sourceSessionId &&
-            run.ownerAgentId === event.ownerAgentId &&
-            run.runId === event.runId,
-        )
+      if (existing?.runId && event.runId && existing.runId !== event.runId) return state
+      if (!existing) {
+        const scope = Object.entries(state.runs).filter(([, run]) =>
+          run.sourceSessionId === event.sourceSessionId && run.ownerAgentId === event.ownerAgentId)
+        if (scope.some(([, run]) => retiredTaskIds.get(run)?.has(event.taskId))) return state
+        const sameRunEntries = scope.filter(([, run]) => event.runId && run.runId === event.runId)
         if (sameRunEntries.length > 0) {
           // A resume keeps the logical run id but receives a fresh task id.
           // task_started is the authoritative attempt boundary even when the
@@ -124,7 +127,9 @@ export const useWorkflowStore = create<WorkflowStore>(set => ({
             replacedTaskIds.add(run.taskId)
             delete runs[candidateKey]
           }
-          runs[key] = mergeRun(undefined, event)
+          const replacement = mergeRun(undefined, event)
+          rememberAttempts(replacement, sameRunEntries)
+          runs[key] = replacement
           return {
             runs,
             openRunId:
@@ -136,6 +141,8 @@ export const useWorkflowStore = create<WorkflowStore>(set => ({
       }
       const merged = mergeRun(existing, event)
       if (merged === existing) return state
+      const retired = existing && retiredTaskIds.get(existing)
+      if (retired) retiredTaskIds.set(merged, retired)
       return { runs: { ...state.runs, [key]: merged } }
     })
   },
@@ -145,11 +152,11 @@ export const useWorkflowStore = create<WorkflowStore>(set => ({
    *
    * Live progress only exists while a run is happening, so a session reopened
    * later showed no workflow at all. This fills that in from the per-agent
-   * sidecars the CLI persisted. A run already being tracked live is left
-   * alone — the live stream is strictly better than the reconstruction.
+   * sidecars the CLI persisted. A matching terminal receipt settles a live
+   * attempt that missed its last event during a disconnect.
    */
   async hydrateSession(sessionId) {
-    const requestEpoch = (hydrateEpochBySession.get(sessionId) ?? 0) + 1
+    const requestEpoch = Symbol()
     hydrateEpochBySession.set(sessionId, requestEpoch)
     try {
       const { runs } = await workflowsApi.sessionRuns(sessionId)
@@ -172,13 +179,15 @@ export const useWorkflowStore = create<WorkflowStore>(set => ({
       })
     } catch {
       // History is an enhancement; a session that cannot load it still works.
+    } finally {
+      if (hydrateEpochBySession.get(sessionId) === requestEpoch) hydrateEpochBySession.delete(sessionId)
     }
   },
 
   async hydrateOwnerSession(sourceSessionId, ownerAliases, targetSessionId, options) {
     if (ownerAliases.length === 0 && !options?.includeRoot) return
     const scopeKey = workflowOwnerHydrateScope(sourceSessionId, targetSessionId)
-    const requestEpoch = (ownerHydrateEpochByScope.get(scopeKey) ?? 0) + 1
+    const requestEpoch = Symbol()
     ownerHydrateEpochByScope.set(scopeKey, requestEpoch)
     try {
       const { runs } = await workflowsApi.sessionRuns(sourceSessionId)
@@ -210,21 +219,19 @@ export const useWorkflowStore = create<WorkflowStore>(set => ({
       })
     } catch {
       // Agent history remains usable when workflow reconstruction is absent.
+    } finally {
+      if (ownerHydrateEpochByScope.get(scopeKey) === requestEpoch) ownerHydrateEpochByScope.delete(scopeKey)
     }
   },
 
   clearSession(sessionId) {
-    hydrateEpochBySession.set(
-      sessionId,
-      (hydrateEpochBySession.get(sessionId) ?? 0) + 1,
-    )
+    hydrateEpochBySession.delete(sessionId)
+    const cancelHistory = historyRequest && (!historyRequest.sessionId || historyRequest.sessionId === sessionId)
+    if (cancelHistory) historyRequest = undefined
     for (const scopeKey of ownerHydrateEpochByScope.keys()) {
       const [sourceSessionId, targetSessionId] = JSON.parse(scopeKey) as [string, string]
       if (sourceSessionId === sessionId || targetSessionId === sessionId) {
-        ownerHydrateEpochByScope.set(
-          scopeKey,
-          (ownerHydrateEpochByScope.get(scopeKey) ?? 0) + 1,
-        )
+        ownerHydrateEpochByScope.delete(scopeKey)
       }
     }
     set(state => {
@@ -237,10 +244,15 @@ export const useWorkflowStore = create<WorkflowStore>(set => ({
         }
         kept[taskId] = run
       }
-      if (!removed) return state
-      const openRunId =
-        state.openRunId && kept[state.openRunId] ? state.openRunId : null
-      return { runs: kept, openRunId }
+      const history = state.history.filter(run => run.sessionId !== sessionId)
+      if (!removed && history.length === state.history.length && !cancelHistory) return state
+      const keepOpen = Object.values(kept).some(run => run.taskId === state.openRunId)
+      return {
+        runs: removed ? kept : state.runs,
+        openRunId: keepOpen ? state.openRunId : null,
+        history,
+        historyLoading: cancelHistory ? false : state.historyLoading,
+      }
     })
   },
 
@@ -263,12 +275,24 @@ export const useWorkflowStore = create<WorkflowStore>(set => ({
   },
 
   async loadHistory(sessionId) {
+    const request = { sessionId }
+    historyRequest = request
     set({ historyLoading: true })
     try {
-      const { runs } = await workflowsApi.listRuns({ sessionId, limit: 50 })
-      set({ history: runs, historyLoading: false })
+      const { runs } = await workflowsApi.listRuns({ sessionId, limit: MAX_HISTORY_RUNS })
+      if (historyRequest !== request) return
+      const unique = new Map<string, WorkflowRunSummary>()
+      for (const run of runs) {
+        const key = JSON.stringify([run.sessionId, run.runId])
+        const previous = unique.get(key)
+        if (!previous || previous.startedAt < run.startedAt) unique.set(key, run)
+      }
+      const history = [...unique.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, MAX_HISTORY_RUNS)
+      set({ history, historyLoading: false })
     } catch {
-      set({ historyLoading: false })
+      if (historyRequest === request) set({ historyLoading: false })
+    } finally {
+      if (historyRequest === request) historyRequest = undefined
     }
   },
 }))
@@ -294,9 +318,7 @@ function reconstructedToRun(
   run: ReconstructedWorkflowRun,
 ): WorkflowRun {
   const phases = new Map<number, string | undefined>()
-  const progress: WorkflowProgressEvent[] = run.progress?.length
-    ? run.progress.slice(-MAX_PROGRESS_ROWS)
-    : []
+  const progress: WorkflowProgressEvent[] = run.progress?.length ? [...run.progress] : []
 
   if (progress.length === 0) {
     for (const agent of run.agents) {
@@ -346,10 +368,10 @@ function reconstructedToRun(
     startedAt: run.startedAt,
     updatedAt: run.updatedAt,
     ...(run.endedAt !== undefined ? { endedAt: run.endedAt } : {}),
-    agentCount: hasAuthoritativeProgress(run) ? agentCount : run.agents.length,
+    agentCount,
     totalTokens: 0,
     toolCalls: 0,
-    progress,
+    progress: mergeProgress([], progress, run.status),
     ...(run.result ? { result: run.result } : {}),
     ...(run.error ? { error: run.error } : {}),
   }
@@ -364,6 +386,15 @@ function isReconstructedRun(run: WorkflowRun): boolean {
   return reconstructedRuns.has(run)
 }
 
+function rememberAttempts(run: WorkflowRun, entries: Array<[string, WorkflowRun]>) {
+  const retired = new Set<string>()
+  for (const [, previous] of entries) {
+    for (const id of retiredTaskIds.get(previous) ?? []) retired.add(id)
+    if (run.taskId !== previous.taskId) retired.add(previous.taskId)
+  }
+  if (retired.size > 0) retiredTaskIds.set(run, retired)
+}
+
 function upsertReconstructedRun(
   next: Record<string, WorkflowRun>,
   targetSessionId: string,
@@ -375,14 +406,39 @@ function upsertReconstructedRun(
     candidate.ownerAgentId === run.ownerAgentId &&
     candidate.runId === run.runId
   ))
-  if (sameRunEntries.some(([, candidate]) => !isReconstructedRun(candidate))) {
-    return { changed: false, replacedTaskIds: [] }
-  }
-
+  const unchanged = { changed: false, replacedTaskIds: [] }
   const key = workflowRunIdentity(sourceSessionId, run.ownerAgentId, run.taskId)
-  const existing = sameRunEntries.find(([candidateKey]) => candidateKey === key)?.[1]
-    ?? sameRunEntries[0]?.[1]
+  const exact = next[key]
+  if (exact && exact.runId !== run.runId) return unchanged
+  const existing = exact ?? sameRunEntries[0]?.[1]
+  if (existing && retiredTaskIds.get(existing)?.has(run.taskId)) return unchanged
+  if (exact && exact.status !== 'running' && exact.status !== run.status) return unchanged
+  if (existing && !exact) {
+    // A different attempt needs evidence of a newer launch.
+    if (!isReconstructedRun(existing) && (existing.status === 'running' || run.startedAt <= existing.updatedAt)) return unchanged
+    if (run.startedAt < existing.startedAt ||
+        (run.startedAt === existing.startedAt && run.updatedAt <= existing.updatedAt)) return unchanged
+  }
   const reconstructed = reconstructedToRun(targetSessionId, sourceSessionId, run)
+  if (exact && !isReconstructedRun(exact)) {
+    if (exact.status !== 'running' || run.status === 'running') return unchanged
+    const progress = hasAuthoritativeProgress(run) || !exact.progress.length
+      ? reconstructed.progress
+      : mergeProgress(exact.progress, [], run.status)
+    const settled = {
+      ...exact,
+      status: run.status,
+      updatedAt: run.updatedAt,
+      endedAt: run.endedAt,
+      result: run.result,
+      error: run.error,
+      progress,
+      agentCount: Math.max(exact.agentCount, reconstructed.agentCount),
+    }
+    rememberAttempts(settled, sameRunEntries)
+    next[key] = settled
+    return { changed: true, replacedTaskIds: [] }
+  }
 
   // Keep an exact task-output snapshot through a transient output-file read
   // miss. A resumed attempt has a different task id, so its newer sidecar
@@ -393,7 +449,7 @@ function upsertReconstructedRun(
     authoritativeProgressRuns.has(existing) &&
     !hasAuthoritativeProgress(run)
   ) {
-    reconstructed.progress = existing.progress
+    reconstructed.progress = mergeProgress(existing.progress, [], run.status)
     reconstructed.agentCount = existing.agentCount
     authoritativeProgressRuns.add(reconstructed)
   }
@@ -409,6 +465,7 @@ function upsertReconstructedRun(
 
   const replacedTaskIds = sameRunEntries.map(([, candidate]) => candidate.taskId)
   for (const [candidateKey] of sameRunEntries) delete next[candidateKey]
+  rememberAttempts(reconstructed, sameRunEntries)
   next[key] = reconstructed
   return { changed: true, replacedTaskIds }
 }
@@ -660,37 +717,14 @@ function mergeRun(
     progress: [],
   }
 
-  // A terminal run must not be revived by a late progress event.
-  if (base.status !== 'running' && event.status === 'running') return base
-
-  let progress = base.progress
-  if (event.progress.length > 0) {
-    const next = [...base.progress]
-    const indexByKey = new Map<string, number>()
-    for (let i = 0; i < next.length; i++) {
-      const row = next[i]!
-      indexByKey.set(`${row.type}:${row.index}`, i)
-    }
-    for (const row of event.progress) {
-      const key = `${row.type}:${row.index}`
-      const at = indexByKey.get(key)
-      if (at === undefined) {
-        indexByKey.set(key, next.length)
-        next.push(row)
-      } else {
-        next[at] = row
-      }
-    }
-    progress = next.length > MAX_PROGRESS_ROWS
-      ? next.slice(next.length - MAX_PROGRESS_ROWS)
-      : next
-  }
+  if (base.status !== 'running') return base
+  const status = event.status ?? base.status
+  const progress = mergeProgress(base.progress, event.progress, status)
 
   const agentCount = progress.reduce(
     (max, row) => (row.type === 'workflow_agent' ? Math.max(max, row.index) : max),
     0,
   )
-  const status = event.status ?? base.status
   const isTerminal = status !== 'running'
 
   const merged: WorkflowRun = {
@@ -710,6 +744,36 @@ function mergeRun(
   }
 
   return hasChanged(base, merged) ? merged : base
+}
+
+function mergeProgress(
+  before: WorkflowProgressEvent[],
+  incoming: WorkflowProgressEvent[],
+  status: WorkflowRunStatus,
+): WorkflowProgressEvent[] {
+  if (!incoming.length && status === 'running') return before
+  const rows = new Map<string, WorkflowProgressEvent>()
+  for (const row of [...before, ...incoming]) {
+    const key = row.type + ':' + row.index
+    const previous = rows.get(key)
+    if (previous?.type === 'workflow_agent' && (previous.state === 'done' || previous.state === 'error') &&
+        row.type === 'workflow_agent' && (row.state === 'start' || row.state === 'progress')) continue
+    rows.set(key, row)
+  }
+  const next = [...rows.values()].slice(-MAX_PROGRESS_ROWS)
+  // Mirror sidecar reconstruction when the last snapshot predates the
+  // terminal receipt. Explicit results and cache hits take precedence.
+  if (status !== 'running') {
+    for (const [index, row] of next.entries()) {
+      if (row.type !== 'workflow_agent' || row.state === 'done' || row.state === 'error') continue
+      next[index] = {
+        ...row,
+        state: status === 'completed' ? 'done' : 'error',
+        ...(status !== 'failed' ? { skipped: true } : {}),
+      }
+    }
+  }
+  return sameProgress(before, next) ? before : next
 }
 
 function hasChanged(before: WorkflowRun, after: WorkflowRun): boolean {
@@ -734,7 +798,7 @@ function readProgress(value: unknown): WorkflowProgressEvent[] {
     if (typeof entry !== 'object' || entry === null) continue
     const row = entry as Record<string, unknown>
     const index = readNumber(row.index)
-    if (index === undefined) continue
+    if (index === undefined || !Number.isSafeInteger(index) || index < 0) continue
     if (row.type === 'workflow_phase' && typeof row.title === 'string') {
       rows.push({
         type: 'workflow_phase',
@@ -744,7 +808,8 @@ function readProgress(value: unknown): WorkflowProgressEvent[] {
       })
       continue
     }
-    if (row.type === 'workflow_agent' && typeof row.label === 'string') {
+    if (row.type === 'workflow_agent' && typeof row.label === 'string' &&
+        (row.state === 'start' || row.state === 'progress' || row.state === 'done' || row.state === 'error')) {
       rows.push({ ...(row as unknown as WorkflowAgentEvent), index })
     }
   }

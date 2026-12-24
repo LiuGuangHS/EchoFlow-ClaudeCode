@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import type { PerSessionState } from '@/stores/chatStore'
 import { Input } from '../ui/Input'
+import { SelectField } from '../ui/SelectField'
 import { Dropdown } from '../ui/Dropdown'
 import { Button } from '../ui/Button'
 import { useTranslation } from '@/i18n'
@@ -15,8 +16,48 @@ type CliRuntimeSelectorProps = {
   hasInstalledRuntime: boolean
   disabled?: boolean
   antigravity?: PerSessionState['antigravity']
+  configuration?: NonNullable<PerSessionState['runtimeSnapshot']>['configuration']
+  onConfig?: (key: 'model' | 'effort', value: string) => void
   onOpenAntigravity?: (modelId?: string) => void
   onChange: (runtimeId: ClaudeCodeRuntimeId) => void
+}
+
+export function AntigravityControls({
+  antigravity, configuration, onConfig, disabled,
+}: Pick<CliRuntimeSelectorProps, 'antigravity' | 'configuration' | 'onConfig' | 'disabled'>) {
+  const t = useTranslation()
+  const engine = t('settings.runtime.antigravity.name')
+  if (!antigravity?.canConfigure || !configuration || !onConfig ||
+      (!configuration.model && !configuration.effort)) {
+    return <span role="status" className="text-sm break-all">{[engine, antigravity?.modelId].filter(Boolean).join(' · ')}</span>
+  }
+  const status = antigravity.configStatus
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <span className="text-sm text-[var(--color-text-secondary)]">{engine}</span>
+      {(['model', 'effort'] as const).map(key => {
+        const choice = configuration[key]
+        if (!choice) return null
+        return (
+          <SelectField
+            key={key}
+            label={key === 'model' ? t('settings.agents.model') : t('model.effort')}
+            labelHidden
+            size="sm"
+            containerClassName="min-w-0 max-w-full"
+            disabled={disabled || status === 'pending' || choice.options.length === 1}
+            options={choice.options.map(item => ({ value: item.value, label: item.name }))}
+            value={choice.current}
+            onChange={value => onConfig(key, value)}
+          />
+        )
+      })}
+      <span role="status" className="text-xs text-[var(--color-text-secondary)]">
+        {status === 'pending' && t('settings.runtime.applying')}
+        {status === 'deferred' && t('delegation.pendingSwitch.afterTurn')}
+      </span>
+    </div>
+  )
 }
 
 export function CliRuntimeSelector({
@@ -26,6 +67,8 @@ export function CliRuntimeSelector({
   hasInstalledRuntime,
   disabled,
   antigravity,
+  configuration,
+  onConfig,
   onOpenAntigravity,
   onChange,
 }: CliRuntimeSelectorProps) {
@@ -34,7 +77,7 @@ export function CliRuntimeSelector({
   const [model, setModel] = useState('')
   const engine = t('settings.runtime.antigravity.name')
   if (antigravity?.state === 'active') {
-    return <span role="status" className="text-sm break-all">{[engine, antigravity.modelId].filter(Boolean).join(' · ')}</span>
+    return <AntigravityControls antigravity={antigravity} configuration={configuration} onConfig={onConfig} disabled={disabled} />
   }
   if (antigravity?.state === 'pending') return <span role="status">{t('settings.runtime.applying')}</span>
   if (antigravity?.state === 'resume') {

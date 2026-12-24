@@ -223,15 +223,17 @@ export function PermissionDialog({ sessionId, requestId, toolName, input, descri
         >
           {t('permission.allow')}
         </Button>
-        <Button
-          variant="secondary"
-          size="base"
-          aria-label={`${t('permission.allowForSession')}: ${permissionContext}`}
-          disabled={pendingPermission?.submitting}
-          onClick={() => targetSessionId && respondToPermission(targetSessionId, requestId, true, { rule: 'always' })}
-        >
-          {t('permission.allowForSession')}
-        </Button>
+        {pendingPermission?.allowAlwaysLabel !== null && (
+          <Button
+            variant="secondary"
+            size="base"
+            aria-label={`${pendingPermission?.allowAlwaysLabel ?? t('permission.allowForSession')}: ${permissionContext}`}
+            disabled={pendingPermission?.submitting}
+            onClick={() => targetSessionId && respondToPermission(targetSessionId, requestId, true, { rule: 'always' })}
+          >
+            {pendingPermission?.allowAlwaysLabel ?? t('permission.allowForSession')}
+          </Button>
+        )}
         <div className="flex-1" />
         <Button
           variant="ghost"

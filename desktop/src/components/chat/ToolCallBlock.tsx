@@ -1,3 +1,5 @@
+import { MAX_PREVIEW_CHARS, previewHead } from './toolTextPreview'
+import { sanitizeShellOutput, stripAnsi } from '@/lib/shellOutput'
 import { SessionToolLinks, SESSION_TOOL_NAMES } from '@/components/chat/SessionToolLinks'
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import { getDisclosure, setDisclosure } from '../../lib/disclosureMemory'
@@ -30,6 +32,7 @@ import {
   type TodoItem,
 } from './toolCallPresentation'
 import { Badge } from '@/components/ui/Badge'
+import { Button } from '@/components/ui/Button'
 import { CopyButton } from '@/components/ui/CopyButton'
 import { toolResultImagesFor } from '@/lib/toolResultContent'
 import { useTranslation } from '../../i18n'
@@ -93,7 +96,6 @@ type Props = {
 }
 
 const WRITER_PREVIEW_MAX_LINES = 120
-const WRITER_PREVIEW_MAX_CHARS = 30000
 const SEARCH_RESULT_MAX_ROWS = 200
 
 /**
@@ -1010,7 +1012,9 @@ function ShellTerminal({
         >
           {expanded
             ? t('tool.showLess')
-            : t('tool.showMoreLines', { count: output.hiddenLines })}
+            : output.hiddenLines
+              ? t('tool.showMoreLines', { count: output.hiddenLines })
+              : t('trace.truncatedShort') + ' · ' + t('tool.showMore', { count: output.full.length - output.visible.length })}
         </button>
       ) : null}
     </TerminalChrome>
@@ -1028,7 +1032,9 @@ function SearchResultView({
   caseInsensitive: boolean
 }) {
   const matcher = useMemo(() => buildSearchMatcher(pattern, caseInsensitive), [caseInsensitive, pattern])
-  const rows = result.rows.slice(0, SEARCH_RESULT_MAX_ROWS)
+  const t = useTranslation()
+  const [expanded, setExpanded] = useState(false)
+  const rows = expanded ? result.rows : result.rows.slice(0, SEARCH_RESULT_MAX_ROWS)
   const hidden = result.rows.length - rows.length
 
   return (
@@ -1052,8 +1058,10 @@ function SearchResultView({
           )}
         </div>
       ))}
-      {hidden > 0 ? (
-        <div className="px-2.5 py-1 text-[var(--color-text-tertiary)]">+{hidden}</div>
+      {result.rows.length > SEARCH_RESULT_MAX_ROWS ? (
+        <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+          {expanded ? t('tool.showLess') : '+' + hidden + ' · ' + t('workspace.showAllLoadedLines')}
+        </Button>
       ) : null}
     </div>
   )
@@ -1162,7 +1170,7 @@ export function prepareShellOutput(
   if (!text) return { visible: '', full: '', hiddenLines: 0, collapsible: false }
 
   const cutoff = nthNewlineIndex(text, collapsedLines)
-  const collapsible = cutoff >= 0
+  const collapsible = cutoff >= 0 || text.length > MAX_PREVIEW_CHARS
 
   if (!collapsible) {
     return { visible: text, full: text, hiddenLines: 0, collapsible: false }
@@ -1173,39 +1181,14 @@ export function prepareShellOutput(
   }
 
   return {
-    visible: text.slice(0, cutoff),
+    visible: previewHead(cutoff >= 0 ? text.slice(0, cutoff) : text),
     full: text,
-    hiddenLines: countLines(text) - collapsedLines,
+    hiddenLines: cutoff >= 0 && cutoff <= MAX_PREVIEW_CHARS ? countLines(text) - collapsedLines : 0,
     collapsible: true,
   }
 }
 
-/**
- * Turn raw shell bytes into something a `<pre>` can show honestly.
- *
- * The desktop has no terminal emulator, so control sequences that a real
- * terminal would act on must be resolved or removed rather than printed:
- *   - CRLF is normalised, and a carriage return means "rewrite this line", so
- *     only the text after the last CR on a line survives. Without this, every
- *     progress frame from pip/npm stacks up as its own line.
- *   - CSI and OSC escapes are dropped. Stripping only SGR colour codes left
- *     erase/cursor sequences like `\x1B[2K\x1B[1A` to render as literal junk.
- */
-export function sanitizeShellOutput(rawText: string): string {
-  if (!rawText) return ''
-  const withoutEscapes = stripAnsi(rawText)
-  if (!withoutEscapes.includes('\r')) return withoutEscapes.trimEnd()
-
-  return withoutEscapes
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((line) => {
-      const lastReturn = line.lastIndexOf('\r')
-      return lastReturn === -1 ? line : line.slice(lastReturn + 1)
-    })
-    .join('\n')
-    .trimEnd()
-}
+export { sanitizeShellOutput } from '@/lib/shellOutput'
 
 function omitKeys(
   source: Record<string, unknown>,
@@ -1317,7 +1300,7 @@ function renderDetails(
     if (toolName === 'Write') {
       const writerContent = extractPartialJsonStringField(partialInput, 'content')
       if (writerContent !== null) {
-        return renderWriterPreview(writerContent, t)
+        return <WriterPreview content={writerContent} />
       }
     }
     return renderPartialInput(partialInput, t)
@@ -1507,10 +1490,9 @@ function formatCount(count: number): string {
   return new Intl.NumberFormat().format(count)
 }
 
-function renderWriterPreview(
-  content: string,
-  t?: Translate,
-) {
+function WriterPreview({ content }: { content: string }) {
+  const t = useTranslation()
+  const [expanded, setExpanded] = useState(false)
   const contentStats = countContentStats(content)
   const lines = content.length === 0 ? [] : content.split('\n')
   const totalLines = contentStats.lines
@@ -1518,9 +1500,9 @@ function renderWriterPreview(
     ? lines.slice(-WRITER_PREVIEW_MAX_LINES)
     : lines
   let visibleContent = visibleLines.join('\n')
-  const charTruncated = visibleContent.length > WRITER_PREVIEW_MAX_CHARS
+  const charTruncated = visibleContent.length > MAX_PREVIEW_CHARS
   if (charTruncated) {
-    visibleContent = visibleContent.slice(-WRITER_PREVIEW_MAX_CHARS)
+    visibleContent = visibleContent.slice(-MAX_PREVIEW_CHARS).replace(/^[\uDC00-\uDFFF]/, '')
   }
   const lineWindowed = totalLines > visibleLines.length
   const isWindowed = lineWindowed || charTruncated
@@ -1529,7 +1511,7 @@ function renderWriterPreview(
     lines: totalLines,
     chars: contentStats.chars,
     visibleLines: visibleLineCount,
-    windowed: isWindowed,
+    windowed: isWindowed && !expanded,
   }, t)
 
   return (
@@ -1538,13 +1520,18 @@ function renderWriterPreview(
       className="overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-code-bg)]"
     >
       <div className="bg-[var(--color-surface-container)]">
-        <DetailHead label={t?.('tool.writerPreview') ?? 'Writer'}>
+        <DetailHead label={t('tool.writerPreview')}>
           <span className="shrink-0 pr-1.5 font-mono text-[11px] tabular-nums">{statsSummary}</span>
         </DetailHead>
       </div>
       <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-[12px] leading-[1.6] text-[var(--color-code-fg)]">
-        {visibleContent}
+        {expanded ? content : visibleContent}
       </pre>
+      {isWindowed && (
+        <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+          {expanded ? t('tool.showLess') : t('trace.truncatedShort') + ' · ' + t('workspace.showAllLoadedLines')}
+        </Button>
+      )}
     </div>
   )
 }
@@ -1695,20 +1682,6 @@ function getToolResultSummary(
   if (!compact) return ''
   if (compact.length <= 36) return compact
   return `${compact.slice(0, 36)}…`
-}
-
-/**
- * Drop ANSI escapes. Covers the whole CSI family (final byte @-~), not just the
- * SGR `m` colour codes — erase/cursor sequences such as `\x1B[2K` and `\x1B[1A`
- * are common in progress output and used to survive as literal text — plus OSC
- * strings (window titles), which terminate with BEL or ST.
- */
-function stripAnsi(value: string): string {
-  return value
-    // eslint-disable-next-line no-control-regex
-    .replace(/\x1B\][^\x07\x1B]*(?:\x07|\x1B\\)/g, '')
-    // eslint-disable-next-line no-control-regex
-    .replace(/\x1B\[[0-9;?]*[ -/]*[@-~]/g, '')
 }
 
 type ToolTarget = {

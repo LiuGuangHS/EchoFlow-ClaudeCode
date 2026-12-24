@@ -187,6 +187,49 @@ afterEach(() => {
   cleanup()
 })
 
+describe('live Git workspace', () => {
+  it('shows the complete hunks of a partial patch as a preview without hunk actions', async () => {
+    reviewApi.getStatus.mockResolvedValue(status({ files: [file(MODIFIED)] }))
+    reviewApi.getDiff.mockResolvedValue({ ...diffFor(MODIFIED), partial: true })
+    await renderReview()
+    expect(screen.getByRole('status')).toHaveTextContent(/partial/i)
+    expect(screen.getByTestId(`diff-surface-${MODIFIED}`)).toHaveTextContent('+new')
+    expect(screen.queryByRole('button', { name: 'Stage hunk' })).not.toBeInTheDocument()
+  })
+
+  it('renders the actual branch and commit, marks a partial view and suppresses writes', async () => {
+    reviewApi.getStatus.mockResolvedValue(status({
+      git: { state: 'ok', repository: null, branch: 'topic/live', headSha: 'a'.repeat(40), revision: 'live' },
+      partial: true,
+      readOnly: true,
+    }))
+    await renderReview({ defaultBranchRef: 'main' })
+    expect(screen.getByText('topic/live')).toBeInTheDocument()
+    expect(screen.getByTitle('a'.repeat(40))).toHaveTextContent('aaaaaaaaaa')
+    expect(screen.getByRole('status')).toHaveTextContent(/partial/i)
+    expect(screen.queryByTestId('workspace-review-bulk-bar')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Stage file' })).not.toBeInTheDocument()
+    expect(screen.getByTestId(`diff-surface-${MODIFIED}`)).toBeInTheDocument()
+  })
+
+  it('displays ignored file evidence without adding it to individual or bulk writes', async () => {
+    const ignored = 'generated.local'
+    reviewApi.getStatus.mockResolvedValue(status({
+      source: { kind: 'uncommitted' },
+      files: [file(MODIFIED), file(ignored, { sessionOnly: true })],
+    }))
+    reviewApi.stage.mockResolvedValue(writeResult())
+    await renderReview({ source: { kind: 'uncommitted' } })
+    const section = screen.getByTestId(`workspace-review-section-${ignored}`)
+    expect(within(section).getByTestId(`diff-surface-${ignored}`)).toBeInTheDocument()
+    expect(within(section).queryByRole('button', { name: 'Stage file' })).not.toBeInTheDocument()
+    expect(within(section).queryByRole('button', { name: 'Discard changes' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('workspace-review-stage-all'))
+    await settle()
+    expect(pathsOf(reviewApi.stage.mock.calls[0])).toEqual([MODIFIED])
+  })
+})
+
 describe('comparison picker', () => {
   it.each([
     ['Compare branch…', 'Branch reference', 'feature/base', { kind: 'branch', baseRef: 'feature/base' }],
@@ -201,6 +244,7 @@ describe('comparison picker', () => {
     await waitFor(() => expect(reviewApi.getStatus).toHaveBeenCalledWith(SESSION, expectedSource))
     await waitFor(() => expect(currentTab(tabId).source).toEqual(expectedSource))
     rerender()
+    await settle()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.queryByTestId('workspace-review-stage-all')).not.toBeInTheDocument()
   })

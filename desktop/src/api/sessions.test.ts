@@ -8,6 +8,28 @@ describe('sessionsApi', () => {
     vi.restoreAllMocks()
   })
 
+  it('scopes prompt, optimization, pin and exclusive byte page requests to their URL and body contracts', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({}))
+    const signal = new AbortController().signal
+    await sessionsApi.optimizeDraft(null, 'draft', signal, { providerId: 'antigravity-acp', modelId: 'fixture-model' })
+    await sessionsApi.optimizeDraft('s-1', 'text', signal, { providerId: 'ignored' })
+    await sessionsApi.appendPrompt({ sessionId: 's-1', display: 'hello' })
+    await sessionsApi.promptHistory({ sessionId: 's-1', project: '/work #1', projectRoot: '/work' }, signal)
+    await sessionsApi.pinSession('s-1', true)
+    await sessionsApi.backgroundOutput('s-1', 'bash-2', signal, 42)
+    expect(fetchMock.mock.calls.map(([url, init]) => [
+      init?.method, String(url).replace('http://127.0.0.1:3456', ''),
+      typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+    ])).toEqual([
+      ['POST', '/api/sessions/optimize-draft', { text: 'draft', providerId: 'antigravity-acp', modelId: 'fixture-model' }],
+      ['POST', '/api/sessions/s-1/optimize-draft', { text: 'text' }],
+      ['POST', '/api/sessions/prompt-history', { sessionId: 's-1', display: 'hello' }],
+      ['GET', '/api/sessions/prompt-history?limit=100&project=%2Fwork+%231&projectRoot=%2Fwork&sessionId=s-1', null],
+      ['POST', '/api/desktop-ui/preferences/sidebar/pin', { sessionId: 's-1', pinned: true }],
+      ['GET', '/api/sessions/s-1/background-tasks/bash-2/output?before=42', null],
+    ])
+  })
+
   it('queries archived sessions separately and changes archive state without deleting history', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}', {
       headers: { 'Content-Type': 'application/json' },

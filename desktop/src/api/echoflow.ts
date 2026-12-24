@@ -1,5 +1,6 @@
 import { api } from './client'
 import type {
+  ApiFormat,
   CreateProviderInput,
   ProviderModelsResult,
   ProviderTestResult,
@@ -19,6 +20,8 @@ export interface EchoFlowTokenOption {
   name: string
   keyPreview: string
   status?: string
+  group?: string
+  automatic?: boolean
   remainQuota?: number
   unlimitedQuota?: boolean
 }
@@ -38,6 +41,7 @@ export interface EchoFlowAccount {
 export type EchoFlowTokenSource = {
   endpoint: EchoFlowEndpoint
   tokenId: string
+  userId?: string
   tokenName: string
   keyPreview: string
   remainQuota?: number
@@ -45,8 +49,8 @@ export type EchoFlowTokenSource = {
 }
 
 export type EchoFlowProviderCreateInput = Omit<CreateProviderInput, 'presetId' | 'apiKey'> & EchoFlowTokenSource
-export type EchoFlowProviderTestInput = Omit<TestProviderConfigInput, 'apiKey'> & Pick<EchoFlowTokenSource, 'endpoint' | 'tokenId'>
-export type EchoFlowProviderModelsInput = Pick<EchoFlowTokenSource, 'endpoint' | 'tokenId'>
+export type EchoFlowProviderTestInput = Omit<TestProviderConfigInput, 'apiKey'> & Pick<EchoFlowTokenSource, 'endpoint' | 'tokenId' | 'userId'>
+export type EchoFlowProviderModelsInput = Pick<EchoFlowTokenSource, 'endpoint' | 'tokenId' | 'userId'>
 
 type EchoFlowTokenSelectionResponse =
   | { token: Pick<EchoFlowTokenOption, 'id' | 'name' | 'keyPreview'> }
@@ -54,10 +58,35 @@ type EchoFlowTokenSelectionResponse =
 
 export type EchoFlowSiHubStatus =
   | { loggedIn: false }
-  | { loggedIn: true; subject: string; name?: string; expiresAt: number }
+  | { loggedIn: true; subject: string; bindingId?: string; name?: string; expiresAt: number }
+
+export type EchoFlowChannelSource =
+  | { kind: 'account'; endpoint: EchoFlowEndpoint; userId: string; id: string }
+  | { kind: 'personal'; id: string }
+  | { kind: 'oauth'; subject: string; bindingId: string }
+export type EchoFlowCatalog = {
+  models: { id: string; protocol?: string }[]
+  group?: string
+  id?: string
+}
+type PersonalKeyChange =
+  | { action: 'add'; name: string; key: string }
+  | { action: 'rename'; id: string; name: string }
+  | { action: 'remove'; id: string }
 
 export const echoflowApi = {
+  personalKeys: () => api.get<{ keys: EchoFlowTokenOption[] }>('/api/echoflow/personal-keys'),
+  changePersonalKey: (change: PersonalKeyChange) =>
+    api.post<{ key: EchoFlowTokenOption }>('/api/echoflow/personal-keys', change),
+  channel: (source: EchoFlowChannelSource, selection?: { model: string; apiFormat?: ApiFormat; group?: string }) =>
+    source.kind === 'oauth'
+      ? api.post<EchoFlowCatalog>('/api/echoflowsihub-app-oauth/models', {
+          subject: source.subject, bindingId: source.bindingId, model: selection?.model,
+        })
+      : api.post<EchoFlowCatalog>('/api/echoflow/channel', { source, ...selection }),
   echoflowsihubStatus: () => api.get<EchoFlowSiHubStatus>('/api/echoflowsihub-app-oauth'),
+  echoflowsihubSync: (subject: string, bindingId: string) =>
+    api.post<EchoFlowCatalog>('/api/echoflowsihub-app-oauth/models', { subject, bindingId, sync: true }),
   echoflowsihubLogout: () => api.delete<{ revoked: boolean }>('/api/echoflowsihub-app-oauth'),
   getAccounts: () => api.get<{
     account: EchoFlowAccount | null

@@ -5,8 +5,8 @@ import { isPublicAccessRuntime } from './publicAccessRuntime'
 
 type UserFrame = Extract<ClientMessage, { type: 'user_message' }>
 
-export function userMessageFrame(content: string, attachments?: AttachmentRef[], sessionReferences?: UserFrame['sessionReferences']): UserFrame {
-  return { type: 'user_message', content, attachments, ...(sessionReferences?.length ? { sessionReferences } : {}) }
+export function userMessageFrame(content: string, attachments?: AttachmentRef[], sessionReferences?: UserFrame['sessionReferences'], ultracode?: boolean): UserFrame {
+  return { type: 'user_message', content, attachments, ...(ultracode ? { ultracode: true } : {}), ...(sessionReferences?.length ? { sessionReferences } : {}) }
 }
 
 // Count the actual UTF-8 frame, including JSON escapes, references and base64.

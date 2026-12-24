@@ -4,7 +4,7 @@ import { teamPlansApi } from '@/api/teamPlans'
 import { useTeamPlanStore } from './teamPlanStore'
 import type { TeamPlanRecord } from '../../../src/shared/teamPlan'
 
-vi.mock('@/api/teamPlans', () => ({ teamPlansApi: { get: vi.fn(), save: vi.fn(), act: vi.fn() } }))
+vi.mock('@/api/teamPlans', () => ({ teamPlansApi: { get: vi.fn(), save: vi.fn(), act: vi.fn(), control: vi.fn() } }))
 
 function plan(revision = 1): TeamPlanRecord {
   return {
@@ -28,6 +28,30 @@ beforeEach(() => {
 })
 
 describe('durable team plan review', () => {
+  it('freezes the submitted selection, scopes retries to model and member, and blocks pending approvals', async () => {
+    const running = { ...plan(), state: 'running' as const }
+    const member = { ...running.members[0]!, sessionId: 'child', state: 'start_failed' as const, requestIds: [], selectable: true }
+    const control = { state: 'paused' as const, revision: 2, members: [
+      member, { ...member, id: 'approval', sessionId: 'held', state: 'waiting_approval' as const, selectable: false, requestIds: ['req'] },
+    ] }
+    vi.mocked(teamPlansApi.get).mockResolvedValue({ plan: running, control })
+    const state = useTeamPlanStore.getState()
+    await state.refresh('session')
+    expect(await state.control('session', 'resume', [{ id: 'approval', sessionId: 'held' }])).toBe(false)
+    expect(teamPlansApi.control).not.toHaveBeenCalled()
+    const selected = [{ id: 'member', sessionId: 'child', runtime: { providerId: 'first', modelId: 'initial' } }]
+    vi.mocked(teamPlansApi.control).mockRejectedValue(new Error('lost response'))
+    const first = state.control('session', 'resume', selected)
+    selected[0]!.runtime.modelId = 'changed'
+    expect(await first).toBe(false)
+    await state.control('session', 'resume', selected)
+    await state.control('session', 'resume', selected)
+    const calls = vi.mocked(teamPlansApi.control).mock.calls
+    expect(calls[0]?.[4]?.[0]?.runtime?.modelId).toBe('initial')
+    expect(calls[0]?.[3]).not.toBe(calls[1]?.[3])
+    expect(calls[1]?.[3]).toBe(calls[2]?.[3])
+    expect(useTeamPlanStore.getState().bySession.session?.plan).toEqual(running)
+  })
   it('recovers a plan after cold start and keeps edits scoped to their session', async () => {
     await load()
     const edited = { ...plan().members[0]!, runtime: { providerId: 'second', modelId: 'large' } }

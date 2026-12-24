@@ -50,15 +50,24 @@ function matchesPhoneWidth(): boolean {
 
 export function useMobileShellLayout(desktopRuntime: boolean): MobileShellLayout {
   const [narrow, setNarrow] = useState(matchesPhoneWidth)
+  const [coarsePointer, setCoarsePointer] = useState(matchesCoarsePointer)
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
     const query = window.matchMedia(PHONE_QUERY)
-    const update = () => setNarrow(query.matches)
+    const pointer = window.matchMedia(COARSE_POINTER_QUERY)
+    const update = () => {
+      setNarrow(query.matches)
+      setCoarsePointer(pointer.matches)
+    }
     update()
     query.addEventListener?.('change', update)
-    return () => query.removeEventListener?.('change', update)
+    pointer.addEventListener?.('change', update)
+    return () => {
+      query.removeEventListener?.('change', update)
+      pointer.removeEventListener?.('change', update)
+    }
   }, [])
 
-  return resolveMobileShellLayout({ desktopRuntime, coarsePointer: matchesCoarsePointer(), narrow })
+  return resolveMobileShellLayout({ desktopRuntime, coarsePointer, narrow })
 }

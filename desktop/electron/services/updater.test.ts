@@ -200,6 +200,23 @@ describe('Electron updater service', () => {
     await expect(service.checkForUpdates()).resolves.toBeNull()
   })
 
+  it('reports a channel parse error even if the payload contains 404', async () => {
+    const local = fakeUpdater()
+    const error = Object.assign(new Error('Cannot parse update info from latest.yml, rawData: size: 40400'), {
+      code: 'ERR_UPDATER_INVALID_UPDATE_INFO',
+    })
+    local.checkForUpdates.mockRejectedValueOnce(error)
+    await expect(new ElectronUpdaterService(local).checkForUpdates()).rejects.toBe(error)
+  })
+
+  it('only forwards text from malformed optional release notes', async () => {
+    const local = fakeUpdater()
+    local.checkForUpdates.mockResolvedValue({ updateInfo: {
+      version: '2.0.0', body: { invalid: true }, releaseNotes: [null, { note: 7 }, { note: 'Notes' }],
+    } })
+    await expect(new ElectronUpdaterService(local).checkForUpdates()).resolves.toEqual({ version: '2.0.0', body: 'Notes' })
+  })
+
   it('applies manual updater proxy before checking and clears it when returning to system proxy', async () => {
     const localUpdater = fakeUpdater()
     const proxyController = {
@@ -521,6 +538,61 @@ function channelMetadataMissing(feedUrl: string): Error {
 // Regression coverage for the metadata/download multi-source fallback,
 // cross-source fingerprint consistency, and feed-attempt diagnostics.
 describe('Electron updater metadata fallback chain', () => {
+  it.each([
+    ['missing hash', [{ url: 'app.zip', size: 42 }]],
+    ['invalid SHA-512 with a legacy hash', [{ url: 'app.zip', size: 42, sha512: 'invalid', sha2: 'a'.repeat(64) }]],
+    ['invalid size', [{ url: 'app.zip', size: -1, sha512: Buffer.alloc(64).toString('base64') }]],
+    ['malformed file list', { url: 'app.zip' }],
+  ] as const)('reselects a usable metadata source after %s on the mirror', async (_reason, files) => {
+    const local = fakeUpdater()
+    const valid = { version: '2.0.0', files: [{ url: 'app.zip', size: 42, sha512: Buffer.alloc(64).toString('base64') }] }
+    local.checkForUpdates
+      .mockResolvedValueOnce({ updateInfo: { version: '2.0.0', files } })
+      .mockResolvedValue({ updateInfo: valid })
+    const service = new ElectronUpdaterService(local, undefined, {
+      metadataFeedUrl: METADATA_FEED,
+      metadataFallbackUrls: [FALLBACK_FEED],
+      downloadFeedUrls: [FALLBACK_FEED],
+    })
+    await expect(service.checkForUpdates()).resolves.toMatchObject({ feedUrl: FALLBACK_FEED })
+    expect(service.getLastFeedAttempts().map(attempt => attempt.result)).toEqual(['mismatched-metadata', 'selected'])
+    await service.downloadUpdate(() => {})
+    expect(local.downloadUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('stops metadata fallback on cancellation and allows a fresh check', async () => {
+    const local = fakeUpdater()
+    local.checkForUpdates.mockRejectedValueOnce(new CancellationError())
+      .mockResolvedValue({ updateInfo: { version: '2.0.0' } })
+    const service = new ElectronUpdaterService(local, undefined, {
+      metadataFeedUrl: METADATA_FEED,
+      metadataFallbackUrls: [FALLBACK_FEED],
+    })
+    await expect(service.checkForUpdates()).rejects.toBeInstanceOf(CancellationError)
+    expect(local.setFeedURL.mock.calls).toEqual([[METADATA_FEED]])
+    await expect(service.downloadUpdate(() => {})).rejects.toThrow('No Electron update')
+    await expect(service.checkForUpdates()).resolves.toMatchObject({ feedUrl: METADATA_FEED })
+  })
+
+  it.each(['Started', 'Progress', 'Finished'])('does not redownload when the renderer disappears on %s', async eventName => {
+    const local = fakeUpdater()
+    const files = [{ url: 'app.zip', size: 42, sha512: Buffer.alloc(64).toString('base64') }]
+    local.checkForUpdates.mockResolvedValue({ updateInfo: { version: '2.0.0', files } })
+    local.downloadUpdate.mockImplementation(async () => local.emitProgress({ transferred: 42, total: 42 }))
+    const service = new ElectronUpdaterService(local, undefined, {
+      downloadFeedUrls: [METADATA_FEED, FALLBACK_FEED],
+    })
+    await service.checkForUpdates()
+    await expect(service.downloadUpdate(event => {
+      if (event.event === eventName) throw new Error('Object has been destroyed')
+    })).rejects.toThrow('Object has been destroyed')
+    expect(local.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(service.hasDownloadedUpdate()).toBe(true)
+    expect(service.hasStagedUpdate()).toBe(false)
+    await service.downloadUpdate(() => {})
+    expect(local.downloadUpdate).toHaveBeenCalledTimes(1)
+  })
+
   it('falls back to the GitHub metadata feed when the own-domain mirror is missing', async () => {
     const localUpdater = fakeUpdater()
     localUpdater.checkForUpdates
@@ -621,7 +693,7 @@ describe('Electron updater metadata fallback chain', () => {
       metadataFeedUrl: METADATA_FEED,
       downloadFeedUrls: [FALLBACK_FEED],
     })
-    await service.checkForUpdates()
+    await expect(service.checkForUpdates()).rejects.toThrow('Invalid update metadata')
 
     await expect(service.downloadUpdate(() => {})).rejects.toThrow()
     expect(localUpdater.downloadUpdate).not.toHaveBeenCalled()

@@ -5,6 +5,31 @@ import { createElectronHost } from './electronHost'
 import { PUBLIC_ACCESS_CONSENT_VERSION, type WorkspaceBrowserMenuOptions } from './types'
 
 describe('electron desktop host', () => {
+  it('exposes launch controls to supported desktop windows and validates preferences and badge counts before IPC', async () => {
+    const settings = { enabled: true, hidden: false }
+    const invoke = vi.fn().mockResolvedValue(settings)
+    const bridge = { invoke, subscribe: vi.fn() }
+    expect(createElectronHost(bridge).runtime.getLaunchAtLogin).toBeUndefined()
+    const { runtime, notifications } = createElectronHost({ ...bridge, supportsLaunchAtLogin: true })
+    await expect(runtime.getLaunchAtLogin!()).resolves.toEqual(settings)
+    await expect(runtime.setLaunchAtLogin!(settings)).resolves.toEqual(settings)
+    await notifications.setBadgeCount!(0)
+    await notifications.setBadgeCount!(27)
+    for (const invalid of [{ enabled: true }, { ...settings, path: '/other' }, { ...settings, hidden: 0 }]) {
+      await expect(runtime.setLaunchAtLogin!(invalid as never)).rejects.toThrow('Invalid Electron IPC payload')
+    }
+    for (const count of [-1, 0.5, NaN, Infinity, 2 ** 54]) {
+      await expect(notifications.setBadgeCount!(count)).rejects.toThrow('Invalid Electron IPC payload')
+    }
+    expect(invoke.mock.calls).toEqual([
+      [ELECTRON_IPC_CHANNELS.runtimeGetLaunchAtLogin, undefined],
+      [ELECTRON_IPC_CHANNELS.runtimeSetLaunchAtLogin, settings],
+      [ELECTRON_IPC_CHANNELS.notificationSetBadgeCount, 0],
+      [ELECTRON_IPC_CHANNELS.notificationSetBadgeCount, 27],
+    ])
+    const { isElectronIpcChannelAllowedForPetWindow } = await import('../../../electron/ipc/capabilities')
+    for (const [channel] of invoke.mock.calls) expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
+  })
   it('restricts Antigravity IPC to fixed actions and a single-line response for a login attempt', async () => {
     const invoke = vi.fn().mockResolvedValue({ state: 'signed-out' })
     const { runtimeDiscovery } = createElectronHost({ invoke, subscribe: vi.fn() })
@@ -40,6 +65,21 @@ describe('electron desktop host', () => {
       [channel, { endpoint: 'main' }],
       [channel, { endpoint: 'dedicated' }],
     ])
+  })
+
+  it('checks only the active OAuth attempt id and subscribes to model sync failures', async () => {
+    const invoke = vi.fn().mockResolvedValue(undefined)
+    const unlisten = vi.fn()
+    const subscribe = vi.fn().mockResolvedValue(unlisten)
+    const host = createElectronHost({ invoke, subscribe })
+    const notify = vi.fn()
+    expect(await host.echoFlow.onEchoFlowSiHubSyncFailed!(notify)).toBe(unlisten)
+    expect(subscribe).toHaveBeenCalledWith(ELECTRON_EVENT_CHANNELS.echoflowsihubSyncFailed, notify)
+    await host.echoFlow.checkLogin!('attempt-1')
+    await expect(host.echoFlow.checkLogin!('attempt?code=bad')).rejects.toThrow('Invalid Electron IPC payload')
+    expect(invoke).toHaveBeenCalledExactlyOnceWith(ELECTRON_IPC_CHANNELS.echoFlowLoginCheck, { attemptId: 'attempt-1' })
+    const { isElectronIpcChannelAllowedForPetWindow } = await import('../../../electron/ipc/capabilities')
+    expect(isElectronIpcChannelAllowedForPetWindow(ELECTRON_IPC_CHANNELS.echoFlowLoginCheck)).toBe(false)
   })
 
   it('restores config import take, acknowledgement and pending notifications over validated IPC', async () => {

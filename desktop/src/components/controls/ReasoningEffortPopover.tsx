@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
+import { supportsClaudeFast, supportsClaudeXHigh, type FastModeStatus } from '../../../../src/shared/runtimeModes'
 import { useDismissable } from '@/hooks/useDismissable'
 import { useTranslation } from '../../i18n'
 import type { ReasoningEffortLevel } from '../../types/settings'
@@ -16,7 +17,11 @@ type Props<T extends string> = {
   value: T | null
   labels: Record<T, string>
   onChange: (value: T) => void
+  claudeModel?: string
+  ultracode?: boolean
+  onUltracodeChange?: (enabled: boolean) => void
   fastMode?: boolean
+  fastModeStatus?: FastModeStatus
   onFastModeChange?: (enabled: boolean) => void
   onClose: () => void
   ariaLabel?: string
@@ -39,7 +44,11 @@ export function ReasoningEffortPopover<T extends string = ReasoningEffortLevel>(
   value,
   labels,
   onChange,
+  claudeModel,
+  ultracode = false,
+  onUltracodeChange,
   fastMode = false,
+  fastModeStatus,
   onFastModeChange,
   onClose,
   ariaLabel,
@@ -123,7 +132,8 @@ export function ReasoningEffortPopover<T extends string = ReasoningEffortLevel>(
       ref={popoverRef}
       data-testid="reasoning-effort-popover"
       className={`fixed z-[var(--z-popover)] ${COMPOSER_POPOVER}`}
-      style={{ bottom: position.bottom, left: position.left, width: position.width }}
+      style={{ bottom: position.bottom, left: position.left, width: position.width,
+        maxHeight: `calc(100dvh - ${position.bottom + VIEWPORT_MARGIN}px)`, overflowY: 'auto' }}
     >
       <div data-testid="reasoning-effort-header" className={COMPOSER_MENU_SECTION}>
         <span data-testid="reasoning-effort-context-label">{label}</span>
@@ -208,8 +218,31 @@ export function ReasoningEffortPopover<T extends string = ReasoningEffortLevel>(
             size="sm"
             checked={fastMode}
             onChange={onFastModeChange}
-            label={t('model.openAIFastMode')}
-            description={t('model.openAIFastModeDescription')}
+            label={claudeModel ? 'Claude Fast' : t('model.openAIFastMode')}
+            disabled={!!claudeModel && !supportsClaudeFast(claudeModel)}
+            description={claudeModel
+              ? t(supportsClaudeFast(claudeModel) ? 'model.claudeFastDescription' : 'model.claudeFastUnavailable')
+              : t('model.openAIFastModeDescription')}
+          />
+          {fastMode && (
+            <div role="status" className="mt-1 text-xs text-[var(--color-text-secondary)]">
+              {fastModeStatus === 'cooldown' ? t('model.fastCooldown')
+                : fastModeStatus === 'unavailable' ? t('model.fastUnavailable')
+                : !fastModeStatus || fastModeStatus === 'unconfirmed' ? t('model.fastUnconfirmed')
+                : t('model.fastTier', { tier: fastModeStatus })}
+            </div>
+          )}
+        </div>
+      )}
+      {claudeModel && onUltracodeChange && (
+        <div className="border-t border-[var(--color-border)] px-2 py-2">
+          <Switch
+            size="sm"
+            label="Ultracode"
+            checked={ultracode}
+            disabled={!supportsClaudeXHigh(claudeModel)}
+            description={t(supportsClaudeXHigh(claudeModel) ? 'model.ultracodeDescription' : 'model.ultracodeUnavailable')}
+            onChange={onUltracodeChange}
           />
         </div>
       )}

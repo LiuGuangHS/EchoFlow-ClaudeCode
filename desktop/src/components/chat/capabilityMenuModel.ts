@@ -3,6 +3,7 @@ import {
   Bot,
   Compass,
   Feather,
+  Globe,
   MonitorSmartphone,
   List,
   Paperclip,
@@ -128,6 +129,7 @@ export type CapabilityMenuInput = {
   workflows: WorkflowDefinition[]
   agentTeam: { enabled: boolean, armed: boolean }
   computerUse: CapabilityMenuComputerUse
+  browserUse?: boolean
   /**
    * The Agent mode row. Absent when there is nothing to pick or to say: the
    * lean mode is off in Settings, or this is an ordinary (standard) session.
@@ -495,6 +497,13 @@ export function buildCapabilitySections(input: CapabilityMenuInput): CapabilityM
         ...(input.agentProfile ? [buildAgentProfileItem(input.agentProfile, t)] : []),
         agentTeamItem,
         computerUseItem,
+        ...(input.browserUse ? [{
+          key: 'browser-use',
+          label: t('settings.browserUse.title'),
+          description: t('settings.browserUse.target'),
+          icon: { kind: 'lucide', icon: Globe },
+          action: { type: 'settings', tab: 'browserUse' },
+        } satisfies CapabilityMenuItem] : []),
       ],
     },
     {

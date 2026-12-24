@@ -2,7 +2,7 @@ import { classifyPreviewLink, type PreviewLinkTarget } from './previewLinkRouter
 import { shouldOfferStaticHtmlPreview } from './htmlPreviewPolicy'
 import { isRootedLocalPath, localFileUrl, previewFsUrl } from './handlePreviewLink'
 import type { OpenWithContext } from './openWithItems'
-import { isWorkspacePreviewableFile } from './fileCapabilities'
+import { isWorkspacePreviewableFile, workspaceMediaKind } from './fileCapabilities'
 import { resolveAbsoluteOpenPath } from './systemFileOpen'
 
 /**
@@ -33,7 +33,7 @@ export function openWithContextForWorkspaceFile(
     kind: 'file',
     absolutePath,
     relPath,
-    previewable: isWorkspacePreviewableFile(relPath),
+    previewable: isWorkspacePreviewableFile(relPath) || !!workspaceMediaKind(relPath),
     inAppBrowserUrl,
   }
 }
@@ -66,7 +66,7 @@ export function openWithContextForHref(
       kind: 'file',
       absolutePath: resolveAbsoluteOpenPath(c.path, opts.workDir),
       relPath: c.path,
-      previewable: false,
+      previewable: !!workspaceMediaKind(c.path),
     }
   }
   return null

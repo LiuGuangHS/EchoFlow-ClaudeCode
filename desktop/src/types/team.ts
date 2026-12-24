@@ -75,6 +75,7 @@ export type TeamWorkbenchMessage = {
   recipients: string[]
   kind: 'direct' | 'broadcast' | 'system'
   text: string
+  bodyTruncated?: boolean
   summary?: string
   timestamp: string
   color?: string
@@ -83,6 +84,9 @@ export type TeamWorkbenchMessage = {
 }
 
 export type TeamWorkbenchSnapshot = {
+  native?: { state: 'observed' | 'running' | 'stopped' | 'unknown'; pendingApprovalIds: string[] }
+  contentTruncated?: boolean
+  omittedMessageCount?: number
   version: string
   generatedAt: string
   taskListRevision?: number

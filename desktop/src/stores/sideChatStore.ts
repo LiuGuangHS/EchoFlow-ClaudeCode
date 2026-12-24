@@ -30,17 +30,21 @@ export const useSideChatStore = create<SideChatStore>((set, get) => ({
         pending = (async () => {
           const child = await sideChatsApi.create(parentSessionId)
           const parent = useSessionStore.getState().sessions.find(session => session.id === parentSessionId)
-          const settings = useSettingsStore.getState()
-          const providers = useProviderStore.getState()
-          const selection = useSessionRuntimeStore.getState().selections[parentSessionId]
-            ?? (parent?.runtimeModelId ? { providerId: parent.runtimeProviderId ?? null, modelId: parent.runtimeModelId, effortLevel: parent.effortLevel }
-              : resolveDefaultRuntimeSelection(providers.activeId, settings.activeProviderName, providers.providers, settings.currentModel?.id))
           registerSideChatSession(child.sessionId, parentSessionId)
-          useSessionRuntimeStore.getState().setSelection(child.sessionId, { ...selection })
+          if (child.engine !== 'antigravity') {
+            const settings = useSettingsStore.getState()
+            const providers = useProviderStore.getState()
+            const selection = useSessionRuntimeStore.getState().selections[parentSessionId]
+              ?? (parent?.runtimeModelId ? { providerId: parent.runtimeProviderId ?? null, modelId: parent.runtimeModelId, effortLevel: parent.effortLevel }
+                : resolveDefaultRuntimeSelection(providers.activeId, settings.activeProviderName, providers.providers, settings.currentModel?.id))
+            useSessionRuntimeStore.getState().setSelection(child.sessionId, { ...selection })
+          }
           set(state => ({ entries: { ...state.entries, [child.sessionId]: {
             ...child, permissionMode: child.permissionMode ?? parent?.permissionMode as SideChatSession['permissionMode'],
           } } }))
-          useChatStore.getState().connectToSession(child.sessionId, { prewarm: false, applyRuntimeSelection: false })
+          useChatStore.getState().connectToSession(child.sessionId, {
+            prewarm: false, applyRuntimeSelection: false, ...(child.engine && { engine: child.engine }),
+          })
           return child.sessionId
         })().finally(() => { creating.delete(parentSessionId) })
         creating.set(parentSessionId, pending)

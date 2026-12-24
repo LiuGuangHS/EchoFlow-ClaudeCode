@@ -23,7 +23,12 @@ import http from 'node:http'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import desktopPackage from '../../package.json' with { type: 'json' }
 import { isBrowserSafePort } from '../../src/lib/browserSafePort'
+import { BROWSER_PROCESS_MARKER } from '../../../src/server/services/browserProcessChannel'
+import { attachWorkspaceBrowserProcess, type WorkspaceBrowserConnect } from './workspaceBrowserChannel'
+import { attachAntigravityServer } from './antigravityRuntimeChannel'
+import { RemoteImHost } from './remoteHostIm'
 import { formatSidecarStartupTimeout } from '../../src/lib/sidecarStartupError'
 import { redactDiagnosticText } from '../../../src/server/services/diagnosticRedaction'
 import { getEchoFlowInternalDir, resolveStorageBinding, ECHOFLOW_INTERNAL_DIR } from '../../../src/utils/echoFlowConfigRoot'
@@ -56,6 +61,32 @@ export type SidecarPlan = {
 export type SpawnSidecarDeps = {
   existsSyncFn?: typeof existsSync
   spawnFn?: typeof spawn
+}
+
+type BrowserHost = { connect: WorkspaceBrowserConnect; detach?: () => void }
+let browserHost: BrowserHost | undefined
+let remoteImHost: RemoteImHost | undefined
+
+export function installRemoteImHost(restart: () => Promise<void>) {
+  remoteImHost?.dispose()
+  const host = new RemoteImHost(restart)
+  remoteImHost = host
+  return () => {
+    host.dispose()
+    if (remoteImHost === host) remoteImHost = undefined
+  }
+}
+
+/** Register before the runtime starts. Each replacement server owns a new private IPC pipe. */
+export function installWorkspaceBrowserSidecar(connect: WorkspaceBrowserConnect) {
+  browserHost?.detach?.()
+  const host: BrowserHost = { connect }
+  browserHost = host
+  return () => {
+    if (browserHost !== host) return
+    browserHost = undefined
+    host.detach?.()
+  }
 }
 
 const PROXY_ENV_KEYS = [
@@ -655,9 +686,18 @@ export function windowsPowerShellOverride(
   return base === 'pwsh' || base === 'powershell' ? trimmed : null
 }
 
+function withoutInheritedIpc(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env = { ...baseEnv }
+  for (const key of Object.keys(env)) {
+    const name = key.toUpperCase()
+    if (name === BROWSER_PROCESS_MARKER || name === 'ECHOFLOW_AGY_IPC') delete env[key]
+  }
+  return env
+}
+
 export function buildSidecarEnv(baseEnv: NodeJS.ProcessEnv, h5DistDir: string): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
-    ...baseEnv,
+    ...withoutInheritedIpc(baseEnv),
     CLAUDE_H5_AUTO_PUBLIC_URL: '1',
     CLAUDE_H5_DIST_DIR: h5DistDir,
   }
@@ -686,10 +726,12 @@ export function createServerPlan({
   h5DistDir?: string
   env?: NodeJS.ProcessEnv
 }): SidecarPlan {
+  const serverEnv = buildSidecarEnv(withBundledRipgrepPath(env, desktopRoot), h5DistDir)
+  serverEnv.APP_VERSION ||= desktopPackage.version
   return {
     command: resolveSidecarExecutable(desktopRoot),
     args: ['server', '--app-root', appRoot, '--host', bindHost, '--port', String(port)],
-    env: buildSidecarEnv(withBundledRipgrepPath(env, desktopRoot), h5DistDir),
+    env: serverEnv,
   }
 }
 
@@ -744,11 +786,39 @@ export function spawnSidecar(plan: SidecarPlan, deps: SpawnSidecarDeps = {}): Si
     throw new Error(`Electron sidecar binary not found: ${plan.command}. Run "cd desktop && bun run build:sidecars" first.`)
   }
   try {
-    return (deps.spawnFn ?? spawn)(plan.command, plan.args, {
-      env: plan.env,
-      stdio: [plan.env.CC_HAHA_MIGRATION_CONTROL === '1' && plan.args[0] === 'adapters' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+    const host = plan.args[0] === 'server' ? browserHost : undefined
+    const im = plan.args[0] === 'server' ? remoteImHost : undefined
+    const ipc = Boolean(host || im)
+    const env = withoutInheritedIpc(plan.env)
+    if (host) env[BROWSER_PROCESS_MARKER] = '1'
+    if (ipc) env.ECHOFLOW_AGY_IPC = '1'
+    const migration = plan.env.CC_HAHA_MIGRATION_CONTROL === '1' && plan.args[0] === 'adapters'
+    const child = (deps.spawnFn ?? spawn)(plan.command, plan.args, {
+      env,
+      stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : [migration ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      ...(ipc && { serialization: 'json' as const }),
       windowsHide: true,
     }) as SidecarChild
+    if (remoteImHost && plan.args[0] === 'adapters') {
+      const flag = ADAPTER_FLAGS.find(item => plan.args.includes(item))
+      if (flag) remoteImHost.track(child, flag.slice(2))
+    }
+    if (ipc) attachAntigravityServer(child)
+    im?.attach(child)
+    if (host) {
+      host.detach?.()
+      const disconnect = attachWorkspaceBrowserProcess(child, host.connect)
+      const detach = () => {
+        child.removeListener('exit', detach)
+        child.removeListener('error', detach)
+        if (host.detach === detach) host.detach = undefined
+        disconnect()
+      }
+      host.detach = detach
+      child.once('exit', detach)
+      child.once('error', detach)
+    }
+    return child
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | null)?.code
     if (typeof code !== 'string' || !UNEXECUTABLE_SIDECAR_ERROR_CODES.has(code)) throw error

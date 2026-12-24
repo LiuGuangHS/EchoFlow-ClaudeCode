@@ -9,6 +9,7 @@ import { IconButton } from '@/components/ui/IconButton'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { Spinner } from '@/components/ui/Spinner'
 import { formatClockTime, formatDurationMs, formatTokenCount } from '../../lib/trace/formatters'
+import { formatTokensPerSecond, formatTtft } from '../../lib/sessionUsageMetrics'
 import { attachmentText, extractDetailContent } from '../../lib/trajectory/detailContent'
 import { hasUsage, rowDurationMs, toolHasResult } from '../../lib/trajectory/viewModel'
 import { formatBytes } from '../../lib/formatBytes'
@@ -56,7 +57,7 @@ type Props = {
   maxWidth: number
   /** `drawer` overlays the ledger when the column is too narrow to share. */
   mode: 'side' | 'drawer'
-  /** The raw-request tab (captures exist only for the main session's calls). */
+  /** Whether the caller can inspect captured requests. */
   allowRawRequest: boolean
   running: boolean
   onWidthChange: (width: number) => void
@@ -129,7 +130,7 @@ export function TrajectoryDetailPanel({
         {row.snapshot ? (
           <SnapshotDetail sessionId={sessionId} snapshot={row.snapshot} tab={tab as SnapshotTab} />
         ) : tab === 'request' ? (
-          <RawRequestTab sessionId={sessionId} row={row} />
+          <RawRequestTab sessionId={sessionId} agentId={agentId} row={row} />
         ) : (
           <RowDetail
             sessionId={sessionId}
@@ -305,6 +306,15 @@ function Overview({
   }
   if (row.kind === 'assistant') {
     if (row.model) items.push({ label: t('trajectory.detail.model'), value: <span className="font-mono text-[12px]">{row.model}</span> })
+    if (row.requestId) items.push({ label: t('trajectory.request.requestId'), value: <span className="break-all font-mono text-[12px]">{row.requestId}</span> })
+    if (row.isError) {
+      items.push({ label: t('trajectory.detail.status'), value: <span className="text-[var(--color-error)]">{t('trajectory.status.error')}</span> })
+    } else {
+      if (row.ttftMs !== undefined) items.push({ label: 'TTFT', value: formatTtft(row.ttftMs) })
+      if (row.tokensPerSecond !== undefined) {
+        items.push({ label: t('contextIndicator.sessionSpeed'), value: `${formatTokensPerSecond(row.tokensPerSecond)} ${t('contextIndicator.sessionSpeedUnit')}` })
+      }
+    }
     if (row.stopReason) items.push({ label: t('trajectory.detail.stopReason'), value: <span className="font-mono text-[12px]">{row.stopReason}</span> })
     if (hasUsage(row) && row.usage) {
       items.push({
@@ -321,7 +331,8 @@ function Overview({
   if (duration !== null) {
     items.push({
       label: t('trajectory.detail.duration'),
-      value: row.kind === 'assistant' ? t('trajectory.detail.approx', { value: formatDurationMs(duration) }) : formatDurationMs(duration),
+      value: row.kind === 'assistant' && row.durationMs === undefined
+        ? t('trajectory.detail.approx', { value: formatDurationMs(duration) }) : formatDurationMs(duration),
     })
   }
   if (row.parentId) {

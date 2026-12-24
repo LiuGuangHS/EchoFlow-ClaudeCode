@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { subscribeConnection } from '../../api/connectionLifetime'
+import { trajectoryConnectionId } from '../../lib/trajectory/sharedRead'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -55,7 +57,12 @@ type Props = {
   activityKey: string | number
 }
 
-export default function TrajectoryView({ sessionId, visible, running, activityKey }: Props) {
+export default function TrajectoryView(props: Props) {
+  const connection = useSyncExternalStore(listener => subscribeConnection(listener), trajectoryConnectionId)
+  return <SessionTrajectory key={JSON.stringify([connection, props.sessionId])} {...props} />
+}
+
+function SessionTrajectory({ sessionId, visible, running, activityKey }: Props) {
   const t = useTranslation()
   const [agentStack, setAgentStack] = useState<AgentFrame[]>([])
   const agent = agentStack[agentStack.length - 1]
@@ -64,7 +71,7 @@ export default function TrajectoryView({ sessionId, visible, running, activityKe
     sessionId,
     agentId,
     visible,
-    running: running && !agentId,
+    running,
     activityKey,
   })
 
@@ -290,6 +297,8 @@ export default function TrajectoryView({ sessionId, visible, running, activityKe
   const drawer = splitWidth > 0 && splitWidth < DRAWER_BELOW
   const maxDetailWidth = Math.max(320, splitWidth - LEDGER_MIN_WIDTH)
   const closeDetail = useCallback(() => setSelectedId(null), [])
+  const missingSnapshots = ordered.some(row => row.kind === 'assistant') && !ordered.some(row => row.snapshot)
+  const earlierSnapshots = missingSnapshots && hasOlder && state.snapshots.length > 0
 
   let body: React.ReactNode
   if (state.status === 'loading' && state.version === 0) {
@@ -324,7 +333,7 @@ export default function TrajectoryView({ sessionId, visible, running, activityKe
         onEscape={closeDetail}
         scrollRequest={scrollRequest}
         onRangeChange={setRange}
-        header={hasOlder ? (
+        header={hasOlder && (!earlierSnapshots || terms.length > 0) ? (
           <button
             type="button"
             disabled={state.loadingOlder}
@@ -365,7 +374,7 @@ export default function TrajectoryView({ sessionId, visible, running, activityKe
         totalsPartial={hasOlder}
         agentLabel={agent?.label ?? null}
         onExitAgent={() => {
-          const parentSelection = agent?.parentSelectedId ?? null
+          const parentSelection = agentStack[0]?.parentSelectedId ?? null
           setAgentStack([])
           setSelectedId(null)
           if (parentSelection) setPendingRestore(parentSelection)
@@ -373,6 +382,21 @@ export default function TrajectoryView({ sessionId, visible, running, activityKe
         actions={<TrajectoryStopButton sessionId={sessionId} />}
       />
       {ordered.length > 0 && <TrajectoryMinimap model={minimap} viewport={viewport} rowsById={rowsById} onSelect={reveal} />}
+      {missingSnapshots && !terms.length && (
+        <div data-testid="trajectory-no-snapshots" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--color-border)] px-3 py-1 text-[12px] text-[var(--color-text-secondary)]">
+          <span>{t(agentId ? 'trajectory.subagent.breadcrumb' : 'trajectory.subagent.main')} · {t('trajectory.tab.prompt')}</span>
+          {earlierSnapshots ? (
+            <button
+              type="button"
+              disabled={state.loadingOlder}
+              onClick={() => void handleLoadOlder()}
+              className="rounded-[var(--radius-sm)] px-1 text-[var(--color-text-accent)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:opacity-60"
+            >
+              {t(state.loadingOlder ? 'common.loading' : 'trajectory.table.loadOlder')}
+            </button>
+          ) : <span>{t('trajectory.detail.notLoaded')}</span>}
+        </div>
+      )}
       {currentTurn !== null && currentStats && !terms.length && (
         <div className="flex h-7 shrink-0 items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-3 text-[12px] tabular-nums text-[var(--color-text-tertiary)]" data-testid="trajectory-turn-bar">
           <button
@@ -399,7 +423,7 @@ export default function TrajectoryView({ sessionId, visible, running, activityKe
             width={detailWidth}
             maxWidth={maxDetailWidth}
             mode={drawer ? 'drawer' : 'side'}
-            allowRawRequest={!agentId}
+            allowRawRequest
             running={running && !agentId}
             onWidthChange={setDetailWidth}
             onClose={closeDetail}

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ComponentType, type CSSProperties } f
 import { Highlight, type PrismTheme } from 'prism-react-renderer'
 import { Check, Copy } from 'lucide-react'
 import { CopyButton } from '@/components/ui/CopyButton'
+import { MAX_PREVIEW_CHARS, previewHead } from './toolTextPreview'
 import { useTranslation } from '../../i18n'
 
 export type CodeViewerChrome = 'card' | 'embedded'
@@ -94,7 +95,6 @@ type ShikiHighlighterProps = {
 
 type ReactShikiModule = {
   ShikiHighlighter: ComponentType<any>
-  createJavaScriptRegexEngine: (options: { forgiving: boolean }) => unknown
 }
 
 type ShikiRuntime = {
@@ -127,12 +127,12 @@ function canUseShikiRuntime(): boolean {
 
 function loadShikiRuntime(): Promise<ShikiRuntime | null> {
   if (!canUseShikiRuntime()) return Promise.resolve(null)
-  shikiRuntimePromise ??= import('react-shiki')
-    .then((mod) => {
+  shikiRuntimePromise ??= Promise.all([import('react-shiki'), import('shiki/engine/oniguruma')])
+    .then(async ([mod, { createOnigurumaEngine }]) => {
       const shiki = mod as unknown as ReactShikiModule
       return {
         Highlighter: shiki.ShikiHighlighter as ComponentType<ShikiHighlighterProps>,
-        engine: shiki.createJavaScriptRegexEngine({ forgiving: true }),
+        engine: await createOnigurumaEngine(import('shiki/wasm')),
       }
     })
     .catch(() => null)
@@ -313,8 +313,12 @@ export function CodeViewer({
   const isEmbedded = chrome === 'embedded'
 
   const allLines = code.split('\n')
-  const isTruncated = !expanded && allLines.length > maxLines
-  const visibleCode = isTruncated ? allLines.slice(0, maxLines).join('\n') : code
+  const firstLines = allLines.length > maxLines ? allLines.slice(0, maxLines).join('\n') : code
+  const charLimited = firstLines.length > MAX_PREVIEW_CHARS
+  const visibleCode = expanded ? code : previewHead(firstLines)
+  // A minified file can occupy one enormous line. Rendering thousands of
+  // highlighted spans offers little value and blocks scroll and copy.
+  const plain = visibleCode.length > MAX_PREVIEW_CHARS || allLines.some(line => line.length > 8192)
 
   const effectiveShowLineNumbers = showLineNumbers && !!language && language !== 'text'
   const languageLabel = language || 'code'
@@ -322,7 +326,7 @@ export function CodeViewer({
     allLines.length === 1 ? 'tool.lineCountSingular' : 'tool.lineCountPlural',
     { count: allLines.length },
   )
-  const showExpandToggle = allLines.length > maxLines
+  const showExpandToggle = charLimited || allLines.length > maxLines
 
   return (
     <div
@@ -358,24 +362,35 @@ export function CodeViewer({
       </div>
 
       {/* Code area */}
-      <CodeArea
-        code={visibleCode}
-        language={language}
-        showLineNumbers={effectiveShowLineNumbers}
-        wrapLongLines={wrapLongLines}
-        unboundedHeight={unboundedHeight}
-      />
+      {plain ? (
+        <pre
+          data-code-viewer-content=""
+          tabIndex={0}
+          className={`overflow-auto px-3 py-2 font-mono text-[13px] text-[var(--color-code-fg)] ${unboundedHeight ? '' : 'max-h-[420px]'} ${wrapLongLines ? 'whitespace-pre-wrap break-words' : 'whitespace-pre'}`}
+        >{visibleCode}</pre>
+      ) : (
+        <CodeArea
+          code={visibleCode}
+          language={language}
+          showLineNumbers={effectiveShowLineNumbers}
+          wrapLongLines={wrapLongLines}
+          unboundedHeight={unboundedHeight}
+        />
+      )}
 
       {/* Expand/collapse toggle */}
       {showExpandToggle && (
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => setExpanded((value) => !value)}
           className="flex h-[30px] w-full items-center justify-center border-t border-[var(--color-border)] text-[11px] font-medium text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
         >
           {expanded
             ? t('codeViewer.collapse')
-            : t('codeViewer.showMoreLines', { count: allLines.length - maxLines })}
+            : charLimited
+              ? t('trace.truncatedShort') + ' · ' + t('tool.showMore', { count: code.length - visibleCode.length })
+              : t('codeViewer.showMoreLines', { count: allLines.length - maxLines })}
         </button>
       )}
     </div>

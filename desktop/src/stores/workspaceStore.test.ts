@@ -107,6 +107,8 @@ describe('layout', () => {
   it('clamps the side width to the readable range', () => {
     store().setSideWidth(10)
     expect(store().sideWidth).toBe(WORKSPACE_SIDE_MIN_WIDTH)
+    store().setSideWidth(1670)
+    expect(store().sideWidth).toBe(1670)
     store().setSideWidth(99999)
     expect(store().sideWidth).toBe(WORKSPACE_SIDE_MAX_WIDTH)
   })

@@ -16,6 +16,7 @@ vi.mock('../../api/trajectory', () => ({
 }))
 
 import TrajectoryView from './TrajectoryView'
+import { endConnection } from '../../api/connectionLifetime'
 import { clearTrajectoryDataCache } from './useTrajectoryData'
 import { clearTrajectoryDetailCache } from './useTrajectoryDetail'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -64,6 +65,25 @@ function renderView(props: Partial<{ visible: boolean; running: boolean; activit
 }
 
 describe('TrajectoryView', () => {
+  it('discards the previous host cursor and selection even if the same session id is reused twice', async () => {
+    getPage.mockResolvedValueOnce(page(baseRows()))
+      .mockResolvedValueOnce(page([row({ id: 'u:p1', kind: 'user', preview: 'Second host' })]))
+      .mockResolvedValueOnce(page([row({ id: 'u:p1', kind: 'user', preview: 'Third host' })]))
+    getRow.mockResolvedValue({ rowId: 'u:p1', truncated: false, entries: [] })
+    renderView()
+    fireEvent.click(await screen.findByText('Build the console'))
+    await screen.findByTestId('trajectory-detail')
+    for (const heading of ['Second host', 'Third host']) {
+      await act(async () => endConnection())
+      expect(getPage.mock.calls.at(-1)?.[1]?.after).toBeUndefined()
+      expect(screen.queryByTestId('trajectory-detail')).not.toBeInTheDocument()
+      expect(await screen.findByText(heading)).toBeInTheDocument()
+      fireEvent.click(screen.getByText(heading))
+      await screen.findByTestId('trajectory-detail')
+    }
+    expect(getRow).toHaveBeenCalledTimes(3)
+  })
+
   beforeEach(() => {
     clearTrajectoryDataCache()
     clearTrajectoryDetailCache()
@@ -82,6 +102,38 @@ describe('TrajectoryView', () => {
     getPage.mockResolvedValue(page(baseRows()))
     renderView({ visible: false })
     expect(getPage).not.toHaveBeenCalled()
+  })
+
+  it('shows snapshot availability only after a response and offers access to earlier prompts', async () => {
+    const rows = baseRows()
+    getPage.mockResolvedValueOnce(page(rows.slice(0, 1)))
+    const first = renderView({ running: true })
+    await screen.findByText('Build the console')
+    expect(screen.queryByTestId('trajectory-no-snapshots')).not.toBeInTheDocument()
+    first.unmount()
+    clearTrajectoryDataCache()
+    getPage.mockResolvedValueOnce(page(rows, { snapshots: [{ ...SNAPSHOT, ts: at(-100) }], olderCursor: 'old' }))
+    getPage.mockResolvedValueOnce(page([row({ id: 'u:old', kind: 'user', ts: at(-101) })]))
+    renderView()
+    const notice = await screen.findByTestId('trajectory-no-snapshots')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Load earlier records' }))
+    await screen.findByText('Initial system prompt')
+    expect(screen.queryByTestId('trajectory-no-snapshots')).not.toBeInTheDocument()
+  })
+
+  it('lets a subagent inspect the exchange for its own assistant response', async () => {
+    const rows = baseRows()
+    rows[3] = { ...rows[3]!, toolName: 'Agent', agentId: 'worker' }
+    getPage.mockImplementation(async (_sessionId, options) => options?.agentId
+      ? page([row({ id: 'a:reply', kind: 'assistant', preview: 'Worker reply' })])
+      : page(rows))
+    getRow.mockResolvedValue({ rowId: 't:toolu_1', truncated: false, entries: [] })
+    renderView()
+    fireEvent.click(await screen.findByText('Agent'))
+    fireEvent.click(await screen.findByRole('button', { name: 'View subagent trajectory' }))
+    fireEvent.click(await screen.findByText('Worker reply'))
+    expect(await screen.findByTestId('trajectory-no-snapshots')).toHaveTextContent(/subagent/i)
+    expect(screen.getByRole('tab', { name: 'Raw request' })).toBeInTheDocument()
   })
 
   it('renders every row kind as one ledger line, with the snapshot placed before the response', async () => {
@@ -208,6 +260,25 @@ describe('TrajectoryView', () => {
     expect(await screen.findByText('All dependencies installed')).toBeInTheDocument()
   })
 
+  it('polls the selected worker transcript while a turn runs', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const rows = baseRows()
+    rows[3] = { ...rows[3]!, toolName: 'Agent', agentId: 'worker', inputPreview: 'Worker' }
+    getPage.mockImplementation(async (_sessionId, request) => {
+      if (!request?.agentId) return page(rows)
+      if (request.after) return page([row({ id: 'a:child', kind: 'assistant', preview: 'Live response' })])
+      return page([row({ id: 'u:sub', kind: 'user', preview: 'Subagent prompt' })], { tailToken: 'worker-start' })
+    })
+    getRow.mockResolvedValue({ rowId: 't:toolu_1', truncated: false, entries: [] })
+    renderView({ running: true })
+    fireEvent.click(await screen.findByText('Agent'))
+    fireEvent.click(await screen.findByRole('button', { name: 'View subagent trajectory' }))
+    await screen.findByText('Subagent prompt')
+    await act(async () => { await vi.advanceTimersByTimeAsync(4100) })
+    expect(getPage).toHaveBeenLastCalledWith('session-1', { agentId: 'worker', after: 'worker-start' })
+    expect(await screen.findByText('Live response')).toBeInTheDocument()
+  })
+
   it('switches to a subagent trajectory and back', async () => {
     const rows = baseRows()
     rows[3] = { ...rows[3]!, toolName: 'Agent', agentId: 'abc123', inputPreview: 'Explore the repo' }
@@ -223,6 +294,28 @@ describe('TrajectoryView', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Main session' }))
     expect(await screen.findByText('Build the console')).toBeInTheDocument()
     // The row that opened the subagent is selected again.
+    await waitFor(() => expect(screen.getByRole('option', { selected: true }).dataset.rowId).toBe('t:toolu_1'))
+  })
+
+  it('restores the main session owner after opening a nested worker', async () => {
+    const rows = baseRows()
+    rows[3] = { ...rows[3]!, toolName: 'Agent', agentId: 'parent', inputPreview: 'Explore' }
+    const nested = row({ id: 't:nested', kind: 'tool', toolName: 'Agent', agentId: 'child', inputPreview: 'Inspect' })
+    getPage.mockImplementation(async (_sessionId, request) => {
+      if (request?.agentId === 'parent') return page([nested])
+      if (request?.agentId === 'child') return page([row({ id: 'u:c', kind: 'user', preview: 'Child prompt' })])
+      return page(rows)
+    })
+    getRow.mockResolvedValue({ rowId: 't:toolu_1', truncated: false, entries: [] })
+    renderView()
+    for (const id of ['t:toolu_1', 't:nested']) {
+      await waitFor(() => expect(screen.getAllByRole('option').some(item => item.dataset.rowId === id)).toBe(true))
+      fireEvent.click(screen.getAllByRole('option').find(item => item.dataset.rowId === id)!)
+      fireEvent.click(await screen.findByRole('button', { name: 'View subagent trajectory' }))
+    }
+    await screen.findByText('Child prompt')
+    fireEvent.click(screen.getByRole('button', { name: 'Main session' }))
+    await screen.findByText('Build the console')
     await waitFor(() => expect(screen.getByRole('option', { selected: true }).dataset.rowId).toBe('t:toolu_1'))
   })
 

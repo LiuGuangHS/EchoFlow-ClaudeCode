@@ -100,6 +100,22 @@ describe('PermissionModeSelector', () => {
     useUIStore.setState({ toasts: [] })
   })
 
+  it('limits active Antigravity permissions to the modes advertised on the current connection', () => {
+    const active: PerSessionState = { ...makeChatSession('idle'), antigravity: { state: 'active' as const, canConfigure: true },
+      runtimeSnapshot: { runId: 'run', seq: 1, configuration: {
+        revision: 'one', permissionMode: 'default' as const, permissionModes: ['default', 'plan'],
+      } } }
+    useChatStore.setState({ sessions: { engine: active } })
+    render(<PermissionModeSelector sessionId="engine" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Ask permissions' }))
+    expect(screen.getAllByRole('menuitem')).toHaveLength(2)
+    expect(screen.getByRole('menuitem', { name: /Plan mode/ })).toBeInTheDocument()
+    act(() => useChatStore.setState({ sessions: { engine: {
+      ...active, antigravity: { state: 'active', canConfigure: false },
+    } } }))
+    expect(screen.queryByRole('menuitem')).toBeNull()
+  })
+
   it('hides plan for lean drafts while preserving other permission options', () => {
     render(<PermissionModeSelector lean value="default" onChange={vi.fn()} />)
     fireEvent.click(screen.getByRole('button', { name: 'Ask permissions' }))

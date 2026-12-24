@@ -6,6 +6,7 @@ import type {
   TeamWorkbenchSessionTimeline,
 } from '../types/team'
 import type { AgentTaskNotification } from '../types/chat'
+import type { SessionHistoryPage } from './sessions'
 
 type TeamsResponse = { teams: TeamSummary[] }
 
@@ -20,6 +21,7 @@ type TranscriptMessage = {
 }
 
 type TranscriptResponse = {
+  page?: NonNullable<SessionHistoryPage['page']> & { tailCursor?: string; tailComplete?: boolean }
   messages: TranscriptMessage[]
   /** Terminal notifications from this cursor page; merge by toolUseId. */
   taskNotifications?: AgentTaskNotification[]
@@ -34,6 +36,7 @@ type TranscriptResponse = {
 }
 
 type TranscriptOptions = {
+  olderCursor?: string
   signature?: string
   cursor?: string
   afterOrdinal?: number
@@ -55,6 +58,8 @@ export type MemberRuntimeUpdate = {
   providerId: string | null
   modelId: string
   effortLevel?: string
+  sessionId?: string
+  incarnationId?: string
 }
 
 export type MemberRuntimeUpdateResponse = {
@@ -105,6 +110,7 @@ export const teamsApi = {
     const params = new URLSearchParams()
     if (options) {
       params.set('incremental', 'true')
+      if (options.olderCursor) params.set('olderCursor', options.olderCursor)
       if (options.leadSessionId) params.set('leadSessionId', options.leadSessionId)
       if (options.incarnationId) params.set('incarnationId', options.incarnationId)
       if (options.signature) params.set('signature', options.signature)
@@ -119,10 +125,10 @@ export const teamsApi = {
     )
   },
 
-  sendMemberMessage(teamName: string, agentId: string, content: string) {
+  sendMemberMessage(teamName: string, agentId: string, content: string, identity?: { sessionId?: string; incarnationId?: string }) {
     return api.post<{ ok: true }>(
       `/api/teams/${encodeURIComponent(teamName)}/members/${encodeURIComponent(agentId)}/messages`,
-      { content },
+      { content, ...identity },
     )
   },
 

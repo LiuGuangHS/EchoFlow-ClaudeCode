@@ -1,14 +1,16 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { CirclePlus, ExternalLink, Eye, EyeOff, Plus, RefreshCw, Unlink } from 'lucide-react'
+import { ExternalLink, Eye, EyeOff, Unlink } from 'lucide-react'
 import { SettingsPageHeader } from '@/components/settings/SettingsSection'
+import { ActionDialog } from '@/components/ui/ActionDialog'
+import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
-import { SegmentedControl } from '@/components/ui/SegmentedControl'
+import { EchoFlowChannels } from './EchoFlowChannels'
 import { Spinner } from '@/components/ui/Spinner'
 import {
-  ECHOFLOW_BASE_URLS,
   echoflowApi,
   type EchoFlowAccount,
+  type EchoFlowChannelSource,
   type EchoFlowEndpoint,
   type EchoFlowSiHubStatus,
   type EchoFlowTokenSource,
@@ -16,7 +18,6 @@ import {
 import { DATE_LOCALES } from '@/features/tokenUsage/heatmapModel'
 import { useSettingsStore } from '@/stores/settingsStore'
 import { useProviderStore } from '../../stores/providerStore'
-import { normalizeProviderBaseUrl } from '../../config/providerPresets'
 import { useTranslation } from '../../i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
 import type { DesktopHost, PreviewBounds } from '@/lib/desktopHost/types'
@@ -25,6 +26,8 @@ import { ApiError } from '../../api/client'
 
 type Props = {
   onAddFromToken: (source: EchoFlowTokenSource) => void
+  onChannelSaved?: (kind: EchoFlowChannelSource['kind']) => void
+  onOAuthChange?: (status: EchoFlowSiHubStatus | null) => void
   onBindingChange?: (hasAccount: boolean) => void
   loginPaneHost?: RefObject<HTMLDivElement>
   onLoginActive?: (active: boolean) => void
@@ -90,12 +93,16 @@ function withReason(message: string, caught: unknown): string {
   return `${message} — ${caught.message}`
 }
 
-export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, loginPaneHost, onLoginActive }: Props) {
+export function EchoFlowAPIOfficialLogin({
+  onAddFromToken, onChannelSaved, onBindingChange, onOAuthChange, loginPaneHost, onLoginActive,
+}: Props) {
   const t = useTranslation()
   const locale = DATE_LOCALES[useSettingsStore(state => state.locale)]
   const currency = new Intl.NumberFormat(locale, { style: 'currency', currency: 'CNY' })
   const loginTitleId = useId()
   const [login, setLogin] = useState<LoginAttempt | null>(null)
+  const [syncFailed, setSyncFailed] = useState(false)
+  const [disconnectUser, setDisconnectUser] = useState<string>()
   const activeLoginId = useRef<string | null>(null)
   const placeholderRef = useRef<HTMLDivElement>(null)
   const signInButtonRef = useRef<HTMLButtonElement>(null)
@@ -104,36 +111,23 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
   const [echoflowsihub, setEchoFlowSiHub] = useState<EchoFlowSiHubStatus | null>(null)
   const cancelButtonRef = useRef<HTMLButtonElement>(null)
   const restoreSignInFocus = useRef<'site' | 'echoflowsihub' | null>(null)
-  const { providers } = useProviderStore()
   const [accounts, setAccounts] = useState<Partial<Accounts>>({})
   const accountVersions = useRef({ main: 0, dedicated: 0 })
   const readVersions = useRef({ main: 0, dedicated: 0 })
   const loadAccounts = useRef<LoadAccounts | null>(null)
-  const [selectedEndpoint, setSelectedEndpoint] = useState<EchoFlowEndpoint>('main')
-  const [credentials, setCredentials] = useState<Record<EchoFlowEndpoint, Credentials>>({
-    main: { userId: '', managementToken: '' },
-    dedicated: { userId: '', managementToken: '' },
-  })
+  const [credentials, setCredentials] = useState<Credentials>({ userId: '', managementToken: '' })
   const [showManagementToken, setShowManagementToken] = useState(false)
-  const [credentialEditor, setCredentialEditor] = useState<EchoFlowEndpoint | null>(null)
+  const [credentialEditor, setCredentialEditor] = useState(false)
   const [feedback, setFeedback] = useState<Record<EchoFlowEndpoint, LineFeedback>>({ main: {}, dedicated: {} })
 
-  const { busy, error, loadError, notice } = feedback[selectedEndpoint]
-  const account = accounts[selectedEndpoint]
-  const currentCredentials = credentials[selectedEndpoint]
-  const tokenOptions = account?.tokens ?? []
+  const { busy } = feedback.main
+  const account = accounts.main
   const canSignIn = getDesktopHost().capabilities.echoFlowAccount
 
   const endpointLabels: Record<EchoFlowEndpoint, string> = {
     main: t('echoflowApiOfficialLogin.endpointMain'),
     dedicated: t('echoflowApiOfficialLogin.endpointDedicated'),
   }
-
-  // Filter providers by current endpoint
-  const endpointBaseUrl = normalizeProviderBaseUrl(ECHOFLOW_BASE_URLS[selectedEndpoint])
-  const endpointProviders = providers.filter((provider) =>
-    normalizeProviderBaseUrl(provider.baseUrl) === endpointBaseUrl
-  )
 
   useEffect(() => {
     const load: LoadAccounts = async (endpoints, reportFailure = true) => {
@@ -152,10 +146,9 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
         for (const endpoint of currentEndpoints()) {
           const loaded = next[endpoint]
           accepted[endpoint] = loaded
-          if (loaded) setCredentials(current => current[endpoint].userIdEdited ? current : {
-            ...current,
-            [endpoint]: { ...current[endpoint], userId: loaded.userId },
-          })
+          if (endpoint === 'main' && loaded) {
+            setCredentials(current => current.userIdEdited ? current : { ...current, userId: loaded.userId })
+          }
           setFeedback(current => ({
             ...current,
             [endpoint]: { ...current[endpoint], loadError: undefined },
@@ -205,29 +198,39 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
     return () => { loadAccounts.current = null }
   }, [])
 
-  const loadEchoFlowSiHub = async () => {
-    const version = ++echoflowsihubVersion.current
+  const loadEchoFlowSiHub = async (isCurrent: () => boolean) => {
     const status = await echoflowApi.echoflowsihubStatus()
-    if (version === echoflowsihubVersion.current) setEchoFlowSiHub(status)
+    if (isCurrent()) setEchoFlowSiHub(status)
   }
 
   useEffect(() => {
-    if (canSignIn) void loadEchoFlowSiHub().catch(() => {})
-    return () => { echoflowsihubVersion.current++ }
+    if (!canSignIn) return
+    const version = ++echoflowsihubVersion.current
+    const isCurrent = () => version === echoflowsihubVersion.current
+    void loadEchoFlowSiHub(isCurrent).catch(() => {
+      if (isCurrent()) setLineFeedback('dedicated', { error: t('echoflowApiOfficialLogin.loadFailed') })
+    })
+    const listener = getDesktopHost().echoFlow.onEchoFlowSiHubSyncFailed?.(id => {
+      if (id === activeLoginId.current) setSyncFailed(true)
+    })
+    return () => {
+      echoflowsihubVersion.current++
+      void listener?.then(unlisten => unlisten())
+    }
   }, [canSignIn])
+
+  useEffect(() => {
+    onOAuthChange?.(echoflowsihub)
+  }, [echoflowsihub, onOAuthChange])
 
   useEffect(() => {
     onBindingChange?.(isLive(accounts.main) || isLive(accounts.dedicated) || echoflowsihub?.loggedIn === true)
   }, [accounts, echoflowsihub, onBindingChange])
 
   const updateCredentials = (patch: Partial<Credentials>) => {
-    setCredentials((current) => ({
-      ...current,
-      [selectedEndpoint]: {
-        ...current[selectedEndpoint],
-        ...patch,
-        ...(patch.userId !== undefined && { userIdEdited: true }),
-      },
+    setCredentials(current => ({
+      ...current, ...patch,
+      ...(patch.userId !== undefined && { userIdEdited: true }),
     }))
   }
 
@@ -257,24 +260,22 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
   }
 
   const saveAccount = async () => {
-    if (!currentCredentials.userId.trim() || !currentCredentials.managementToken.trim() || isWriting) return
-    const endpoint = selectedEndpoint
+    if (!credentials.userId.trim() || !credentials.managementToken.trim() || isWriting) return
+    const endpoint = 'main'
     const isCurrent = startOperation(endpoint, 'bind')
     try {
       if (canSignIn) await getDesktopHost().echoFlow.whenAccountRestored(endpoint)
       if (!isCurrent()) return
       const { account: savedAccount } = await echoflowApi.bindAccount(
         endpoint,
-        currentCredentials.userId,
-        currentCredentials.managementToken,
+        credentials.userId,
+        credentials.managementToken,
       )
       if (!isCurrent()) return
       storeAccount(endpoint, savedAccount)
-      setCredentials(current => ({
-        ...current,
-        [endpoint]: { userId: savedAccount.userId, managementToken: '' },
-      }))
-      setCredentialEditor(current => current === endpoint ? null : current)
+      setCredentials({ userId: savedAccount.userId, managementToken: '' })
+      setShowManagementToken(false)
+      setCredentialEditor(false)
     } catch {
       if (!isCurrent()) return
       setLineFeedback(endpoint, { error: t('echoflowApiOfficialLogin.bindFailed') })
@@ -285,14 +286,15 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
   }
 
   const signIn = (viaOAuth = false) => {
-    if (activeLoginId.current || isWriting) return
-    const endpoint = selectedEndpoint
+    const endpoint = viaOAuth ? 'dedicated' : 'main'
+    if (activeLoginId.current || feedback[endpoint].busy) return
     const id = crypto.randomUUID()
     const isCurrent = viaOAuth ? startEchoFlowSiHub() : startOperation(endpoint)
+    setSyncFailed(false)
     activeLoginId.current = id
     restoreSignInFocus.current = viaOAuth ? 'echoflowsihub' : 'site'
-    onLoginActive?.(true)
-    const onClose = () => onLoginActive?.(false)
+    if (!viaOAuth) onLoginActive?.(true)
+    const onClose = () => { if (!viaOAuth) onLoginActive?.(false) }
     setLogin({ id, endpoint, echoflowsihub: viaOAuth, onClose, run: async (bounds) => {
       const host = getDesktopHost().echoFlow
       let outcome: Awaited<ReturnType<DesktopHost['echoFlow']['openLogin']>>
@@ -311,10 +313,11 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
       if (!load || !isCurrent()) return
 
       if (viaOAuth) {
-        if (outcome === 'failed' || outcome === 'not_configured' || outcome === 'invalid_redirect_uri') {
+        if (outcome === 'failed' || outcome === 'not_configured' || outcome === 'handoff_not_configured' || outcome === 'invalid_redirect_uri') {
           const messages = {
             failed: 'echoflowsihub.signInFailed',
             not_configured: 'echoflowsihub.notConfigured',
+            handoff_not_configured: 'echoflowsihub.handoffNotConfigured',
             invalid_redirect_uri: 'echoflowsihub.invalidRedirect',
           } as const
           if (paneOpen) setLineFeedback(endpoint, { error: t(messages[outcome]) })
@@ -322,7 +325,11 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
         }
         if (outcome === 'unknown') setLineFeedback(endpoint, { notice: t('echoflowApiOfficialLogin.signInUnknown') })
         await useProviderStore.getState().fetchProviders()
-        if (isCurrent()) await loadEchoFlowSiHub().catch(() => setLineFeedback(endpoint, { error: t('echoflowApiOfficialLogin.loadFailed') }))
+        if (!isCurrent()) return
+        if (outcome === 'authenticated' && paneOpen) onChannelSaved?.('oauth')
+        await loadEchoFlowSiHub(isCurrent).catch(() => {
+          if (isCurrent()) setLineFeedback(endpoint, { error: t('echoflowApiOfficialLogin.loadFailed') })
+        })
         return
       }
 
@@ -371,7 +378,16 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
 
   useLayoutEffect(() => {
     const placeholder = placeholderRef.current
-    if (!login || !placeholder || activeLoginId.current !== login.id) return
+    if (!login || activeLoginId.current !== login.id) return
+    if (login.echoflowsihub) {
+      void login.run(null)
+      return () => {
+        if (activeLoginId.current !== login.id) return
+        activeLoginId.current = null
+        void getDesktopHost().echoFlow.cancelLogin(login.id).catch(() => {})
+      }
+    }
+    if (!placeholder) return
 
     cancelButtonRef.current?.focus({ preventScroll: true })
     const host = getDesktopHost().echoFlow
@@ -424,7 +440,7 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
 
   const refreshAccount = () => {
     if (busy || !account) return
-    void refreshLine(selectedEndpoint, startOperation(selectedEndpoint, 'refresh'))
+    void refreshLine('main', startOperation('main', 'refresh'))
   }
 
   const logoutEchoFlowSiHub = async () => {
@@ -442,9 +458,8 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
     }
   }
 
-  const disconnectAccount = async () => {
-    const endpoint = selectedEndpoint
-    if (isWriting || !account || pendingDisconnects.has(endpoint)) return
+  const disconnectAccount = async (endpoint: EchoFlowEndpoint) => {
+    if ((feedback[endpoint].busy && feedback[endpoint].busy !== 'refresh') || !accounts[endpoint] || pendingDisconnects.has(endpoint)) return
     const isCurrent = startOperation(endpoint, 'disconnect')
     try {
       // Only the Electron host can drop the partition cookies on sign-out.
@@ -455,10 +470,11 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
       await disconnect
       if (!isCurrent()) return
       storeAccount(endpoint, null)
-      setCredentials(current => ({
-        ...current,
-        [endpoint]: { userId: '', managementToken: '' },
-      }))
+      if (endpoint === 'main') {
+        setCredentials({ userId: '', managementToken: '' })
+        setShowManagementToken(false)
+        setCredentialEditor(false)
+      }
     } catch {
       if (isCurrent()) setLineFeedback(endpoint, { error: t('echoflowApiOfficialLogin.disconnectFailed') })
     } finally {
@@ -469,24 +485,22 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
 
   // The site console creates tokens with unlimited quota and no expiry, so a
   // user who never opened the console still gets a usable key here.
-  const createToken = async () => {
-    if (isWriting || !account) return
-    const endpoint = selectedEndpoint
+  const createToken = async (name: string) => {
+    if (isWriting || !account) return false
+    const endpoint = 'main'
     const isCurrent = startOperation(endpoint, 'createToken')
     try {
-      const { account: refreshed } = await echoflowApi.createToken(endpoint)
-      if (!isCurrent()) return
+      const { account: refreshed } = await echoflowApi.createToken(endpoint, name)
+      if (!isCurrent()) return false
       storeAccount(endpoint, refreshed)
       setLineFeedback(endpoint, { notice: t('echoflowApiOfficialLogin.tokenCreated') })
+      return true
     } catch (caught) {
       if (isCurrent()) setLineFeedback(endpoint, { error: withReason(t('echoflowApiOfficialLogin.createTokenFailed'), caught) })
+      return false
     } finally {
       if (isCurrent()) setLineFeedback(endpoint, { busy: undefined })
     }
-  }
-
-  const openConsole = () => {
-    void getDesktopHost().shell.open(`${ECHOFLOW_BASE_URLS[selectedEndpoint]}/console/token`).catch(() => {})
   }
 
   const accountSummary = account
@@ -498,51 +512,38 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
       ].filter(Boolean).join(' · ')
     : t('echoflowApiOfficialLogin.neverSynced')
 
-  const connected = (endpoint: EchoFlowEndpoint) => isLive(accounts[endpoint]) || (endpoint === 'dedicated' && echoflowsihub?.loggedIn)
-  const endpointSegments = (['main', 'dedicated'] as const).map((endpoint) => ({
-    value: endpoint,
-    label: (
-      <span className="flex items-center gap-2">
-        <span
-          className={`h-2 w-2 rounded-full ${connected(endpoint) ? 'bg-[var(--color-success)]' : 'bg-[var(--color-text-tertiary)]'}`}
-          aria-hidden="true"
-        />
-        {endpointLabels[endpoint]}
-      </span>
-    ),
-  }))
-
   const credentialForm = (
-        <div className="flex flex-wrap items-center gap-2">
-          <input value={currentCredentials.userId} onChange={(event) => updateCredentials({ userId: event.target.value })} placeholder={t('echoflowApiOfficialLogin.userId')} aria-label={t('echoflowApiOfficialLogin.userId')} className="min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus:border-[var(--color-brand)] focus:outline-none" />
-          <div className="relative min-w-0 flex-1">
-            <input type={showManagementToken ? 'text' : 'password'} value={currentCredentials.managementToken} onChange={(event) => updateCredentials({ managementToken: event.target.value })} placeholder={t('echoflowApiOfficialLogin.managementToken')} aria-label={t('echoflowApiOfficialLogin.managementToken')} className="w-full rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 pr-10 text-sm text-[var(--color-text-primary)] placeholder:text-[var(--color-text-tertiary)] focus:border-[var(--color-brand)] focus:outline-none" />
-            <button type="button" onClick={() => setShowManagementToken((current) => !current)} className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-secondary)]" aria-label={showManagementToken ? t('echoflowApiOfficialLogin.hideManagementToken') : t('echoflowApiOfficialLogin.showManagementToken')}>
-              {showManagementToken ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-            </button>
-          </div>
-          {/* The primitive's DISABLED_FILL keeps the label legible on a solid
-              ink button; `disabled:opacity-50` washed both out to 2.34:1. */}
-          <Button
-            variant="primary"
-            size="md"
-            className="shrink-0"
-            onClick={() => void saveAccount()}
-            loading={busy === 'bind'}
-            disabled={isWriting || !currentCredentials.userId.trim() || !currentCredentials.managementToken.trim()}
-          >
-            {account ? t('echoflowApiOfficialLogin.updateToken') : t('echoflowApiOfficialLogin.bindAccount', { endpoint: endpointLabels[selectedEndpoint] })}
-          </Button>
-          {account && (
-            <Button variant="secondary" size="md" className="shrink-0" onClick={() => setCredentialEditor(null)}>
-              {t('echoflowApiOfficialLogin.cancel')}
-            </Button>
-          )}
-        </div>
+    <div className="flex flex-wrap items-center gap-2">
+      <Input value={credentials.userId} onChange={event => updateCredentials({ userId: event.target.value })}
+        containerClassName="min-w-0 flex-[1_1_130px]" disabled={isWriting}
+        placeholder={t('echoflowApiOfficialLogin.userId')} aria-label={t('echoflowApiOfficialLogin.userId')} />
+      <div className="relative min-w-0 flex-[2_1_180px]">
+        <Input type={showManagementToken ? 'text' : 'password'} value={credentials.managementToken}
+          onChange={event => updateCredentials({ managementToken: event.target.value })}
+          className="pr-10" disabled={isWriting} autoComplete="off"
+          placeholder={t('echoflowApiOfficialLogin.managementToken')} aria-label={t('echoflowApiOfficialLogin.managementToken')} />
+        <button type="button" onClick={() => setShowManagementToken(current => !current)}
+          className="absolute right-0 top-0 flex h-full w-10 items-center justify-center text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]"
+          aria-label={showManagementToken ? t('echoflowApiOfficialLogin.hideManagementToken') : t('echoflowApiOfficialLogin.showManagementToken')}>
+          {showManagementToken ? <EyeOff size={16} /> : <Eye size={16} />}
+        </button>
+      </div>
+      <Button size="md" onClick={() => void saveAccount()} loading={busy === 'bind'}
+        disabled={isWriting || !credentials.userId.trim() || !credentials.managementToken.trim()}>
+        {account ? t('echoflowApiOfficialLogin.updateToken') : t('echoflowApiOfficialLogin.bindAccount', { endpoint: endpointLabels.main })}
+      </Button>
+      <Button variant="secondary" size="md" disabled={isWriting} onClick={() => {
+        setCredentials({ userId: account?.userId ?? '', managementToken: '' })
+        setShowManagementToken(false)
+        setCredentialEditor(false)
+      }}>
+        {t('echoflowApiOfficialLogin.cancel')}
+      </Button>
+    </div>
   )
 
   const loginHost = loginPaneHost?.current
-  const loginPane = login && (
+  const loginPane = login && !login.echoflowsihub && (
     <section
       aria-labelledby={loginTitleId}
       className={loginHost ? 'absolute inset-0 flex overflow-hidden bg-[var(--color-surface)]' : 'flex min-h-0 flex-1'}
@@ -556,7 +557,7 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
       <div className="mx-auto flex min-w-0 w-full max-w-[1120px] flex-col gap-4 px-10 pt-9 pb-4">
         <SettingsPageHeader
           titleId={loginTitleId}
-          title={login.echoflowsihub ? t('echoflowsihub.signIn') : t('echoflowApiOfficialLogin.signIn')}
+          title={t('echoflowApiOfficialLogin.signIn')}
           description={endpointLabels[login.endpoint]}
           action={<Button ref={cancelButtonRef} variant="secondary" size="base" onClick={cancelLogin}>{t('echoflowApiOfficialLogin.cancel')}</Button>}
         />
@@ -567,184 +568,100 @@ export function EchoFlowAPIOfficialLogin({ onAddFromToken, onBindingChange, logi
     </section>
   )
 
+  const messages = ({ error, notice, loadError }: LineFeedback) => <>
+    {loadError && <p role="alert" className="text-sm text-[var(--color-error)]">{loadError}</p>}
+    {error && <p role="alert" className="text-sm text-[var(--color-error)]">{error}</p>}
+    {notice && <p role="status" className="text-sm text-[var(--color-text-secondary)]">{notice}</p>}
+  </>
+  const mainLogin = canSignIn && <Button ref={signInButtonRef} size="md" variant={isLive(account) ? 'secondary' : 'primary'}
+    onClick={() => signIn()} disabled={isWriting || !!login}>{t('echoflowApiOfficialLogin.signIn')}</Button>
+  const refreshDedicated = async () => {
+    const current = startEchoFlowSiHub('refresh')
+    try {
+      if (echoflowsihub?.loggedIn && echoflowsihub.bindingId) {
+        await echoflowApi.echoflowsihubSync(echoflowsihub.subject, echoflowsihub.bindingId)
+        if (current()) await useProviderStore.getState().fetchProviders()
+      }
+    } catch (error) {
+      if (!current()) return
+      const unavailable = error instanceof ApiError && error.status === 409
+      setLineFeedback('dedicated', { error: t(unavailable ? 'echoflowsihub.modelUnavailable' : 'echoflowsihub.catalogFailed') })
+    } finally {
+      if (current()) await loadEchoFlowSiHub(current).catch(() => {
+        if (current()) setLineFeedback('dedicated', { loadError: t('echoflowApiOfficialLogin.loadFailed') })
+      })
+      if (current()) setLineFeedback('dedicated', { busy: undefined })
+    }
+  }
+
   return (<>
-    <div className={login && !loginHost ? 'hidden' : 'flex flex-col gap-3'} aria-hidden={login && !loginHost ? true : undefined}>
-      {/* `tablist`, not the default `radiogroup`: switching endpoints swaps the
-          whole panel below it — summary, credential fields, and token list are
-          per-endpoint — so a screen reader should announce a tab with a
-          panel, not a selected value in a set. */}
-      <SegmentedControl
-        items={endpointSegments}
-        value={selectedEndpoint}
-        onChange={(endpoint) => {
-          setSelectedEndpoint(endpoint)
-          setShowManagementToken(false)
-        }}
-        label={t('echoflowApiOfficialLogin.endpointSwitch')}
-        as="tablist"
-        appearance="raised"
-        size="sm"
-        layout="fill"
-      />
-      <p className="text-xs text-[var(--color-text-tertiary)]">{t('echoflowApiOfficialLogin.endpointHint')}</p>
-
-      {canSignIn && selectedEndpoint === 'dedicated' && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button ref={echoflowsihubButton} size="md" onClick={() => signIn(true)} disabled={isWriting}>
-            {t('echoflowsihub.signIn')}
-          </Button>
-          {echoflowsihub?.loggedIn && (
-            <>
-              <span className="text-sm text-[var(--color-text-secondary)]" role="status">
-                {echoflowsihub.name || echoflowsihub.subject}
-              </span>
-              <Button variant="secondary" size="sm" onClick={() => void logoutEchoFlowSiHub()} disabled={isWriting} loading={busy === 'echoflowsihubLogout'}>
-                {t('echoflowsihub.logout')}
-              </Button>
-            </>
-          )}
-        </div>
-      )}
-
-      {credentialEditor === selectedEndpoint ? (
-        credentialForm
-      ) : account ? (
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-0 flex-1 text-sm text-[var(--color-text-secondary)]">{accountSummary}</div>
-            <div className="flex shrink-0 items-center gap-2">
-              {canSignIn && (
-                <Button ref={signInButtonRef} variant={selectedEndpoint === 'dedicated' ? 'secondary' : 'primary'} size="sm" onClick={() => signIn()} disabled={isWriting}>
-                  {t('echoflowApiOfficialLogin.signIn')}
-                </Button>
-              )}
-              <Button variant="secondary" size="sm" onClick={() => setCredentialEditor(selectedEndpoint)}>
-                {t('echoflowApiOfficialLogin.updateToken')}
-              </Button>
-              {account.live !== false && (
-                <Button variant="secondary" size="sm" icon={<RefreshCw className="h-4 w-4" />} onClick={refreshAccount} disabled={isWriting} loading={busy === 'refresh'}>
-                  {t('echoflowApiOfficialLogin.refresh')}
-                </Button>
-              )}
-              <Button variant="secondary" size="sm" icon={<Unlink className="h-4 w-4" />} onClick={() => void disconnectAccount()} disabled={isWriting} loading={busy === 'disconnect'}>
-                {t('echoflowApiOfficialLogin.unbind')}
-              </Button>
-            </div>
-          </div>
-          {account.live === false && (
-            <p className="text-xs text-[var(--color-text-tertiary)]">{t('echoflowApiOfficialLogin.needsRelogin')}</p>
-          )}
-        </div>
-      ) : (
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            {canSignIn && (
-              <Button ref={signInButtonRef} variant={selectedEndpoint === 'dedicated' ? 'secondary' : 'primary'} size="md" onClick={() => signIn()} disabled={isWriting}>
-                {t('echoflowApiOfficialLogin.signIn')}
-              </Button>
-            )}
-            {/* Reachable before sign-in too: this is where a new account is
-                registered, so the link cannot wait for an account to exist. */}
-            <Button variant="secondary" size="md" icon={<ExternalLink className="h-4 w-4" />} onClick={openConsole}>
-              {t('echoflowApiOfficialLogin.openConsole')}
+    <div className={loginPane && !loginHost ? 'hidden' : 'divide-y divide-[var(--color-border-separator)] rounded-[var(--radius-xl)] border border-[var(--color-border)]'}>
+      <EchoFlowChannels onChannelSaved={onChannelSaved} endpoint="dedicated" account={accounts.dedicated} oauth={echoflowsihub}
+        busy={!!feedback.dedicated.busy} currency={currency} onAddFromToken={onAddFromToken}
+        refresh={echoflowsihub?.loggedIn ? () => void refreshDedicated() : undefined}
+        login={canSignIn && !echoflowsihub?.loggedIn && !login?.echoflowsihub &&
+          <Button ref={echoflowsihubButton} size="md" onClick={() => signIn(true)} disabled={!!login || !!feedback.dedicated.busy}
+            icon={<ExternalLink size={14} strokeWidth={1.75} />}>{t('echoflowsihub.signIn')}</Button>}
+        actions={<>
+          {echoflowsihub?.loggedIn && <Button variant="secondary" size="sm" onClick={() => void logoutEchoFlowSiHub()} disabled={!!feedback.dedicated.busy}>
+            {t('echoflowsihub.logout')}
+          </Button>}
+          {accounts.dedicated && <>
+            <span className="text-xs">{[accounts.dedicated.username, t('echoflowApiOfficialLogin.userIdSummary', { id: accounts.dedicated.userId })].filter(Boolean).join(' · ')}</span>
+            {isLive(accounts.dedicated) && <Button variant="secondary" size="sm" disabled={!!feedback.dedicated.busy}
+              onClick={() => void refreshLine('dedicated', startOperation('dedicated', 'refresh'))}>{t('echoflowsihub.legacyRefresh')}</Button>}
+            <Button variant="secondary" size="sm" disabled={!!feedback.dedicated.busy} aria-haspopup="dialog"
+              onClick={() => setDisconnectUser(accounts.dedicated?.userId)}>
+              {t('echoflowsihub.legacyDisconnect')}
             </Button>
-          </div>
-          <details>
-            <summary className="w-fit cursor-pointer text-xs text-[var(--color-text-secondary)]">
-              {t('echoflowApiOfficialLogin.manualBind')}
-            </summary>
-            <div className="mt-2">{credentialForm}</div>
-          </details>
-        </div>
-      )}
-
-      {/* Feedback sits between the action that produced it and the token list,
-          not at the bottom of the card where the failing button is off-screen. */}
-      {[loadError, error].map((message) => message && (
-        <p
-          key={message}
-          role="alert"
-          className="rounded-[var(--radius-md)] bg-[var(--color-error-container)] px-3 py-2 text-[13px] text-[var(--color-on-error-container)]"
-        >
-          {message}
-        </p>
-      ))}
-      {notice && (
-        <p role="status" className="rounded-[var(--radius-md)] bg-[var(--color-surface-container-high)] px-3 py-2 text-[13px] text-[var(--color-text-secondary)]">
-          {notice}
-        </p>
-      )}
-
-      {account && (
-        <div className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex min-w-0 items-baseline gap-2">
-              <div className="text-sm font-medium text-[var(--color-text-primary)]">{t('echoflowApiOfficialLogin.callTokens')}</div>
-              <div className="text-xs text-[var(--color-text-tertiary)]">{t('echoflowApiOfficialLogin.callTokensHint')}</div>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {account.live !== false && (
-                <Button variant="secondary" size="sm" icon={<Plus className="h-4 w-4" />} onClick={() => void createToken()} disabled={isWriting} loading={busy === 'createToken'}>
-                  {t('echoflowApiOfficialLogin.createToken')}
-                </Button>
-              )}
-              <Button variant="secondary" size="sm" icon={<ExternalLink className="h-4 w-4" />} onClick={openConsole}>
-                {t('echoflowApiOfficialLogin.openConsole')}
-              </Button>
-            </div>
-          </div>
-
-          {tokenOptions.length > 0 ? (
-            <div className="flex flex-col gap-1.5">
-              {tokenOptions.map((token) => {
-                const alreadyAdded = endpointProviders.some((p) =>
-                  p.credentialSource?.kind === 'echoflow-token' &&
-                  p.credentialSource.endpoint === selectedEndpoint &&
-                  p.credentialSource.tokenId === token.id,
-                )
-                return (
-                  <button
-                    key={token.id}
-                    type="button"
-                    onClick={() => {
-                      if (alreadyAdded) return
-                      onAddFromToken({
-                        endpoint: selectedEndpoint,
-                        tokenId: token.id,
-                        tokenName: token.name,
-                        keyPreview: token.keyPreview,
-                        remainQuota: token.remainQuota,
-                        unlimitedQuota: token.unlimitedQuota,
-                      })
-                    }}
-                    disabled={alreadyAdded}
-                    className={`flex items-center gap-2.5 rounded-[var(--radius-md)] border px-3 py-2 text-left transition-colors ${
-                      alreadyAdded
-                        ? 'cursor-not-allowed border-[var(--color-border)] bg-[var(--color-surface-container-lowest)]'
-                        : 'border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] hover:border-[var(--color-brand)] hover:bg-[var(--color-surface-hover)]'
-                    }`}
-                  >
-                    <span className="flex min-w-0 flex-1 items-center gap-2">
-                      <span className="truncate text-sm text-[var(--color-text-primary)]">{token.name}</span>
-                      <span className="shrink-0 font-mono text-xs text-[var(--color-text-tertiary)]">{token.keyPreview}</span>
-                      {token.status && <span className="shrink-0 text-xs text-[var(--color-text-tertiary)]">{token.status}</span>}
-                      {(token.unlimitedQuota || token.remainQuota !== undefined) && <span className="shrink-0 text-xs text-[var(--color-text-secondary)]">{token.unlimitedQuota ? t('echoflowApiOfficialLogin.unlimitedQuota') : currency.format(token.remainQuota!)}</span>}
-                    </span>
-                    {alreadyAdded ? (
-                      <span className="shrink-0 text-xs text-[var(--color-text-tertiary)]">{t('echoflowApiOfficialLogin.added')}</span>
-                    ) : (
-                      <CirclePlus size={18} strokeWidth={1.75} className="shrink-0 text-[var(--color-brand)]" aria-hidden="true" />
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          ) : (
-            <p className="text-xs text-[var(--color-text-tertiary)]">{t('echoflowApiOfficialLogin.noTokens')}</p>
-          )}
-        </div>
-      )}
+          </>}
+          <p className="w-full text-xs text-[var(--color-text-secondary)]">
+            {t(echoflowsihub?.loggedIn ? 'echoflowsihub.logoutHint' : 'echoflowsihub.permissions')}
+          </p>
+        </>}
+        feedback={<>
+          {login?.echoflowsihub && <div className="flex flex-wrap items-center gap-2" onKeyDown={event => {
+            if (event.key === 'Escape') cancelLogin()
+          }}>
+            <span role="status" className="text-sm">{t(syncFailed ? 'echoflowsihub.syncFailed' : 'echoflowsihub.waiting')}</span>
+            <Button size="sm" variant="secondary" onClick={() => void getDesktopHost().echoFlow.checkLogin?.(login.id)}>
+              {t(syncFailed ? 'common.retry' : 'echoflowsihub.check')}
+            </Button>
+            <Button size="sm" variant="secondary" autoFocus onClick={cancelLogin}>{t('common.cancel')}</Button>
+          </div>}
+          {messages(feedback.dedicated)}
+        </>} />
+      <EchoFlowChannels onChannelSaved={onChannelSaved} endpoint="main" account={account} summary={account ? accountSummary : undefined} currency={currency}
+        onAddFromToken={onAddFromToken} busy={!!busy} refresh={isLive(account) ? refreshAccount : undefined} createToken={createToken}
+        login={!isLive(account) && mainLogin}
+        actions={<>
+          {isLive(account) && mainLogin}
+          <Button variant="secondary" size="sm" onClick={() => setCredentialEditor(true)}>
+            {account ? t('echoflowApiOfficialLogin.updateToken') : t('echoflowApiOfficialLogin.manualBind')}
+          </Button>
+          {account && <Button variant="secondary" size="sm" icon={<Unlink size={14} strokeWidth={1.75} />}
+            onClick={() => void disconnectAccount('main')} disabled={isWriting} loading={busy === 'disconnect'}>
+            {t('echoflowApiOfficialLogin.unbind')}
+          </Button>}
+          {account && <p className="w-full text-xs text-[var(--color-text-secondary)]">{t('echoflowsihub.unbindHint')}</p>}
+        </>}
+        feedback={<>
+          {account?.live === false && <p className="text-xs">{t('echoflowApiOfficialLogin.needsRelogin')}</p>}
+          {credentialEditor && credentialForm}
+          {messages(feedback.main)}
+        </>} />
     </div>
+    {disconnectUser && accounts.dedicated?.userId === disconnectUser && (
+      <ActionDialog open title={t('echoflowsihub.legacyDisconnect')} onClose={() => setDisconnectUser(undefined)}
+        body={t('echoflowsihub.disconnectHint', { id: disconnectUser })}
+        actions={[
+          { label: t('common.cancel'), onClick: () => setDisconnectUser(undefined) },
+          { label: t('echoflowsihub.legacyDisconnect'), variant: 'danger', onClick: () => {
+            setDisconnectUser(undefined)
+            void disconnectAccount('dedicated')
+          } },
+        ]} />
+    )}
     {loginPane && (loginHost ? createPortal(loginPane, loginHost) : loginPane)}
   </>)
 }

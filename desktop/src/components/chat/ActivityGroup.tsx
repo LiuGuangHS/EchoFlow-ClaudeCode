@@ -1,4 +1,5 @@
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useWorkbenchPreferences } from '@/stores/workbenchPreferences'
 import { getDisclosure, setDisclosure } from '../../lib/disclosureMemory'
 import { toolResultImagesFor, type ToolResultImageExtraction } from '@/lib/toolResultContent'
 import { Check, ChevronRight, CirclePause, CircleX, LoaderCircle } from 'lucide-react'
@@ -109,6 +110,7 @@ export const ActivityGroup = memo(function ActivityGroup({
   presentation = 'inline',
 }: Props) {
   const t = useTranslation()
+  const detailed = useWorkbenchPreferences(state => state.activityDisplay === 'detailed')
   const [sheetOpen, setSheetOpen] = useState(false)
   /** null = follow the run's own state; set = the reader decided. */
   const [pinnedCollapsedLocal, setPinnedCollapsedLocal] = useState<boolean | null>(null)
@@ -146,7 +148,7 @@ export const ActivityGroup = memo(function ActivityGroup({
   // reader while they were trying to watch it.
   // Open in the same render the request arrives in, so the row is in the DOM
   // for the scroll that follows; the effect above makes it stick.
-  const collapsed = revealsHere ? false : (pinnedCollapsed ?? !isLive)
+  const collapsed = revealsHere ? false : (pinnedCollapsed ?? (!isLive && !detailed))
   const rowProps = {
     resultMap,
     childToolCallsByParent,
@@ -181,7 +183,7 @@ export const ActivityGroup = memo(function ActivityGroup({
     .filter((segment, index) => segments.findIndex((other) => other.icon === segment.icon) === index)
     .slice(0, MAX_HEADER_ICONS)
 
-  if (presentation === 'sheet') {
+  if (presentation === 'sheet' && !detailed) {
     const lastToolStep = [...steps].reverse().find((step) => step.kind === 'tool')
     const liveToolCall = showsProgress && lastToolStep?.kind === 'tool' ? lastToolStep.toolCall : null
     const timeline = (

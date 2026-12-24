@@ -1,3 +1,4 @@
+import { supportsClaudeFast, supportsClaudeXHigh } from '../../../../src/shared/runtimeModes'
 import { MODEL_SLOTS, type ModelSlot } from '@/lib/providerModelContext'
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -16,7 +17,8 @@ import {
 import { useTranslation } from '../../i18n'
 import { useChatStore } from '../../stores/chatStore'
 import { useProviderStore } from '../../stores/providerStore'
-import { formatTokenLimit, isMagpieProvider, useMagpieStore } from '../../stores/magpieStore'
+import { providersApi } from '@/api/providers'
+import { formatTokenLimit, isMagpieProvider } from '../../stores/magpieStore'
 import { DRAFT_RUNTIME_SELECTION_KEY, useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import type { MagpieModel, ModelMapping, SavedProvider } from '../../types/provider'
@@ -270,7 +272,7 @@ function buildProviderChoices(
   openAIOfficialLoggedIn: boolean,
   grokOfficialLoggedIn: boolean,
   deepSeekAccountLoggedIn: boolean,
-  magpieCatalog: readonly MagpieModel[] | null = null,
+  magpieCatalogs: ReadonlyMap<SavedProvider, MagpieModel[]>,
   describeMagpieModel: (model: MagpieModel) => string = (model) => model.displayName,
 ): ModelProviderChoice[] {
   const claudeOfficialModels = activeId === null && availableModels.length > 0
@@ -309,11 +311,12 @@ function buildProviderChoices(
   }
 
   for (const provider of providers) {
+    const magpieCatalog = magpieCatalogs.get(provider)
     choices.push({
       providerId: provider.id,
       providerName: provider.name,
       isDefault: activeId === provider.id,
-      models: isMagpieProvider(provider) && magpieCatalog?.length
+      models: magpieCatalog?.length
         ? buildMagpieProviderModels(provider, labels, magpieCatalog, describeMagpieModel)
         : buildProviderModels(provider, labels),
     })
@@ -371,6 +374,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
   const fetchGrokOAuthStatus = useHahaGrokOAuthStore((s) => s.fetchStatus)
   const deepSeekOAuthStatus = useHahaDeepSeekOAuthStore((s) => s.status)
   const fetchDeepSeekOAuthStatus = useHahaDeepSeekOAuthStore((s) => s.fetchStatus)
+  const fastModeStatus = useChatStore(state => runtimeKey ? state.sessions[runtimeKey]?.fastModeStatus : undefined)
   const runtimeSelection = useSessionRuntimeStore((state) =>
     runtimeKey ? state.selections[runtimeKey] : undefined,
   )
@@ -510,7 +514,25 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     [t],
   )
 
-  const magpieCatalog = useMagpieStore((store) => store.state?.models ?? null)
+  // Keep rows tied to the exact saved record. An edit can change the gateway
+  // or credential without changing its ID while a request is still in flight.
+  const [magpieCatalogs, setMagpieCatalogs] = useState(() => new Map<SavedProvider, MagpieModel[]>())
+  useEffect(() => {
+    setMagpieCatalogs(previous => previous.size ? new Map([...previous].filter(([record]) => providers.includes(record))) : previous)
+  }, [providers])
+  useEffect(() => {
+    if (!open || !isRuntimeScoped || runtimeChoices !== undefined) return
+    let active = true
+    for (const provider of providers) {
+      if (!isMagpieProvider(provider) || (lockedProviderId !== undefined && provider.id !== lockedProviderId)) continue
+      void providersApi.magpie(false, provider.id).then(({ models }) => {
+        if (active) setMagpieCatalogs(previous => new Map(previous).set(provider, models ?? []))
+      }).catch(() => {
+        // A failed refresh leaves this record's last catalog or mapped slots visible.
+      })
+    }
+    return () => { active = false }
+  }, [open, isRuntimeScoped, runtimeChoices, providers, lockedProviderId])
   const describeMagpieModel = useCallback((model: MagpieModel) => [
     model.displayName,
     model.contextWindow !== undefined
@@ -536,11 +558,11 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
       openAIOAuthStatus?.loggedIn === true && !savedProvidersOnly,
       grokOAuthStatus?.loggedIn === true && !savedProvidersOnly,
       deepSeekOAuthStatus?.loggedIn === true && !savedProvidersOnly,
-      magpieCatalog,
+      magpieCatalogs,
       describeMagpieModel,
     ))],
     [
-      magpieCatalog,
+      magpieCatalogs,
       describeMagpieModel,
       leadingChoices,
       savedProvidersOnly,
@@ -669,7 +691,9 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
   const runtimeEffortUnset = runtimeKey === undefined &&
     controlledRuntimeSelection !== undefined &&
     controlledRuntimeSelection.effortLevel === undefined
-  const runtimeEffortLabel = selectedRuntimeEffort
+  const showClaudeModes = runtimeKey !== undefined && activeRuntimeSelection?.providerId === null && lockedProviderId === undefined
+  const ultracode = showClaudeModes && activeRuntimeSelection?.ultracode === true
+  const runtimeEffortLabel = ultracode ? 'Ultracode' : selectedRuntimeEffort
     ? runtimeEffortUnset ? t('model.effortUnset') : effortLabels[selectedRuntimeEffort]
     : undefined
   const runtimeEffortOptions = supportedRuntimeEfforts === undefined
@@ -677,6 +701,10 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     : EFFORT_OPTIONS.filter((option) => supportedRuntimeEfforts.includes(option.value))
   const showEffortPill = canEditRuntimeEffort && !!selectedRuntimeEffort && runtimeEffortOptions.length > 0
   const showOpenAIFastMode = activeRuntimeSelection?.providerId === OPENAI_OFFICIAL_PROVIDER_ID && lockedProviderId === undefined
+
+  const fastLabel = showClaudeModes ? 'Claude Fast' : t('model.openAIFastMode')
+  const fastEnabled = showClaudeModes ? activeRuntimeSelection?.claudeFastMode === true
+    : showOpenAIFastMode && activeRuntimeSelection?.openAIFastMode === true
 
   const navigateToProviderSettings = useCallback(() => {
     setOpen(false)
@@ -687,11 +715,6 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
   const openSelector = useCallback(() => {
     if (disabled) return
     setEffortOpen(false)
-    // Magpie's catalog changes in Magpie; read it again (the server caches it briefly).
-    if (useProviderStore.getState().providers.some(isMagpieProvider)) {
-      void useMagpieStore.getState().refresh()
-    }
-
     if (runtimeChoices !== undefined || !isRuntimeScoped || providerChoices.length > 0) {
       setOpen(true)
       return
@@ -790,12 +813,14 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     handleRuntimeSelect({
       ...activeRuntimeSelection,
       effortLevel: level,
+      ...(ultracode ? { ultracode: false } : {}),
     })
   }
 
-  const handleOpenAIFastModeChange = (enabled: boolean) => {
-    if (!activeRuntimeSelection || !showOpenAIFastMode) return
-    handleRuntimeSelect({ ...activeRuntimeSelection, openAIFastMode: enabled })
+  const handleFastModeChange = (enabled: boolean) => {
+    if (!activeRuntimeSelection) return
+    if (showOpenAIFastMode) handleRuntimeSelect({ ...activeRuntimeSelection, openAIFastMode: enabled })
+    if (showClaudeModes) handleRuntimeSelect({ ...activeRuntimeSelection, claudeFastMode: enabled })
   }
 
   const hasMatchingModels = isRuntimeScoped
@@ -901,6 +926,12 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                             providerId: choice.providerId,
                             modelId: model.id,
                             ...(nextEffort ? { effortLevel: nextEffort } : {}),
+                            ...(choice.providerId === null && showClaudeModes ? {
+                              ...(activeRuntimeSelection?.claudeFastMode !== undefined && supportsClaudeFast(model.id)
+                                ? { claudeFastMode: activeRuntimeSelection.claudeFastMode } : {}),
+                              ...(activeRuntimeSelection?.ultracode !== undefined && supportsClaudeXHigh(model.id)
+                                ? { ultracode: activeRuntimeSelection.ultracode } : {}),
+                            } : {}),
                             ...(choice.providerId === OPENAI_OFFICIAL_PROVIDER_ID &&
                               activeRuntimeSelection?.providerId === OPENAI_OFFICIAL_PROVIDER_ID &&
                               activeRuntimeSelection.openAIFastMode !== undefined
@@ -1069,7 +1100,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
             ref={effortButtonRef}
             type="button"
             disabled={disabled || lockedProviderId !== undefined}
-            aria-label={`${t('model.effort')}: ${runtimeEffortLabel}${showOpenAIFastMode && activeRuntimeSelection?.openAIFastMode ? ` · ${t('model.openAIFastMode')}` : ''}`}
+            aria-label={`${t('model.effort')}: ${runtimeEffortLabel}${fastEnabled ? ` · ${fastLabel}` : ''}`}
             aria-expanded={effortOpen}
             onClick={() => {
               if (disabled) return
@@ -1087,8 +1118,8 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
             <span className="inline-flex h-[18px] items-center rounded-full bg-[var(--color-surface-container)] px-1.5 text-[11px]">
               {runtimeEffortLabel}
             </span>
-            {showOpenAIFastMode && activeRuntimeSelection?.openAIFastMode && (
-              <span className="text-[11px] text-[var(--color-text-secondary)]">{t('model.openAIFastMode')}</span>
+            {fastEnabled && (
+              <span className="text-[11px] text-[var(--color-text-secondary)]">{fastLabel}</span>
             )}
             <ChevronDown aria-hidden="true" size={12} strokeWidth={2} className="flex-shrink-0" />
           </button>
@@ -1100,13 +1131,17 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
           open={effortOpen}
           anchorRef={effortButtonRef}
           options={runtimeEffortOptions.map((option) => option.value)}
-          value={runtimeEffortUnset ? null : selectedRuntimeEffort}
+          value={ultracode ? 'xhigh' : runtimeEffortUnset ? null : selectedRuntimeEffort}
           labels={effortLabels}
           ariaLabel={t('model.effort')}
           onChange={handleRuntimeEffortSelect}
-          {...(showOpenAIFastMode ? {
-            fastMode: activeRuntimeSelection?.openAIFastMode === true,
-            onFastModeChange: handleOpenAIFastModeChange,
+          fastMode={fastEnabled}
+          fastModeStatus={fastModeStatus}
+          onFastModeChange={showOpenAIFastMode || showClaudeModes ? handleFastModeChange : undefined}
+          {...(showClaudeModes && activeRuntimeSelection ? {
+            claudeModel: activeRuntimeSelection.modelId,
+            ultracode,
+            onUltracodeChange: (enabled: boolean) => handleRuntimeSelect({ ...activeRuntimeSelection, ultracode: enabled }),
           } : {})}
           onClose={() => setEffortOpen(false)}
         />

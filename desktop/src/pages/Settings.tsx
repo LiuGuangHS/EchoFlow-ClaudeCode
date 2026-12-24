@@ -8,10 +8,12 @@ import {
   ChartNoAxesColumn,
   Cpu,
   Database,
+  Globe,
   HeartPulse,
   Info,
   MessageSquare,
   Mic,
+  Monitor,
   MousePointer2,
   Network,
   PawPrint,
@@ -34,6 +36,7 @@ import { usePluginStore } from '../stores/pluginStore'
 import { PluginList } from '../components/plugins/PluginList'
 import { PluginDetail } from '../components/plugins/PluginDetail'
 import { ComputerUseSettings } from './ComputerUseSettings'
+import { BrowserUseSettings } from './BrowserUseSettings'
 import { McpSettings } from './McpSettings'
 import { TerminalSettings } from './TerminalSettings'
 import { DiagnosticsSettings } from './DiagnosticsSettings'
@@ -43,6 +46,8 @@ import { PetSettings } from '../features/pets/PetSettings'
 import { useUIStore, type SettingsTab } from '../stores/uiStore'
 import { AgentManager } from '../components/settings/AgentManager'
 import { H5AccessSettings } from './settings/H5AccessSettings'
+import { RemoteHostSettings } from './settings/RemoteHostSettings'
+import { SettingsSearch } from './settings/SettingsSearch'
 import { GeneralSettings } from './settings/GeneralSettings'
 import { VoiceInputSettings } from './settings/VoiceInputSettings'
 import { AboutSettings } from './settings/AboutSettings'
@@ -85,11 +90,13 @@ const SETTINGS_NAV_GROUPS: { label: TranslationKey; entries: SettingsNavEntry[] 
       { tab: 'mcp', icon: Plug, label: 'settings.tab.mcp' },
       { tab: 'memory', icon: BookOpen, label: 'settings.tab.memory' },
       { tab: 'computerUse', icon: MousePointer2, label: 'settings.tab.computerUse' },
+      { tab: 'browserUse', icon: Globe, label: 'settings.browserUse.title' },
     ],
   },
   {
     label: 'settings.navGroup.access',
     entries: [
+      { tab: 'remoteHosts', icon: Monitor, label: 'remoteHost.title' },
       { tab: 'h5Access', icon: QrCode, label: 'settings.tab.h5Access' },
       { tab: 'adapters', icon: MessageSquare, label: 'settings.tab.adapters' },
     ],
@@ -142,6 +149,9 @@ export function DesktopSettings() {
           className="w-[216px] flex-shrink-0 flex flex-col overflow-y-auto border-r border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-[18px]"
         >
           <div className="px-2.5 pb-2 text-xs font-semibold text-[var(--color-text-tertiary)]">{t('settings.title')}</div>
+          <div className="mb-3 shrink-0">
+            <SettingsSearch onSelect={tab => useUIStore.getState().setPendingSettingsTab(tab)} />
+          </div>
           <div className="flex flex-col gap-3">
             {SETTINGS_NAV_GROUPS.map(({ label, entries }) => (
               <div key={label} role="group" aria-labelledby={label} className="flex flex-col gap-px">
@@ -176,6 +186,7 @@ export function DesktopSettings() {
               {activeTab === 'network' && <NetworkSettings />}
               {activeTab === 'data' && <DataSettings />}
               {activeTab === 'voice' && <VoiceInputSettings />}
+              {activeTab === 'remoteHosts' && <RemoteHostSettings />}
               {activeTab === 'h5Access' && <H5AccessSettings />}
               {activeTab === 'adapters' && <AdapterSettings />}
               {activeTab === 'terminal' && <TerminalSettings showPreferences />}
@@ -186,6 +197,7 @@ export function DesktopSettings() {
               {activeTab === 'plugins' && <PluginSettings />}
               {activeTab === 'pets' && <PetSettings />}
               {activeTab === 'computerUse' && <ComputerUseSettings />}
+              {activeTab === 'browserUse' && <BrowserUseSettings />}
               {activeTab === 'trace' && <TraceList />}
               {activeTab === 'diagnostics' && <DiagnosticsSettings />}
               {activeTab === 'about' && <AboutSettings />}

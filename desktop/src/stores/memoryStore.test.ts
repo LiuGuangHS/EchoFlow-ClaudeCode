@@ -44,7 +44,7 @@ const file = (path: string) => ({
 })
 
 beforeEach(() => {
-  vi.clearAllMocks()
+  for (const method of Object.values(memoryApiMock)) method.mockReset()
   useMemoryStore.setState({
     projects: [],
     files: [],
@@ -138,6 +138,102 @@ describe('memoryStore request ownership', () => {
       isLoadingFile: false,
       error: null,
     })
+  })
+
+  it('keeps typing that started after a reload, even if the disk lists no longer include the file', async () => {
+    const original = { ...file('MEMORY.md'), content: 'original' }
+    useMemoryStore.setState({
+      projects: [project('demo')], selectedProjectId: 'demo', files: [original],
+      selectedFile: original, draftContent: original.content,
+    })
+    const read = deferred<{ file: typeof original }>()
+    memoryApiMock.readFile.mockReturnValueOnce(read.promise)
+    memoryApiMock.listFiles.mockResolvedValueOnce({ files: [] })
+    memoryApiMock.listProjects.mockResolvedValueOnce({ projects: [project('other', true)] })
+    const store = useMemoryStore.getState()
+    const reload = store.openFile('demo', original.path)
+    const files = store.fetchFiles('demo')
+    const projects = store.fetchProjects()
+    store.updateDraft('new text')
+    await Promise.all([files, projects])
+    read.resolve({ file: { ...original, content: 'stale' } })
+    await expect(reload).resolves.toBe(false)
+    expect(useMemoryStore.getState()).toMatchObject({
+      selectedProjectId: 'demo', selectedFile: original, draftContent: 'new text',
+      isLoadingProjects: false, isLoadingFiles: false, isLoadingFile: false,
+    })
+  })
+
+  it('ignores a stale list that predates the current file selection', async () => {
+    const list = deferred<{ files: ReturnType<typeof file>[] }>()
+    memoryApiMock.listFiles.mockReturnValueOnce(list.promise)
+    const other = { ...file('other.md'), content: 'other' }
+    memoryApiMock.readFile.mockResolvedValueOnce({ file: other })
+    useMemoryStore.setState({ selectedProjectId: 'demo' })
+    const pending = useMemoryStore.getState().fetchFiles('demo')
+    await useMemoryStore.getState().openFile('demo', other.path)
+    list.resolve({ files: [file('MEMORY.md')] })
+    await pending
+    expect(useMemoryStore.getState()).toMatchObject({
+      selectedFile: other, draftContent: 'other', isLoadingFiles: false,
+    })
+  })
+
+  it('uses the revision returned by each read and save and keeps a conflicting draft intact', async () => {
+    const original = { ...file('MEMORY.md'), content: 'old', revision: 'read-token' }
+    useMemoryStore.setState({ selectedProjectId: 'demo', files: [original] })
+    memoryApiMock.readFile.mockResolvedValueOnce({ file: original })
+    memoryApiMock.listFiles.mockResolvedValueOnce({ files: [original] })
+    memoryApiMock.saveFile.mockResolvedValueOnce({ ok: true, file: { ...file('MEMORY.md'), revision: 'save-token' } })
+      .mockRejectedValueOnce(new Error('changed on disk'))
+    const store = useMemoryStore.getState()
+    await store.openFile('demo', original.path)
+    store.updateDraft('edit')
+    await expect(store.saveFile()).resolves.toBe(true)
+    expect(memoryApiMock.saveFile).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: 'read-token' }))
+    store.updateDraft('new draft')
+    await expect(store.saveFile()).resolves.toBe(false)
+    expect(memoryApiMock.saveFile).toHaveBeenLastCalledWith(expect.objectContaining({ expectedRevision: 'save-token' }))
+    expect(useMemoryStore.getState()).toMatchObject({
+      selectedFile: { content: 'edit', revision: 'save-token' },
+      draftContent: 'new draft', error: 'changed on disk', isSaving: false,
+    })
+  })
+
+  it('does not apply a late save after switching away and reopening the same path', async () => {
+    const save = deferred<{ ok: true; file: ReturnType<typeof file> }>()
+    const original = { ...file('MEMORY.md'), content: 'original' }
+    useMemoryStore.setState({ selectedProjectId: 'demo', selectedFile: original, draftContent: 'old edit' })
+    memoryApiMock.saveFile.mockReturnValueOnce(save.promise)
+    memoryApiMock.readFile.mockResolvedValueOnce({ file: { ...file('other.md'), content: 'other' } })
+      .mockResolvedValueOnce({ file: { ...original, content: 'reopened' } })
+    const store = useMemoryStore.getState()
+    const saving = store.saveFile()
+    await store.openFile('demo', 'other.md')
+    await store.openFile('demo', original.path)
+    save.resolve({ ok: true, file: file('MEMORY.md') })
+    await expect(saving).resolves.toBe(false)
+    expect(useMemoryStore.getState()).toMatchObject({
+      selectedFile: { content: 'reopened' }, draftContent: 'reopened', isSaving: false, lastSavedAt: null,
+    })
+  })
+
+  it('creates exclusively and never jumps back to a created file after navigation', async () => {
+    const list = deferred<{ files: ReturnType<typeof file>[] }>()
+    const other = { ...file('other.md'), content: 'new selection' }
+    useMemoryStore.setState({ selectedProjectId: 'demo' })
+    memoryApiMock.saveFile.mockResolvedValueOnce({ ok: true, file: file('created.md') })
+    memoryApiMock.listFiles.mockReturnValueOnce(list.promise)
+    memoryApiMock.readFile.mockResolvedValueOnce({ file: other })
+    const store = useMemoryStore.getState()
+    const creating = store.createFile('demo', 'created.md', 'new')
+    await Promise.resolve()
+    await store.openFile('demo', other.path)
+    list.resolve({ files: [file('created.md'), other] })
+    await creating
+    expect(memoryApiMock.saveFile).toHaveBeenCalledWith(expect.objectContaining({ createOnly: true }))
+    expect(memoryApiMock.readFile).toHaveBeenCalledTimes(1)
+    expect(useMemoryStore.getState().selectedFile).toEqual(other)
   })
 
   it('advances the saved revision without discarding edits made while saving', async () => {

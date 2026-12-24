@@ -120,13 +120,15 @@ describe('Cloudflare proxy transport', () => {
       socket.end(`HTTP/1.1 ${status} Refused\r\nConnection: close\r\n\r\nsecret-provider-message`)
     })
     const port = await listen(proxy)
-    const transport = await start(`http://127.0.0.1:${port}`)
+    const stages: string[] = []
+    const transport = await start(`http://127.0.0.1:${port}`, { onConnect: stage => stages.push(stage) })
     const socket = connectAddress(transport.edgeAddresses[0]!)
     let received = ''
     socket.on('data', chunk => { received += chunk.toString() })
     await once(socket, 'close')
     expect(requests).toBe(1)
     expect(received).toBe('')
+    expect(stages).toEqual([status === 407 ? 'proxy-auth' : 'connect-failed'])
   })
 
   it.each(['not-an-http-response\r\n\r\n', `HTTP/1.1 200 OK\r\nX-Large: ${'a'.repeat(33 * 1024)}\r\n\r\n`])('rejects malformed or oversized CONNECT response headers', async reply => {

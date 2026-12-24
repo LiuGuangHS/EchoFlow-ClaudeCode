@@ -1,7 +1,11 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$ArtifactsDir,
-  [ValidateSet('x64')][string]$Arch = 'x64'
+  [ValidateSet('x64', 'arm64')][string]$Arch = 'x64',
+  [string]$PreviousInstaller = '',
+  [string]$PreviousInstallerSha256 = '',
+  [string]$ExpectedInstallerSha256 = '',
+  [switch]$RequireStandardUser
 )
 
 Set-StrictMode -Version Latest
@@ -55,7 +59,7 @@ function Remove-SmokeFixture {
 
 function New-SmokeResults {
   $results = [ordered]@{}
-  foreach ($name in @('native-helper-regressions', 'packaged-smoke', 'legacy-profile-startup', 'packaged-profile-no-clr', 'elevated-refusal-no-clr', 'cleanup')) {
+  foreach ($name in @('installer-identity', 'native-helper-regressions', 'packaged-smoke', 'packaged-recovery', 'legacy-profile-refusal', 'legacy-profile-startup', 'previous-version-upgrade', 'packaged-profile-no-clr', 'elevated-refusal-no-clr', 'cleanup')) {
     $results[$name] = [ordered]@{ status = 'unexercised'; reason = 'Not reached.'; evidence = 'No completed assertion.' }
   }
   return $results
@@ -97,28 +101,12 @@ New-Item -ItemType Directory -Path $evidenceDir -Force | Out-Null
 $results = New-SmokeResults
 $failure = ''
 $cleanupFailure = ''
-$activeCheck = 'native-helper-regressions'
+$activeCheck = 'installer-identity'
 $launchNumber = 0
 $transcriptStarted = $false
 try {
   Start-Transcript -LiteralPath (Join-Path $evidenceDir 'transcript.log') -Force | Out-Null
   $transcriptStarted = $true
-# The package step has populated electron-builder's NSIS cache. Exercise the
-# actual helper writer and uninstall result handling before touching install state.
-Push-Location (Join-Path $PSScriptRoot '..\..')
-try {
-  & bun test ./scripts/pr/windows-installer-process-check.test.ts ./scripts/pr/windows-installer-recovery.test.ts
-  if ($LASTEXITCODE -ne 0) {
-    throw 'Native installer helper write or recovery regression failed.'
-  }
-} finally {
-  Pop-Location
-}
-
-$results['native-helper-regressions'] = [ordered]@{ status = 'passed'; reason = 'Targeted native helper tests completed.'; evidence = 'Function-level fixtures only; see diagnostics.log and transcript.log.' }
-$activeCheck = 'packaged-smoke'
-$results['packaged-smoke'].reason = 'Packaged assertions have not all completed (not reached or interrupted).'
-
 $resolvedArtifactsDir = (Resolve-Path -LiteralPath $ArtifactsDir).Path
 $installers = @(Get-ChildItem -LiteralPath $resolvedArtifactsDir -File |
   Where-Object { $_.Name -like "EchoFlow-Code-*-win-$Arch.exe" })
@@ -126,6 +114,54 @@ if ($installers.Count -ne 1) {
   throw "Expected exactly one Windows $Arch installer in $resolvedArtifactsDir, found $($installers.Count)."
 }
 $installer = $installers[0].FullName
+$desktopPackage = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($installers[0].Name -cne "EchoFlow-Code-$($desktopPackage.version)-win-$Arch.exe") {
+  throw "Unexpected Windows installer version for $Arch"
+}
+$nativeArchitecture = @(Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Architecture -Unique)
+$expectedArchitecture = if ($Arch -eq 'arm64') { 12 } else { 9 }
+if ($nativeArchitecture.Count -ne 1 -or $nativeArchitecture[0] -ne $expectedArchitecture) {
+  throw "Installer smoke requires native Windows $Arch"
+}
+$installerHash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash
+if ($ExpectedInstallerSha256 -and $ExpectedInstallerSha256 -ne $installerHash) {
+  throw 'Candidate installer SHA-256 does not match the release receipt'
+}
+if ($PreviousInstaller -or $PreviousInstallerSha256) {
+  if (-not $ExpectedInstallerSha256 -or -not $PreviousInstaller -or
+      [IO.Path]::GetFileName($PreviousInstaller) -cne "EchoFlow-Code-0.7.7-win-$Arch.exe" -or
+      (Get-FileHash -LiteralPath $PreviousInstaller -Algorithm SHA256).Hash -ne $PreviousInstallerSha256) {
+    throw 'Direct upgrade requires both installer receipt digests and the original v0.7.7 package for this architecture'
+  }
+  $PreviousInstaller = (Resolve-Path -LiteralPath $PreviousInstaller).Path
+}
+$signed = $env:ECHOFLOW_WINDOWS_SIGNED -eq 'true'
+if ($signed -and $env:ECHOFLOW_SIGNED_RECOVERY_SHA256 -notmatch '^[a-f0-9]{64}$') {
+  throw 'Signed smoke requires the SignPath recovery SHA-256'
+}
+$results['installer-identity'] = [ordered]@{
+  status = 'passed'; reason = "Native Windows $Arch, $($installers[0].Name)"
+  evidence = "SHA-256 $installerHash"; arch = $Arch; installer = $installers[0].Name; sha256 = $installerHash
+}
+Write-SmokeDiagnostic "Selected $($installers[0].Name) SHA-256 $installerHash"
+if (-not $signed) { Write-SmokeDiagnostic 'Unsigned mode: SmartScreen may prompt. Interactive confirmation remains unexercised.' }
+
+# A downloaded candidate can run on a clean runner without a build cache.
+if ($PreviousInstaller) {
+  $results['native-helper-regressions'].reason = 'Use the native fixture results from the build of this candidate.'
+} else {
+  $activeCheck = 'native-helper-regressions'
+  Push-Location (Join-Path $PSScriptRoot '..\..')
+  try {
+    & bun test ./scripts/pr/windows-installer-process-check.test.ts ./scripts/pr/windows-installer-recovery.test.ts ./scripts/refresh-windows-update-metadata.test.ts
+    if ($LASTEXITCODE -ne 0) { throw 'Native installer helper write or recovery regression failed.' }
+  } finally {
+    Pop-Location
+  }
+  $results['native-helper-regressions'] = [ordered]@{ status = 'passed'; reason = 'Targeted native helper tests completed.'; evidence = 'Function-level fixtures only; see diagnostics.log and transcript.log.' }
+}
+$activeCheck = 'packaged-smoke'
+$results['packaged-smoke'].reason = 'Packaged assertions have not all completed (not reached or interrupted).'
 
 $testRoot = Join-Path ([IO.Path]::GetTempPath()) "cc-haha-installer-smoke-$([Guid]::NewGuid().ToString('N'))"
 $installDir = Join-Path $testRoot '中文 安装目录\EchoFlow Code'
@@ -137,12 +173,13 @@ $uninstaller = Join-Path $installDir 'Uninstall EchoFlow Code.exe'
 $productIdentity = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\..\product.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $recoveryHelper = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\build\recover-legacy-install-data.ps1')).Path
 $processHelper = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\build\check-install-processes.ps1')).Path
+. (Join-Path $PSScriptRoot '..\build\windows-installer-binary.ps1')
 $siblingProcess = $null
 $installProcess = $null
 $bundledHelperProcess = $null
 
 $savedEnvironment = @{}
-foreach ($name in @('APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'CLAUDE_CONFIG_DIR', 'CC_HAHA_APP_PORTABLE_DIR', 'COMPLUS_Version')) {
+foreach ($name in @('APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOME', 'CLAUDE_CONFIG_DIR', 'CC_HAHA_APP_PORTABLE_DIR', 'COMPLUS_Version')) {
   $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
@@ -185,21 +222,45 @@ function Invoke-CheckedProcess {
     [Parameter(Mandatory = $true)][string]$FilePath,
     [Parameter(Mandatory = $true)][string]$Stage,
     [Parameter(Mandatory = $true)][string[]]$Arguments,
-    [int]$TimeoutSeconds = 180
+    [int]$TimeoutSeconds = 180,
+    [switch]$ObserveOldUninstaller
   )
 
   Write-SmokeDiagnostic ("$Stage starting...")
   $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -PassThru
+  $old = $null
   try {
+    if ($ObserveOldUninstaller) {
+      # Pin the actual child handle while NSIS waits for it. The outer setup
+      # can return success even when it installed over a failed uninstaller.
+      $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+      while (-not $process.WaitForExit(100) -and [DateTime]::UtcNow -lt $deadline) {
+        $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($process.Id) AND Name = 'old-uninstaller.exe'"
+        if ($child) {
+          $old = [Diagnostics.Process]::GetProcessById($child.ProcessId)
+          $null = $old.Handle
+          break
+        }
+      }
+      $TimeoutSeconds = [Math]::Max(1, [int]($deadline - [DateTime]::UtcNow).TotalSeconds)
+    }
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
       Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
       throw "$Stage timed out after $TimeoutSeconds seconds."
     }
+    Write-SmokeDiagnostic "$Stage installer exit code $($process.ExitCode)"
     if ($process.ExitCode -ne 0) {
       throw "$Stage failed with process exit code $($process.ExitCode)."
     }
+    if ($ObserveOldUninstaller) {
+      if ($null -eq $old -or -not $old.WaitForExit(5000)) { throw "$Stage missing old uninstaller exit evidence" }
+      Write-SmokeDiagnostic "$Stage old uninstaller exit code $($old.ExitCode)"
+      if ($old.ExitCode -ne 0) { throw "$Stage old uninstaller failed with exit code $($old.ExitCode)" }
+    }
     Write-SmokeDiagnostic ("$Stage completed successfully.")
   } finally {
+    if ($null -ne $old) { $old.Dispose() }
+    if (-not $process.HasExited) { $process.Kill() }
     $process.Dispose()
   }
 }
@@ -284,19 +345,11 @@ function Clear-InstallerFallbackProcesses {
     if ($running.Count -eq 0) { return }
 
     if ((Get-Date) -ge $deadline) {
-      # Deliberately not a throw. Anything surviving this is outside the
-      # script's control (a runner-owned process of the same name), and failing
-      # here would replace the stage's own failure -- which now prints the same
-      # process list -- with a less informative one. Report and let the stage
-      # speak for itself.
-      Write-SmokeDiagnostic ("WARNING: $Context could not clear $($running.Count) matching process(es) within ${TimeoutSeconds}s.")
       Write-InstallerFallbackProcessDiagnostic -Context "$Context (still present after ${TimeoutSeconds}s)"
-      return
+      throw "Cannot attribute no-CLR refusal with unrelated processes still running: $Context"
     }
 
-    foreach ($process in $running) {
-      Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
-    }
+    # Same-name processes can belong to another installation. Only wait here.
     Start-Sleep -Milliseconds 250
   }
 }
@@ -482,8 +535,32 @@ function Invoke-InstalledApplicationSmoke {
   }
 }
 
+function Assert-InstalledPayload {
+  $updater = Join-Path $installDir 'resources\app-update.yml'
+  if (-not (Test-Path -LiteralPath $updater -PathType Leaf) -or (Get-Item -LiteralPath $updater).Length -eq 0) {
+    throw 'Installed application is missing app-update.yml'
+  }
+  $version = (Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion
+  if ($version -notin @($desktopPackage.version, "$($desktopPackage.version).0")) { throw "Unexpected installed version: $version" }
+  & (Join-Path $PSScriptRoot 'windows-installer-artifacts.ps1') -ApplicationDir $installDir -Arch $Arch -ExpectedRecoverySha256 $env:ECHOFLOW_SIGNED_RECOVERY_SHA256
+  if ($signed) {
+    $installedBridge = Get-ChildItem -LiteralPath (Join-Path $installDir 'resources\installer-recovery') -File
+    foreach ($path in @($installer, $appExe, $installedBridge.FullName)) {
+      $signature = Get-AuthenticodeSignature -LiteralPath $path
+      if ($null -eq $signature.SignerCertificate -or $signature.Status -notin @('Valid', 'UnknownError') -or
+          ($env:REQUIRE_TRUSTED_WINDOWS_SIGNATURE -eq 'true' -and $signature.Status -ne 'Valid')) {
+        throw "Installed Authenticode verification failed for $path ($($signature.Status))"
+      }
+    }
+  }
+}
+
 function Invoke-LegacyRecoveryDiagnostic {
-  $packagedBridge = Join-Path $installDir 'resources\installer-recovery\installer-storage-recovery-x86_64-pc-windows-msvc.exe'
+  $packagedBridge = if ($Arch -eq 'arm64') {
+    Join-Path $installDir 'resources\installer-recovery\installer-storage-recovery-aarch64-pc-windows-msvc.exe'
+  } else {
+    Join-Path $installDir 'resources\installer-recovery\installer-storage-recovery-x86_64-pc-windows-msvc.exe'
+  }
   if (-not (Test-Path -LiteralPath $packagedBridge -PathType Leaf)) {
     throw 'Packaged installer storage recovery runtime is missing'
   }
@@ -495,10 +572,17 @@ function Invoke-LegacyRecoveryDiagnostic {
   $target = Join-Path $localAppData $productIdentity.name
   $location = Join-Path $userProfile '.echoflow-storage\active-root.sqlite'
   if (Test-Path -LiteralPath $target) { throw 'The recovery diagnostic requires an absent destination.' }
+  $ready = @(& $recoveryBridge --profile $target --install-dir $installDir)
+  if ($LASTEXITCODE -ne 0 -or $ready.Count -ne 1) { throw 'Packaged recovery returned no single default-upgrade receipt' }
+  $receipt = $ready[0] | ConvertFrom-Json
+  if ($receipt.version -ne 1 -or $receipt.state -cne 'ready' -or $receipt.root -ne $target) {
+    throw 'Packaged recovery returned a different default upgrade destination or state'
+  }
+  $ready[0] | Set-Content -LiteralPath (Join-Path $evidenceDir 'recovery-receipt.json') -Encoding UTF8
   New-Item -ItemType Directory -Path $source | Out-Null
   [IO.File]::WriteAllText($settings, '{"installerRecoveryFixture":true}')
   [IO.File]::WriteAllText($ownership, (@{ owner = $productIdentity.name; appId = $productIdentity.appId; schemaVersion = 1 } | ConvertTo-Json -Compress))
-  $protectedFiles = @($settings, $ownership, $appExe, $uninstaller)
+  $protectedFiles = @($settings, $ownership, $appExe, $uninstaller, $packagedBridge)
   $hasLocation = Test-Path -LiteralPath $location
   if ($hasLocation) { $protectedFiles += $location }
   $originalHashes = @{}
@@ -533,6 +617,27 @@ function Invoke-LegacyRecoveryDiagnostic {
   )
 
   Write-SmokeDiagnostic ('Packaged legacy recovery refusal diagnostic starting...')
+  $other = if ($Arch -eq 'arm64') { 'x64' } else { 'arm64' }
+  $wrongArch = @(& $windowsPowerShell @arguments -RecoveryArchitecture $other 2>&1)
+  if ($LASTEXITCODE -ne 20 -or ($wrongArch -join ' ') -notlike '*Wrong recovery architecture*') {
+    throw 'Mismatched recovery architecture did not stop the helper before execution'
+  }
+  $arguments += @('-RecoveryArchitecture', $Arch)
+  $mutex = [Threading.Mutex]::new($false, 'Global\EchoFlowCode-InstallerStorageRecovery')
+  try {
+    if (-not $mutex.WaitOne(0)) { throw 'Unexpected recovery already running in isolated smoke' }
+    try {
+      $busy = @(& $windowsPowerShell @arguments 2>&1)
+      if ($LASTEXITCODE -ne 20 -or ($busy -join ' ') -notlike '*Another installer storage recovery is in progress*') {
+        throw 'Concurrent installer recovery reached discovery or the bridge'
+      }
+    } finally {
+      $mutex.ReleaseMutex()
+    }
+  } finally {
+    $mutex.Dispose()
+  }
+  # The retry must reacquire the lock and reach the independent native guard.
   $output = @(& $windowsPowerShell @arguments 2>&1)
   $exitCode = $LASTEXITCODE
   foreach ($line in $output) {
@@ -542,6 +647,7 @@ function Invoke-LegacyRecoveryDiagnostic {
   if ($exitCode -ne 20 -or ($output -join ' ') -notlike "*$expectedStop*") {
     throw "Packaged legacy recovery did not report a Windows native inventory refusal (helper exit $exitCode)."
   }
+  Invoke-ProcessExpectFailure -FilePath $installer -Stage 'Install-contained data refusal' -ExpectedExitCode 20 -Arguments @('--updated', '/S', '/currentuser', "/D=$installDir")
   foreach ($file in $protectedFiles) {
     if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $originalHashes[$file]) {
       throw "Packaged legacy recovery changed a protected fixture file before refusing: $file"
@@ -552,8 +658,101 @@ function Invoke-LegacyRecoveryDiagnostic {
     throw 'Packaged legacy recovery created source, destination, or startup receipt state before refusing.'
   }
   Write-SmokeDiagnostic ('Packaged installer recovery refused at the Windows native inventory gate and preserved the install-contained source. Installed files, destination and startup receipt retained their original state.')
+  $results['packaged-recovery'] = [ordered]@{
+    status = 'passed'; reason = 'Default ready receipt, wrong architecture, concurrent lock, retry and packaged refusal checked.'
+    evidence = "Recovery SHA-256 $($originalHashes[$packagedBridge]); exit 20 preserved the old installation and source. See recovery-receipt.json."
+  }
   Remove-Item -LiteralPath $settings, $ownership -Force
   Remove-Item -LiteralPath $source
+}
+
+function Invoke-PreviousVersionUpgrade {
+  # Use the byte-pinned original package, including unsigned v0.7.7. Keep
+  # this profile separate from the fresh-install and refusal fixtures.
+  $previousRoot = Join-Path $testRoot 'previous-version'
+  $localAppData = Join-Path $previousRoot 'Local'
+  $userProfile = Join-Path $previousRoot 'Home'
+  $appData = Join-Path $previousRoot 'Roaming'
+  $profileDir = Join-Path $localAppData $productIdentity.name
+  New-Item -ItemType Directory -Path $profileDir, $appData, $userProfile -Force | Out-Null
+  $env:APPDATA = $appData
+  $env:LOCALAPPDATA = $localAppData
+  $env:USERPROFILE = $userProfile
+  $env:HOME = $userProfile
+  Write-SmokeDiagnostic "Selected v0.7.7 $Arch SHA-256 $PreviousInstallerSha256"
+  Invoke-CheckedProcess -FilePath $PreviousInstaller -Stage 'Original v0.7.7 install' -Arguments @('/S', '/currentuser', "/D=$installDir")
+  Assert-WindowsInstallerBinary -Path $appExe -Arch $Arch
+  $updater = Join-Path $installDir 'resources\app-update.yml'
+  if ((Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion -notin @('0.7.7', '0.7.7.0') -or (Get-Item -LiteralPath $updater).Length -eq 0) {
+    throw 'Original installation version or updater configuration mismatch'
+  }
+  $sentinel = Join-Path $profileDir 'previous-version.json'
+  $marker = Join-Path $profileDir 'app.json'
+  [IO.File]::WriteAllText($marker, (@{ owner = $productIdentity.name; appId = $productIdentity.appId; schemaVersion = 1; previousVersion = '0.7.7' } | ConvertTo-Json -Compress))
+  [IO.File]::WriteAllText($sentinel, '{"version":"0.7.7","unknown":{"retain":true}}')
+  $before = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+  Invoke-CheckedProcess -FilePath $installer -Stage 'Direct v0.7.7 upgrade' -ObserveOldUninstaller -Arguments @('--updated', '/S', '/currentuser', "/D=$installDir")
+  Assert-InstalledPayload
+  foreach ($launch in @('startup', 'relaunch')) {
+    Invoke-InstalledApplicationSmoke -FilePath $appExe -InstallDirectory $installDir -IsolatedUserProfile $userProfile
+    if ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -ne $before -or
+        (Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json).previousVersion -cne '0.7.7') {
+      throw "Direct v0.7.7 upgrade changed the profile fixture on $launch"
+    }
+  }
+  Invoke-CheckedProcess -FilePath $uninstaller -Stage 'Remove upgraded fixture' -Arguments @('/S', '/KEEP_APP_DATA', '/currentuser', "_?=$installDir") -TimeoutSeconds 120
+  Move-Item -LiteralPath $installDir -Destination (Join-Path $previousRoot 'uninstalled')
+  $results['previous-version-upgrade'] = [ordered]@{
+    status = 'passed'; reason = 'v0.7.7 direct NSIS upgrade and two candidate launches with an isolated profile fixture.'
+    evidence = "Source SHA-256 $PreviousInstallerSha256. Setup and old uninstaller exited 0. See launch logs and diagnostics.log."
+  }
+}
+
+function Invoke-LegacyStartupRefusal {
+  # Watch only the error dialog owned by this launch. No desktop session may
+  # open on an unowned root or with an unqualified native inventory.
+  Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  $marker = Join-Path $legacyPortable 'app.json'
+  foreach ($ownership in @('unmarked', 'owned')) {
+    if ($ownership -eq 'owned') {
+      [IO.File]::WriteAllText($marker, (@{ owner = $productIdentity.name; appId = $productIdentity.appId; schemaVersion = 1 } | ConvertTo-Json -Compress))
+    }
+    $reason = if ($ownership -eq 'owned') { 'Storage migration blocked: Windows native' } else { 'Unproven or future storage ownership' }
+    foreach ($attempt in 1, 2) {
+      $application = Start-Process -FilePath $appExe -PassThru
+      try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        do {
+          if ($application.WaitForExit(250)) { throw 'Legacy launch exited without the expected storage diagnostic' }
+          $application.Refresh()
+        } until ($application.MainWindowTitle -like '*Data directory unavailable*' -or [DateTime]::UtcNow -ge $deadline)
+        if ($application.MainWindowTitle -notlike '*Data directory unavailable*') { throw 'Expected storage refusal dialog is missing' }
+        $dialog = [Windows.Automation.AutomationElement]::FromHandle($application.MainWindowHandle)
+        $controls = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+        $message = @($controls | ForEach-Object { $_.Current.Name }) -join ' '
+        if ($dialog.Current.ProcessId -ne $application.Id -or -not $message.Contains($reason)) {
+          throw "Legacy launch did not report the expected $ownership refusal"
+        }
+        if (-not $application.CloseMainWindow() -or -not $application.WaitForExit(10000) -or $application.ExitCode -ne 1) {
+          throw 'Legacy storage refusal did not exit cleanly with code 1'
+        }
+      } finally {
+        if (-not $application.HasExited) { $application.Kill() }
+        $application.Dispose()
+      }
+      if ((Get-FileHash -LiteralPath $legacyModeFile -Algorithm SHA256).Hash -ne $legacyModeHash -or
+          [IO.File]::ReadAllText($legacySentinelFile) -cne 'legacy-profile-must-survive' -or
+          (Test-Path -LiteralPath (Join-Path $legacyPortable 'desktop-server-state.json')) -or
+          (Test-Path -LiteralPath (Join-Path $localAppData $productIdentity.name))) {
+        throw "Legacy profile changed after $ownership refusal on attempt $attempt"
+      }
+      Write-SmokeDiagnostic "Legacy $ownership attempt $attempt refused with exit 1 and preserved selection and sentinel."
+    }
+  }
+  $results['legacy-profile-refusal'] = [ordered]@{
+    status = 'passed'; reason = 'Unmarked and owned legacy directories refused on startup and retry.'
+    evidence = 'Storage diagnostics, exit 1, unchanged pointer and sentinel, no new server state.'
+  }
 }
 
 function Invoke-NoClrProfileSmoke {
@@ -670,12 +869,23 @@ function Invoke-NoClrProfileSmoke {
 }
 
 try {
+  if ($RequireStandardUser -and (Test-IsProcessElevated)) {
+    throw 'Ordinary-user installer smoke requires a non-elevated CI process'
+  }
+  Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+  Remove-Item Env:CC_HAHA_APP_PORTABLE_DIR -ErrorAction SilentlyContinue
+  if ($PreviousInstaller) {
+    $activeCheck = 'previous-version-upgrade'
+    Invoke-PreviousVersionUpgrade
+    $activeCheck = 'packaged-smoke'
+  } else {
+    $results['previous-version-upgrade'].reason = 'Original v0.7.7 installer and candidate receipt digests were not supplied.'
+  }
   New-Item -ItemType Directory -Path $appData, $localAppData, $userProfile -Force | Out-Null
   $env:APPDATA = $appData
   $env:LOCALAPPDATA = $localAppData
   $env:USERPROFILE = $userProfile
-  Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
-  Remove-Item Env:CC_HAHA_APP_PORTABLE_DIR -ErrorAction SilentlyContinue
+  $env:HOME = $userProfile
 
   # Baseline before anything here starts a process. Whatever this prints was put
   # there by earlier steps of the job or by the runner image, and it is exactly
@@ -686,6 +896,7 @@ try {
   if (-not (Test-Path -LiteralPath $appExe -PathType Leaf)) {
     throw "Fresh install did not create the application executable: $appExe"
   }
+  Assert-InstalledPayload
   Invoke-InstalledApplicationSmoke `
     -FilePath $appExe `
     -InstallDirectory $installDir `
@@ -693,6 +904,8 @@ try {
   $freshStorage = Join-Path $localAppData $productIdentity.name
   $freshSentinel = Join-Path $freshStorage 'fresh-profile-sentinel.txt'
   [IO.File]::WriteAllText($freshSentinel, 'fresh-profile-must-survive')
+  Invoke-CheckedProcess -FilePath $installer -Stage 'Default profile upgrade' -ObserveOldUninstaller -Arguments @('--updated', '/S', '/currentuser', "/D=$installDir")
+  Assert-InstalledPayload
   Invoke-InstalledApplicationSmoke `
     -FilePath $appExe `
     -InstallDirectory $installDir `
@@ -702,7 +915,9 @@ try {
   }
   Write-SmokeDiagnostic ('Fresh default profile retained its sentinel on second launch.')
   Move-Item -LiteralPath $freshStorage -Destination (Join-Path $testRoot 'fresh-storage')
+  $activeCheck = 'packaged-recovery'
   Invoke-LegacyRecoveryDiagnostic
+  $activeCheck = 'packaged-smoke'
 
   $legacyProfile = Join-Path $appData $productIdentity.legacyDesktopPackageName
   $legacyPortable = Join-Path $userProfile 'legacy portable data'
@@ -729,6 +944,9 @@ try {
   }
   $results['legacy-profile-startup'] = [ordered]@{ status = 'unexercised'; reason = 'Windows native per-PID inventory is not qualified for legacy migration. The unmarked portable fixture also lacks ownership evidence.'; evidence = 'Packaged reinstall preserved the pointer and sentinel.' }
   Write-SmokeDiagnostic ('UNEXERCISED: legacy-package profile startup and relaunch require portable-root ownership and qualified Windows native inventory. Packaged reinstall preserved the pointer and sentinel.')
+  $activeCheck = 'legacy-profile-refusal'
+  Invoke-LegacyStartupRefusal
+  $activeCheck = 'packaged-smoke'
 
   $processProbeSource = Join-Path $env:SystemRoot 'System32\ping.exe'
   $siblingDir = "$installDir Tools"

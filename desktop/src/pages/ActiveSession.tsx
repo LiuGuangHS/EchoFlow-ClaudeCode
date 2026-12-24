@@ -22,7 +22,7 @@ import { useSessionStore } from '../stores/sessionStore'
 import { hasRepositoryLaunchChoice, useChatStore } from '../stores/chatStore'
 import { useSessionCliRuntimeStore } from '@/stores/sessionCliRuntimeStore'
 import { CliRuntimeSelector } from '@/components/controls/CliRuntimeSelector'
-import { useCLITaskStore } from '../stores/cliTaskStore'
+import { mapTodosToTasks, useCLITaskStore } from '../stores/cliTaskStore'
 import { teamTaskWindowsForSnapshot, useTeamStore } from '../stores/teamStore'
 import { interruptedTeamNameOf, useTeamPlanStore } from '../stores/teamPlanStore'
 import {
@@ -359,6 +359,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   const sessionState = useChatStore((s) => activeTabId ? s.sessions[activeTabId] : undefined)
   const setSessionCliRuntime = useChatStore((s) => s.setSessionCliRuntime)
   const openAntigravity = useChatStore((s) => s.openAntigravity)
+  const setAntigravityConfig = useChatStore(s => s.setAntigravityConfig)
   const cliRuntimeEffective = useSessionCliRuntimeStore((s) =>
     activeTabId ? s.effectiveBySessionId[activeTabId] : undefined,
   )
@@ -372,6 +373,8 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   const fetchSessionTasks = useCLITaskStore((s) => s.fetchSessionTasks)
   const trackedTaskSessionId = useCLITaskStore((s) => s.sessionId)
   const cliTasks = useCLITaskStore((s) => s.tasks)
+  const runtimePlan = sessionState?.runtimeSnapshot?.plan
+  const runtimeTasks = useMemo(() => runtimePlan && mapTodosToTasks(runtimePlan, activeTabId), [runtimePlan, activeTabId])
   const cliTasksCompletedAndDismissed = useCLITaskStore((s) => s.completedAndDismissed)
   const hasIncompleteTasks = cliTasks.some((task) => task.status !== 'completed')
   const isActivityPanelOpen = useActivityPanelStore((state) => activeTabId ? state.isOpen(activeTabId) : false)
@@ -539,6 +542,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
   useEffect(() => {
     if (!activeTabId) return
 
+    if (sessionState?.antigravity?.state === 'active') return
     const shouldPollTasks =
       chatState !== 'idle' ||
       (trackedTaskSessionId === activeTabId && hasIncompleteTasks)
@@ -558,6 +562,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
     trackedTaskSessionId,
     hasIncompleteTasks,
     fetchSessionTasks,
+    sessionState?.antigravity?.state,
   ])
 
   const t = useTranslation()
@@ -654,9 +659,9 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
       // remain the lead's own tasks. AgentTeam's shared DAG, roster and launch
       // rows live in its strip/workbench, while member-internal activity stays
       // isolated by run ownership.
-      tasks: includeCliTasks ? cliTasks : [],
+      tasks: runtimeTasks ?? (includeCliTasks ? cliTasks : []),
       teamTaskWindows,
-      completedAndDismissed: includeCliTasks ? cliTasksCompletedAndDismissed : false,
+      completedAndDismissed: !runtimeTasks && includeCliTasks ? cliTasksCompletedAndDismissed : false,
       isForegroundTurnActive: chatState !== 'idle',
       backgroundTasks,
       dismissedBackgroundTaskKeys,
@@ -671,6 +676,7 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
     agentTaskNotifications,
     backgroundTasks,
     cliTasks,
+    runtimeTasks,
     cliTasksCompletedAndDismissed,
     chatState,
     delegatedSessions,
@@ -757,7 +763,8 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
 
   const engine = sessionState?.antigravity
   const hideEngineLaunch = (engine?.state === 'available' && !isEmpty) ||
-    ((engine?.state === 'available' || engine?.state === 'failed') && hasRepositoryLaunchChoice(sessionState?.repositoryLaunchDraft))
+    ((engine?.state === 'available' || engine?.state === 'failed') && !engine.repositoryLaunch &&
+      hasRepositoryLaunchChoice(sessionState?.repositoryLaunchDraft))
   const runtimeSelector = (
     <CliRuntimeSelector
       key={activeTabId}
@@ -766,6 +773,8 @@ export function ActiveSession({ sessionId, active = true }: { sessionId?: string
       status={cliRuntimeStatus}
       hasInstalledRuntime={hasInstalledCliRuntime}
       antigravity={hideEngineLaunch ? undefined : engine}
+      configuration={sessionState?.runtimeSnapshot?.configuration}
+      onConfig={(key, value) => setAntigravityConfig(activeTabId, key, value)}
       onOpenAntigravity={modelId => openAntigravity(activeTabId, modelId)}
       disabled={sessionState?.connectionState !== 'connected'}
       onChange={(runtimeId) => setSessionCliRuntime(activeTabId, runtimeId)}

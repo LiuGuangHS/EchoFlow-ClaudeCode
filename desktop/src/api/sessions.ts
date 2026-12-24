@@ -287,6 +287,7 @@ export type SessionContextSnapshot = {
 }
 
 export type SessionInspectionResponse = {
+  runtimeUsage?: import('../../../src/server/runtime/contract').RuntimeUsage
   active: boolean
   status: {
     sessionId: string
@@ -450,7 +451,45 @@ function buildWorkspacePath(
   return `/api/sessions/${sessionId}/workspace/${resource}${qs ? `?${qs}` : ''}`
 }
 
+export type DraftSelection = { providerId?: string | null; modelId?: string }
+export type PromptHistoryItem = { display: string; timestamp: number; sessionId?: string }
+export type BackgroundOutput = {
+  taskId: string
+  state: 'missing' | 'empty' | 'available'
+  text: string
+  totalBytes: number
+  truncated: boolean
+  startOffset?: number
+}
+
 export const sessionsApi = {
+  optimizeDraft(sessionId: string | null, text: string, signal: AbortSignal, selection?: DraftSelection) {
+    const target = sessionId ? '/' + encodeURIComponent(sessionId) : ''
+    const body = sessionId ? { text } : { text, ...selection }
+    return api.post<{ text: string }>(`/api/sessions${target}/optimize-draft`, body, { signal })
+  },
+
+  promptHistory(scope: { project?: string; projectRoot?: string; sessionId?: string }, signal: AbortSignal) {
+    const query = new URLSearchParams({ limit: '100' })
+    if (scope.project) query.set('project', scope.project)
+    if (scope.projectRoot) query.set('projectRoot', scope.projectRoot)
+    if (scope.sessionId) query.set('sessionId', scope.sessionId)
+    return api.get<{ entries: PromptHistoryItem[] }>(`/api/sessions/prompt-history?${query}`, { signal })
+  },
+
+  appendPrompt(entry: { display: string; project?: string; sessionId: string }) {
+    return api.post<{ ok: boolean }>('/api/sessions/prompt-history', entry)
+  },
+
+  backgroundOutput(sessionId: string, taskId: string, signal: AbortSignal, before?: number) {
+    const path = `/api/sessions/${encodeURIComponent(sessionId)}/background-tasks/${encodeURIComponent(taskId)}/output`
+    return api.get<BackgroundOutput>(before === undefined ? path : path + '?before=' + before, { signal })
+  },
+
+  pinSession(sessionId: string, pinned: boolean) {
+    return api.post<{ pinnedSessions: string[] }>('/api/desktop-ui/preferences/sidebar/pin', { sessionId, pinned })
+  },
+
   list(params?: {
     project?: string
     limit?: number

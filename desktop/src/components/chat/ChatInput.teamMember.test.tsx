@@ -257,7 +257,9 @@ describe('ChatInput in a team member conversation', () => {
     await waitFor(() => expect(getComposerText()).toBe('/compact '))
     fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
 
-    await waitFor(() => expect(mocks.sendMemberMessage).toHaveBeenCalledWith(TEAM, AGENT_ID, '/compact'))
+    await waitFor(() => expect(mocks.sendMemberMessage).toHaveBeenCalledWith(TEAM, AGENT_ID, '/compact', {
+      incarnationId: INCARNATION, sessionId: MEMBER_CLI_SESSION,
+    }))
     expect(mocks.wsSend).not.toHaveBeenCalled()
     expect(setSessionRuntime).not.toHaveBeenCalled()
   })
@@ -289,7 +291,9 @@ describe('ChatInput in a team member conversation', () => {
     fireEvent.keyDown(getComposerElement(), { key: 'Escape' })
     fireEvent.keyDown(getComposerElement(), { key: 'Enter' })
 
-    await waitFor(() => expect(mocks.sendMemberMessage).toHaveBeenCalledWith(TEAM, AGENT_ID, '/models'))
+    await waitFor(() => expect(mocks.sendMemberMessage).toHaveBeenCalledWith(TEAM, AGENT_ID, '/models', {
+      incarnationId: INCARNATION, sessionId: MEMBER_CLI_SESSION,
+    }))
     await waitFor(() => {
       const failure = useChatStore.getState().sessions[tabId]?.messages.find((message) => message.type === 'error')
       expect(failure).toMatchObject({
@@ -322,7 +326,9 @@ describe('ChatInput in a team member conversation', () => {
 
     await waitFor(() => expect(mocks.updateMemberRuntime).toHaveBeenCalledTimes(1))
     // The member had no effort of its own, so the composer-wide "low" stays off it.
-    expect(mocks.updateMemberRuntime).toHaveBeenCalledWith(TEAM, AGENT_ID, { providerId: 'zhipu', modelId: 'glm-5.1' })
+    expect(mocks.updateMemberRuntime).toHaveBeenCalledWith(TEAM, AGENT_ID, {
+      providerId: 'zhipu', modelId: 'glm-5.1', incarnationId: INCARNATION, sessionId: MEMBER_CLI_SESSION,
+    })
     expect(setSessionRuntime).not.toHaveBeenCalled()
     expect(mocks.wsSend).not.toHaveBeenCalled()
     expect(useSessionRuntimeStore.getState().selections[tabId]).toBeUndefined()

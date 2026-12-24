@@ -64,6 +64,9 @@ export function readCompatibilityJson(value: unknown): RequestCompatibility | un
       throw new Error('settings.providers.compatibilityNumberError')
     }
   }
+  if (result.serviceTier !== undefined && !['auto', 'default', 'flex', 'priority'].includes(result.serviceTier)) {
+    throw new Error('settings.providers.compatibilityJsonError')
+  }
   if (result.outputTokenField !== undefined && !['auto', 'max_tokens', 'max_completion_tokens', 'omit'].includes(result.outputTokenField)) {
     throw new Error('settings.providers.compatibilityJsonError')
   }

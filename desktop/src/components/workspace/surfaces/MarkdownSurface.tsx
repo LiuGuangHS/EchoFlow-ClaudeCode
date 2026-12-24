@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { clearWindowSelection, useSelectionPopoverDismiss } from '@/hooks/useSelectionPopoverDismiss'
 import { MarkdownRenderer } from '@/components/markdown/MarkdownRenderer'
-import { createWorkspaceMarkdownImageResolver } from '@/lib/markdownImages'
+import { createWorkspaceMarkdownImageResolver, workspaceMarkdownPath } from '@/lib/markdownImages'
+import { classifyPreviewLink, type PreviewLinkTarget } from '@/lib/previewLinkRouter'
+import { openPreviewLink } from '@/lib/openPreviewLink'
 import { getServerBaseUrl } from '@/lib/desktopRuntime'
 import { FloatingSelectionMenu } from './FloatingSelectionMenu'
 import {
@@ -41,6 +43,19 @@ export function MarkdownSurface({
     }),
     [path, sessionId, workDir],
   )
+
+  const openLink = useCallback((href: PreviewLinkTarget) => {
+    const target = classifyPreviewLink(href)
+    if (target.url) return openPreviewLink(href, sessionId)
+    if (!target.path) return typeof href !== 'string' || !href.startsWith('#')
+    const resolved = workspaceMarkdownPath(target.path, path, workDir)
+    if (!resolved) return true
+    return openPreviewLink({
+      path: resolved,
+      ...(target.line ? { line: target.line } : {}),
+      ...(target.column ? { column: target.column } : {}),
+    }, sessionId)
+  }, [path, sessionId, workDir])
 
   useEffect(() => {
     setSelectionMenu(null)
@@ -94,6 +109,8 @@ export function MarkdownSurface({
           content={value}
           variant="document"
           resolveImageSrc={resolveImageSrc}
+          resolveAudioSrc={resolveImageSrc}
+          onLinkClick={openLink}
           className="workspace-markdown-preview prose-p:text-[14px] prose-p:leading-7 prose-h1:text-[22px] prose-h2:text-[18px] prose-h3:text-[15px] prose-code:text-[12px] prose-pre:my-4"
         />
       </div>

@@ -46,6 +46,7 @@ function patchSession(patch: Partial<PerSessionState>) {
 }
 
 describe('AskUserQuestion', () => {
+  afterEach(() => vi.restoreAllMocks())
   beforeEach(() => {
     sendMock.mockReset()
     useSettingsStore.setState({ locale: 'en' })
@@ -91,6 +92,126 @@ describe('AskUserQuestion', () => {
         },
       },
     })
+  })
+
+  it('keeps a choice with its notes and lets the user finish those notes before moving', () => {
+    const input = { questions: [{ question: 'How?', options: [{ label: 'A' }] }, { question: 'Why?' }] }
+    render(<AskUserQuestion toolUseId="tool-1" input={input} />)
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'also B' } })
+    fireEvent.click(screen.getByRole('button', { name: 'A' }))
+    expect(screen.getByRole('textbox')).toHaveValue('also B')
+    expect(screen.getByRole('button', { name: 'A' })).toHaveAttribute('aria-pressed', 'true')
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'proof' } })
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', ctrlKey: true })
+    expect(sendMock).toHaveBeenCalledWith(ACTIVE_TAB, expect.objectContaining({
+      updatedInput: { ...input, answers: { 'How?': 'A', 'Why?': 'proof' }, annotations: { 'How?': { notes: 'also B' } } },
+    }))
+  })
+
+  it('retains the selection when adding text after choosing an option', () => {
+    render(<AskUserQuestion toolUseId="tool-1" input={{ question: 'Color?', options: [{ label: 'Green' }] }} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Green' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'light' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(sendMock).toHaveBeenCalledWith(ACTIVE_TAB, expect.objectContaining({
+      updatedInput: expect.objectContaining({ answers: { 'Color?': 'Green' }, annotations: { 'Color?': { notes: 'light' } } }),
+    }))
+  })
+
+  it.each(['Win32', 'MacIntel'])('respects IME, selection, line editing and focus for %s shortcuts', platform => {
+    const apple = platform === 'MacIntel'
+    vi.spyOn(navigator, 'platform', 'get').mockReturnValue(platform)
+    const input = { questions: [{ question: 'First?' }, { question: 'Second?', options: [{ label: 'OK' }] }] }
+    render(<AskUserQuestion toolUseId="tool-1" input={input} />)
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox')
+    const move = { key: 'ArrowRight', ctrlKey: !apple, metaKey: apple }
+    box.focus()
+    fireEvent.change(box, { target: { value: 'draft' } })
+    box.setSelectionRange(0, 2)
+    expect(fireEvent.keyDown(box, move)).toBe(true)
+    box.setSelectionRange(2, 2)
+    expect(fireEvent.keyDown(box, move)).toBe(true)
+    box.setSelectionRange(5, 5)
+    for (const extra of [{ keyCode: 229 }, { isComposing: true }, { repeat: true }, { ctrlKey: true, metaKey: true }, { ctrlKey: apple, metaKey: !apple }]) {
+      expect(fireEvent.keyDown(box, { ...move, ...extra })).toBe(true)
+    }
+    expect(fireEvent.keyDown(box, move)).toBe(false)
+    expect(screen.getByText('Second?')).toBeInTheDocument()
+    expect(screen.getByRole('textbox')).toHaveFocus()
+    expect(fireEvent.keyDown(screen.getByRole('textbox'), { ...move, key: 'ArrowLeft' })).toBe(false)
+    expect(screen.getByRole('textbox')).toHaveValue('draft')
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }))
+    const option = screen.getByRole('button', { name: 'OK' })
+    expect(option).toHaveFocus()
+    expect(fireEvent.keyDown(option, { ...move, key: 'Enter' })).toBe(false)
+    fireEvent.click(option)
+    fireEvent.keyDown(option, { ...move, key: 'Enter', repeat: true })
+    expect(sendMock.mock.calls.filter(([, m]) => m.type === 'permission_response')).toHaveLength(0)
+    fireEvent.keyDown(option, { ...move, key: 'Enter' })
+    expect(sendMock.mock.calls.filter(([, m]) => m.type === 'permission_response')).toHaveLength(1)
+  })
+
+  it('restores an image-only answer and sends the attachment on the permission frame', async () => {
+    const input = { questions: [{ question: 'One?' }] }
+    const card = <AskUserQuestion toolUseId="tool-1" input={input} />
+    const first = render(card)
+    const image = new File(['pixels'], 'only.png', { type: 'image/png' })
+    fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { files: [image] } })
+    expect(await screen.findByAltText('only.png')).toBeInTheDocument()
+    first.unmount()
+    render(card)
+    expect(screen.getByAltText('only.png')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    const frames = sendMock.mock.calls.filter(([, message]) => message.type === 'permission_response')
+    expect(frames).toHaveLength(1)
+    expect(frames[0]?.[1]).toMatchObject({
+      updatedInput: { answers: { 'One?': '(Image attached)' } },
+      attachments: [expect.objectContaining({ name: 'only.png', type: 'image' })],
+    })
+  })
+
+  it('associates images with their own questions and retains the draft when transport refuses it', async () => {
+    const input = { questions: [{ question: 'One?' }, { question: 'Two?', options: [{ label: 'Green' }] }] }
+    const card = <AskUserQuestion toolUseId="tool-1" input={input} />
+    const attempt = vi.spyOn(useChatStore.getState(), 'respondToPermission').mockReturnValue(false)
+    const first = render(card)
+    const image = new File(['pixels'], 'first.png', { type: 'image/png' })
+    fireEvent.paste(screen.getByRole('textbox'), { clipboardData: { files: [image] } })
+    expect(await screen.findByAltText('first.png')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /Next/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Green' }))
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'light' } })
+    const picker = first.container.querySelector('input[type=file]')!
+    fireEvent.change(picker, { target: { files: [new File(['pixels'], 'second.jpg', { type: 'image/jpeg' })] } })
+    expect(await screen.findByAltText('second.jpg')).toBeInTheDocument()
+    first.unmount()
+    render(card)
+    fireEvent.click(screen.getByRole('button', { name: 'Submit' }))
+    expect(attempt).toHaveBeenCalledWith(ACTIVE_TAB, 'perm-1', true, {
+      updatedInput: { ...input, answers: { 'One?': '(Image attached)', 'Two?': 'Green' },
+        annotations: { 'One?': { notes: 'Attached images: first.png' }, 'Two?': { notes: 'light\nAttached images: second.jpg' } } },
+      attachments: [expect.objectContaining({ name: 'first.png', type: 'image' }), expect.objectContaining({ name: 'second.jpg' })],
+    })
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled()
+    expect(screen.getByRole('textbox')).toHaveValue('light')
+    fireEvent.click(screen.getByRole('button', { name: /Q1/ }))
+    expect(screen.getByAltText('first.png')).toBeInTheDocument()
+    expect(screen.queryByAltText('second.jpg')).toBeNull()
+  })
+
+  it('shows saved notes and safe inline images from an answer or a handoff', () => {
+    const attachments = [{ name: 'chart.png', type: 'image', data: 'data:image/png;base64,YQ==' }]
+    const props = { toolUseId: 'tool-1', input: { question: 'Which?' } }
+    const view = render(<AskUserQuestion {...props} result={{
+      answers: { 'Which?': 'Red' }, annotations: { 'Which?': { notes: 'brighter\nAttached images: chart.png' } }, attachments,
+    }} />)
+    expect(screen.getByText('Red (brighter)')).toBeVisible()
+    expect(screen.getByAltText('chart.png')).toBeVisible()
+    view.rerender(<AskUserQuestion {...props} result={{ handedOff: true, attachments }} />)
+    expect(screen.getByText('Handed off')).toBeVisible()
+    expect(screen.getByAltText('chart.png')).toBeVisible()
+    expect(screen.queryByRole('textbox')).toBeNull()
   })
 
   it('keeps a submitted question pending and re-enables it after a correlated rejection', () => {
@@ -553,6 +674,10 @@ describe('AskUserQuestion', () => {
     // Picking a single-select option now advances on its own, so come back to
     // Q1 before carrying on with the per-tab isolation assertions below.
     fireEvent.click(screen.getByRole('button', { name: /Q1$/ }))
+    // An answer with no choice is still free text. Deselect explicitly now
+    // that typing while a choice is selected adds a note to that choice.
+    fireEvent.click(screen.getByRole('button', { name: /^A1$/ }))
+    expect(screen.getByRole('button', { name: /^A1$/ })).toHaveAttribute('aria-pressed', 'false')
     fireEvent.change(screen.getByPlaceholderText('Type your answer...'), {
       target: { value: 'custom-q1' },
     })

@@ -46,8 +46,12 @@ function rowInterval(row: TrajectoryRow): [number, number] | null {
     return start !== null && end !== null && end >= start ? [start, end] : null
   }
   if (row.kind === 'assistant') {
-    const start = timeOf(row.startTs ?? row.ts)
     const end = timeOf(row.endTs ?? row.ts)
+    if (end !== null && row.durationMs !== undefined && Number.isFinite(row.durationMs) && row.durationMs >= 0) {
+      return [end - row.durationMs, end]
+    }
+    if (!row.startTs && (!row.endTs || row.endTs === row.ts)) return null
+    const start = timeOf(row.startTs ?? row.ts)
     return start !== null && end !== null && end >= start ? [start, end] : null
   }
   return null
@@ -55,6 +59,9 @@ function rowInterval(row: TrajectoryRow): [number, number] | null {
 
 /** Wall-clock duration a row represents, or null when it has none. */
 export function rowDurationMs(row: TrajectoryRow): number | null {
+  if (row.kind === 'assistant' && row.durationMs !== undefined && Number.isFinite(row.durationMs) && row.durationMs >= 0) {
+    return row.durationMs
+  }
   const interval = rowInterval(row)
   return interval ? interval[1] - interval[0] : null
 }

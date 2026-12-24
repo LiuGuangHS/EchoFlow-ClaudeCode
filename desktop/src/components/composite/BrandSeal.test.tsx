@@ -9,8 +9,8 @@ import { BrandSeal } from './BrandSeal'
 import { publicAssetPath } from '@/lib/publicAsset'
 
 const SIZES = ['sm', 'md', 'lg', 'xl'] as const
-const ASSET = 'app-icon.png'
-// desktop/src/components/composite/ -> desktop/public/app-icon.png
+const ASSET = 'app-icon.svg'
+// desktop/src/components/composite/ -> desktop/public/app-icon.svg
 // Built with join(...) rather than new URL(..., import.meta.url): Vite rewrites
 // the latter as a public asset URL, which no longer points at the source file.
 const assetOnDisk = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'public', ASSET)
@@ -23,28 +23,25 @@ describe('BrandSeal', () => {
     expect(container.firstElementChild).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('renders the real self-owned app-icon asset, not the inline upstream CC geometry', () => {
+  it('renders the canonical self-owned SVG mark, not inline geometry', () => {
     const { container } = render(<BrandSeal />)
     const img = container.querySelector('img')
     expect(img).not.toBeNull()
     expect(img).toHaveAttribute('src', publicAssetPath(ASSET))
     expect(img).toHaveAttribute('alt', '')
 
-    // The upstream double-C was rebuilt from these inline paths / theme tokens.
-    // None of that geometry belongs in the mark any more.
     expect(container.querySelector('svg')).toBeNull()
     expect(container.innerHTML).not.toContain('437.75 695.01') // BIG_C
     expect(container.innerHTML).not.toContain('var(--color-text-primary)')
     expect(container.innerHTML).not.toContain('var(--color-brand)')
   })
 
-  it('points at an asset that actually ships, and it is the detailed self-owned icon', () => {
+  it('points at the canonical SVG source and keeps its cloud and code mark', () => {
     expect(existsSync(assetOnDisk)).toBe(true)
-    const bytes = readFileSync(assetOnDisk)
-    expect(bytes.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-    // The upstream flat CC icon was only ~35 KB; the self-owned cloud mark is a
-    // detailed 1024px raster. Guards against re-substituting the upstream image.
-    expect(bytes.length).toBeGreaterThan(100_000)
+    const svg = readFileSync(assetOnDisk, 'utf8')
+    expect(svg).toContain('<linearGradient id="cloud"')
+    expect(svg).toContain('M192 199L135 248L192 297')
+    expect(svg).not.toContain('<image ')
   })
 
   it('keeps a distinct, size-stable box for every size', () => {

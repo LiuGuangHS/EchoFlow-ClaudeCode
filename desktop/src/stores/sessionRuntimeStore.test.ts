@@ -197,6 +197,21 @@ describe('sessionRuntimeStore runtime cleanup', () => {
     expect(JSON.parse(localStorage.getItem('cc-haha-session-runtime')!).invalid.openAIFastMode).toBeUndefined()
   })
 
+  it('retains unknown per-session data when modes change and skips writing a future format', () => {
+    const key = 'cc-haha-session-runtime'
+    const model = { providerId: null, modelId: 'claude-opus-4-8' }
+    const store = useSessionRuntimeStore.getState()
+    localStorage.setItem(key, JSON.stringify({ previous: { ...model, extension: { value: 42 } } }))
+    store.setSelection('previous', { ...model, claudeFastMode: true, ultracode: true })
+    expect(JSON.parse(localStorage.getItem(key)!).previous).toEqual({
+      ...model, extension: { value: 42 }, claudeFastMode: true, ultracode: true,
+    })
+    const future = JSON.stringify({ schemaVersion: 77, extras: ['future'] })
+    localStorage.setItem(key, future)
+    store.clearSelection('previous')
+    expect(localStorage.getItem(key)).toBe(future)
+  })
+
   it('keeps Fast through stale session-list refreshes and accepts an explicit remote disable', () => {
     const store = useSessionRuntimeStore.getState()
     store.setSelection('fast', { providerId: 'openai-official', modelId: 'gpt-6-sol', effortLevel: 'high', openAIFastMode: true })

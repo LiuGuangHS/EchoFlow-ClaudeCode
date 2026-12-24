@@ -9,6 +9,7 @@ import { create } from 'zustand'
 import { boundActivityText, CHAT_TERMINAL_ACTIVITY_MAX_PER_SESSION, CHAT_TERMINAL_ACTIVITY_MAX_TOTAL } from '../lib/chatHistoryBudget'
 import { wsManager } from '../api/websocket'
 import { checkUserMessageBudget, userMessageFrame } from '../lib/userMessageBudget'
+import { hasWorkflowKeyword } from '../../../src/utils/workflows/keyword'
 import { sessionsApi, type SessionHistoryPage } from '../api/sessions'
 import { ApiError, ApiResponseParseError } from '../api/client'
 import { subagentsApi } from '../api/subagents'
@@ -17,14 +18,14 @@ import { useTeamStore } from './teamStore'
 import { useSessionStore } from './sessionStore'
 import { useCLITaskStore, type CLITaskSnapshot } from './cliTaskStore'
 import { useWorkflowStore } from './workflowStore'
-import { useSessionRuntimeStore } from './sessionRuntimeStore'
+import { isPendingRuntime, useSessionRuntimeStore } from './sessionRuntimeStore'
 import { useSessionCliRuntimeStore } from './sessionCliRuntimeStore'
 import type { ClaudeCodeRuntimeId } from '../lib/desktopHost'
 import { useProviderStore } from './providerStore'
 import { reconcileRuntimeSelection, resolveActiveProviderRuntimeSelection } from '../lib/runtimeSelection'
 import { useSettingsStore } from './settingsStore'
 import { isModelReasoningEffort } from '../../../src/shared/modelReasoning'
-import { OPENAI_OFFICIAL_PROVIDER_ID } from '../constants/openaiOfficialProvider'
+import { readRuntimeModes, sameRuntimeModes, type FastModeStatus, type RuntimeConfig } from '../../../src/shared/runtimeModes'
 import { useTabStore } from './tabStore'
 import { randomSpinnerVerb } from '../config/spinnerVerbs'
 import { notifyDesktop } from '../lib/desktopNotifications'
@@ -119,7 +120,8 @@ export type RepositoryLaunchDraftState = {
   branchAutomatic?: boolean
 }
 
-// Antigravity opens the existing directory and cannot apply a repository launch.
+// Earlier servers silently ignore launch options. Require an explicit capability
+// before sending a branch selection or requesting a separate checkout.
 export function hasRepositoryLaunchChoice(draft?: RepositoryLaunchDraftState | null) {
   return Boolean(draft?.useWorktree || (draft?.branch && !draft.branchAutomatic))
 }
@@ -130,6 +132,7 @@ export function isEngineUnresolved(session?: PerSessionState) {
 }
 
 export type QueuedUserMessage = {
+  ultracode?: boolean
   sessionReferences?: Array<{ sessionId: string }>
   id: string
   content: string
@@ -155,6 +158,8 @@ export type ComposerPrefillMode = 'replace' | 'append'
 
 export type PendingPermission = {
   requestId: string
+  allowAlwaysLabel?: string | null
+  parentToolUseId?: string
   toolName: string
   toolUseId?: string
   input: unknown
@@ -176,7 +181,16 @@ type PendingComputerUsePermission = {
 type PendingComputerUsePermissions = Record<string, PendingComputerUsePermission>
 
 export type PerSessionState = {
-  antigravity?: { state: Extract<ServerMessage, { type: 'antigravity_session' }>['state'] | 'pending'; modelId?: string }
+  antigravity?: {
+    state: Extract<ServerMessage, { type: 'antigravity_session' }>['state'] | 'pending'
+    modelId?: string
+    repositoryLaunch?: boolean
+    image?: boolean
+    canConfigure?: boolean
+    configStatus?: Extract<ServerMessage, { type: 'antigravity_session' }>['configStatus'] | 'pending'
+  }
+  runtimeSnapshot?: Extract<ServerMessage, { type: 'antigravity_session' }>['snapshot']
+  browserActivities?: Extract<ServerMessage, { type: 'browser_activity' }>['activities']
   messages: UIMessage[]
   chatState: ChatState
   /** In-memory turn provenance; task notifications are delivered by the task notifier. */
@@ -209,6 +223,7 @@ export type PerSessionState = {
   historyPageLoading?: boolean
   historyRecoveryStatus?: 'loading' | 'ready' | 'incomplete' | 'error'
   streamingText: string
+  streamingMessageUuid?: string
   streamingToolInput: string
   activeToolUseId: string | null
   activeToolName: string | null
@@ -230,6 +245,8 @@ export type PerSessionState = {
   compactCount?: number
   /** Bumped when the server confirms the selected runtime is applied. */
   runtimeConfigReadyCount?: number
+  runtimeConfigVersion?: number
+  fastModeStatus?: FastModeStatus
   /**
    * Characters streamed by the assistant during the current turn (text,
    * thinking, tool input). ÷4 approximates output tokens for the streaming
@@ -281,12 +298,15 @@ export type PerSessionState = {
   composerDraft?: ComposerDraftState | null
   repositoryLaunchDraft?: RepositoryLaunchDraftState | null
   queuedUserMessages?: QueuedUserMessage[]
+  pendingRuntimeGuides?: QueuedUserMessage[]
   /**
    * Predicted next prompt for the empty composer (`prompt_suggestion`). In
    * memory only; cleared when the user sends or the next turn starts.
    */
   promptSuggestion?: string | null
 }
+
+const EMPTY_TEXT_STREAM = { streamingText: '', streamingMessageUuid: undefined }
 
 const DEFAULT_SESSION_STATE: PerSessionState = {
   messages: [],
@@ -297,7 +317,7 @@ const DEFAULT_SESSION_STATE: PerSessionState = {
   historyStatus: 'idle',
   historyHydrated: false,
   historyError: null,
-  streamingText: '',
+  ...EMPTY_TEXT_STREAM,
   streamingToolInput: '',
   activeToolUseId: null,
   activeToolName: null,
@@ -468,6 +488,7 @@ type ChatStore = {
     options?: {
       prewarm?: boolean
       applyRuntimeSelection?: boolean
+      engine?: 'antigravity'
       minimalBootstrap?: boolean
     },
   ) => void
@@ -481,7 +502,7 @@ type ChatStore = {
     sessionId: string,
     content: string,
     attachments?: AttachmentRef[],
-    options?: { sessionReferences?: Array<{ sessionId: string }>; displayContent?: string; displayAttachments?: AttachmentRef[]; hideDisplayContent?: boolean },
+    options?: { ultracode?: boolean; sessionReferences?: Array<{ sessionId: string }>; displayContent?: string; displayAttachments?: AttachmentRef[]; hideDisplayContent?: boolean },
   ) => void
   /** True only when this call sent a response; server acceptance is still pending. */
   respondToPermission: (
@@ -506,6 +527,7 @@ type ChatStore = {
   setSessionRuntime: (sessionId: string, selection: RuntimeSelection) => void
   setSessionCliRuntime: (sessionId: string, runtimeId: ClaudeCodeRuntimeId) => void
   openAntigravity: (sessionId: string, modelId?: string) => void
+  setAntigravityConfig: (sessionId: string, key: 'model' | 'effort', value: string) => void
   setSessionPermissionMode: (sessionId: string, mode: PermissionMode) => void
   stopGeneration: (sessionId: string) => void
   stopBackgroundTask: (sessionId: string, taskId: string) => void
@@ -559,7 +581,11 @@ type ChatStore = {
   ) => string
   updateQueuedUserMessage: (sessionId: string, messageId: string, content: string) => boolean
   removeQueuedUserMessage: (sessionId: string, messageId: string) => void
-  sendQueuedUserMessage: (sessionId: string, messageId: string) => void
+  sendQueuedUserMessage: (
+    sessionId: string,
+    messageId: string,
+    draft?: Omit<QueuedUserMessage, 'id' | 'createdAt'>,
+  ) => boolean
   clearMessages: (sessionId: string) => void
   dismissPromptSuggestion: (sessionId: string) => void
   handleServerMessage: (sessionId: string, msg: ServerMessage) => void
@@ -3305,6 +3331,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         [sessionId]: {
           ...createDefaultSessionState(),
           connectionState: 'connecting',
+          ...(options?.engine === 'antigravity' && { antigravity: { state: 'active' as const } }),
           connectionSnapshotReady: false,
           messages: existing?.messages ?? [],
           // A new connection lifecycle may have durable transcript rows that
@@ -3437,6 +3464,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         sessions: updateSessionIn(s.sessions, sessionId, (session) => ({
           connectionState,
           connectionSnapshotReady: false,
+          ...(connectionState !== 'connected' && { browserActivities: undefined, pendingRuntimeGuides: undefined }),
           ...(connectionState !== 'connected' && session.antigravity?.state === 'pending'
             ? { antigravity: { state: 'failed' as const } } : {}),
           ...(automaticReconnectStarted
@@ -3447,7 +3475,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                 awaitingReconnectSync: true,
                 preHydrationSocketGapPending: false,
                 scheduledTaskTurn: undefined,
-                streamingText: '',
+                ...EMPTY_TEXT_STREAM,
                 streamingToolInput: '',
               }
             : preHydrationSocketGapStarted
@@ -3460,7 +3488,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                     // This socket also died before its authoritative snapshot.
                     // Do not concatenate already-flushed partials with a
                     // replay from the next transport attempt.
-                    streamingText: '',
+                    ...EMPTY_TEXT_STREAM,
                     streamingToolInput: '',
                   }
                 : {}),
@@ -3550,7 +3578,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       subagentTab?.sourceSessionId && subagentTab.subagentToolUseId,
     )
     const isDirectAgentSession = isMemberSession || isSubagentSession
-    const frame = userMessageFrame(content, attachments, options?.sessionReferences)
+    const frame = userMessageFrame(content, attachments, options?.sessionReferences, options?.ultracode)
     if (!isDirectAgentSession && !checkUserMessageBudget(frame)) return
     const hideDisplayContent = !isDirectAgentSession && options?.hideDisplayContent === true
     const userFacingContent =
@@ -3603,7 +3631,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       const now = Date.now()
 
       const newMessages = pendingAssistantText.trim()
-        ? appendAssistantTextMessage(session.messages, pendingAssistantText, now)
+        ? appendAssistantTextMessage(session.messages, pendingAssistantText, now, undefined, session.streamingMessageUuid)
         : [...session.messages]
       if (!isDirectAgentSession && allTasksDone) {
         newMessages.push({
@@ -3648,7 +3676,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             historyMutationEpoch: (session.historyMutationEpoch ?? 0) + 1,
             elapsedSeconds: 0,
             replaceHistoryOnCompletion: false,
-            streamingText: '',
+            ...EMPTY_TEXT_STREAM,
             streamingResponseChars: 0,
             statusVerb: isDirectAgentSession ? '' : randomSpinnerVerb(),
             apiRetry: null,
@@ -3721,6 +3749,10 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       return
     }
 
+    if (get().sessions[sessionId]?.antigravity?.state === 'active') {
+      wsManager.send(sessionId, frame)
+      return
+    }
     const selection = useSessionRuntimeStore.getState().selections[sessionId]
     if (selection) {
       const reconciled = reconcileProviderRuntimeSelection(sessionId, selection)
@@ -3813,17 +3845,42 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
   openAntigravity: (sessionId, modelId) => {
     const current = get().sessions[sessionId]
+    const draft = current?.antigravity?.state === 'resume' ? null : current?.repositoryLaunchDraft
     if (!current?.antigravity || current.antigravity.state === 'pending' || current.antigravity.state === 'active' ||
-        (current.antigravity.state !== 'resume' && hasRepositoryLaunchChoice(current.repositoryLaunchDraft)) ||
+        (!current.antigravity.repositoryLaunch && hasRepositoryLaunchChoice(draft)) ||
         useSessionCliRuntimeStore.getState().statusBySessionId[sessionId] === 'pending' ||
         current.connectionState !== 'connected' || current.chatState !== 'idle' || !wsManager.isConnected(sessionId)) return
+    const repository = draft && hasRepositoryLaunchChoice(draft) ? {
+      ...(!draft.branchAutomatic && draft.branch ? { branch: draft.branch } : {}),
+      worktree: draft.useWorktree,
+    } : undefined
     set(state => ({ sessions: updateSessionIn(state.sessions, sessionId, session => ({
       ...session, antigravity: { state: 'pending', modelId },
     })) }))
     try {
-      wsManager.send(sessionId, { type: 'open_antigravity', modelId })
+      wsManager.send(sessionId, { type: 'open_antigravity', modelId, ...(repository ? { repository } : {}) })
     } catch {
-      get().handleServerMessage(sessionId, { type: 'antigravity_session', state: 'failed', modelId })
+      get().handleServerMessage(sessionId, { type: 'antigravity_session', state: 'failed', modelId, repositoryLaunch: current.antigravity.repositoryLaunch })
+    }
+  },
+
+  setAntigravityConfig: (sessionId, key, value) => {
+    const session = get().sessions[sessionId]
+    const engine = session?.antigravity
+    const config = session?.runtimeSnapshot?.configuration
+    if (!session || engine?.state !== 'active' || !engine.canConfigure || engine.configStatus === 'pending' ||
+        session.connectionState !== 'connected' || !wsManager.isConnected(sessionId) ||
+        !config?.[key]?.options.some(option => option.value === value)) return
+    set(s => ({ sessions: updateSessionIn(s.sessions, sessionId, () => ({
+      antigravity: { ...engine, configStatus: 'pending' as const },
+    })) }))
+    try {
+      wsManager.send(sessionId, { type: 'set_antigravity_config', key, value, revision: config.revision })
+    } catch {
+      set(s => ({ sessions: updateSessionIn(s.sessions, sessionId, () => ({
+        antigravity: { ...engine, configStatus: 'failed' as const },
+      })) }))
+      useUIStore.getState().addToast({ type: 'error', message: t('settings.runtime.changeFailed') })
     }
   },
 
@@ -3870,7 +3927,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       }
       const pendingAssistantText = `${session.streamingText}${bufferedText}`
       const messagesWithFlushedText = pendingAssistantText.trim()
-        ? appendAssistantTextMessage(session.messages, pendingAssistantText, Date.now())
+        ? appendAssistantTextMessage(session.messages, pendingAssistantText, Date.now(), undefined, session.streamingMessageUuid)
         : session.messages
       const stoppedMessages = pendingAssistantText.trim()
         ? [...messagesWithFlushedText, {
@@ -3892,7 +3949,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             activeToolUseId: null,
             activeToolName: null,
             activeThinkingId: null,
-            streamingText: '',
+            ...EMPTY_TEXT_STREAM,
             streamingToolInput: '',
             statusVerb: '',
             pendingPermission: null,
@@ -4401,6 +4458,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
   loadOlderHistory: async (sessionId) => {
     if (isSideChatSession(sessionId)) return
+    const teams = useTeamStore.getState()
+    if (teams.getMemberBySessionId(sessionId)) return teams.loadOlderMemberHistory(sessionId)
     await loadOlderHistoryPage(sessionId, get, set)
   },
 
@@ -4561,7 +4620,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             activeThinkingId: null,
             activeToolUseId: null,
             activeToolName: null,
-            streamingText: '',
+            ...EMPTY_TEXT_STREAM,
             streamingToolInput: '',
             pendingPermission: null,
             pendingPermissions: {},
@@ -4831,7 +4890,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     const queued = get().sessions[sessionId]?.queuedUserMessages?.find(message => message.id === messageId)
     if (!nextContent || !queued) return false
     const edited = replaceQueuedMessageDisplayContent(queued, nextContent)
-    if (!checkUserMessageBudget(userMessageFrame(edited, queued.attachments, queued.sessionReferences))) return false
+    const ultracode = queued.ultracode && useSettingsStore.getState().workflowKeywordTriggerEnabled && hasWorkflowKeyword(nextContent)
+    if (!checkUserMessageBudget(userMessageFrame(edited, queued.attachments, queued.sessionReferences, ultracode))) return false
     set((state) => ({
       sessions: updateSessionIn(state.sessions, sessionId, (session) => ({
         queuedUserMessages: (session.queuedUserMessages ?? []).map((message) =>
@@ -4839,6 +4899,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             ? {
                 ...message,
                 content: edited,
+                ultracode,
                 displayContent: nextContent,
               }
             : message),
@@ -4855,12 +4916,17 @@ export const useChatStore = create<ChatStore>((setState, get) => {
     }))
   },
 
-  sendQueuedUserMessage: (sessionId, messageId) => {
+  sendQueuedUserMessage: (sessionId, messageId, draft) => {
     const session = get().sessions[sessionId]
-    const queuedMessage = (session?.queuedUserMessages ?? []).find((message) => message.id === messageId)
-    if (!session || !queuedMessage || isEngineUnresolved(session)) return
-    const frame = userMessageFrame(queuedMessage.content, queuedMessage.attachments, queuedMessage.sessionReferences)
-    if (!checkUserMessageBudget(frame)) return
+    const queued = session?.queuedUserMessages?.find(message => message.id === messageId)
+    if (!session || !queued || isEngineUnresolved(session) || hasPendingAskUserQuestion(session)) return false
+    const queuedMessage = draft ? { ...draft, id: queued.id, createdAt: queued.createdAt } : queued
+    const frame = userMessageFrame(queuedMessage.content, queuedMessage.attachments, queuedMessage.sessionReferences, queuedMessage.ultracode)
+    if (session.antigravity?.state === 'active' && session.chatState !== 'idle') {
+      if (hasPendingPermissionRequests(session)) return false
+      frame.guideId = messageId
+    }
+    if (!checkUserMessageBudget(frame)) return false
 
     if (session.chatState === 'idle') {
       get().removeQueuedUserMessage(sessionId, messageId)
@@ -4870,11 +4936,12 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         queuedMessage.attachments,
         {
           sessionReferences: queuedMessage.sessionReferences,
+          ...(queuedMessage.ultracode ? { ultracode: true } : {}),
           displayContent: queuedMessage.displayContent,
           displayAttachments: queuedMessage.displayAttachments,
         },
       )
-      return
+      return true
     }
 
     const now = Date.now()
@@ -4882,19 +4949,21 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       sessions: updateSessionIn(state.sessions, sessionId, (currentSession) => {
         const pendingText = `${currentSession.streamingText}${consumePendingDelta(sessionId)}`
         const baseMessages = pendingText.trim()
-          ? appendAssistantTextMessage(currentSession.messages, pendingText, now)
+          ? appendAssistantTextMessage(currentSession.messages, pendingText, now, undefined, currentSession.streamingMessageUuid)
           : currentSession.messages
         return {
-          messages: appendOptimisticQueuedUserMessage(baseMessages, queuedMessage, now),
+          messages: appendOptimisticQueuedUserMessage(baseMessages, queuedMessage, now, frame.guideId),
+          ...(frame.guideId && { pendingRuntimeGuides: [...(currentSession.pendingRuntimeGuides ?? []), queuedMessage] }),
           queuedUserMessages: (currentSession.queuedUserMessages ?? [])
             .filter((message) => message.id !== messageId),
-          ...(pendingText.trim() ? { streamingText: '' } : {}),
+          ...EMPTY_TEXT_STREAM,
           replaceHistoryOnCompletion: false,
         }
       }),
     }))
 
     wsManager.send(sessionId, frame)
+    return true
   },
 
   clearMessages: (sessionId) => {
@@ -4910,7 +4979,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       messages: [],
       scheduledTaskTurn: undefined,
       activeGoal: null,
-      streamingText: '',
+      ...EMPTY_TEXT_STREAM,
       chatState: 'idle',
       historyStatus: 'ready',
       historyHydrated: true,
@@ -4921,6 +4990,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       streamingFallback: null,
       replaceHistoryOnCompletion: false,
       queuedUserMessages: [],
+      pendingRuntimeGuides: undefined,
       pendingBackgroundContinue: [],
       backgroundContinueNoticeId: undefined,
       promptSuggestion: null,
@@ -4963,6 +5033,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
     switch (msg.type) {
       case 'connected':
+        // A restarted server begins its own sequence of applied configurations.
+        update(() => ({ runtimeConfigVersion: undefined, fastModeStatus: undefined, browserActivities: undefined }))
         void useTeamPlanStore.getState().refresh(sessionId)
         // Team lifecycle broadcasts are transition-only. A reconnect must
         // reconcile against the durable workbench so missed update/delete or
@@ -5090,7 +5162,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                   !(message.type === 'tool_use' && message.isPending)),
               ],
               chatState: 'thinking',
-              streamingText: '',
+              ...EMPTY_TEXT_STREAM,
               streamingToolInput: '',
               activeThinkingId: null,
               activeToolUseId: null,
@@ -5160,7 +5232,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         clearPendingToolParentUseIds(sessionId)
         if (session.elapsedTimer) clearInterval(session.elapsedTimer)
         const messagesWithText = text.trim()
-          ? appendAssistantTextMessage(session.messages, text, Date.now())
+          ? appendAssistantTextMessage(session.messages, text, Date.now(), undefined, session.streamingMessageUuid)
           : session.messages
         update(() => ({
           messages: markPendingToolUseMessagesStopped(messagesWithText),
@@ -5174,7 +5246,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           statusVerb: '',
           apiRetry: null,
           streamingFallback: null,
-          streamingText: '',
+          ...EMPTY_TEXT_STREAM,
           streamingToolInput: '',
         }))
         const reconciledSession = get().sessions[sessionId]
@@ -5219,7 +5291,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           const shouldFlush = hasPendingStreamText && (msg.state === 'idle' || msg.state === 'compacting')
           let nextMessages = session.messages
           if (shouldFlush) {
-            nextMessages = appendAssistantTextMessage(nextMessages, pendingText, Date.now())
+            nextMessages = appendAssistantTextMessage(nextMessages, pendingText, Date.now(), undefined, session.streamingMessageUuid)
           }
           if (msg.state === 'compacting') {
             nextMessages = upsertCompactingSummaryFromStatus(
@@ -5256,7 +5328,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             } : {}),
             ...(nextMessages !== session.messages ? { messages: nextMessages } : {}),
             ...(shouldFlush ? {
-              streamingText: '',
+              ...EMPTY_TEXT_STREAM,
             } : pendingText !== session.streamingText ? { streamingText: pendingText } : {}),
           }
         })
@@ -5273,15 +5345,68 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         )
         break
 
-      case 'antigravity_session':
+      case 'browser_activity': {
+        if (msg.sessionId !== sessionId || !Array.isArray(msg.activities)) break
+        const activities = msg.activities.filter(event =>
+          event?.sessionId === sessionId && event.hostId === 'local' &&
+          typeof event.runId === 'string' && typeof event.tabId === 'string' &&
+          typeof event.messageId === 'string' && !('image' in event),
+        ).slice(-16)
+        update(() => ({ browserActivities: activities }))
+        break
+      }
+      case 'runtime_turn': {
+        const event = msg.runtime
+        const session = get().sessions[sessionId]
+        const snapshot = session?.runtimeSnapshot
+        if (session?.antigravity?.state !== 'active' || event.sessionId !== sessionId ||
+            !Number.isSafeInteger(event.seq) || event.seq < 1 ||
+            (snapshot && (event.runId !== snapshot.runId || event.seq <= snapshot.seq))) break
+        const next = { ...snapshot, runId: event.runId, seq: event.seq }
+        if (event.kind === 'usage') {
+          if (event.contextUsed !== undefined && event.contextSize) {
+            next.contextUsed = event.contextUsed
+            next.contextSize = event.contextSize
+            next.usageUpdatedAt = event.at
+          }
+          if (event.cost) next.cost = event.cost
+        } else if (event.kind === 'turn.completed' && event.sessionUsage) {
+          next.sessionUsage = event.sessionUsage
+        } else if (event.kind === 'commands.changed' && event.commands) {
+          next.commands = event.commands
+        } else if (event.kind === 'plan' && event.plan && (!event.removed || event.planId === snapshot?.planId)) {
+          next.plan = event.plan
+          next.planId = event.removed ? undefined : event.planId
+        } else break
+        update(() => ({ runtimeSnapshot: next }))
+        break
+      }
+
+      case 'antigravity_session': {
+        const previous = get().sessions[sessionId]?.runtimeSnapshot
+        if (msg.state === 'active' && msg.snapshot && previous) {
+          if (msg.snapshot.runId === previous.runId && previous.seq > msg.snapshot.seq) break
+          if (msg.configStatus && msg.snapshot.runId !== previous.runId) break
+        }
+        const permissionMode = msg.snapshot?.configuration?.permissionMode
         update(session => {
           if (msg.state === 'available' && isEngineUnresolved(session)) return {}
-          return { antigravity: { state: msg.state, modelId: msg.modelId } }
+          return {
+            antigravity: {
+              state: msg.state, modelId: msg.modelId, repositoryLaunch: msg.repositoryLaunch, image: msg.image,
+              canConfigure: msg.canConfigure, configStatus: msg.configStatus,
+            },
+            ...(permissionMode && { permissionMode }),
+            runtimeSnapshot: msg.state === 'active' ? msg.snapshot : undefined,
+            ...(msg.state === 'active' || msg.state === 'resume' ? { repositoryLaunchDraft: null } : {}),
+          }
         })
-        if (msg.state === 'failed') {
+        if (msg.state === 'active' && msg.workDir) useSessionStore.getState().updateSessionWorkDir(sessionId, msg.workDir)
+        if (msg.state === 'failed' || msg.configStatus === 'failed') {
           useUIStore.getState().addToast({ type: 'error', message: t('settings.runtime.changeFailed') })
         }
         break
+      }
 
       case 'cli_runtime_applied':
         if (msg.cliRuntimeId === 'bundled' || msg.cliRuntimeId === 'installed') {
@@ -5299,24 +5424,29 @@ export const useChatStore = create<ChatStore>((setState, get) => {
 
       case 'runtime_config_applied': {
         const selected = useSessionRuntimeStore.getState().selections[sessionId]
-        const matchesSelection = (runtime: { providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean }) =>
+        const version = get().sessions[sessionId]?.runtimeConfigVersion
+        if (msg.configVersion !== undefined && version !== undefined && msg.configVersion < version) break
+        const matchesSelection = (runtime: RuntimeConfig) =>
           Boolean(selected) && selected?.providerId === runtime.providerId &&
           selected?.modelId === runtime.modelId && selected?.effortLevel === runtime.effortLevel &&
-          (selected?.openAIFastMode ?? false) === (runtime.openAIFastMode ?? false)
+          sameRuntimeModes(selected, runtime)
         const matchesCurrentSelection = matchesSelection(msg)
         const correctsCurrentSelection = msg.requestedConfig && matchesSelection(msg.requestedConfig)
-        if (matchesCurrentSelection || correctsCurrentSelection) {
-          if (correctsCurrentSelection && !matchesCurrentSelection) {
+        const adoptRemote = !isPendingRuntime(selected) && (msg.configVersion !== undefined || !msg.requestedConfig)
+        if (matchesCurrentSelection || correctsCurrentSelection || adoptRemote) {
+          if (!matchesCurrentSelection) {
             useSessionRuntimeStore.getState().setSelection(sessionId, {
               providerId: msg.providerId, modelId: msg.modelId,
               ...(msg.effortLevel && isModelReasoningEffort(msg.effortLevel) ? { effortLevel: msg.effortLevel } : {}),
-              ...(msg.providerId === OPENAI_OFFICIAL_PROVIDER_ID && msg.openAIFastMode !== undefined
-                ? { openAIFastMode: msg.openAIFastMode } : {}),
+              ...readRuntimeModes(msg),
             })
           }
           useSessionRuntimeStore.getState().settleSelection(sessionId)
           update((session) => ({
             runtimeConfigReadyCount: (session.runtimeConfigReadyCount ?? 0) + 1,
+            runtimeConfigVersion: msg.configVersion ?? session.runtimeConfigVersion,
+            ...(msg.configVersion !== session.runtimeConfigVersion || !matchesCurrentSelection
+              ? { fastModeStatus: undefined } : {}),
             messages: session.messages.filter((message) => message.type !== 'error' || message.code !== 'RUNTIME_CONFIG_INVALID'),
           }))
         }
@@ -5347,15 +5477,17 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           update(() => ({ stopAllSubagentsRequested: false }))
         }
         const pendingText = `${session.streamingText}${consumePendingDelta(sessionId)}`
-        if (msg.blockType !== 'text' && pendingText.trim()) {
+        const startsNewMessage = msg.blockType !== 'text' || session.streamingMessageUuid !== msg.messageUuid
+        if (startsNewMessage && (pendingText || session.streamingMessageUuid)) {
           update((s) => ({
-            messages: appendAssistantTextMessage(s.messages, pendingText, Date.now()),
-            streamingText: '',
+            messages: appendAssistantTextMessage(s.messages, pendingText, Date.now(), undefined, s.streamingMessageUuid),
+            ...EMPTY_TEXT_STREAM,
           }))
         }
         if (msg.blockType === 'text') {
-          update((s) => ({
-            ...(pendingText !== s.streamingText ? { streamingText: pendingText } : {}),
+          update(() => ({
+            streamingText: startsNewMessage ? '' : pendingText,
+            streamingMessageUuid: msg.messageUuid,
             chatState: 'streaming',
             activeThinkingId: null,
             apiRetry: null,
@@ -5454,7 +5586,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             ]
             return {
               messages,
-              streamingText: '',
+              ...EMPTY_TEXT_STREAM,
               streamingToolInput: '',
               activeToolUseId: null,
               activeToolName: null,
@@ -5559,7 +5691,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         update((s) => {
           const pendingText = `${s.streamingText}${consumePendingDelta(sessionId)}`
           const base = pendingText.trim()
-            ? appendAssistantTextMessage(s.messages, pendingText, Date.now())
+            ? appendAssistantTextMessage(s.messages, pendingText, Date.now(), undefined, s.streamingMessageUuid)
             : s.messages
           const lastIndex = findStreamMergeTargetIndex(base)
           const last = lastIndex >= 0 ? base[lastIndex] : undefined
@@ -5569,7 +5701,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           // 增量是正文的一部分，丢掉它会让实时内容和 transcript 对不上（#1476）。
           if (!msg.text.trim() && (msg.complete === true || last?.type !== 'thinking')) {
             skippedThinkingBlock = true
-            return { messages: base, streamingText: '' }
+            return { messages: base, ...EMPTY_TEXT_STREAM }
           }
           // 真正的重放源已在服务端按 uuid 挡掉（conversationService.isReplayedSdkMessage）。
           // 这里再兜一道：thinking 没有 transcriptMessageId 之类的身份，任何漏网的
@@ -5577,7 +5709,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           // 不会命中；命中的必然是被整块重发的同一段思考。
           if (base.some((message) => message.type === 'thinking' && message.content === msg.text)) {
             skippedThinkingBlock = true
-            return { messages: base, streamingText: '' }
+            return { messages: base, ...EMPTY_TEXT_STREAM }
           }
           if (last && last.type === 'thinking') {
             const updated = [...base]
@@ -5589,7 +5721,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
               messages: updated,
               chatState: 'thinking',
               activeThinkingId: last.id,
-              streamingText: '',
+              ...EMPTY_TEXT_STREAM,
               streamingResponseChars: s.streamingResponseChars + msg.text.length,
             }
           }
@@ -5598,7 +5730,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             messages: [...base, { id, type: 'thinking', content: msg.text, timestamp: Date.now() }],
             chatState: 'thinking',
             activeThinkingId: id,
-            streamingText: '',
+            ...EMPTY_TEXT_STREAM,
             streamingResponseChars: s.streamingResponseChars + msg.text.length,
           }
         })
@@ -5620,7 +5752,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           // 工具调用前后的两段正文就会跨消息粘成一条。
           const pendingText = `${s.streamingText}${consumePendingDelta(sessionId)}`
           const base = pendingText.trim()
-            ? appendAssistantTextMessage(s.messages, pendingText, Date.now())
+            ? appendAssistantTextMessage(s.messages, pendingText, Date.now(), undefined, s.streamingMessageUuid)
             : s.messages
           return {
             messages: toolUseId
@@ -5642,7 +5774,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
                   input: msg.input, timestamp: Date.now(), parentToolUseId,
                   isPending: false,
                 }],
-            streamingText: '',
+            ...EMPTY_TEXT_STREAM,
             activeToolUseId: null, activeToolName: null, activeThinkingId: null, streamingToolInput: '',
           }
         })
@@ -5720,6 +5852,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           const pendingPermission: PendingPermission = {
             ...getPendingPermissionRecord(s)[msg.requestId],
             requestId: msg.requestId,
+            ...(msg.allowAlwaysLabel !== undefined && { allowAlwaysLabel: msg.allowAlwaysLabel }),
+            ...(msg.parentToolUseId && { parentToolUseId: msg.parentToolUseId }),
             toolName: msg.toolName,
             toolUseId: msg.toolUseId,
             input: msg.input,
@@ -5901,11 +6035,13 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         const text = `${session.streamingText}${consumePendingDelta(sessionId)}`
         let completionMessages = session.messages
         if (text.trim()) {
-          completionMessages = appendAssistantTextMessage(session.messages, text, completedAt)
+          completionMessages = appendAssistantTextMessage(session.messages, text, completedAt, undefined, session.streamingMessageUuid)
           update(() => ({
             messages: completionMessages,
-            streamingText: '',
+            ...EMPTY_TEXT_STREAM,
           }))
+        } else if (session.streamingMessageUuid) {
+          update(() => EMPTY_TEXT_STREAM)
         } else if (text !== session.streamingText) {
           update(() => ({ streamingText: text }))
         }
@@ -5916,7 +6052,8 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         update((current) => ({
           messages: finalMessages,
           scheduledTaskTurn: false,
-          tokenUsage: msg.usage,
+          ...(msg.usageScope === 'unavailable' ? {} : { tokenUsage: msg.usage }),
+          fastModeStatus: msg.fastModeStatus,
           chatState: 'idle',
           activeThinkingId: null,
           pendingPermission: null,
@@ -5963,17 +6100,18 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             ? session.messages.filter((message) => message.id !== session.backgroundContinueNoticeId)
             : session.messages
           const baseMessages = pendingText.trim()
-            ? appendAssistantTextMessage(withoutNotice, pendingText, Date.now())
+            ? appendAssistantTextMessage(withoutNotice, pendingText, Date.now(), undefined, session.streamingMessageUuid)
             : withoutNotice
           return {
             pendingBackgroundContinue: [],
             backgroundContinueNoticeId: undefined,
-            messages: appendReplayedUserMessage(baseMessages, msg.content, Date.now(), msg.sessionReferences, msg.collaboration, msg.scheduledTask),
+            messages: appendReplayedUserMessage(baseMessages, msg.content, Date.now(), msg.sessionReferences, msg.collaboration, msg.scheduledTask, msg.messageUuid, msg.guideId),
+            ...(msg.guideId && { pendingRuntimeGuides: session.pendingRuntimeGuides?.filter(item => item.id !== msg.guideId) }),
             // A consumed human guide belongs to the existing scheduled turn;
             // only a new ordinary turn restores ordinary reply notifications.
             scheduledTaskTurn: validScheduledTaskTrigger(msg.scheduledTask) ||
               (session.scheduledTaskTurn === true && session.chatState !== 'idle'),
-            ...(pendingText.trim() ? { streamingText: '' } : {}),
+            ...EMPTY_TEXT_STREAM,
             activeThinkingId: null,
             replaceHistoryOnCompletion: false,
             stopAllSubagentsRequested: false,
@@ -5988,6 +6126,19 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       }
 
       case 'error': {
+        if (msg.code === 'RUNTIME_BUSY' || msg.code === 'RUNTIME_GUIDE_UNSUPPORTED') {
+          // A refusal affects only this guide. A lost receipt never authorizes a resend.
+          update(session => {
+            const refused = session.pendingRuntimeGuides?.find(guide => guide.id === msg.guideId)
+            if (!refused) return {}
+            return {
+              messages: session.messages.filter(item => item.id !== refused.id || item.type !== 'user_text' || !item.optimisticQueued),
+              pendingRuntimeGuides: session.pendingRuntimeGuides?.filter(item => item.id !== refused.id),
+              queuedUserMessages: [refused, ...(session.queuedUserMessages ?? [])].sort((a, b) => a.createdAt - b.createdAt),
+            }
+          })
+          break
+        }
         const cliRuntime = useSessionCliRuntimeStore.getState()
         const cliSelectionRejected = msg.code === 'CLI_RUNTIME_INVALID' || msg.code === 'CLI_RUNTIME_CHANGE_FAILED' || (
           cliRuntime.statusBySessionId[sessionId] === 'pending' && !msg.requestId &&
@@ -6038,7 +6189,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           const pendingText = `${s.streamingText}${consumePendingDelta(sessionId)}`
           let newMessages = s.messages
           if (pendingText.trim()) {
-            newMessages = appendAssistantTextMessage(newMessages, pendingText, Date.now())
+            newMessages = appendAssistantTextMessage(newMessages, pendingText, Date.now(), undefined, s.streamingMessageUuid)
           }
           newMessages = dropTailCompactingCompactSummary(newMessages)
           newMessages = [...newMessages, errorMessage]
@@ -6046,7 +6197,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             messages: newMessages,
             chatState: 'idle',
             activeThinkingId: null,
-            streamingText: '',
+            ...EMPTY_TEXT_STREAM,
             statusVerb: '',
             pendingPermission: null,
             pendingPermissions: {},
@@ -6202,7 +6353,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           if (session?.elapsedTimer) clearInterval(session.elapsedTimer)
           update(() => ({
             messages: [],
-            streamingText: '',
+            ...EMPTY_TEXT_STREAM,
             streamingToolInput: '',
             activeToolUseId: null,
             activeToolName: null,
@@ -6229,6 +6380,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
             awaitingReconnectSync: false,
             preHydrationSocketGapPending: false,
             queuedUserMessages: [],
+            pendingRuntimeGuides: undefined,
             historyMutationEpoch: (session?.historyMutationEpoch ?? 0) + 1,
             historyStatus: 'ready',
             historyPage: undefined,
@@ -8089,7 +8241,11 @@ export function appendReplayedUserMessage(
   sessionReferences?: Array<{ sessionId: string }>,
   collaboration?: { sourceSessionId: string; messageId?: string },
   scheduledTask?: ScheduledTaskTrigger,
+  transcriptMessageId?: string,
+  guideId?: string,
 ): UIMessage[] {
+  if (transcriptMessageId && messages.some(message =>
+    message.type === 'user_text' && message.transcriptMessageId === transcriptMessageId)) return messages
   if (validScheduledTaskTrigger(scheduledTask)) {
     if (messages.some(message => message.type === 'user_text' && message.scheduledTask?.runId === scheduledTask.runId)) return messages
     return [...messages, { id: `scheduled-run-${scheduledTask.runId}`, type: 'user_text', content, timestamp, scheduledTask }]
@@ -8105,18 +8261,22 @@ export function appendReplayedUserMessage(
   if (!displayContent && !parsed.attachments?.length) return messages
 
   const modelContent = parsed.modelContent ?? sanitized
-  const currentTurnUserIndex = findCurrentTurnUserMessageIndex(messages, modelContent, parsed)
+  const currentTurnUserIndex = guideId
+    ? messages.findIndex(message => message.id === guideId && message.type === 'user_text' && message.optimisticQueued)
+    : findCurrentTurnUserMessageIndex(messages, modelContent, parsed)
   if (currentTurnUserIndex >= 0) {
     const optimisticMessage = messages[currentTurnUserIndex]
-    if (optimisticMessage?.type === 'user_text' && (optimisticMessage.optimisticQueued || optimisticMessage.awaitingReplay)) {
+    if (optimisticMessage?.type === 'user_text' &&
+        (optimisticMessage.optimisticQueued || optimisticMessage.awaitingReplay ||
+          (transcriptMessageId && !optimisticMessage.transcriptMessageId))) {
       const { optimisticQueued: _optimisticQueued, awaitingReplay: _awaitingReplay, ...confirmedMessage } = optimisticMessage
       return [
         ...messages.slice(0, currentTurnUserIndex),
-        confirmedMessage,
+        transcriptMessageId ? { ...confirmedMessage, transcriptMessageId } : confirmedMessage,
         ...messages.slice(currentTurnUserIndex + 1),
       ]
     }
-    return messages
+    if (!transcriptMessageId || optimisticMessage?.type !== 'user_text' || !optimisticMessage.transcriptMessageId) return messages
   }
 
   return [
@@ -8125,6 +8285,7 @@ export function appendReplayedUserMessage(
       id: nextId(),
       type: 'user_text',
       content: displayContent,
+      ...(transcriptMessageId && { transcriptMessageId }),
       ...(references.length ? { sessionReferences: references } : {}),
       ...(collaboration ? { collaboration } : {}),
       ...(parsed.modelContent ? { modelContent: parsed.modelContent } : {}),
@@ -8138,6 +8299,7 @@ function appendOptimisticQueuedUserMessage(
   messages: UIMessage[],
   message: QueuedUserMessage,
   timestamp: number,
+  guideId?: string,
 ): UIMessage[] {
   const displayContent = message.displayContent.trim()
   const modelContent = message.content.trim()
@@ -8147,7 +8309,7 @@ function appendOptimisticQueuedUserMessage(
   return [
     ...messages,
     {
-      id: nextId(),
+      id: guideId ?? nextId(),
       type: 'user_text',
       content: displayContent,
       ...(message.sessionReferences?.length ? { sessionReferences: message.sessionReferences } : {}),

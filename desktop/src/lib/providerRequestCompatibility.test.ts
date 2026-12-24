@@ -24,6 +24,10 @@ describe('provider compatibility editor contract', () => {
     const settings = writeCompatibilityJson({}, { maxOutputTokens: 32 })
     expect(readCompatibilityEditorJson({ env: settings.env }, JSON.stringify(settings))).toBeUndefined()
   })
+  it('rejects unknown service tiers in the JSON editor', () => {
+    expect(readCompatibilityJson({ serviceTier: 'flex' })).toEqual({ serviceTier: 'flex' })
+    expect(() => readCompatibilityJson({ serviceTier: 'invalid' })).toThrow('settings.providers.compatibilityJsonError')
+  })
   it('validates known raw options without discarding unknown keys', () => {
     expect(readCompatibilityJson({ outputTokenField: 'omit', future: 1 })).toEqual({ outputTokenField: 'omit', future: 1 })
     for (const value of [{ sampling: false }, { maxOutputTokens: '32' }, { outputTokenField: 'max_output_tokens' }, []]) expect(() => readCompatibilityJson(value)).toThrow()

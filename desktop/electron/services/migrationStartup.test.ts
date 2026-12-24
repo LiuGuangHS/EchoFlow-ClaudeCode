@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 // No Electron process, user configuration, providers or credentials are loaded.
 function startupFixture(
   failure?: 'start',
-  options: { restore?: Promise<void>, createWindow?: Promise<void>, tray?: boolean } = {},
+  options: { restore?: Promise<void>, createWindow?: Promise<void>, tray?: boolean, remote?: boolean, autoStart?: boolean } = {},
 ) {
   const desktopDir = path.basename(process.cwd()) === 'desktop' ? process.cwd() : path.join(process.cwd(), 'desktop')
   const source = readFileSync(path.join(desktopDir, 'electron/main.ts'), 'utf8')
@@ -22,6 +22,12 @@ function startupFixture(
     async startServer() { step('start'); if (failure === 'start') throw new Error('Runtime could not start') },
   }
   const context = {
+    getRemoteHosts: () => ({ activeId: options.remote ? 'remote-fixture' : 'local' }),
+    siteNetworkBridge: null,
+    serverSidecarEnv: {},
+    ECHOFLOW_LOGIN_PROFILES: { main: { origin: 'https://main.invalid' }, dedicated: { origin: 'https://dedicated.invalid' } },
+    randomBytes: () => Buffer.alloc(32),
+    startSiteNetworkBridge: vi.fn(async () => ({ url: 'http://127.0.0.1:1', token: 'fixture' })),
     nativeMenuNavigation: { navigate: vi.fn() },
     trayServiceStatus: 'unavailable',
     readLocalePreference: () => 'en',
@@ -33,10 +39,13 @@ function startupFixture(
     idlePowerService: { stop: vi.fn(), start: vi.fn(), getState: vi.fn(() => ({ countdown: { id: 'fixture' } })), cancel: vi.fn() },
     screen: { on: vi.fn() }, mainWindow: null, workspaceBrowserService: null,
     getServerRuntime: () => runtime, serverRuntime: runtime as typeof runtime | null,
-    getPublicAccessManager: vi.fn(() => ({ restore: async () => { step('publicAccess'); await options.restore } })),
+    getPublicAccessManager: vi.fn(() => ({
+      getStatus: () => ({ autoStart: options.autoStart }),
+      restore: async () => { step('publicAccess'); await options.restore },
+    })),
     installApplicationMenu: vi.fn(async () => {}), shouldInstallTray: () => options.tray ?? false,
     installTray: vi.fn(async () => ({ dispose: vi.fn(), update: vi.fn() })), trayController: null,
-    appRoot: () => '/fixture/desktop', showMainWindow: vi.fn(), isQuitting: false,
+    appRoot: () => '/fixture/desktop', showMainWindow: vi.fn(), isQuitting: false, requestMainWindow: vi.fn(),
     scheduleNotificationSmoke: vi.fn(), Notification: {}, emitNotificationAction: () => {},
     console: { error: vi.fn() },
   }
@@ -60,6 +69,14 @@ describe('cold migration startup admission boundary', () => {
     await f.startup
     expect(f.calls).toEqual(['start', 'window', 'publicAccess'])
     expect(f.env.CC_HAHA_MIGRATION_VALIDATION).toBeUndefined()
+    expect(f.context.serverSidecarEnv).toMatchObject({ ECHOFLOW_SITE_NETWORK_BRIDGE_TOKEN: 'fixture' })
+  })
+
+  it.each([false, true])('starts the local runtime on a remote cold launch only for public auto start (%s)', async autoStart => {
+    const f = startupFixture(undefined, { remote: true, autoStart })
+    await f.startup
+    expect(f.calls).toEqual(autoStart ? ['start', 'window', 'publicAccess'] : ['window', 'publicAccess'])
+    expect(f.context.console.error).not.toHaveBeenCalled()
   })
 
   it('reports a runtime startup failure without replaying profile migration or restarting an old root', async () => {
@@ -88,6 +105,20 @@ describe('idle power system lifecycle during startup', () => {
 })
 
 describe('public access restore during startup', () => {
+  it('keeps an explicit Dock activation while the first window is loading without creating a second window', async () => {
+    let finish!: () => void
+    const f = startupFixture(undefined, { createWindow: new Promise(resolve => { finish = resolve }) })
+    try {
+      await new Promise<void>(resolve => setTimeout(resolve, 0))
+      const activate = f.context.app.on.mock.calls.find(([name]) => name === 'activate')
+      activate?.[1]()
+      expect(f.context.requestMainWindow).toHaveBeenCalledOnce()
+      expect(f.context.createMainWindow).toHaveBeenCalledOnce()
+    } finally {
+      finish()
+      await f.startup
+    }
+  })
   it('makes the local window, menu and tray available while remote restore is pending', async () => {
     let resolveRestore!: () => void
     const restore = new Promise<void>(resolve => { resolveRestore = resolve })

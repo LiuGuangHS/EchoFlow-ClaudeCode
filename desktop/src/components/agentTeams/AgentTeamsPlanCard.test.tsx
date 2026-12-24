@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { teamPlansApi } from '@/api/teamPlans'
+import { teamPlansApi, type TeamRuntimeControl } from '@/api/teamPlans'
 import { useChatStore } from '@/stores/chatStore'
 import { useTeamPlanStore } from '@/stores/teamPlanStore'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -10,7 +10,7 @@ import { useProviderStore } from '@/stores/providerStore'
 import { AgentTeamsPlanCard } from './AgentTeamsPlanCard'
 import type { TeamPlanRecord } from '../../../../src/shared/teamPlan'
 
-vi.mock('@/api/teamPlans', () => ({ teamPlansApi: { get: vi.fn(), save: vi.fn(), act: vi.fn() } }))
+vi.mock('@/api/teamPlans', () => ({ teamPlansApi: { get: vi.fn(), save: vi.fn(), act: vi.fn(), control: vi.fn() } }))
 vi.mock('@/components/controls/ModelSelector', () => ({
   ModelSelector: (props: { ariaLabel: string; runtimeSelection: { providerId: string | null; modelId: string; effortLevel?: string }; onRuntimeSelectionChange: (value: { providerId: string | null; modelId: string; effortLevel?: string }) => void; onEffortChange?: (level: string) => void; disabled?: boolean; runtimeKey?: string; effortEditable?: boolean }) => (
     <>
@@ -56,6 +56,34 @@ async function open() {
 }
 
 describe('AgentTeamsPlanCard', () => {
+  it('freezes a running roster and resumes only the failed member with the selected model', async () => {
+    const plan: TeamPlanRecord = { ...fixture(), state: 'running' }
+    const runtime = plan.members[0]!.runtime
+    const control: TeamRuntimeControl = { revision: 4, state: 'running', members: [
+      { id: 'build', name: 'Builder', sessionId: 'worker-b', runtime, state: 'start_failed', selectable: false, requestIds: [] },
+      { id: 'review', name: 'Reviewer', sessionId: 'worker-r', runtime, state: 'waiting_approval', selectable: false, requestIds: ['approval'] },
+      { id: 'test', name: 'Tester', sessionId: 'worker-t', runtime, state: 'completed', selectable: false, requestIds: [] },
+    ] }
+    vi.mocked(teamPlansApi.get).mockResolvedValue({ plan, control })
+    vi.mocked(teamPlansApi.control).mockResolvedValueOnce({ plan, control: {
+      revision: 5, state: 'paused', members: control.members.map(member => ({ ...member, selectable: member.id === 'build' })),
+    } }).mockResolvedValueOnce({ plan, control: { ...control, revision: 6 } })
+    render(<AgentTeamsPlanCard sessionId="session" />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Pause' }))
+    expect(teamPlansApi.control).toHaveBeenCalledWith(plan, 'pause', 4, expect.any(String), undefined)
+    await waitFor(() => expect(screen.getByRole('checkbox', { name: 'Builder' })).toBeEnabled())
+    expect(screen.getByRole('checkbox', { name: 'Reviewer' })).toBeDisabled()
+    expect(screen.getByRole('checkbox', { name: 'Tester' })).toBeDisabled()
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Builder' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Builder · Provider and model' }))
+    fireEvent.click(screen.getByRole('button', { name: /Resume/ }))
+    expect(teamPlansApi.control).toHaveBeenLastCalledWith(plan, 'resume', 5, expect.any(String), [
+      { id: 'build', sessionId: 'worker-b', runtime: { providerId: 'economy', modelId: 'cheap' } },
+    ])
+    await waitFor(() => expect(useTeamPlanStore.getState().bySession.session?.control?.revision).toBe(6))
+    expect(teamPlansApi.act).not.toHaveBeenCalled()
+  })
+
   it('keeps a long team name inside the inherited conversation width', async () => {
     const plan = fixture()
     plan.teamName = 'repository-validation-'.repeat(20)

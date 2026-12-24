@@ -4,13 +4,14 @@ import {
   sessionsApi,
   type SessionContextSnapshot,
   type SessionUsageSnapshot,
+  type SessionInspectionResponse,
 } from '../../api/sessions'
 import { useTranslation } from '../../i18n'
 import type { ChatState } from '../../types/chat'
 import { useMobileViewport } from '../../hooks/useMobileViewport'
 import { useDismissable } from '../../hooks/useDismissable'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
-import { deriveSessionUsageMetrics } from '../../lib/sessionUsageMetrics'
+import { deriveRequestLatency, deriveSessionUsageMetrics, type SessionTtftSnapshot } from '../../lib/sessionUsageMetrics'
 import { useContextUsageStore, type ContextUsageRevision } from '@/stores/contextUsageStore'
 import { MobileBottomSheet } from '@/components/ui/MobileBottomSheet'
 import {
@@ -20,6 +21,7 @@ import {
 } from './ContextUsageDetails'
 
 type Props = {
+  runtimeUsage?: SessionInspectionResponse['runtimeUsage'] & SessionTtftSnapshot
   sessionId?: string
   chatState: ChatState
   messageCount: number
@@ -168,6 +170,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   messageCount,
   contentRevision = 0,
   runtimeSelectionKey = '',
+  runtimeUsage,
   fallbackModelLabel,
   draft = false,
   compact = false,
@@ -182,16 +185,29 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   // Narrow composer (Workbench / small window) and real H5 share the sheet
   // presentation so the breakdown is never clipped by chat-column overflow.
   const preferSheet = compact || isMobileBrowser
-  const contextEnabled = shouldFetchContext(sessionId, draft, messageCount, chatState)
+  const liveContext = runtimeUsage?.contextUsed !== undefined && runtimeUsage.contextSize
+    ? { totalTokens: runtimeUsage.contextUsed, rawMaxTokens: runtimeUsage.contextSize,
+        percentage: runtimeUsage.contextUsed / runtimeUsage.contextSize * 100, model: fallbackModelLabel,
+        autoCompactThreshold: undefined }
+    : null
+  const contextEnabled = !liveContext && shouldFetchContext(sessionId, draft, messageCount, chatState)
   const cached = useContextUsageStore((state) => sessionId ? state.bySession[sessionId] : undefined)
-  const context = contextEnabled ? cached?.context ?? null : null
-  const contextSource = cached?.source ?? null
+  const context = contextEnabled && (!runtimeUsage || cached?.runtimeUsage) ? cached?.context ?? null : null
+  const contextSource = liveContext ? 'live' : cached?.source ?? null
   const loading = contextEnabled && (!cached || cached.inFlight !== null)
   const error = cached?.error ?? null
-  const updatedAt = cached?.updatedAt ?? null
+  const updatedAt = runtimeUsage?.usageUpdatedAt ?? cached?.updatedAt ?? null
+  const cachedRuntime = cached?.snapshotRevision?.runtimeSelectionKey === runtimeSelectionKey &&
+    cached.snapshotRevision.refreshNonce === refreshNonce ? cached.runtimeUsage : undefined
+  const activeRuntime: Props['runtimeUsage'] = runtimeUsage ?? cachedRuntime
+  const hasRuntimeUsage = Boolean(activeRuntime)
   const inspectionModel = cached?.model ?? null
-  const [usage, setUsage] = useState<SessionUsageSnapshot | null>(null)
-  const usageSessionIdRef = useRef<string | undefined>(undefined)
+  const [usage, setUsage] = useState<{
+    sessionId: string
+    runtimeSelectionKey: string
+    refreshNonce: number
+    snapshot: SessionUsageSnapshot
+  } | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [popoverPosition, setPopoverPosition] = useState<PopoverPosition | null>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -282,7 +298,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
   // sits next to, and closing the panel takes the timer with it — nothing runs in the
   // background, and a hidden document skips its ticks rather than queueing them.
   useEffect(() => {
-    if (!detailsOpen || !sessionId) return
+    if (!detailsOpen || !sessionId || hasRuntimeUsage) return
     if (typeof sessionsApi.getSessionUsage !== 'function') return
     let cancelled = false
     // The poll interval is shorter than the request deadline, so a slow server would otherwise
@@ -297,8 +313,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
       void sessionsApi.getSessionUsage(sessionId, controller.signal)
         .then((inspection) => {
           if (cancelled || !inspection.usage) return
-          usageSessionIdRef.current = sessionId
-          setUsage(inspection.usage)
+          setUsage({ sessionId, runtimeSelectionKey, refreshNonce, snapshot: inspection.usage })
         })
         .catch(() => {
           // A failed poll (CLI busy, control timeout) leaves the last good numbers on screen.
@@ -317,7 +332,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
       controller.abort()
       clearInterval(timer)
     }
-  }, [detailsOpen, sessionId])
+  }, [detailsOpen, sessionId, hasRuntimeUsage, runtimeSelectionKey, refreshNonce])
 
   // If the presentation mode flips (Workbench drag, H5 resize), drop any open
   // shell so we don't leave a desktop popover stranded on a sheet layout.
@@ -330,7 +345,7 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
     return pickUsedContextCategory(context)
   }, [context])
 
-  const displayContext = context
+  const displayContext = liveContext ?? context
   const hasPlaceholderContext = !displayContext && (
     draft || (!loading && messageCount === 0 && (!error || isCliNotRunningError(error)))
   )
@@ -377,24 +392,40 @@ export const ContextUsageIndicator = forwardRef<ContextUsageIndicatorHandle, Pro
     sessionCacheHit: t('contextIndicator.sessionCacheHit'),
     sessionSpeed: t('contextIndicator.sessionSpeed'),
     sessionCost: t('contextIndicator.sessionCost'),
+    input: t('slash.inspector.usage.input'),
+    output: t('slash.inspector.usage.output'),
     sessionSpeedUnit: t('contextIndicator.sessionSpeedUnit'),
+    recent: t('dirPicker.recent'),
+    request: t('trace.request'),
   }), [t])
 
-  // Derived per render rather than memoized on `usage` alone: the session it belongs to lives in
-  // a ref, so the guard has to run against the current sessionId every time.
-  const displayUsage = usageSessionIdRef.current === sessionId ? usage : null
+  const displayUsage = usage && usage.sessionId === sessionId && usage.runtimeSelectionKey === runtimeSelectionKey &&
+    usage.refreshNonce === refreshNonce ? usage.snapshot : null
+  const sessionTotals = runtimeUsage?.sessionUsage ?? cachedRuntime?.sessionUsage
+  const sessionCost = runtimeUsage?.cost ?? cachedRuntime?.cost
   const sessionStats = useMemo<ContextUsageSessionStats | null>(() => {
+    if (activeRuntime) {
+      const latency = deriveRequestLatency(activeRuntime)
+      if (!sessionTotals && !sessionCost && !latency.ttftCount) return null
+      return {
+        latency: latency.ttftCount ? latency : undefined,
+        sessionTotals,
+        cacheHitRate: null,
+        tokensPerSecond: null,
+        costDisplay: sessionCost ? `${sessionCost.amount} ${sessionCost.currency}` : '--',
+      }
+    }
     if (!displayUsage) return null
     const metrics = deriveSessionUsageMetrics(displayUsage)
-    // A session with nothing produced yet has no honest answer for any of these rows; showing an
-    // empty block (or a 0 tok/s) would read as a measurement rather than an absence.
-    if (metrics.totalTokens === 0) return null
+    // A streaming request can emit its first token before its usage is finalized.
+    if (metrics.totalTokens === 0 && !metrics.ttftCount) return null
     return {
+      latency: metrics,
       cacheHitRate: metrics.cacheHitRate,
       tokensPerSecond: metrics.tokensPerSecond,
       costDisplay: displayUsage.costDisplay,
     }
-  }, [displayUsage])
+  }, [displayUsage, activeRuntime, sessionCost, sessionTotals])
 
   const detailsBody = (
     <ContextUsageDetails

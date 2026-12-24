@@ -1,5 +1,6 @@
 export type MainWindowStartupOptions = {
   load: () => Promise<void>
+  stayHidden?: () => boolean
   beforeReveal: () => void
   reveal: () => void
   onLoadFailure: (error: unknown) => void
@@ -11,6 +12,7 @@ export type MainWindowStartupResult =
 
 export async function loadAndRevealMainWindow({
   load,
+  stayHidden,
   beforeReveal,
   reveal,
   onLoadFailure,
@@ -24,6 +26,7 @@ export async function loadAndRevealMainWindow({
     loadError = error
   }
 
+  if (loaded && stayHidden?.()) return { loaded: true }
   beforeReveal()
   reveal()
 

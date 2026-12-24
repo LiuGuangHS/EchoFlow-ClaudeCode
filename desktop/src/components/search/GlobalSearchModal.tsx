@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { MessageSquare, Search } from 'lucide-react'
+import { Folder, MessageSquare, Search } from 'lucide-react'
 import { useTranslation, type TranslationKey } from '../../i18n'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useTabStore } from '../../stores/tabStore'
@@ -19,10 +19,13 @@ const OPEN_SUMMARY_TIMEOUT_MS = 5_000
 type Props = {
   open: boolean
   onClose: () => void
+  projects?: { key: string; title: string; workDir?: string }[]
+  onProject?: (key: string) => void
 }
 
 /** A row in the result list — either a recent session (no matches) or a search hit. */
 type Row = {
+  projectKey?: string
   sessionId: string
   title: string
   projectPath: string
@@ -32,7 +35,7 @@ type Row = {
   matches: SessionMatch[]
 }
 
-export function GlobalSearchModal({ open, onClose }: Props) {
+export function GlobalSearchModal({ open, onClose, projects, onProject }: Props) {
   const t = useTranslation()
   const sessions = useSessionStore((s) => s.sessions)
 
@@ -169,7 +172,15 @@ export function GlobalSearchModal({ open, onClose }: Props) {
         matches: [],
       }))
     }
-    return results.map((r) => ({
+    const terms = query.trim().toLocaleLowerCase().split(/\s+/)
+    const matches = (projects ?? []).filter(project => {
+      const text = [project.title, project.key, project.workDir].join(' ').toLocaleLowerCase().replaceAll('\\', '/')
+      return terms.every(term => text.includes(term.replaceAll('\\', '/')))
+    }).map(project => ({
+      projectKey: project.key, sessionId: 'project:' + project.key, title: project.title,
+      projectPath: project.key, workDir: project.workDir ?? null, modifiedAt: '', matchCount: 0, matches: [],
+    }))
+    return [...matches, ...results.map((r) => ({
       sessionId: r.sessionId,
       title: r.title,
       projectPath: r.projectPath,
@@ -177,8 +188,8 @@ export function GlobalSearchModal({ open, onClose }: Props) {
       modifiedAt: r.modifiedAt,
       matchCount: r.matchCount,
       matches: r.matches,
-    }))
-  }, [isSearching, recentSessions, results])
+    }))]
+  }, [isSearching, recentSessions, results, projects, query])
 
   // Keep the active row in view.
   useEffect(() => {
@@ -188,13 +199,18 @@ export function GlobalSearchModal({ open, onClose }: Props) {
   useEffect(() => {
     listRef.current
       ?.querySelector(`[data-index="${activeIndex}"]`)
-      ?.scrollIntoView({ block: 'nearest' })
+      ?.scrollIntoView?.({ block: 'nearest' })
   }, [activeIndex])
 
   async function openRow(row: Row) {
     requestControllerRef.current?.abort()
     requestControllerRef.current = null
     const requestId = ++requestIdRef.current
+    if (row.projectKey) {
+      onProject?.(row.projectKey)
+      onClose()
+      return
+    }
     const session = useSessionStore.getState().sessions.find((item) => item.id === row.sessionId)
     if (session) {
       setLoading(false)
@@ -311,11 +327,11 @@ export function GlobalSearchModal({ open, onClose }: Props) {
                 />
               ))}
             </>
-          ) : loading && results.length === 0 ? (
+          ) : loading && rows.length === 0 ? (
             <div className="px-4 py-8 text-center text-[13px] text-[var(--color-text-tertiary)]">
               {t('search.global.loading')}
             </div>
-          ) : error ? (
+          ) : error && !rows.length ? (
             <div className="px-4 py-8 text-center text-[13px] text-[var(--color-error)]">
               {t('search.global.error')}
             </div>
@@ -337,6 +353,7 @@ export function GlobalSearchModal({ open, onClose }: Props) {
                   t={t}
                 />
               ))}
+              {error && <div role="alert" className="p-3 text-sm text-[var(--color-error)]">{t('search.global.error')}</div>}
               {truncated && (
                 <div className="px-4 py-2 text-center text-[12px] text-[var(--color-text-tertiary)]">
                   {t('search.global.truncated', { count: SEARCH_LIMIT })}
@@ -389,13 +406,15 @@ type RowProps = {
 function ResultRow({ row, index, active, onActivate, onOpen, t }: RowProps) {
   const project = projectLabel(row)
   const time = formatRelativeTime(row.modifiedAt, t)
-  const meta = [project, time].filter(Boolean).join(' · ')
+  const meta = row.projectKey ? row.workDir || row.projectKey : [project, time].filter(Boolean).join(' · ')
+  const RowIcon = row.projectKey ? Folder : MessageSquare
   return (
     <button
       type="button"
       data-index={index}
       role="option"
       aria-selected={active}
+      title={row.projectKey ? meta : row.title}
       onMouseEnter={() => onActivate(index)}
       onClick={() => onOpen(row)}
       className={`mx-1.5 flex w-[calc(100%-12px)] flex-col rounded-[var(--radius-md)] px-2.5 text-left transition-colors focus-visible:outline-none ${
@@ -403,7 +422,7 @@ function ResultRow({ row, index, active, onActivate, onOpen, t }: RowProps) {
       }`}
     >
       <div className="flex h-9 w-full min-w-0 items-center gap-2.5">
-        <MessageSquare size={14} strokeWidth={1.75} className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true" />
+        <RowIcon size={14} strokeWidth={1.75} className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--color-text-primary)]">
           {row.title}
         </span>

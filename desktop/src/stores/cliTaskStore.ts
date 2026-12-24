@@ -102,7 +102,7 @@ function resolveDismissState(tasks: CLITask[], dismissedCompletionKey: string | 
   }
 }
 
-function mapTodosToTasks(todos: TodoItem[], sessionId: string | null): CLITask[] {
+export function mapTodosToTasks(todos: TodoItem[], sessionId: string | null): CLITask[] {
   return todos.map((todo, index) => ({
     id: String(index + 1),
     subject: todo.content,

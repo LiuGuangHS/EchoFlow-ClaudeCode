@@ -1,11 +1,12 @@
 import { create } from 'zustand'
 import { ApiError } from '@/api/client'
-import { teamPlansApi, type TeamPlanAction, type TeamPlanEdits } from '@/api/teamPlans'
+import { teamPlansApi, type TeamMemberChoice, type TeamPlanAction, type TeamPlanEdits, type TeamRuntimeControl } from '@/api/teamPlans'
 import type { TeamPlanRecord } from '../../../src/shared/teamPlan'
 
 export type TeamPlanDraft = TeamPlanEdits & { planId: string; revision: number; dirty: boolean; baseline: TeamPlanEdits }
 export type TeamPlanEntry = {
   plan: TeamPlanRecord | null
+  control?: TeamRuntimeControl
   draft?: TeamPlanDraft
   loading: boolean
   busy: boolean
@@ -22,11 +23,11 @@ function draftFor(plan: TeamPlanRecord): TeamPlanDraft {
   return { planId: plan.planId, revision: plan.revision, members: clone(plan.members), tasks: clone(plan.tasks), baseline: { members: clone(plan.members), tasks: clone(plan.tasks) }, dirty: false }
 }
 
-function reconcile(entry: TeamPlanEntry, plan: TeamPlanRecord | null): TeamPlanEntry {
+function reconcile(entry: TeamPlanEntry, plan: TeamPlanRecord | null, control?: TeamRuntimeControl): TeamPlanEntry {
   const draft = entry.draft
   const changed = !!draft && (!plan || plan.planId !== draft.planId || plan.revision !== draft.revision)
   return {
-    ...entry, plan, loading: false,
+    ...entry, plan, control, loading: false,
     draft: changed && !draft.dirty ? (plan ? draftFor(plan) : undefined) : draft,
     conflict: changed && !!draft?.dirty,
   }
@@ -41,6 +42,7 @@ type TeamPlanState = {
   reapply: (sessionId: string) => void
   save: (sessionId: string) => Promise<boolean>
   act: (sessionId: string, action: TeamPlanAction, feedback?: string) => Promise<boolean>
+  control: (sessionId: string, action: 'pause' | 'resume', members?: TeamMemberChoice[]) => Promise<boolean>
 }
 
 /**
@@ -68,13 +70,14 @@ export const useTeamPlanStore = create<TeamPlanState>((set, get) => {
     refresh: (id) => {
       const pending = reads.get(id)
       if (pending) return pending
+      if (get().bySession[id]?.busy) return Promise.resolve()
       const epoch = epochs.get(id) ?? 0
       update(id, entry => ({ ...entry, loading: true }))
       const request = (async () => {
         try {
-          const { plan } = await teamPlansApi.get(id)
+          const { plan, control } = await teamPlansApi.get(id)
           if (epoch !== (epochs.get(id) ?? 0)) return
-          update(id, entry => reconcile(entry, plan))
+          update(id, entry => reconcile(entry, plan, control))
         } catch (error) {
           if (epoch !== (epochs.get(id) ?? 0)) return
           update(id, entry => ({ ...entry, loading: false, error: error instanceof Error ? error.message : String(error) }))
@@ -128,6 +131,37 @@ export const useTeamPlanStore = create<TeamPlanState>((set, get) => {
         update(id, current => ({ ...current, plan, draft: draftFor(plan), conflict: false, busy: false, loading: false }))
         return true
       } catch (error) {
+        await fail(id, error)
+        return false
+      }
+    },
+    control: async (id, action, members) => {
+      const entry = get().bySession[id]
+      if (!entry?.control || entry.plan?.state !== 'running' || entry.busy || entry.conflict) return false
+      const { plan, control } = entry
+      const selection = members && clone(members)
+      if (action === 'pause' ? !!selection : !selection?.length) return false
+      if (selection && (new Set(selection.map(member => member.sessionId)).size !== selection.length ||
+        selection.some(member => !control.members.some(row => row.selectable && row.id === member.id && row.sessionId === member.sessionId)))) return false
+      const key = JSON.stringify([id, plan.incarnationId, plan.planId, plan.revision, control.revision, action, selection])
+      const requestId = actionRequests.get(key) ?? crypto.randomUUID()
+      actionRequests.set(key, requestId)
+      const epoch = (epochs.get(id) ?? 0) + 1
+      epochs.set(id, epoch)
+      update(id, current => ({ ...current, busy: true, loading: false, error: null,
+        control: { ...control, state: action === 'pause' ? 'pausing' : 'resuming' },
+      }))
+      try {
+        const result = await teamPlansApi.control(plan, action, control.revision, requestId, selection)
+        actionRequests.delete(key)
+        if (epochs.get(id) !== epoch || get().bySession[id]?.plan?.planId !== plan.planId) return false
+        epochs.set(id, epoch + 1)
+        update(id, current => ({ ...reconcile(current, result.plan, result.control), busy: false }))
+        return true
+      } catch (error) {
+        if (epochs.get(id) !== epoch || get().bySession[id]?.plan?.planId !== plan.planId) return false
+        epochs.set(id, epoch + 1)
+        update(id, current => ({ ...current, control, loading: false }))
         await fail(id, error)
         return false
       }

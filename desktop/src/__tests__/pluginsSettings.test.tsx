@@ -158,6 +158,7 @@ describe('Settings > Plugins tab', () => {
       marketplaces: [],
       summary: { total: 0, enabled: 0, errorCount: 0, marketplaceCount: 0 },
       selectedPlugin: null,
+      selectedPluginContext: null,
       lastReloadSummary: null,
       isLoading: false,
       isDetailLoading: false,
@@ -502,6 +503,12 @@ describe('Settings > Plugins tab', () => {
     expect(screen.getByText('https://api.github.com/mcp')).toBeInTheDocument()
     expect(screen.getByText('Apply changes')).toBeInTheDocument()
     expect(screen.getByText('Uninstall')).toBeInTheDocument()
+    act(() => {
+      usePluginStore.setState({ selectedPluginContext: '/workspace/project' })
+      useSessionStore.setState({ activeSessionId: null })
+    })
+    expect(screen.queryByText('Uninstall')).not.toBeInTheDocument()
+    expect(usePluginStore.getState().clearSelection).toHaveBeenCalled()
   })
 
   it('keeps plugin detail hook order stable while the selected plugin reloads', () => {

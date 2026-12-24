@@ -18,6 +18,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import type { ModelMapping } from '@/types/provider'
 import { useTranslation, type TranslationKey } from '@/i18n'
 import { ModelIdCombobox } from './ModelIdCombobox'
+import { OfficialProviderQuota } from './OfficialProviderQuota'
 
 type ModelSlot = keyof ModelMapping
 
@@ -165,6 +166,9 @@ export function OfficialProviderModelSettings({ providerId }: OfficialProviderMo
 
   return (
     <section className="mt-3 border-t border-[var(--color-border)] pt-3" aria-labelledby={`${providerId}-models-title`}>
+      {accountKey !== 'logged-out' && (providerId === GROK_OFFICIAL_PROVIDER_ID || providerId === DEEPSEEK_ACCOUNT_PROVIDER_ID) && (
+        <OfficialProviderQuota key={providerId + accountKey} providerId={providerId} />
+      )}
       <div className="mb-3">
         <h4 id={`${providerId}-models-title`} className="text-[13px] font-semibold text-[var(--color-text-secondary)]">
           {t('settings.providers.officialModelsTitle')}

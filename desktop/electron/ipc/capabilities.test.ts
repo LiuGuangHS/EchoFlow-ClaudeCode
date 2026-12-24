@@ -119,6 +119,24 @@ describe('Electron IPC capabilities', () => {
     ]) expect(validateElectronIpcPayload(channel, { ...payload, ...patch })).toBe(false)
   })
 
+  it('limits automation replies to an allocation id and a new guest identity from the main renderer', () => {
+    const channel = ELECTRON_IPC_CHANNELS.workspaceBrowserAutomationReply
+    const requestId = '821daca0-cf9e-4fe2-a16f-ef553d4b03a7'
+    const guest = { tabId: 'wb-1', storageId: 'wsb-1', webContentsId: 32 }
+    const register = { type: 'register', requestId, guest }
+    expect(isElectronIpcChannelAllowedForPetWindow(channel)).toBe(false)
+    expect(validateElectronIpcPayload(channel, { type: 'ready' })).toBe(true)
+    expect(validateElectronIpcPayload(channel, register)).toBe(true)
+    expect(validateElectronIpcPayload(channel, { type: 'complete', requestId, ok: false })).toBe(true)
+    for (const patch of [
+      { requestId: '' }, { requestId: 'arbitrary' }, { type: 'open' }, { owner: { sessionId: 'other' } },
+      { guest: { ...guest, url: 'http://127.0.0.1/' } }, { guest: { ...guest, webContentsId: -1 } },
+      { guest: { ...guest, tabId: '../invalid' } }, { guest: { ...guest, storageId: '' } },
+    ]) expect(validateElectronIpcPayload(channel, { ...register, ...patch })).toBe(false)
+    expect(validateElectronIpcPayload(channel, { type: 'complete', requestId, ok: 1 })).toBe(false)
+    expect(validateElectronIpcPayload(channel, { type: 'ready', requestId })).toBe(false)
+  })
+
   it('requires the renderer guest id on create and accepts no geometry', () => {
     const channel = ELECTRON_IPC_CHANNELS.workspaceBrowserCreate
     const identity = { tabId: 'wb-1', storageId: 'store-1', webContentsId: 7 }

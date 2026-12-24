@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 
 import type { ActivityStatsResponse } from '../../api/activityStats'
 import { SettingsSection } from '@/components/settings/SettingsSection'
@@ -74,6 +74,10 @@ function cellDetail(day: HeatmapDay, locale: Locale, t: Translate) {
 export function TokenHeatmap({ stats, locale }: { stats: ActivityStatsResponse; locale: Locale }) {
   const t = useTranslation()
   const measureRef = useRef<HTMLDivElement | null>(null)
+  const tooltipRef = useRef<HTMLDivElement | null>(null)
+  const [tooltipWidth, setTooltipWidth] = useState(TOOLTIP_WIDTH)
+  const [scrollLeft, setScrollLeft] = useState(0)
+  const [viewportWidth, setViewportWidth] = useState(0)
   const [mode, setMode] = useState<HeatmapMode>('daily')
   const [hoveredDate, setHoveredDate] = useState<string | null>(null)
   const [focusedDate, setFocusedDate] = useState<string | null>(null)
@@ -83,6 +87,8 @@ export function TokenHeatmap({ stats, locale }: { stats: ActivityStatsResponse; 
     const element = measureRef.current
     if (!element) return
     const update = () => {
+      setViewportWidth(element.clientWidth)
+      setScrollLeft(element.scrollLeft)
       const next = calculateHeatLayout(element.clientWidth)
       setLayout((current) => (current.cellSize === next.cellSize && current.gap === next.gap ? current : next))
     }
@@ -104,15 +110,19 @@ export function TokenHeatmap({ stats, locale }: { stats: ActivityStatsResponse; 
   const gridWidth = WEEK_COUNT * cellSize + (WEEK_COUNT - 1) * gap
   const gridHeight = 7 * cellSize + 6 * gap
   const totalWidth = HEAT_LABEL_WIDTH + gridWidth
-  const tooltipStyle = tooltipIndex >= 0
-    ? {
-        left: Math.max(
-          HEAT_LABEL_WIDTH,
-          Math.min(totalWidth - TOOLTIP_WIDTH, HEAT_LABEL_WIDTH + Math.floor(tooltipIndex / 7) * (cellSize + gap) - 52),
-        ),
-        top: Math.max(28, 30 + (tooltipIndex % 7) * (cellSize + gap) - 50),
-      }
-    : undefined
+  const visibleWidth = Math.min(viewportWidth || totalWidth, totalWidth)
+  const visibleRight = Math.min(totalWidth, scrollLeft + visibleWidth)
+  const left = Math.max(scrollLeft, HEAT_LABEL_WIDTH, HEAT_LABEL_WIDTH + Math.floor(tooltipIndex / 7) * (cellSize + gap) - 52)
+  const tooltipStyle: CSSProperties = {
+    ...(left + tooltipWidth > visibleRight ? { right: totalWidth - visibleRight } : { left }),
+    maxWidth: visibleWidth < totalWidth ? visibleWidth : '100%',
+    minWidth: Math.min(TOOLTIP_WIDTH, visibleWidth),
+    top: Math.max(28, 30 + (tooltipIndex % 7) * (cellSize + gap) - 50),
+  }
+  useLayoutEffect(() => {
+    const width = tooltipRef.current?.offsetWidth
+    if (width) setTooltipWidth(width)
+  }, [tooltipDay, locale, visibleWidth])
 
   const modeOptions: Array<{ mode: HeatmapMode; label: string; help: string }> = [
     { mode: 'daily', label: t('settings.activity.mode.daily'), help: t('settings.activity.modeHelp.daily') },
@@ -133,7 +143,7 @@ export function TokenHeatmap({ stats, locale }: { stats: ActivityStatsResponse; 
         />
       }
     >
-      <div ref={measureRef} className="min-w-0 overflow-x-auto pb-2">
+      <div ref={measureRef} onScroll={event => setScrollLeft(event.currentTarget.scrollLeft)} className="min-w-0 overflow-x-auto pb-2">
         <div className="relative" style={{ width: totalWidth }}>
           {/* Absolutely placed by week: grid auto-placement pushed a label whose
               4-column span ran past the last week onto a second row. */}
@@ -206,9 +216,10 @@ export function TokenHeatmap({ stats, locale }: { stats: ActivityStatsResponse; 
 
           {tooltipDay ? (
             <div
+              ref={tooltipRef}
               id={`activity-day-tooltip-${tooltipDay.date}`}
               role="tooltip"
-              className="pointer-events-none absolute z-[var(--z-tooltip)] min-w-[172px] rounded-[var(--radius-md)] border border-[var(--color-activity-tooltip-border)] bg-[var(--color-activity-tooltip-surface)] px-2.5 py-1.5 text-xs shadow-[var(--shadow-dropdown)]"
+              className="pointer-events-none absolute z-[var(--z-tooltip)] w-max rounded-[var(--radius-md)] border border-[var(--color-activity-tooltip-border)] bg-[var(--color-activity-tooltip-surface)] px-2.5 py-1.5 text-xs [overflow-wrap:anywhere] shadow-[var(--shadow-dropdown)]"
               style={tooltipStyle}
             >
               <div className="font-medium text-[var(--color-activity-tooltip-text)]">{cellTitle(tooltipDay, locale, t)}</div>

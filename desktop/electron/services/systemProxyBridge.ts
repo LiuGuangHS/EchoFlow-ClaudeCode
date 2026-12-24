@@ -23,6 +23,10 @@ export type SystemProxyBridgeLike = {
 
 type ProxyEndpoint = Required<Pick<SystemProxyRule, 'host' | 'port'>>
 type OutgoingRequestOptions = http.RequestOptions & { servername?: string }
+type ProxyRoute = {
+  assertOpen(): void
+  track(socket: Duplex): void
+}
 
 export function parseSystemProxyRules(rules: string | undefined): SystemProxyRule[] {
   if (!rules?.trim()) return [{ type: 'direct' }]
@@ -69,7 +73,10 @@ export class SystemProxyBridge implements SystemProxyBridgeLike {
   start(): Promise<string> {
     if (this.startPromise) return this.startPromise
     const generation = ++this.lifecycleGeneration
-    this.startPromise = this.startOnce(generation)
+    this.startPromise = this.startOnce(generation).catch(error => {
+      if (generation === this.lifecycleGeneration) this.startPromise = null
+      throw error
+    })
     return this.startPromise
   }
 
@@ -132,6 +139,8 @@ export class SystemProxyBridge implements SystemProxyBridgeLike {
     request: http.IncomingMessage,
     response: http.ServerResponse,
   ): Promise<void> {
+    const route = this.createRoute(response)
+    response.once('close', route.cancel)
     try {
       const target = resolveHttpTarget(request)
       if (target.protocol !== 'http:') {
@@ -140,36 +149,21 @@ export class SystemProxyBridge implements SystemProxyBridgeLike {
         return
       }
       const rules = await this.resolveRules(target)
+      route.assertOpen()
       const method = request.method ?? 'GET'
       const headers = sanitizeProxyRequestHeaders(request.headers)
-      const onSocket = (socket: Duplex) => this.trackOutboundSocket(socket)
       // Model calls are usually POSTs. Never replay them after bytes may have reached a provider;
       // only explicitly safe methods may retry a later PAC route before any response is received.
-      const upstreamResponse = isReplaySafeMethod(method)
-        ? await requestUsingRules(
-            rules,
-            target,
-            method,
-            headers,
-            await readRequestBody(request),
-            onSocket,
-          )
-        : await requestStreamingUsingRule(
-            await selectReachableRule(rules, target),
-            target,
-            method,
-            headers,
-            request,
-            onSocket,
-          )
+      const body = isReplaySafeMethod(method) ? await readRequestBody(request) : request
+      const upstreamResponse = await requestUsingRules(rules, target, method, headers, body, route)
       response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.statusMessage, upstreamResponse.headers)
       await pipeline(upstreamResponse, response)
     } catch (error) {
-      if (response.headersSent) {
+      if (response.headersSent || response.destroyed) {
         response.destroy()
         return
       }
-      response.writeHead(502, { Connection: 'close' })
+      response.writeHead(error instanceof ProxyAuthenticationRequiredError ? 407 : 502, { Connection: 'close' })
       response.end(`System proxy bridge failed: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
@@ -179,7 +173,7 @@ export class SystemProxyBridge implements SystemProxyBridgeLike {
     clientSocket: Duplex,
     head: Buffer,
   ): Promise<void> {
-    let routeSocket: Duplex | null = null
+    const route = this.createRoute(clientSocket)
     let clientUnavailable = clientSocket.destroyed
       || !clientSocket.writable
       || clientSocket.writableEnded
@@ -191,7 +185,7 @@ export class SystemProxyBridge implements SystemProxyBridgeLike {
       || clientSocket.writableFinished
     const closeRoute = () => {
       clientUnavailable = true
-      routeSocket?.destroy()
+      route.cancel()
       clientSocket.destroy()
     }
     clientSocket.on('error', closeRoute)
@@ -204,22 +198,16 @@ export class SystemProxyBridge implements SystemProxyBridgeLike {
       const target = new URL(`https://${formatAuthority(endpoint.host, endpoint.port)}/`)
       const rules = await this.resolveRules(target)
       if (isClientUnavailable()) return
-      const route = await connectTunnelUsingRules(rules, endpoint.host, endpoint.port)
-      routeSocket = route.socket
-      this.trackOutboundSocket(route.socket)
-      const closeBoth = () => {
-        route.socket.destroy()
-        clientSocket.destroy()
-      }
-      route.socket.on('error', closeBoth)
+      const socket = await connectTunnelUsingRules(rules, endpoint.host, endpoint.port, route)
+      socket.on('error', closeRoute)
       if (isClientUnavailable()) {
-        route.socket.destroy()
+        socket.destroy()
         return
       }
       clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
-      if (head.length > 0) route.socket.write(head)
-      route.socket.pipe(clientSocket)
-      clientSocket.pipe(route.socket)
+      if (head.length > 0) socket.write(head)
+      socket.pipe(clientSocket)
+      clientSocket.pipe(socket)
     } catch (error) {
       if (isClientUnavailable()) {
         clientSocket.destroy()
@@ -235,6 +223,33 @@ export class SystemProxyBridge implements SystemProxyBridgeLike {
   private async resolveRules(target: URL): Promise<SystemProxyRule[]> {
     if (isLoopbackHostname(target.hostname)) return [{ type: 'direct' }]
     return parseSystemProxyRules(await this.resolveSystemProxy(target.href))
+  }
+
+  // Own the socket from the initial dial, including the SOCKS/CONNECT handshake.
+  // A late resolver or a failed attempt cannot open a fallback after teardown.
+  private createRoute(client: Duplex | http.ServerResponse) {
+    const generation = this.lifecycleGeneration
+    let current: Duplex | undefined
+    let cancelled = false
+    const closed = () => cancelled || client.destroyed || generation !== this.lifecycleGeneration
+    return {
+      assertOpen: () => {
+        if (closed()) throw new Error('System proxy route closed')
+      },
+      track: (socket: Duplex) => {
+        if (closed()) {
+          socket.destroy()
+          return
+        }
+        if (current === socket) return
+        current = socket
+        this.trackOutboundSocket(socket)
+      },
+      cancel: () => {
+        cancelled = true
+        current?.destroy()
+      },
+    }
   }
 
   private trackOutboundSocket(socket: Duplex): void {
@@ -283,48 +298,32 @@ async function requestUsingRules(
   target: URL,
   method: string,
   headers: http.IncomingHttpHeaders,
-  body: Buffer,
-  onSocket: (socket: Duplex) => void,
+  body: Buffer | http.IncomingMessage,
+  route: ProxyRoute,
 ): Promise<http.IncomingMessage> {
   const errors: string[] = []
   for (const rule of rules) {
+    route.assertOpen()
+    let sending = false
     try {
-      return await requestUsingRule(rule, target, method, headers, body, onSocket)
+      // Check reachability before consuming a streamed request. SOCKS already
+      // establishes a dedicated connection in createRuleRequest, so use it once.
+      if (!Buffer.isBuffer(body) && rule.type !== 'socks4' && rule.type !== 'socks5') {
+        const probe = rule.type === 'direct'
+          ? await connectTcp(target.hostname, targetPort(target), route)
+          : await connectProxyEndpoint(requireEndpoint(rule), rule.type === 'https', route)
+        probe.destroy()
+      }
+      const { transport, options } = await createRuleRequest(rule, target, method, headers, route)
+      route.assertOpen()
+      sending = true
+      return await performHttpRequest(transport, options, body, route)
     } catch (error) {
+      if (error instanceof ProxyAuthenticationRequiredError || (sending && !Buffer.isBuffer(body))) throw error
       errors.push(`${rule.type}: ${error instanceof Error ? error.message : String(error)}`)
     }
   }
   throw new Error(`No system proxy route succeeded (${errors.join('; ')})`)
-}
-
-async function requestUsingRule(
-  rule: SystemProxyRule,
-  target: URL,
-  method: string,
-  headers: http.IncomingHttpHeaders,
-  body: Buffer,
-  onSocket: (socket: Duplex) => void,
-): Promise<http.IncomingMessage> {
-  const outgoing = await createRuleRequest(rule, target, method, headers, onSocket)
-  return await performHttpRequest(outgoing.transport, outgoing.options, body, onSocket)
-}
-
-async function requestStreamingUsingRule(
-  rule: SystemProxyRule,
-  target: URL,
-  method: string,
-  headers: http.IncomingHttpHeaders,
-  body: http.IncomingMessage,
-  onSocket: (socket: Duplex) => void,
-): Promise<http.IncomingMessage> {
-  const outgoing = await createRuleRequest(rule, target, method, headers, onSocket)
-  return await new Promise((resolve, reject) => {
-    const request = outgoing.transport.request(outgoing.options, resolve)
-    request.once('socket', onSocket)
-    request.once('error', reject)
-    body.once('error', error => request.destroy(error))
-    body.pipe(request)
-  })
 }
 
 async function createRuleRequest(
@@ -332,7 +331,7 @@ async function createRuleRequest(
   target: URL,
   method: string,
   headers: http.IncomingHttpHeaders,
-  onSocket: (socket: Duplex) => void,
+  route: ProxyRoute,
 ): Promise<{ transport: typeof http | typeof https, options: OutgoingRequestOptions }> {
   const outgoingHeaders = { ...headers, connection: 'close' }
   if (rule.type === 'direct') {
@@ -366,9 +365,8 @@ async function createRuleRequest(
   }
 
   const socket = rule.type === 'socks4'
-    ? await connectSocks4(endpoint, target.hostname, targetPort(target))
-    : await connectSocks5(endpoint, target.hostname, targetPort(target))
-  onSocket(socket)
+    ? await connectSocks4(endpoint, target.hostname, targetPort(target), route)
+    : await connectSocks5(endpoint, target.hostname, targetPort(target), route)
   return {
     transport: http,
     options: {
@@ -382,42 +380,24 @@ async function createRuleRequest(
   }
 }
 
-async function selectReachableRule(rules: SystemProxyRule[], target: URL): Promise<SystemProxyRule> {
-  const errors: string[] = []
-  for (const rule of rules) {
-    let socket: Duplex | null = null
-    try {
-      if (rule.type === 'direct') {
-        socket = await connectTcp(target.hostname, targetPort(target))
-      } else {
-        const endpoint = requireEndpoint(rule)
-        socket = rule.type === 'http' || rule.type === 'https'
-          ? await connectProxyEndpoint(endpoint, rule.type === 'https')
-          : rule.type === 'socks4'
-            ? await connectSocks4(endpoint, target.hostname, targetPort(target))
-            : await connectSocks5(endpoint, target.hostname, targetPort(target))
-      }
-      socket.destroy()
-      return rule
-    } catch (error) {
-      socket?.destroy()
-      errors.push(`${rule.type}: ${error instanceof Error ? error.message : String(error)}`)
-    }
-  }
-  throw new Error(`No system proxy route succeeded (${errors.join('; ')})`)
-}
-
 function performHttpRequest(
   transport: typeof http | typeof https,
   options: OutgoingRequestOptions,
-  body: Buffer,
-  onSocket: (socket: Duplex) => void,
+  body: Buffer | http.IncomingMessage,
+  route: ProxyRoute,
 ): Promise<http.IncomingMessage> {
   return new Promise((resolve, reject) => {
     const request = transport.request(options, resolve)
-    request.once('socket', onSocket)
+    request.once('socket', socket => {
+      route.track(socket)
+      if (options.agent instanceof SingleSocketAgent) socket.resume()
+    })
     request.once('error', reject)
-    request.end(body)
+    if (Buffer.isBuffer(body)) request.end(body)
+    else {
+      body.once('error', error => request.destroy(error))
+      body.pipe(request)
+    }
   })
 }
 
@@ -461,29 +441,22 @@ async function connectTunnelUsingRules(
   rules: SystemProxyRule[],
   targetHost: string,
   targetPortNumber: number,
-): Promise<{ socket: Duplex }> {
+  route: ProxyRoute,
+): Promise<Duplex> {
   const errors: string[] = []
   for (const rule of rules) {
+    route.assertOpen()
     try {
       if (rule.type === 'direct') {
-        return { socket: await connectTcp(targetHost, targetPortNumber) }
+        return await connectTcp(targetHost, targetPortNumber, route)
       }
       const endpoint = requireEndpoint(rule)
       if (rule.type === 'http' || rule.type === 'https') {
-        return {
-          socket: await establishHttpProxyTunnel(
-            endpoint,
-            rule.type === 'https',
-            targetHost,
-            targetPortNumber,
-          ),
-        }
+        return await establishHttpProxyTunnel(endpoint, rule.type === 'https', targetHost, targetPortNumber, route)
       }
-      return {
-        socket: rule.type === 'socks4'
-          ? await connectSocks4(endpoint, targetHost, targetPortNumber)
-          : await connectSocks5(endpoint, targetHost, targetPortNumber),
-      }
+      return rule.type === 'socks4'
+        ? await connectSocks4(endpoint, targetHost, targetPortNumber, route)
+        : await connectSocks5(endpoint, targetHost, targetPortNumber, route)
     } catch (error) {
       if (error instanceof ProxyAuthenticationRequiredError) throw error
       errors.push(`${rule.type}: ${error instanceof Error ? error.message : String(error)}`)
@@ -497,8 +470,9 @@ async function establishHttpProxyTunnel(
   secure: boolean,
   targetHost: string,
   targetPortNumber: number,
+  route: ProxyRoute,
 ): Promise<Duplex> {
-  const socket = await connectProxyEndpoint(endpoint, secure)
+  const socket = await connectProxyEndpoint(endpoint, secure, route)
   try {
     const authority = formatAuthority(targetHost, targetPortNumber)
     socket.write(
@@ -510,7 +484,7 @@ async function establishHttpProxyTunnel(
     if (status === 407) {
       throw new ProxyAuthenticationRequiredError('HTTP proxy requires authentication')
     }
-    if (status < 200 || status >= 300) {
+    if (!Number.isFinite(status) || status < 200 || status >= 300) {
       throw new Error(`HTTP proxy CONNECT returned ${Number.isFinite(status) ? status : 'an invalid response'}`)
     }
     return socket
@@ -520,37 +494,39 @@ async function establishHttpProxyTunnel(
   }
 }
 
-function connectProxyEndpoint(endpoint: ProxyEndpoint, secure: boolean): Promise<Duplex> {
-  return secure ? connectTls(endpoint.host, endpoint.port) : connectTcp(endpoint.host, endpoint.port)
+function connectProxyEndpoint(endpoint: ProxyEndpoint, secure: boolean, route: ProxyRoute): Promise<Duplex> {
+  if (!secure) return connectTcp(endpoint.host, endpoint.port, route)
+  const { host, port } = endpoint
+  return waitForConnection(tls.connect({ host, port, servername: net.isIP(host) ? undefined : host }), 'secureConnect', route)
 }
 
-function connectTcp(host: string, port: number): Promise<net.Socket> {
-  return new Promise((resolve, reject) => {
-    const socket = net.connect({ host, port })
-    const timer = setTimeout(() => socket.destroy(new Error('connection timed out')), CONNECT_TIMEOUT_MS)
-    socket.once('connect', () => {
-      clearTimeout(timer)
-      resolve(socket)
-    })
-    socket.once('error', error => {
-      clearTimeout(timer)
-      reject(error)
-    })
-  })
+function connectTcp(host: string, port: number, route: ProxyRoute): Promise<net.Socket> {
+  return waitForConnection(net.connect({ host, port }), 'connect', route)
 }
 
-function connectTls(host: string, port: number): Promise<tls.TLSSocket> {
+function waitForConnection(socket: net.Socket, event: 'connect' | 'secureConnect', route: ProxyRoute): Promise<net.Socket> {
   return new Promise((resolve, reject) => {
-    const socket = tls.connect({ host, port, servername: net.isIP(host) ? undefined : host })
     const timer = setTimeout(() => socket.destroy(new Error('connection timed out')), CONNECT_TIMEOUT_MS)
-    socket.once('secureConnect', () => {
+    const cleanup = () => {
       clearTimeout(timer)
+      socket.off(event, connected)
+      socket.off('error', failed)
+      socket.off('close', closed)
+    }
+    const connected = () => {
+      cleanup()
       resolve(socket)
-    })
-    socket.once('error', error => {
-      clearTimeout(timer)
+    }
+    const failed = (error: Error) => {
+      cleanup()
+      socket.destroy()
       reject(error)
-    })
+    }
+    const closed = () => failed(new Error('proxy connection closed before it was established'))
+    socket.once(event, connected)
+    socket.once('error', failed)
+    socket.once('close', closed)
+    route.track(socket)
   })
 }
 
@@ -558,12 +534,14 @@ async function connectSocks5(
   endpoint: ProxyEndpoint,
   targetHost: string,
   targetPortNumber: number,
+  route: ProxyRoute,
 ): Promise<net.Socket> {
-  const socket = await connectTcp(endpoint.host, endpoint.port)
+  const socket = await connectTcp(endpoint.host, endpoint.port, route)
   try {
     socket.write(Buffer.from([0x05, 0x01, 0x00]))
     const greeting = await readExactly(socket, 2)
-    if (greeting[0] !== 0x05 || greeting[1] !== 0x00) throw new Error('SOCKS5 proxy rejected no-authentication mode')
+    if (greeting[0] !== 0x05) throw new Error('Invalid SOCKS5 greeting')
+    if (greeting[1] !== 0x00) throw new ProxyAuthenticationRequiredError('SOCKS5 proxy rejected no-authentication mode')
 
     const host = Buffer.from(targetHost)
     if (host.length > 255) throw new Error('SOCKS5 target hostname is too long')
@@ -572,7 +550,7 @@ async function connectSocks5(
     socket.write(Buffer.concat([Buffer.from([0x05, 0x01, 0x00, 0x03, host.length]), host, port]))
 
     const response = await readExactly(socket, 4)
-    if (response[0] !== 0x05 || response[1] !== 0x00) throw new Error(`SOCKS5 connect failed with code ${response[1]}`)
+    if (response[0] !== 0x05 || response[1] !== 0x00 || response[2] !== 0x00) throw new Error(`SOCKS5 connect failed with code ${response[1]}`)
     const addressLength = response[3] === 0x01
       ? 4
       : response[3] === 0x04
@@ -593,14 +571,16 @@ async function connectSocks4(
   endpoint: ProxyEndpoint,
   targetHost: string,
   targetPortNumber: number,
+  route: ProxyRoute,
 ): Promise<net.Socket> {
-  const socket = await connectTcp(endpoint.host, endpoint.port)
+  const socket = await connectTcp(endpoint.host, endpoint.port, route)
   try {
     const port = Buffer.allocUnsafe(2)
     port.writeUInt16BE(targetPortNumber)
     const address = net.isIPv4(targetHost)
       ? targetHost
       : (await lookup(targetHost, { family: 4 })).address
+    route.assertOpen()
     const octets = address.split('.').map(Number)
     if (octets.length !== 4 || octets.some(octet => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
       throw new Error('SOCKS4 target did not resolve to IPv4')
@@ -627,9 +607,9 @@ function readExactly(socket: net.Socket, length: number): Promise<Buffer> {
 function readUntil(socket: Duplex, marker: Buffer, maxBytes: number): Promise<Buffer> {
   return readFromSocket(socket, buffer => {
     const index = buffer.indexOf(marker)
-    if (index >= 0) return index + marker.length
-    if (buffer.length > maxBytes) throw new Error('proxy response headers are too large')
-    return null
+    const length = index >= 0 ? index + marker.length : null
+    if ((length ?? buffer.length) > maxBytes) throw new Error('proxy response headers are too large')
+    return length
   })
 }
 
@@ -642,6 +622,7 @@ function readFromSocket(
     const cleanup = () => {
       socket.off('data', onData)
       socket.off('error', onError)
+      socket.off('end', onClose)
       socket.off('close', onClose)
       clearTimeout(timer)
     }
@@ -656,6 +637,9 @@ function readFromSocket(
         return
       }
       if (length === null) return
+      // In flowing mode unshift can immediately emit into the gap between
+      // readers. Hold the remainder for the next frame or the tunnel consumer.
+      socket.pause()
       cleanup()
       if (buffered.length > length) socket.unshift(buffered.subarray(length))
       resolve(buffered.subarray(0, length))
@@ -672,9 +656,12 @@ function readFromSocket(
       cleanup()
       reject(new Error('proxy handshake timed out'))
     }, CONNECT_TIMEOUT_MS)
-    socket.on('data', onData)
+    if (socket.destroyed || socket.readableEnded) return onClose()
     socket.once('error', onError)
+    socket.once('end', onClose)
     socket.once('close', onClose)
+    socket.on('data', onData)
+    socket.resume()
   })
 }
 

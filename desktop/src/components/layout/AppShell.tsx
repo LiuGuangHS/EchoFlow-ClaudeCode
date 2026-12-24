@@ -1,6 +1,9 @@
 import { TaskEditorHost } from '@/components/tasks/TaskEditorHost'
 import { useScheduledTasksSync } from '@/hooks/useScheduledTasksSync'
 import { useCallback, useEffect, useState } from 'react'
+import { installCompletionFeedback } from '@/lib/completionSound'
+import { useWorkbenchPreferences, watchWorkbenchPreferences } from '@/stores/workbenchPreferences'
+import { WindowControls, showWindowControls } from './WindowControls'
 import { Sidebar } from './Sidebar'
 import { ContentRouter } from './ContentRouter'
 import { ToastContainer } from '@/components/layout/Toast'
@@ -71,7 +74,10 @@ export function AppShell() {
     ? sessions.find((session) => session.id === activeTabId) ?? null
     : null
   const sidebarWidth = useUIStore((s) => s.sidebarWidth)
-  const sidebarResize = useSidebarResize(shellLayout === 'desktop')
+  const right = useWorkbenchPreferences(state => state.sidebarPosition === 'right')
+  useEffect(watchWorkbenchPreferences, [])
+  useEffect(installCompletionFeedback, [])
+  const sidebarResize = useSidebarResize(shellLayout === 'desktop', right)
   // Phones and tablets use the phone app once the connection is ready; this
   // app's own phone shell remains wherever that app cannot take over.
   const mobileHandoff = useMobileH5Handoff({
@@ -269,7 +275,8 @@ export function AppShell() {
         data-testid="sidebar-shell"
         data-state={sidebarOpen ? 'open' : 'closed'}
         data-mobile="false"
-        className="sidebar-shell"
+        data-position={right ? 'right' : 'left'}
+        className={right ? 'sidebar-shell order-last' : 'sidebar-shell'}
       >
         <Sidebar
           desktopUiPreferencesRequest={desktopUiPreferencesRequest}
@@ -283,6 +290,7 @@ export function AppShell() {
           aria-valuenow={sidebarOpen ? sidebarWidth : 0}
           tabIndex={0}
           className="sidebar-resize-handle"
+          style={right ? { left: 0, right: 'auto', transform: 'scaleX(-1)' } : undefined}
           {...sidebarResize.handleProps}
         />
       </div>
@@ -296,6 +304,11 @@ export function AppShell() {
           <ContentRouter />
         </WorkspaceHeaderProvider>
       </main>
+      {right && showWindowControls && (
+        <div className="absolute right-0 top-0 z-[var(--z-nav)] flex h-[52px]">
+          <WindowControls />
+        </div>
+      )}
       <ToastContainer />
       <UpdateChecker />
       <TaskEditorHost />

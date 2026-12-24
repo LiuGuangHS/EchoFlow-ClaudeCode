@@ -1,3 +1,4 @@
+import { BackgroundTaskOutput } from '@/components/activity/BackgroundTaskOutput'
 import { getDisclosure } from '@/lib/disclosureMemory'
 import { ScheduledTaskCard } from '@/components/tasks/ScheduledTaskCard'
 import { ScheduledTaskTrigger } from '@/components/tasks/ScheduledTaskTrigger'
@@ -13,6 +14,7 @@ import { ArrowDown, BookMarked, Bot, CheckCircle2, ChevronDown, ChevronRight, Ci
 import { ApiError } from '../../api/client'
 import { sessionsApi, type SessionRewindMode, type SessionTurnCheckpoint, type WorkspaceChangedFile } from '../../api/sessions'
 import { listPendingPermissions, useChatStore } from '../../stores/chatStore'
+import { BrowserActivityCard } from '../workspace/BrowserActivityCard'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useSideChatStore } from '../../stores/sideChatStore'
 import { useWorkspaceChatContextStore } from '../../stores/workspaceChatContextStore'
@@ -471,7 +473,7 @@ function GoalContinuationDivider({ message }: { message: GoalEvent }) {
   )
 }
 
-function BackgroundTaskEventCard({ message }: { message: BackgroundTaskEvent }) {
+function BackgroundTaskEventCard({ message, sessionId }: { message: BackgroundTaskEvent; sessionId?: string | null }) {
   const t = useTranslation()
   const { task } = message
   const isRunning = task.status === 'running'
@@ -522,6 +524,9 @@ function BackgroundTaskEventCard({ message }: { message: BackgroundTaskEvent }) 
           <div className="mt-0.5 truncate text-[12px] leading-5 text-[var(--color-text-secondary)]">
             {detail}
           </div>
+          {sessionId && task.taskType === 'local_bash' && task.taskId && (
+            <BackgroundTaskOutput sessionId={sessionId} taskId={task.taskId} toolUseId={task.toolUseId} running={isRunning} />
+          )}
         </div>
       </div>
     </div>
@@ -2671,7 +2676,7 @@ export function MessageList({
     Boolean(sessionState?.activeToolUseId) ||
     Boolean(sessionState?.activeToolName)
   const isLean = useSessionStore(state => state.sessions.some(session => session.id === resolvedSessionId && session.agentProfile === 'lean'))
-  const branchActionsDisabled = isLean || isDirectAgentSession || turnInProgress || hasRunningBackgroundTasks
+  const branchActionsDisabled = isLean || isDirectAgentSession || isSideChatSession || turnInProgress || hasRunningBackgroundTasks
   const hasCompactingDivider = messages.some((message) =>
     message.type === 'compact_summary' && message.phase === 'compacting')
 
@@ -4243,7 +4248,19 @@ export function MessageList({
           {virtualTranscriptWindow.items.map(({ item, index }) => {
             const itemKey = getRenderItemKey(item)
             const mountKey = groupMountKeys.keys.get(itemKey) ?? itemKey
-            const content = renderTranscriptItem(item, index)
+            const transcript = renderTranscriptItem(item, index)
+            const messageId = item.kind === 'message' && item.message.type === 'user_text'
+              ? item.message.transcriptMessageId : undefined
+            const replays = messageId && sessionState?.browserActivities?.filter(activity =>
+              activity.messageId === messageId && activity.state === 'closed')
+            const content = replays && replays.length ? (
+              <>
+                {transcript}
+                {replays.map(activity => (
+                  <BrowserActivityCard key={activity.runId + ':' + activity.tabId} activity={activity} />
+                ))}
+              </>
+            ) : transcript
             const railPosition = turnRailPositions[index] ?? 'none'
             // The prompt editor opens its slash and @ menus upward, past the
             // row's own box; paint containment would cut them off.
@@ -4274,6 +4291,18 @@ export function MessageList({
           {virtualTranscriptWindow.enabled ? (
             <VirtualSpacer height={virtualTranscriptWindow.afterHeight} position="bottom" />
           ) : null}
+
+          {sessionState?.browserActivities?.map(activity => {
+            if (activity.state === 'closed') return null
+            const target = conversationNavigationItems.find(entry => {
+              const item = renderItems[entry.renderIndex]
+              return item?.kind === 'message' && item.message.type === 'user_text' &&
+                item.message.transcriptMessageId === activity.messageId
+            })
+            return <BrowserActivityCard key={activity.runId + ':' + activity.tabId} activity={activity}
+              liveRunId={sessionState.connectionState === 'connected' ? activity.runId : undefined}
+              onShowMessage={target ? () => handleNavigateToConversationItem(target) : undefined} />
+          })}
 
           {streamingText.trim() && (
             <div
@@ -4585,7 +4614,7 @@ export const MessageBlock = memo(function MessageBlock({
         ? <GoalContinuationDivider message={message} />
         : <GoalEventCard message={message} />
     case 'background_task':
-      return <BackgroundTaskEventCard message={message} />
+      return <BackgroundTaskEventCard message={message} sessionId={sessionId} />
     case 'system':
       return (
         <div className="mb-3 text-center text-xs text-[var(--color-text-tertiary)]">

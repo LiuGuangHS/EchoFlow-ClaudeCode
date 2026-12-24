@@ -2,6 +2,23 @@ import { describe, expect, it, vi } from 'vitest'
 import { loadAndRevealMainWindow } from './windowStartup'
 
 describe('Electron main window startup', () => {
+  it.each(['hidden', 'explicit', 'failed'])('honors a hidden launch unless opened or loading fails (%s)', async mode => {
+    const beforeReveal = vi.fn()
+    const reveal = vi.fn()
+    const onLoadFailure = vi.fn()
+    let hidden = true
+    await loadAndRevealMainWindow({
+      load: async () => {
+        if (mode === 'explicit') hidden = false
+        if (mode === 'failed') throw new Error('fixture')
+      },
+      stayHidden: () => hidden,
+      beforeReveal, reveal, onLoadFailure,
+    })
+    expect(beforeReveal).toHaveBeenCalledTimes(mode === 'hidden' ? 0 : 1)
+    expect(reveal).toHaveBeenCalledTimes(mode === 'hidden' ? 0 : 1)
+    expect(onLoadFailure).toHaveBeenCalledTimes(mode === 'failed' ? 1 : 0)
+  })
   it('reveals the main window after the renderer loads', async () => {
     const order: string[] = []
     const onLoadFailure = vi.fn()

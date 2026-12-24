@@ -76,6 +76,18 @@ describe('MobileApprovalDock', () => {
     useTabStore.setState({ activeTabId: SESSION, tabs: [] })
   })
 
+  it('uses the engine’s approval scope and hides persistent approval when unavailable', () => {
+    seed([{ ...bash, allowAlwaysLabel: 'Always allow ls in this folder' }])
+    const { unmount } = render(<MobileApprovalDock sessionId={SESSION} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Always allow ls in this folder' }))
+    expect(respondToPermission).toHaveBeenCalledWith(SESSION, 'perm-bash', true, { rule: 'always' })
+    unmount()
+    seed([{ ...bash, allowAlwaysLabel: null }])
+    render(<MobileApprovalDock sessionId={SESSION} />)
+    fireEvent.click(screen.getByRole('button', { name: 'View details' }))
+    expect(screen.queryByRole('button', { name: /Allow for session/ })).toBeNull()
+  })
+
   it('disables every decision path while the tool request is submitting', () => {
     seed([{ ...bash, submitting: true }])
     render(<MobileApprovalDock sessionId={SESSION} />)

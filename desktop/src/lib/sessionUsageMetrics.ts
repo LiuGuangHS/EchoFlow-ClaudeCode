@@ -10,7 +10,13 @@
  * 40M "total tokens" — the same prompt billed once per tool round.
  */
 
-export type SessionUsageLike = {
+export type SessionTtftSnapshot = {
+  totalTtftDuration?: number
+  totalTtftCount?: number
+  lastTtftDuration?: number | null
+}
+
+export type SessionUsageLike = SessionTtftSnapshot & {
   totalInputTokens: number
   totalOutputTokens: number
   totalCacheReadInputTokens: number
@@ -19,7 +25,13 @@ export type SessionUsageLike = {
   totalAPIDuration?: number
 }
 
-export type SessionUsageMetrics = {
+export type RequestLatency = {
+  averageTtftMs: number | null
+  lastTtftMs: number | null
+  ttftCount: number
+}
+
+export type SessionUsageMetrics = RequestLatency & {
   /**
    * Uncached input + output. Cache hits are not spend — they are the same prompt seen again —
    * so they stay out of this number.
@@ -41,6 +53,25 @@ function finite(value: number | undefined): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0
 }
 
+function duration(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+}
+
+export function deriveRequestLatency(usage: SessionTtftSnapshot): RequestLatency {
+  const count = usage.totalTtftCount ?? 0
+  const total = duration(usage.totalTtftDuration)
+  // Older snapshots have an accumulated duration but no request denominator.
+  if (!Number.isSafeInteger(count) || count <= 0 || total === null) {
+    return { averageTtftMs: null, lastTtftMs: null, ttftCount: 0 }
+  }
+  return { averageTtftMs: total / count, lastTtftMs: duration(usage.lastTtftDuration), ttftCount: count }
+}
+
+export function formatTtft(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return '--'
+  return ms < 1000 ? `${Math.round(ms)}ms` : `${(ms / 1000).toFixed(1)}s`
+}
+
 /**
  * Derives the panel's headline numbers.
  *
@@ -57,6 +88,7 @@ export function deriveSessionUsageMetrics(usage: SessionUsageLike): SessionUsage
 
   const promptTokens = input + cacheRead + cacheWrite
   return {
+    ...deriveRequestLatency(usage),
     totalTokens: input + output,
     promptTokens,
     cachedTokens: cacheRead,

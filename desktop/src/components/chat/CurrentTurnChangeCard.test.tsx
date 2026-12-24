@@ -425,6 +425,13 @@ describe('CurrentTurnChangeCard – a document the workspace can draw', () => {
     openPreviewSpy.mockResolvedValue(undefined)
   })
 
+  it.each(['out/voice.wav', 'out/clip.mp4'])('opens the player for %s from the changed-file row', (path) => {
+    renderExpandedCard(['/w/proj/' + path])
+    fireEvent.click(screen.getByRole('button', { name: /turnChangesOpenInWorkspaceAria/ }))
+    expect(openPreviewSpy).toHaveBeenCalledWith('s1', path, 'file', expect.objectContaining({ sourceTurnKey: 'msg-1' }))
+    expect(reviewOpenSpy).not.toHaveBeenCalled()
+  })
+
   it('opens the document itself rather than its diff, since a document has no line diff', () => {
     renderExpandedCard(['/w/proj/out/thesis.pdf'])
 

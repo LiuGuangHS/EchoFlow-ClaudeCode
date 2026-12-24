@@ -11,6 +11,7 @@ import { isWorktreeSession, type SidebarTaskGroup, type SidebarTaskGroupId } fro
  * i18n 检查看不见 `t(\`a.${id}\`)`，五份文案里漏一个不会有人发现。
  */
 const GROUP_TITLE_KEYS: Record<SidebarTaskGroupId, TranslationKey> = {
+  pinned: 'sidebar.pinnedSessions',
   running: 'sidebar.taskGroup.running',
   today: 'sidebar.taskGroup.today',
   yesterday: 'sidebar.taskGroup.yesterday',
@@ -80,6 +81,7 @@ export function SidebarTaskList({
                 {renamingId === session.id ? (
                   <input
                     autoFocus
+                    aria-label={t('common.rename')}
                     value={renameValue}
                     onChange={(event) => onRenameChange(event.target.value)}
                     onBlur={onFinishRename}

@@ -11,7 +11,7 @@ import type { TeamMemberActivity, TeamMemberAutoRetry } from './team'
 export type ClientMessage =
   | { type: 'prewarm_session' }
   | { type: 'sync_state' }
-  | { type: 'user_message'; content: string; attachments?: AttachmentRef[]; sessionReferences?: Array<{ sessionId: string }> }
+  | { type: 'user_message'; content: string; guideId?: string; ultracode?: boolean; attachments?: AttachmentRef[]; sessionReferences?: Array<{ sessionId: string }> }
   | {
       type: 'permission_response'
       requestId: string
@@ -31,7 +31,7 @@ export type ClientMessage =
   | { type: 'set_permission_mode'; mode: PermissionMode }
   | ({ type: 'set_runtime_config' } & RuntimeSelection)
   | Extract<WireClientMessage, { type: 'set_cli_runtime' }>
-  | Extract<WireClientMessage, { type: 'open_antigravity' }>
+  | Extract<WireClientMessage, { type: 'open_antigravity' | 'set_antigravity_config' }>
   | { type: 'stop_generation' }
   | { type: 'ask_user_question_activity'; requestId: string }
   | { type: 'stop_background_task'; taskId: string }
@@ -106,7 +106,7 @@ export type ServerMessage =
       targetAgentScopeId?: string
       event: AgentRunStreamMessage
     }
-  | { type: 'content_start'; blockType: 'text' | 'tool_use'; toolName?: string; toolUseId?: string; originalToolUseId?: string; parentToolUseId?: string }
+  | { type: 'content_start'; blockType: 'text' | 'tool_use'; messageUuid?: string; toolName?: string; toolUseId?: string; originalToolUseId?: string; parentToolUseId?: string }
   | { type: 'content_delta'; text?: string; toolInput?: string }
   | { type: 'tool_use_complete'; toolName: string; toolUseId: string; originalToolUseId?: string; input: unknown; parentToolUseId?: string }
   | { type: 'tool_result'; toolUseId: string; originalToolUseId?: string; content: unknown; isError: boolean; parentToolUseId?: string }
@@ -129,8 +129,8 @@ export type ServerMessage =
       computerUseRequestIds?: string[]
       turnActive: boolean
     }
-  | { type: 'user_message_replay'; content: string; scheduledTask?: ScheduledTaskTrigger; sessionReferences?: Array<{ sessionId: string }>; collaboration?: { sourceSessionId: string; messageId?: string } }
-  | { type: 'message_complete'; usage: TokenUsage; timing?: TurnTiming; scheduledTask?: ScheduledTaskTrigger }
+  | { type: 'user_message_replay'; messageUuid?: string; guideId?: string; content: string; scheduledTask?: ScheduledTaskTrigger; sessionReferences?: Array<{ sessionId: string }>; collaboration?: { sourceSessionId: string; messageId?: string } }
+  | { type: 'message_complete'; usage: TokenUsage; usageScope?: 'turn' | 'unavailable'; timing?: TurnTiming; scheduledTask?: ScheduledTaskTrigger; fastModeStatus?: import('../../../src/shared/runtimeModes').FastModeStatus }
   /** `complete` marks a whole thinking block; without it `text` is a stream fragment. */
   | { type: 'thinking'; text: string; complete?: boolean }
   | {
@@ -141,16 +141,11 @@ export type ServerMessage =
       /** Re-sent about once a second while a compaction summary streams; absent on the first `compacting` status. */
       compactProgress?: CompactProgress
     }
-  | {
-      type: 'runtime_config_applied'
-      providerId: string | null
-      modelId: string
-      effortLevel?: string
-      openAIFastMode?: boolean
-      requestedConfig?: { providerId: string | null; modelId: string; effortLevel?: string; openAIFastMode?: boolean }
-    }
+  | Extract<WireServerMessage, { type: 'runtime_config_applied' }>
   | Extract<WireServerMessage, { type: 'cli_runtime_applied' }>
   | Extract<WireServerMessage, { type: 'antigravity_session' }>
+  | Extract<WireServerMessage, { type: 'runtime_turn' }>
+  | Extract<WireServerMessage, { type: 'browser_activity' }>
   // CLI 回传的权限模式变化（如 ExitPlanMode 退出 plan 后恢复、Shift+Tab）。
   // 桌面端据此把选择器校正回 CLI 的真实权限，避免本地影子值漂移。
   | { type: 'permission_mode_changed'; mode: PermissionMode }

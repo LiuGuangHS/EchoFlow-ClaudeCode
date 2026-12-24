@@ -8,6 +8,7 @@ import {
   GROK_OFFICIAL_PROVIDER_ID,
 } from '../constants/grokOfficialProvider'
 import { normalizeRuntimeSelection } from '../lib/runtimeSelection'
+import { readRuntimeModes, sameRuntimeModes } from '../../../src/shared/runtimeModes'
 
 const STORAGE_KEY = 'cc-haha-session-runtime'
 // Session-list metadata can lag behind runtime changes or arrive out of order.
@@ -15,6 +16,10 @@ const STORAGE_KEY = 'cc-haha-session-runtime'
 // lets callers discard list responses started before a choice/confirmation.
 // This transient state follows moveSelection without changing persisted JSON.
 const pendingRuntimes = new WeakSet<RuntimeSelection>()
+
+export function isPendingRuntime(selection: RuntimeSelection | undefined): boolean {
+  return !!selection && pendingRuntimes.has(selection)
+}
 const RETIRED_GROK_MODEL_IDS = new Set([
   'grok-build',
   'grok-build-0.1',
@@ -106,8 +111,17 @@ function loadSelections(): Record<string, RuntimeSelection> {
 function persistSelections(selections: Record<string, RuntimeSelection>) {
   if (typeof localStorage === 'undefined') return
   try {
+    const previous = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
+    if (!previous || typeof previous !== 'object' || Array.isArray(previous)) return
+    // This store predates versioned envelopes. A new top-level format must
+    // survive opening an older desktop without being rewritten as sessions.
+    if ('schemaVersion' in previous || typeof previous.version === 'number') return
     localStorage.setItem(STORAGE_KEY, JSON.stringify(Object.fromEntries(
-      Object.entries(selections).filter(([key]) => !isSideChatSession(key)),
+      Object.entries(selections).filter(([key]) => !isSideChatSession(key)).map(([key, selection]) => {
+        const { providerId: _provider, modelId: _model, effortLevel: _effort,
+          openAIFastMode: _oauth, claudeFastMode: _fast, ultracode: _ultra, ...extensions } = previous[key] ?? {}
+        return [key, { ...extensions, ...selection }]
+      }),
     )))
   } catch {
     // noop
@@ -169,17 +183,15 @@ export const useSessionRuntimeStore = create<SessionRuntimeStore>((set) => ({
           providerId: session.runtimeProviderId,
           modelId: session.runtimeModelId,
           ...(session.effortLevel ? { effortLevel: session.effortLevel } : {}),
-          ...(session.openAIFastMode !== undefined
-            ? { openAIFastMode: session.openAIFastMode }
-            : current?.providerId === session.runtimeProviderId && current.modelId === session.runtimeModelId && current.openAIFastMode !== undefined
-              ? { openAIFastMode: current.openAIFastMode }
-              : {}),
+          ...(current?.providerId === session.runtimeProviderId && current.modelId === session.runtimeModelId
+            ? readRuntimeModes(current) : {}),
+          ...readRuntimeModes(session),
         })
         const matchesCurrent = selection &&
           current?.providerId === selection.providerId &&
           current.modelId === selection.modelId &&
           current.effortLevel === selection.effortLevel &&
-          (current.openAIFastMode ?? false) === (selection.openAIFastMode ?? false)
+          sameRuntimeModes(current, selection)
         const pending = current && pendingRuntimes.has(current)
         if (pending && !matchesCurrent) continue
         if (!selection) {

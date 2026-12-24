@@ -23,9 +23,9 @@ import {
   type WorkspaceTerminalTabStatus,
 } from '../lib/workspace/types'
 
-export const WORKSPACE_SIDE_DEFAULT_WIDTH = 860
-export const WORKSPACE_SIDE_MIN_WIDTH = 420
-export const WORKSPACE_SIDE_MAX_WIDTH = 1120
+import { clampWorkspaceSideWidth, WORKSPACE_SIDE_DEFAULT_WIDTH } from '@/lib/workspace/sidePanelSize'
+
+export { clampWorkspaceSideWidth, WORKSPACE_SIDE_DEFAULT_WIDTH, WORKSPACE_SIDE_MIN_WIDTH, WORKSPACE_SIDE_MAX_WIDTH } from '@/lib/workspace/sidePanelSize'
 
 export const WORKSPACE_BOTTOM_DEFAULT_HEIGHT = 420
 export const WORKSPACE_BOTTOM_MIN_HEIGHT = 260
@@ -159,11 +159,6 @@ export function __resetWorkspaceIdCounterForTest() {
 }
 
 let focusNonce = 0
-
-export function clampWorkspaceSideWidth(width: number) {
-  if (!Number.isFinite(width)) return WORKSPACE_SIDE_DEFAULT_WIDTH
-  return Math.min(WORKSPACE_SIDE_MAX_WIDTH, Math.max(WORKSPACE_SIDE_MIN_WIDTH, Math.round(width)))
-}
 
 export function clampWorkspaceBottomHeight(height: number) {
   if (!Number.isFinite(height)) return WORKSPACE_BOTTOM_DEFAULT_HEIGHT

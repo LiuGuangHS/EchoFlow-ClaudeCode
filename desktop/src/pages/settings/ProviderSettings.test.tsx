@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { providersApi } from '../../api/providers'
@@ -505,6 +505,88 @@ describe('provider request compatibility', () => {
     await waitFor(() => expect((dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement).value).toContain('CUSTOM_ENV'))
     return dialog
   }
+  it('replaces the previous key when pasting an external cc-switch proxy, even on edit', async () => {
+    const existing = { ...provider, apiFormat: 'anthropic' as const, authStrategy: 'auth_token' as const }
+    vi.mocked(providersApi.list).mockResolvedValue({ providers: [existing], activeId: null })
+    const probe = vi.spyOn(providersApi, 'testConfig').mockResolvedValue({ result: { connectivity: { success: true, latencyMs: 1 } } })
+    const dialog = await open()
+    const env = {
+      ANTHROPIC_BASE_URL: 'http://127.0.0.1:15721',
+      ANTHROPIC_API_KEY: 'PROXY_MANAGED',
+      ANTHROPIC_DEFAULT_SONNET_MODEL: 'request-model',
+      ANTHROPIC_DEFAULT_SONNET_MODEL_NAME: 'Display name',
+    }
+    fireEvent.change(dialog.getByRole('textbox', { name: 'Settings JSON' }), { target: { value: JSON.stringify({ env }) } })
+    fireEvent.click(dialog.getByRole('button', { name: /Test Connection/ }))
+    const expected = { baseUrl: env.ANTHROPIC_BASE_URL, apiKey: env.ANTHROPIC_API_KEY, authStrategy: 'api_key' }
+    await waitFor(() => expect(probe).toHaveBeenCalledWith(expect.objectContaining({ ...expected, modelId: 'request-model' })))
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(providersApi.update).toHaveBeenCalledWith(existing.id, expect.objectContaining(expected)))
+  })
+  it.each([
+    ['google_vertex', 'Google Vertex AI', 'https://aiplatform.googleapis.com/v1/projects/p/locations/global'],
+    ['bedrock_converse', 'AWS Bedrock Converse', 'https://bedrock-runtime.us-east-1.amazonaws.com'],
+  ] as const)('uses %s environment authentication for catalog, unsaved probe and explicit key removal', async (apiFormat, label, baseUrl) => {
+    vi.mocked(providersApi.list).mockResolvedValue({ providers: [{ ...provider, presetId: 'custom', apiFormat, baseUrl }], activeId: null })
+    const catalog = vi.spyOn(providersApi, 'fetchModels').mockResolvedValue({ ok: true, endpoint: baseUrl, models: [] })
+    const probe = vi.spyOn(providersApi, 'testConfig').mockResolvedValue({ result: { connectivity: { success: true, latencyMs: 5 } } })
+    const dialog = await open()
+    expect(dialog.getByRole('button', { name: new RegExp(label) })).toBeInTheDocument()
+    const key = dialog.getByLabelText(/API Key/, { selector: 'input' })
+    fireEvent.change(key, { target: { value: '' } })
+    fireEvent.click(dialog.getByRole('button', { name: 'Advanced compatibility' }))
+    fireEvent.change(dialog.getByRole('combobox', { name: 'Service tier' }), { target: { value: 'priority' } })
+    const editor = dialog.getByRole('textbox', { name: 'Settings JSON' }) as HTMLTextAreaElement
+    const settings = JSON.parse(editor.value)
+    expect(settings.requestCompatibility.serviceTier).toBe('priority')
+    fireEvent.change(editor, { target: { value: JSON.stringify({ ...settings, unrelated: 1 }) } })
+    expect(key).toHaveValue('')
+    fireEvent.click(dialog.getByRole('button', { name: 'Fetch models' }))
+    await waitFor(() => expect(catalog).toHaveBeenCalledWith(expect.objectContaining({ apiFormat, baseUrl, apiKey: '' })))
+    fireEvent.click(dialog.getByRole('button', { name: /Test Connection/ }))
+    await waitFor(() => expect(probe).toHaveBeenCalledWith(expect.objectContaining({
+      apiFormat, baseUrl, apiKey: '', requestCompatibility: expect.objectContaining({ serviceTier: 'priority' }),
+    })))
+    fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(providersApi.update).toHaveBeenCalledWith(provider.id, expect.objectContaining({
+      apiFormat, baseUrl, apiKey: '', requestCompatibility: expect.objectContaining({ futureOption: { keep: true }, serviceTier: 'priority' }),
+    })))
+  })
+  it('keeps desktop-only service tier out of the remote browser compatibility form', async () => {
+    render(<ProviderSettings browserMode />)
+    const card = await screen.findByTestId('provider-compat-provider')
+    fireEvent.click(within(card).getByRole('button', { name: 'Edit' }))
+    const dialog = within(screen.getByRole('dialog'))
+    fireEvent.click(dialog.getByRole('button', { name: 'Advanced compatibility' }))
+    expect(dialog.queryByRole('combobox', { name: 'Service tier' })).toBeNull()
+  })
+
+  it('offers all cloud protocols and requires a credential for Gemini and Azure', async () => {
+    const dialog = await open()
+    fireEvent.click(dialog.getByRole('button', { name: /OpenAI Chat Completions/ }))
+    for (const title of ['Google Gemini API', 'Google Vertex AI', 'Azure OpenAI', 'AWS Bedrock Converse']) {
+      expect(await screen.findByText(new RegExp(title))).toBeInTheDocument()
+    }
+    fireEvent.click(screen.getByText(/Azure OpenAI/))
+    fireEvent.click(dialog.getByRole('button', { name: 'Advanced compatibility' }))
+    expect(dialog.getByRole('combobox', { name: 'Output token field' })).toBeInTheDocument()
+    fireEvent.change(dialog.getByLabelText(/API Key/, { selector: 'input' }), { target: { value: '' } })
+    expect(dialog.getByRole('button', { name: 'Fetch models' })).toBeDisabled()
+    expect(dialog.getByRole('button', { name: /Test Connection/ })).toBeDisabled()
+    expect(dialog.getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+  it('drops a pending probe result after switching the draft protocol', async () => {
+    let resolveProbe!: (result: Awaited<ReturnType<typeof providersApi.testConfig>>) => void
+    const probe = vi.spyOn(providersApi, 'testConfig').mockImplementationOnce(() => new Promise(resolve => { resolveProbe = resolve }))
+    const dialog = await open()
+    fireEvent.click(dialog.getByRole('button', { name: /Test Connection/ }))
+    await waitFor(() => expect(probe).toHaveBeenCalledTimes(1))
+    fireEvent.click(dialog.getByRole('button', { name: /OpenAI Chat Completions/ }))
+    fireEvent.click(screen.getByText(/Google Vertex AI/))
+    await act(async () => resolveProbe({ result: { connectivity: { success: false, latencyMs: 1, error: 'previous-protocol' } } }))
+    expect(dialog.queryByText(/previous-protocol/)).toBeNull()
+    expect(dialog.getByRole('button', { name: /Test Connection/ })).toBeEnabled()
+  })
   it('loads, edits and saves compatibility while preserving unknown provider fields', async () => {
     const dialog = await open()
     const budget = dialog.getByRole('textbox', { name: 'Reply output budget' })
@@ -518,7 +600,7 @@ describe('provider request compatibility', () => {
     fireEvent.change(dialog.getByRole('combobox', { name: 'Output token field' }), { target: { value: 'max_completion_tokens' } })
     fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(providersApi.update).toHaveBeenCalledWith('compat-provider', expect.objectContaining({ requestCompatibility: { maxOutputTokens: 48000, sampling: 'unsupported', outputTokenField: 'max_completion_tokens', futureOption: { keep: true } } })))
-    const settings = vi.mocked(providersApi.updateSettings).mock.calls.at(-1)?.[0]
+    const settings = vi.mocked(providersApi.updateSettings).mock.lastCall?.[0]
     expect(settings).not.toHaveProperty('requestCompatibility')
     expect(settings).toMatchObject({ futureSetting: true, env: { CUSTOM_ENV: 'keep', CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: '48000' } })
   })
@@ -530,7 +612,7 @@ describe('provider request compatibility', () => {
     fireEvent.click(dialog.getByRole('button', { name: 'Reset compatibility' }))
     fireEvent.click(dialog.getByRole('button', { name: 'Save' }))
     await waitFor(() => expect(providersApi.update).toHaveBeenCalledWith('compat-provider', expect.objectContaining({ requestCompatibility: null })))
-    expect(vi.mocked(providersApi.updateSettings).mock.calls.at(-1)?.[0]).not.toHaveProperty('env.CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS')
+    expect(vi.mocked(providersApi.updateSettings).mock.lastCall?.[0]).not.toHaveProperty('env.CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS')
   })
   it('raw JSON updates and removes the same provider configuration', async () => {
     const dialog = await open()
@@ -570,7 +652,7 @@ describe('provider request compatibility', () => {
       // Exact object match: sampling/futureOption must be gone, not just omitted from the assertion.
       requestCompatibility: { maxOutputTokens: 4096 },
     })))
-    const settings = vi.mocked(providersApi.updateSettings).mock.calls.at(-1)?.[0]
+    const settings = vi.mocked(providersApi.updateSettings).mock.lastCall?.[0]
     expect(settings).not.toHaveProperty('requestCompatibility')
     expect(settings).toMatchObject({ env: { CUSTOM_ENV: 'keep', CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: '4096' } })
   })

@@ -1,6 +1,22 @@
 import { api } from './client'
+import { connectionSignal } from './connectionLifetime'
 
 export type ActivityStatsRange = '7d' | '30d' | 'all'
+export type ActivityStatsSource = 'all' | 'claude' | 'antigravity'
+
+export type RollingStats = {
+  source: ActivityStatsSource
+  generatedAt: string
+  windowHours: number
+  totalTokens: number
+  inputTokens: number
+  outputTokens: number
+  cacheReadTokens: number
+  cacheCreationTokens: number
+  turnCount: number
+  sessionCount: number
+  byModel: Record<string, number>
+}
 
 export type DailyActivity = {
   date: string
@@ -66,21 +82,31 @@ export type ActivityStats = {
 
 export type ActivityStatsApiResponse = {
   stats: ActivityStats
+  source?: ActivityStatsSource
   range: ActivityStatsRange
   generatedAt: string
 }
 
 export type ActivityStatsResponse = ActivityStats & {
+  source?: ActivityStatsSource
   range: ActivityStatsRange
   generatedAt: string
 }
 
 export const activityStatsApi = {
-  async getStats(range: ActivityStatsRange = 'all'): Promise<ActivityStatsResponse> {
+  getRolling(source: ActivityStatsSource, signal?: AbortSignal): Promise<RollingStats> {
+    return api.get<RollingStats>(`/api/activity-stats/rolling?source=${source}`, { signal, timeout: 120_000 })
+  },
+
+  async getStats(range: ActivityStatsRange = 'all', source: ActivityStatsSource = 'all'): Promise<ActivityStatsResponse> {
     const suffix = range === 'all' ? '' : `/${range}`
-    const response = await api.get<ActivityStatsApiResponse>(`/api/activity-stats${suffix}`, { timeout: 120_000 })
+    const query = source === 'all' ? '' : `?source=${source}`
+    const response = await api.get<ActivityStatsApiResponse>(`/api/activity-stats${suffix}${query}`, {
+      timeout: 120_000, signal: connectionSignal(),
+    })
     return {
       ...response.stats,
+      source: response.source ?? 'all',
       range: response.range,
       generatedAt: response.generatedAt,
     }

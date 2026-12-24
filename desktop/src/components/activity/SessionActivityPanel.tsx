@@ -6,6 +6,7 @@ import { MobileBottomSheet } from '@/components/ui/MobileBottomSheet'
 import { IconButton } from '@/components/ui/IconButton'
 import { Progress } from '@/components/ui/Progress'
 import { useDismissable } from '@/hooks/useDismissable'
+import { BackgroundTaskOutput } from './BackgroundTaskOutput'
 import { AgentMascot } from './AgentMascot'
 import { getVisibleActivitySections, type ActivityRow, type ActivitySectionId, type SessionActivityModel } from './sessionActivityModel'
 import { useTranslation } from '../../i18n'
@@ -618,7 +619,7 @@ function ActivityRowView({
   )
 }
 
-function BackgroundTaskDetail({ row }: { row: ActivityRow }) {
+function BackgroundTaskDetail({ row, sessionId }: { row: ActivityRow; sessionId: string }) {
   const t = useTranslation()
   const duration = formatBackgroundDuration(row.usage?.durationMs, t)
   const usageParts = [
@@ -664,6 +665,9 @@ function BackgroundTaskDetail({ row }: { row: ActivityRow }) {
           </div>
         ))}
       </dl>
+      {row.taskType === 'local_bash' && row.taskId && (
+        <BackgroundTaskOutput sessionId={sessionId} taskId={row.taskId} toolUseId={row.toolUseId} running={row.status === 'running'} />
+      )}
     </div>
   )
 }
@@ -799,7 +803,7 @@ export function SessionActivityPanel({
                 selected={section.id === 'backgroundTasks' && selectedBackgroundTaskId === row.id}
               />
               {section.id === 'backgroundTasks' && selectedBackgroundTaskId === row.id ? (
-                <BackgroundTaskDetail row={row} />
+                <BackgroundTaskDetail row={row} sessionId={model.sessionId} />
               ) : null}
             </div>
           ))}

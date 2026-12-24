@@ -120,6 +120,50 @@ describe('providerStore runtime refresh', () => {
     }))
   })
 
+  it('ignores a late list and reconciles removed OAuth models without changing the default', async () => {
+    const { useProviderStore } = await import('./providerStore')
+    const provider = makeProvider()
+    const oauth = {
+      kind: 'echoflowsihub-app-oauth' as const, subject: 'u', bindingId: 'b',
+      models: [{ id: provider.models.main, protocol: 'anthropic_messages' as const }],
+    }
+    const fresh = { ...provider, credentialSource: oauth }
+    const before = { ...fresh, credentialSource: {
+      ...oauth, models: [...oauth.models, { id: 'removed', protocol: 'openai_responses' as const }],
+    } }
+    runtimeStoreState.selections = { idle: { providerId: provider.id, modelId: 'removed' } }
+    useProviderStore.setState({ providers: [before], activeId: provider.id, hasLoadedProviders: true })
+    let resolveList!: (value: { providers: SavedProvider[]; activeId: string }) => void
+    providersApiMock.list.mockReturnValueOnce(new Promise(resolve => { resolveList = resolve }))
+    const previous = useProviderStore.getState().fetchProviders()
+    providersApiMock.list.mockResolvedValue({ providers: [fresh], activeId: provider.id })
+    await useProviderStore.getState().fetchProviders()
+    resolveList({ providers: [before], activeId: provider.id })
+    await previous
+    expect(useProviderStore.getState().providers).toEqual([fresh])
+    expect(setSelectionMock).toHaveBeenCalledExactlyOnceWith('idle', { providerId: provider.id, modelId: provider.models.main })
+    expect(settingsFetchAllMock).not.toHaveBeenCalled()
+    useProviderStore.setState({ providers: [], activeId: null, hasLoadedProviders: false })
+  })
+
+  it('reconciles the default model after the EchoFlow account editor updates an active provider', async () => {
+    const { useProviderStore } = await import('./providerStore')
+    const provider = makeProvider()
+    const configured = {
+      ...provider,
+      credentialSource: { kind: 'echoflow-token' as const, endpoint: 'main' as const, tokenId: '7', accountId: '1' },
+    }
+    const before = { ...configured, models: { ...configured.models, main: 'former' } }
+    useProviderStore.setState({ providers: [before], activeId: configured.id, hasLoadedProviders: true })
+    providersApiMock.list.mockResolvedValue({ providers: [configured], activeId: configured.id })
+    chatStoreState.sessions = { idle: { connectionState: 'connected', chatState: 'idle' } }
+    await useProviderStore.getState().fetchProviders()
+    expect(setSelectionMock).toHaveBeenCalledWith('idle', { providerId: provider.id, modelId: provider.models.main })
+    expect(settingsFetchAllMock).toHaveBeenCalledOnce()
+    expect(settingsSetModelMock).not.toHaveBeenCalled()
+    useProviderStore.setState({ providers: [], activeId: null, hasLoadedProviders: false })
+  })
+
   it('reapplies an updated active provider to idle connected sessions using default runtime', async () => {
     const provider = makeProvider()
     providersApiMock.update.mockResolvedValue({ provider })

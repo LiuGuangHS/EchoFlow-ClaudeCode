@@ -1,1 +1,1 @@
-export type { ConnectorId, ConnectorAction, ConnectorStatus, ConnectorDefinition, ConnectorOperation, ConnectorDto, ConnectorActionOptions } from '../../../src/services/connectors/types'
+export type { ConnectorId, ConnectorAction, ConnectorAuthMode, CustomConnector, ConnectorStatus, ConnectorDefinition, ConnectorOperation, ConnectorDto, ConnectorActionOptions } from '../../../src/services/connectors/types'

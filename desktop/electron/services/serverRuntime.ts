@@ -2,8 +2,10 @@ import path from 'node:path'
 import { findAntigravityExecutable } from './runtimeDiscovery'
 import { randomBytes } from 'node:crypto'
 import { resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
+import { getConfiguredAdapterPlatforms } from '../../../adapters/common/config'
 import { countExternalMigrationProcesses } from '../../../src/server/migrationInventory'
 import {
+  ADAPTER_FLAGS,
   appendHostDiagnostic,
   clearProxyEnv,
   createAdapterPlan,
@@ -339,10 +341,14 @@ export class ElectronServerRuntime {
   }
 
   private async restartAdaptersSidecarsOnce(): Promise<void> {
+    // A cold start already reads the current configuration and starts its own adapters.
+    if (!this.server) {
+      await this.getServerUrl()
+      return
+    }
     const serverUrl = await this.getServerUrl()
     const server = this.server
     if (!server || server.url !== serverUrl) return
-    this.stopAdapterChildren(server.adapterChildren)
     await this.startAdaptersSidecars(serverUrl, undefined, server)
   }
 
@@ -532,23 +538,28 @@ export class ElectronServerRuntime {
       ? withAdapterProxyBridgeEnv(baseEnv, bridgeUrl)
       : baseEnv
     const isCurrentGeneration = () => {
-      if (startState?.failure) return false
+      if (startState?.failure || this.migrationActive) return false
       if (activeServer && this.server !== activeServer) return false
       return true
     }
     if (!isCurrentGeneration()) return
+    let configured: Set<string>
+    try {
+      configured = new Set(getConfiguredAdapterPlatforms({ configDir: env.CLAUDE_CONFIG_DIR, env }))
+    } catch {
+      const message = 'Failed to read IM adapter configuration'
+      this.deps.appendHostDiagnostic(this.diagnosticsFile, `[claude-adapters] ${message}`)
+      // Keep the settings UI reachable on first launch. An explicit reload
+      // must report the failure and keep the previous generation alive.
+      if (startState) return
+      throw new Error(message)
+    }
     const ownedAdapters = startState?.adapterChildren
       ?? activeServer?.adapterChildren
-    for (const [label, flag] of [
-      ['feishu', '--feishu'],
-      ['telegram', '--telegram'],
-      ['wechat', '--wechat'],
-      ['dingtalk', '--dingtalk'],
-      ['whatsapp', '--whatsapp'],
-      ['wecom', '--wecom'],
-      ['qq', '--qq'],
-      ['slack', '--slack'],
-    ] as const) {
+    if (ownedAdapters?.length) this.stopAdapterChildren(ownedAdapters)
+    for (const flag of ADAPTER_FLAGS) {
+      const label = flag.slice(2)
+      if (!configured.has(label)) continue
       if (!isCurrentGeneration()) break
       try {
         const child = this.deps.spawnSidecar(createAdapterPlan({

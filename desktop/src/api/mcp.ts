@@ -1,7 +1,13 @@
 import { api } from './client'
+import type { McpImportItem, McpWritableScope } from '../types/mcp'
 import type { McpServerRecord, McpReconnectResult, McpToggleResult, McpUpsertPayload, McpProjectSharingSnapshot, McpProjectSharingPayload, McpProjectSharingResult } from '../types/mcp'
 
 export const mcpApi = {
+  importServers: (action: 'preview' | 'apply', scope: McpWritableScope, mcpServers: Record<string, unknown>, cwd?: string) =>
+    api.post<{ items: McpImportItem[] }>('/api/mcp/import/' + action, {
+      scope, config: { mcpServers }, ...(scope !== 'user' && cwd ? { cwd } : {}),
+    }),
+
   list: (cwd?: string) => {
     const query = cwd ? `?cwd=${encodeURIComponent(cwd)}` : ''
     return api.get<{ servers: McpServerRecord[] }>(`/api/mcp${query}`)

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { ChevronDown, ChevronRight, CircleAlert, FileText, Folder, FolderGit2, PencilLine, RefreshCw, RotateCcw, Save, Search } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
@@ -18,6 +18,7 @@ const DEFAULT_MEMORY_PATH = 'MEMORY.md'
 
 export function MemorySettings() {
   const t = useTranslation()
+  const errorId = useId()
   const {
     projects,
     files,
@@ -53,6 +54,10 @@ export function MemorySettings() {
   const activeCwd = activeSession?.workDir || activeSession?.projectPath || undefined
   const selectedProject = projects.find((project) => project.id === selectedProjectId) ?? null
   const isDirty = Boolean(selectedFile && draftContent !== selectedFile.content)
+  const canLeaveDirtyEdit = useCallback(
+    () => !isDirty || window.confirm(t('settings.memory.discardUnsavedConfirm')),
+    [isDirty, t],
+  )
   const filteredProjects = useMemo(
     () => filterProjects(projects, resourceQuery, selectedProjectId, files),
     [files, projects, resourceQuery, selectedProjectId],
@@ -87,54 +92,40 @@ export function MemorySettings() {
   }, [selectedFilePath])
 
   useEffect(() => {
-    if (!selectedProjectId || selectedFile || isLoadingFiles || isLoadingFile) return
-    if (pendingMemoryPath) return
+    if (!selectedProjectId || selectedFile || isLoadingFiles || isLoadingFile || isLoadingProjects) return
+    if (pendingMemoryPath || error || useMemoryStore.getState().isLoadingFiles) return
     const firstFile = files[0]
     if (firstFile) {
       void openFile(selectedProjectId, firstFile.path)
     }
-  }, [files, isLoadingFile, isLoadingFiles, openFile, pendingMemoryPath, selectedFile, selectedProjectId])
+  }, [error, files, isLoadingFile, isLoadingFiles, isLoadingProjects, openFile, pendingMemoryPath, selectedFile, selectedProjectId])
 
   useEffect(() => {
-    if (!pendingMemoryPath || isLoadingProjects || projects.length === 0) return
+    if (!pendingMemoryPath || isLoadingProjects || useMemoryStore.getState().isLoadingProjects) return
     const target = resolveMemoryFileTarget(projects, pendingMemoryPath)
-    if (!target) {
-      setPendingMemoryPath(null)
-      return
-    }
-    if (selectedProjectId !== target.projectId) {
-      selectProject(target.projectId)
-      return
-    }
-    if (selectedFile?.path === target.path && !isLoadingFile) {
-      setPendingMemoryPath(null)
-      return
-    }
-    void openFile(target.projectId, target.path).then(() => {
-      setPendingMemoryPath(null)
-    })
+    // Consume this request before starting I/O. A late read must never
+    // acknowledge another chat link or trigger a second open on rerender.
+    setPendingMemoryPath(null)
+    if (!target || !canLeaveDirtyEdit()) return
+    if (selectedProjectId !== target.projectId) selectProject(target.projectId)
+    void openFile(target.projectId, target.path)
   }, [
-    isLoadingFile,
+    canLeaveDirtyEdit,
     isLoadingProjects,
     openFile,
     pendingMemoryPath,
     projects,
     selectProject,
-    selectedFile?.path,
     selectedProjectId,
     setPendingMemoryPath,
   ])
-
-  const canLeaveDirtyEdit = () => {
-    if (!isDirty) return true
-    return window.confirm(t('settings.memory.discardUnsavedConfirm'))
-  }
 
   const handleRefresh = () => {
     if (!canLeaveDirtyEdit()) return
     void fetchProjects(activeCwd)
     if (selectedProjectId) {
       void fetchFiles(selectedProjectId)
+      if (selectedFile) void openFile(selectedProjectId, selectedFile.path)
     }
   }
 
@@ -151,8 +142,7 @@ export function MemorySettings() {
   }
 
   const handleFileOpen = (file: MemoryFile) => {
-    if (!selectedProjectId || file.path === selectedFile?.path) return
-    if (!canLeaveDirtyEdit()) return
+    if (!selectedProjectId || !canLeaveDirtyEdit()) return
     void openFile(selectedProjectId, file.path)
   }
 
@@ -231,7 +221,8 @@ export function MemorySettings() {
             variant="secondary"
             size="base"
             onClick={handleRefresh}
-            loading={isLoadingProjects || isLoadingFiles}
+            disabled={isSaving}
+            loading={isLoadingProjects || isLoadingFiles || isLoadingFile}
             icon={<RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" />}
           >
             {t('settings.memory.refresh')}
@@ -240,7 +231,7 @@ export function MemorySettings() {
       />
 
       {error && (
-        <div className="mt-6 flex items-start gap-2 rounded-[var(--radius-md)] bg-[var(--color-error-container)] px-3 py-2 text-xs leading-[1.5] text-[var(--color-on-error-container)]">
+        <div id={errorId} role="alert" className="mt-6 flex items-start gap-2 rounded-[var(--radius-md)] bg-[var(--color-error-container)] px-3 py-2 text-xs leading-[1.5] text-[var(--color-on-error-container)]">
           <CircleAlert size={14} strokeWidth={1.75} className="mt-px shrink-0" aria-hidden="true" />
           <span className="min-w-0 break-words">{error}</span>
         </div>
@@ -377,6 +368,7 @@ export function MemorySettings() {
                 </div>
                 <textarea
                   aria-label={t('settings.memory.editor')}
+                  aria-describedby={error ? errorId : undefined}
                   value={draftContent}
                   onChange={(event) => updateDraft(event.target.value)}
                   spellCheck={false}

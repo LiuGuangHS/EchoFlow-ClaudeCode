@@ -22,31 +22,47 @@ export function isMagpieProvider(provider: Pick<SavedProvider, 'presetId'> | nul
 
 type MagpieStore = {
   state: MagpieState | null
+  editor?: { providerId: string; state: MagpieState | null; loading: boolean }
   /** A check is in flight; the previous state stays shown meanwhile. */
   loading: boolean
   bannerDismissed: boolean
   /** Asks the server, which also writes a moved port and the catalog's limits back to saved Magpie providers. */
-  refresh: (options?: { force?: boolean }) => Promise<MagpieState | null>
+  refresh: (options?: { force?: boolean; providerId?: string }) => Promise<MagpieState | null>
   open: () => Promise<OpenMagpieResult>
   dismissBanner: () => void
 }
 
-export const useMagpieStore = create<MagpieStore>((set) => ({
+let requestGeneration = 0
+
+export const useMagpieStore = create<MagpieStore>((set, get) => ({
   state: null,
   loading: false,
   bannerDismissed: readBannerDismissed(),
 
   refresh: async (options) => {
+    const providerId = options?.providerId
+    if (providerId) {
+      // Editing a saved gateway must not replace the active model picker's list.
+      const previous = get().editor
+      const editor = { providerId, state: previous?.providerId === providerId ? previous.state : null, loading: true }
+      set({ editor })
+      const state = await providersApi.magpie(options.force === true, providerId).catch(() => null)
+      if (get().editor !== editor) return null
+      set({ editor: { providerId, state: state ?? editor.state, loading: false } })
+      return state
+    }
+    const request = ++requestGeneration
     set({ loading: true })
     try {
       const state = await providersApi.magpie(options?.force === true)
+      if (request !== requestGeneration) return null
       set({ state })
       return state
     } catch {
       // Our own server failed, not Magpie: keep what was shown.
       return null
     } finally {
-      set({ loading: false })
+      if (request === requestGeneration) set({ loading: false })
     }
   },
 

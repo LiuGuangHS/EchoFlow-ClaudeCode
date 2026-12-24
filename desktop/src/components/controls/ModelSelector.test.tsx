@@ -126,6 +126,38 @@ describe('ModelSelector', () => {
     }))
   })
 
+  it('keeps separate Magpie catalogs when two gateways reply out of order and use the same model ID', async () => {
+    useSettingsStore.setState({ locale: 'en' })
+    const gateways = ['office', 'home'].map(id => ({
+      id, presetId: 'magpie', name: 'Magpie ' + id, apiFormat: 'anthropic' as const,
+      apiKey: '', baseUrl: 'https://' + id + '.invalid',
+      models: { main: id, haiku: id, sonnet: id, opus: id },
+    }))
+    useProviderStore.setState({ activeId: 'home', hasLoadedProviders: true, providers: gateways })
+    const catalog = (id: string) => ({
+      status: { installed: true, running: true, baseUrl: 'https://' + id + '.invalid' },
+      models: [{ id: 'same', runtimeId: 'same', displayName: id + ' only', provider: id, isGroup: false, reasoningEfforts: [] }],
+    })
+    useMagpieStore.setState({ state: catalog('unrelated') })
+    let finishOffice!: (state: ReturnType<typeof catalog>) => void
+    const office = new Promise<ReturnType<typeof catalog>>(resolve => { finishOffice = resolve })
+    const fetchCatalog = vi.spyOn(providersApi, 'magpie').mockImplementation(async (_, id) =>
+      id === 'office' ? office : catalog(id ?? 'unrelated'))
+    const select = vi.fn()
+    render(<ModelSelector runtimeKey="__draft__" onRuntimeSelectionChange={select} />)
+    await clickByRole(/, Magpie home$/)
+    const menu = within(screen.getByTestId('model-selector-dropdown'))
+    expect(fetchCatalog).toHaveBeenCalledWith(false, 'office')
+    expect(fetchCatalog).toHaveBeenCalledWith(false, 'home')
+    expect(menu.queryByText(/unrelated only/)).not.toBeInTheDocument()
+    expect(await menu.findByText(/home only/)).toBeVisible()
+    await act(async () => finishOffice(catalog('office')))
+    expect(menu.getAllByText(/home only/)).toHaveLength(1)
+    fireEvent.click(menu.getByRole('button', { name: /office only/ }))
+    expect(select).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'office', modelId: 'same' }))
+    expect(useMagpieStore.getState().state).toEqual(catalog('unrelated'))
+  })
+
   it('shows the configured default for an opened session whose saved provider was removed', () => {
     useSettingsStore.setState({ locale: 'en', effortLevel: 'high' })
     useProviderStore.setState({
@@ -1287,6 +1319,24 @@ describe('ModelSelector', () => {
     fireEvent.click(screen.getByRole('switch', { name: 'Fast 模式' }))
     expect(useSessionRuntimeStore.getState().selections['fast-session']).toMatchObject({ openAIFastMode: false })
     expect(setSessionRuntime).toHaveBeenLastCalledWith('fast-session', expect.objectContaining({ openAIFastMode: false }))
+  })
+
+  it('keeps Claude Fast independent of Ultracode and restores the selected effort on exit', async () => {
+    const setSessionRuntime = vi.fn()
+    useSettingsStore.setState({ locale: 'en', effortLevel: 'high' })
+    useProviderStore.setState({ providers: [], activeId: null, hasLoadedProviders: true })
+    useChatStore.setState({ setSessionRuntime } as Partial<ReturnType<typeof useChatStore.getState>>)
+    const selection = { providerId: null, modelId: 'claude-opus-4-8', effortLevel: 'high' as const }
+    useSessionRuntimeStore.getState().setSelection('modes', selection)
+    render(<ModelSelector runtimeKey="modes" />)
+    await clickByRole('Effort: High')
+    fireEvent.click(screen.getByRole('switch', { name: 'Claude Fast' }))
+    fireEvent.click(screen.getByRole('switch', { name: 'Ultracode' }))
+    expect(setSessionRuntime).toHaveBeenLastCalledWith('modes', { ...selection, claudeFastMode: true, ultracode: true })
+    expect(screen.getByRole('button', { name: /Effort: Ultracode · Claude Fast/ })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('switch', { name: 'Ultracode' }))
+    expect(screen.getByRole('button', { name: /Effort: High · Claude Fast/ })).toBeInTheDocument()
+    expect(setSessionRuntime).toHaveBeenLastCalledWith('modes', { ...selection, claudeFastMode: true, ultracode: false })
   })
 
   it('never offers the OAuth Fast switch for Claude Official or API-key providers', async () => {

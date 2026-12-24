@@ -249,20 +249,20 @@ export function TokenStreamChart({ days, models, activity, locale, className }: 
             ref={previewRef}
             data-testid="stream-day-preview"
             aria-hidden="true"
-            className="pointer-events-none absolute z-[var(--z-raised)] w-max min-w-[148px] max-w-[240px] rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 shadow-[var(--shadow-dropdown)]"
-            style={{ left: preview.left, top: preview.top }}
+            className="pointer-events-none absolute z-[var(--z-raised)] w-max rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 shadow-[var(--shadow-dropdown)]"
+            style={{ left: preview.left, top: preview.top, minWidth: Math.min(148, frameWidth), maxWidth: Math.min(240, frameWidth) }}
           >
-            <div className="flex items-baseline justify-between gap-3 whitespace-nowrap">
+            <div className="flex flex-wrap items-baseline justify-between gap-x-3">
               <span className="font-mono text-[11px] text-[var(--color-text-tertiary)]">{formatShortDate(hovered.date, locale)}</span>
               <span data-testid="stream-day-preview-total" className="text-[13px] font-medium tabular-nums text-[var(--color-text-primary)]">
                 {formatTokenAmount(hovered.total, locale).text}
               </span>
             </div>
-            <ul className="mt-1.5 grid gap-1">
+            <ul className="mt-1.5 grid grid-cols-1 gap-1">
               {preview.models.map((model) => (
-                <li key={model.id} className="flex items-center gap-2 text-xs leading-4">
+                <li key={model.id} className="flex min-w-0 items-center gap-2 text-xs leading-4">
                   <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: seriesColor(model.series) }} />
-                  <span className="min-w-0 flex-1 truncate text-[var(--color-text-secondary)]">
+                  <span title={model.foldedCount ? undefined : model.label} className="min-w-0 flex-1 truncate text-[var(--color-text-secondary)]">
                     {model.foldedCount ? t('settings.activity.moreModels', { count: model.foldedCount }) : model.label}
                   </span>
                   <span className="tabular-nums text-[var(--color-text-primary)]">{formatTokenAmount(model.tokens, locale).text}</span>
@@ -291,9 +291,9 @@ export function TokenStreamChart({ days, models, activity, locale, className }: 
 
       <ul className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-[var(--color-text-tertiary)]">
         {legend.map((model) => (
-          <li key={model.id} className="inline-flex items-center gap-2">
-            <span aria-hidden="true" className="h-2.5 w-2.5 rounded-full" style={{ background: seriesColor(model.series) }} />
-            <span className="text-[var(--color-text-primary)]">{model.label}</span>
+          <li key={model.id} className="inline-flex min-w-0 max-w-full items-center gap-2">
+            <span aria-hidden="true" className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: seriesColor(model.series) }} />
+            <span title={model.label} className="truncate text-[var(--color-text-primary)]">{model.label}</span>
           </li>
         ))}
       </ul>

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
 import { McpSettings } from '../pages/McpSettings'
@@ -103,6 +103,41 @@ describe('McpSettings', () => {
       refreshServerStatus: vi.fn(),
       selectServer: vi.fn(),
     })
+  })
+
+  it('previews a file without exposing credentials and waits for the accepted write before a cancelled import reloads', async () => {
+    const first = { command: 'node', env: { TOKEN: 'private-value' } }
+    const mcpServers = { first, second: first, old: first, bad: {} }
+    let finish!: () => void
+    const send = vi.spyOn(mcpApi, 'importServers').mockResolvedValueOnce({ items: [
+      { name: 'first', status: 'add' }, { name: 'second', status: 'add' },
+      { name: 'old', status: 'conflict' }, { name: 'bad', status: 'invalid' },
+    ] }).mockImplementationOnce(() => new Promise(resolve => {
+      finish = () => resolve({ items: [{ name: 'first', status: 'added' }] })
+    }))
+    try {
+      await renderLoadedMcpSettings()
+      fireEvent.click(screen.getByRole('button', { name: 'Import' }))
+      const dialog = within(screen.getByRole('dialog'))
+      const file = new File([JSON.stringify({ mcpServers })], 'mcp.json')
+      fireEvent.change(dialog.getByLabelText('mcp.json'), { target: { files: [file] } })
+      expect(await dialog.findByRole('checkbox', { name: 'first' })).toBeChecked()
+      expect(dialog.getByRole('checkbox', { name: 'old' })).toBeDisabled()
+      expect(dialog.getByRole('checkbox', { name: 'bad' })).toBeDisabled()
+      expect(document.body.textContent).not.toContain('private-value')
+      expect(send).toHaveBeenCalledTimes(1)
+      const reload = vi.mocked(useMcpStore.getState().fetchServers)
+      reload.mockClear()
+      fireEvent.click(dialog.getByRole('button', { name: 'Import' }))
+      fireEvent.click(dialog.getByRole('button', { name: 'Cancel' }))
+      expect(reload).not.toHaveBeenCalled()
+      await act(async () => finish())
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+      expect(send).toHaveBeenLastCalledWith('apply', 'local', { first }, '/workspace/project')
+      expect(send).toHaveBeenCalledTimes(2)
+    } finally {
+      send.mockRestore()
+    }
   })
 
   it('loads MCP servers for the active and recent projects on mount', async () => {
