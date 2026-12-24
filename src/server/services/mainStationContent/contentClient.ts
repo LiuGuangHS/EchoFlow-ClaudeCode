@@ -231,6 +231,59 @@ export class MainStationContentClient {
     return { bytes: Buffer.concat(chunks), contentType: response.headers.get('content-type') }
   }
 
+  /**
+   * POST a JSON request under `/api/desktop-content/...` with `sk-` Bearer auth
+   * (e.g. signed download URL issuance). Never creates a key implicitly and
+   * unwraps the `data` envelope like `getJson`.
+   */
+  async postJson<T = unknown>(
+    pathname: string,
+    body?: unknown,
+    options: ContentFetchOptions = {},
+  ): Promise<{ data: T; fetchedAt: string | null }> {
+    const sk = await this.getKey()
+    if (!sk) {
+      throw new MainStationContentError('auth_required', 401, 'bind or select a call key to download station content')
+    }
+    const url = pathname.startsWith('http') ? pathname : `${this.baseUrl}${pathname}`
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? CONTENT_REQUEST_TIMEOUT_MS)
+    let response: Response
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+          Authorization: `Bearer ${sk}`,
+        },
+        ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+        redirect: 'error',
+        signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout,
+        ...getNetworkProxyFetchOptions(await loadNetworkSettings(), url),
+      })
+    } catch (error) {
+      throw new MainStationContentError('upstream_unavailable', undefined, error instanceof Error ? error.message : String(error))
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new MainStationContentError('auth_required', response.status)
+    }
+    if (response.status === 404) throw new MainStationContentError('not_found', 404)
+    if (!response.ok) throw new MainStationContentError('upstream_unavailable', response.status)
+    const parsed = await response.json().catch(() => null) as { data?: unknown } | T | null
+    if (!parsed || typeof parsed !== 'object') {
+      throw new MainStationContentError('invalid_response')
+    }
+    const unwrapped = 'data' in (parsed as Record<string, unknown>) && (parsed as { data?: unknown }).data !== undefined
+      ? (parsed as { data: unknown }).data
+      : parsed
+    return { data: unwrapped as T, fetchedAt: new Date().toISOString() }
+  }
+
+  /** Existing read-only bearer key, exposed so whitelisted asset proxies can retry 401s. */
+  async getBearerKey(): Promise<string | null> {
+    return this.getKey()
+  }
+
   /** Resolve a station-relative asset URL against the configured main-station origin. */
   assetUrl(pathOrUrl: string | undefined): string | null {
     if (!pathOrUrl) return null
