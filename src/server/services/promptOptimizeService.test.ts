@@ -393,7 +393,7 @@ test('official choice runs one real isolated CLI against the loopback fixture fo
     kind: 'message', stopReason: 'end_turn', content: [{ type: 'text', text: '优化后的提示词：检查刷新逻辑' }],
   }))
   const prepare = spyOn(conversationService, 'preparePromptOptimizeCli').mockResolvedValue({
-    command: [resolve('bin/claude-haha'), '--bare'],
+    command: [resolve('bin/agentmates'), '--bare'],
     env: { ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: 'fixture', NODE_ENV: 'production', CI: '1' },
   })
   const active = spyOn(ProviderService.prototype, 'listProviders').mockRejectedValue(new Error('do not follow global selection'))

@@ -2,6 +2,7 @@ import { lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { getEchoFlowConfigDir } from './echoFlowConfigRoot.js'
 import { readStorageRelocations } from './storageRelocations.js'
+import { LEGACY_INTERNAL_DIRNAMES } from '../shared/brandCompatibility.js'
 
 function physicalPath(file: string): string {
   const missing: string[] = []
@@ -36,8 +37,8 @@ export function relocateManagedStoragePath(value: string, setting: string, root 
     throw new Error(`${setting} must be an absolute path inside the selected storage root`)
   }
   let candidate = resolve(value)
-  // cc-haha is the legacy namespace that can retire inside the selected root.
-  if (!isWithin(root, candidate) || isWithin(join(root, 'cc-haha'), candidate)) {
+  // AgentMates is the legacy namespace that can retire inside the selected root.
+  if (!isWithin(root, candidate) || isWithin(join(root, LEGACY_INTERNAL_DIRNAMES[0]), candidate)) {
     const metadata = readStorageRelocations(root)
     if (metadata.version === 2) {
       const matches = metadata.mappings!.filter(mapping => isWithin(mapping.from, candidate))

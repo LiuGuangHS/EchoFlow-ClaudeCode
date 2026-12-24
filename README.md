@@ -1,21 +1,21 @@
-# EchoFlow Code
+# EchoFlow AgentMates
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-horizontal-dark.svg">
-    <img src="docs/images/logo-horizontal.svg" alt="EchoFlow Code" width="480">
+    <img src="docs/images/logo-horizontal.svg" alt="EchoFlow AgentMates" width="480">
   </picture>
 </p>
 
 [English](README.en.md) · [简体中文](README.zh-CN.md)
 
-EchoFlow Code is a **local-first desktop workspace for Claude Code and model providers** on macOS, Windows, and Linux. Run coding sessions, inspect every diff, coordinate Agent Teams and Dynamic Workflows, and keep control of every tool call and model connection.
+EchoFlow AgentMates is a **local-first desktop workspace for Claude Code and model providers** on macOS, Windows, and Linux. Run coding sessions, inspect every diff, coordinate Agent Teams and Dynamic Workflows, and keep control of every tool call and model connection.
 
-[Download desktop app](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest) · [Start in five minutes](docs/en/start/first-session.md) · [Documentation](https://code.echoflow.cn) · [Feedback and discussions](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/discussions)
+[Download desktop app](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest) · [Start in five minutes](docs/en/start/first-session.md) · [Documentation](https://agentmates.echoflow.cn) · [Feedback and discussions](https://github.com/LiuGuangHS/EchoFlow-AgentMates/discussions)
 
 ## Install
 
-1. Download the installer for your operating system and architecture from [EchoFlow Releases](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases).
+1. Download the installer for your operating system and architecture from [EchoFlow Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases).
 2. Configure your model provider, API key, and default model in Settings.
 3. Check the release's signing status before installing. See the [installation guide](docs/en/start/install.md), [code signing policy](docs/en/start/code-signing.md), and [privacy and network access](docs/en/start/privacy.md).
 4. For phone access, see [Mobile app and remote connection](docs/en/desktop/remote.md). Mobile package availability must be checked against EchoFlow Releases; upstream APKs and TestFlight groups are not EchoFlow distribution channels.
@@ -44,7 +44,7 @@ EchoFlow Code is a **local-first desktop workspace for Claude Code and model pro
 
 ## Documentation
 
-Full documentation: <https://code.echoflow.cn>
+Full documentation: <https://agentmates.echoflow.cn>
 
 | Area | Documents |
 |---|---|
@@ -56,20 +56,19 @@ Full documentation: <https://code.echoflow.cn>
 
 ## Feedback
 
-Use [Discussions](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/discussions) for questions and ideas, and [Issues](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/issues) for reproducible bugs. Read [SUPPORT.md](SUPPORT.md) before sharing logs and [SECURITY.md](SECURITY.md) for vulnerabilities.
+Use [Discussions](https://github.com/LiuGuangHS/EchoFlow-AgentMates/discussions) for questions and ideas, and [Issues](https://github.com/LiuGuangHS/EchoFlow-AgentMates/issues) for reproducible bugs. Read [SUPPORT.md](SUPPORT.md) before sharing logs and [SECURITY.md](SECURITY.md) for vulnerabilities.
 
 ## Stack and acknowledgements
 
 TypeScript, Electron, React + Vite, Bun, React + Ink, Commander.js, Anthropic SDK, MCP, and LSP.
 
 - [React](https://github.com/facebook/react) and [Electron](https://github.com/electron/electron): UI ecosystem and cross-platform desktop capabilities.
-- [cc-haha](https://github.com/NanmiCoder/cc-haha) by NanmiCoder: upstream source; its attribution and applicable license terms remain in place.
 - [agent-desktop](https://github.com/vercel-labs/agent-desktop) by Vercel Labs: directly reused Windows / Linux native implementation, pinned to **1.0.2**, commit [`9eb9b296192fcb70bda25e918cd6dd66abfa3d0d`](https://github.com/vercel-labs/agent-desktop/tree/9eb9b296192fcb70bda25e918cd6dd66abfa3d0d). Retained [Apache-2.0 license](native/agent-desktop/LICENSE), [provenance and hashes](native/agent-desktop/UPSTREAM.json), and [local changes](native/agent-desktop/PATCHES.md).
 - [cc-switch](https://github.com/farion1231/cc-switch): model provider configuration references.
 - [LINUX DO](https://linux.do/): community practices and inspiration.
 
 ## License
 
-The root [LICENSE](LICENSE) reserves all rights in original EchoFlow Code work only. Permission for that work requires a separate written agreement signed by LiuGuangHS / EchoFlow Code. It does not license third-party code and is not a full end-user license agreement.
+The root [LICENSE](LICENSE) reserves all rights in original EchoFlow AgentMates work only. Permission for that work requires a separate written agreement signed by LiuGuangHS / EchoFlow AgentMates. It does not license third-party code and is not a full end-user license agreement.
 
 Reused agent-desktop code retains its Apache-2.0 license. Other third-party code and dependencies retain their applicable licenses and notices; see [Third-Party Licenses](THIRD_PARTY_LICENSES.md) and the notices alongside the source.

@@ -1,5 +1,5 @@
 import XCTest
-@testable import cc_haha_computer_use
+@testable import agentmates_computer_use
 
 final class AppTargetResolverTests: XCTestCase {
     private let calculator = AppTargetCandidate(
@@ -30,20 +30,20 @@ final class AppTargetResolverTests: XCTestCase {
         let installed = AppTargetCandidate(
             pid: 100,
             bundleIdentifier: "com.claude-code-haha.desktop",
-            bundleURL: URL(fileURLWithPath: "/Applications/Claude Code Haha.app"),
+            bundleURL: URL(fileURLWithPath: "/Applications/EchoFlow AgentMates.app"),
             localizedName: "Claude Code Haha",
             executableName: "Claude Code Haha"
         )
         let worktree = AppTargetCandidate(
             pid: 200,
             bundleIdentifier: "com.claude-code-haha.desktop",
-            bundleURL: URL(fileURLWithPath: "/Users/test/worktree/desktop/build-artifacts/macos-arm64/Claude Code Haha.app"),
+            bundleURL: URL(fileURLWithPath: "/Users/test/worktree/desktop/build-artifacts/macos-arm64/EchoFlow AgentMates.app"),
             localizedName: "Claude Code Haha",
             executableName: "Claude Code Haha"
         )
 
         let result = try AppTargetResolver.match(
-            identifier: "/Users/test/worktree/desktop/build-artifacts/macos-arm64/Claude Code Haha.app",
+            identifier: "/Users/test/worktree/desktop/build-artifacts/macos-arm64/EchoFlow AgentMates.app",
             candidates: [installed, worktree]
         )
 
@@ -60,7 +60,7 @@ final class AppTargetResolverTests: XCTestCase {
     }
 
     func testFullPathCollapsesHelperProcessesIntoTheirMainBundleInstance() throws {
-        let path = "/Users/test/worktree/desktop/build-artifacts/macos-arm64/Claude Code Haha.app"
+        let path = "/Users/test/worktree/desktop/build-artifacts/macos-arm64/EchoFlow AgentMates.app"
         let main = AppTargetCandidate(
             pid: 200,
             bundleIdentifier: "com.claude-code-haha.desktop",

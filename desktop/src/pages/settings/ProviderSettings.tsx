@@ -2142,7 +2142,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
     setSaveFailed(false)
     setCredentialRequired(false)
     try {
-      // Write the edited cc-haha settings.json first so provider-specific model
+      // Write the edited AgentMates settings.json first so provider-specific model
       // settings never conflict with the user's global ~/.claude/settings.json.
       if (!echoFlowDraft && !browserMode && settingsJson.trim()) {
         try {

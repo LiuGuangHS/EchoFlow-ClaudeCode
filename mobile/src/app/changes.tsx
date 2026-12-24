@@ -38,6 +38,7 @@ import { FileChangeRow } from '../ui/results/parts'
 import { RewindSheet, TurnSheet } from '../ui/results/sheets'
 import { useCheckpointFileSummaries, useTurnPrompt } from '../ui/results/hooks'
 import { checkpointLists, sessionKey } from '../ui/results/resultsCache'
+import { PRODUCT_NAME } from '../config/productIdentity.generated'
 
 export default function Changes() {
   const { host, id } = useLocalSearchParams<{ host: string; id: string }>()
@@ -245,7 +246,7 @@ function ChangesPage({ hostId, id }: { hostId: string; id: string }) {
                 })}
               </Group>
               <Footnote style={{ paddingTop: 10 }}>
-                这是 EchoFlow Code 在这一轮开始前存下的检查点。想看工作区里所有没提交的改动，去「
+                {'这是 ' + PRODUCT_NAME + ' 在这一轮开始前存下的检查点。想看工作区里所有没提交的改动，去「'}
                 <Text
                   accessibilityRole="link"
                   onPress={openWorkspace}

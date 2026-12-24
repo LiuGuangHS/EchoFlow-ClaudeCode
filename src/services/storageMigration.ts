@@ -1,21 +1,40 @@
 import { createHash, randomUUID } from 'node:crypto'
+
 import { homedir, hostname } from 'node:os'
+
 import { DatabaseSync } from 'node:sqlite'
+
 import { LOCAL_INDEX_SCHEMA_VERSION, migrateLocalIndexDatabase } from '../server/services/localIndex/migrations'
+
 import { constants, lstatSync, realpathSync } from 'node:fs'
-import { buildEchoFlowOwnershipMarker, ensureEchoFlowConfigRoot, resolveStorageBinding, type StorageBinding } from '../utils/echoFlowConfigRoot'
+
+import { ensureEchoFlowConfigRoot, isEchoFlowOwnershipMarker, resolveStorageBinding, type StorageBinding } from '../utils/echoFlowConfigRoot'
+
 import { relocateManagedData } from '../utils/storageMigrationMetadata'
+
 import { relocateManagedStoragePath } from '../utils/managedStoragePath'
+
 import { readStorageRelocations } from '../utils/storageRelocations'
+
 import { resolveWhatsAppAuthPath, validateStoredAdapterConfig } from '../../adapters/common/config'
+
 import { listLegacyArchiveTranscripts, migrateArchiveState, parseSessionArchiveMarker, readLegacyArchiveTranscript, sessionArchiveMarkerName, sessionArchiveStateName } from '../utils/sessionArchiveData'
+
 import { fileSuffixForOauthConfig } from '../constants/oauth'
+
 import { normalizeTokenFile } from './openaiAuth/tokenFile'
+
 import { createReadStream, createWriteStream } from 'node:fs'
+
 import { Transform } from 'node:stream'
+
 import { pipeline } from 'node:stream/promises'
+
 import fs from 'node:fs/promises'
+
 import path from 'node:path'
+
+import { LEGACY_INTERNAL_DIRNAMES } from '../shared/brandCompatibility'
 
 export type MigrationFile = {
   relative: string
@@ -32,8 +51,8 @@ const indexes = new Set(['index-v1.sqlite', 'trace-index-v1.sqlite', 'search-ind
 
 export function skipMigrationEntry(relative: string): boolean {
   const normalized = relative.split(path.sep).join('/')
-  if (normalized.startsWith('cc-haha/db/')) {
-    const name = normalized.slice('cc-haha/db/'.length)
+  if (normalized.startsWith(`${LEGACY_INTERNAL_DIR_PREFIX}db/`)) {
+    const name = normalized.slice(`${LEGACY_INTERNAL_DIR_PREFIX}db/`.length)
     if (indexes.has(name.replace(/-(wal|shm|journal)$/, ''))) return true
   }
   if (normalized === '.runtime/venv' || normalized.startsWith('.runtime/venv/')) return true
@@ -248,7 +267,7 @@ export type StorageMigrationSource = {
   markerRoot: string
   /** Legacy product subtree proven by providers, or exact index schema plus a provider-owned sibling. */
   ownership?: 'legacy-internal'
-  /** For an internal-only source, e.g. R/cc-haha -> R/echoflow-code. */
+  /** For an internal-only source, e.g. R/AgentMates -> R/echoflow-code. */
   destination?: string
   /** Fixed projections never claim or retire their parent directory. */
   layout?: 'flat-indexes' | 'root-config' | 'desktop-state' | 'legacy-controls' | 'approved-external'
@@ -262,6 +281,7 @@ export type StorageMigrationSource = {
   /** Obsolete, independently owned v1 data is history, not an active merge input. */
   archive?: true
 }
+
 export type StorageMigrationHooks = {
   /** Must drain/stop ALL known writers, including processes not using leases.
    * Throw if an external writer cannot be ruled out. Rechecked at boundaries. */
@@ -283,12 +303,15 @@ export type StorageMigrationHooks = {
   }
   platform?: NodeJS.Platform
 }
+
 export type StorageMigrationResult = {
   state: 'ready' | 'blocked' | 'validation-required' | 'cleanup-pending'
   id?: string
   issues: string[]
 }
+
 export type FileIdentity = { dev: string; ino: string; size: number; digest: string; mode: number }
+
 type FilePublication = {
   destination: string
   baseline: FileIdentity | null
@@ -296,16 +319,22 @@ type FilePublication = {
   publicationIntent?: FileIdentity
   stagedDigest?: string
 }
+
 type ImportEntry = FilePublication & {
   source: number
   relative: string
   original: FileIdentity
   cleaned?: boolean
 }
+
 type SourceDirectory = { relative: string; identity: MigrationDirectoryIdentity; mode: number }
+
 type SourceSnapshot = StorageMigrationSource & { identity: MigrationDirectoryIdentity; directories: SourceDirectory[]; handoff?: { relative: string; identity: FileIdentity; import?: true } }
+
 type PublishedDirectory = { relative: string; identity: MigrationDirectoryIdentity; mode: number; source: string; created: boolean }
+
 type LegacySelection = { directory: string; name: typeof legacyControlNames[number] }
+
 type StorageJournal = {
   version: 2
   id: string
@@ -326,6 +355,7 @@ type StorageJournal = {
   entries: ImportEntry[]
   issues: string[]
 }
+
 export type StorageMigrationInput = {
   binding: StorageBinding
   sources: readonly StorageMigrationSource[]
@@ -333,21 +363,26 @@ export type StorageMigrationInput = {
   /** A cold-inspected control that selected this root independently of launch overrides. */
   legacySelection?: LegacySelection
 }
+
 const journalName = 'journal.json'
+
 export const legacyDesktopStateNames = ['window-state.json', 'terminal-config.json', 'appearance-state.json'] as const
+
 export const legacyControlNames = ['data-migration-v1.json', 'app-mode.json'] as const
+
 export const legacyStorageArchive = (directory: string): string => path.join('echoflow-code', 'migration-history', createHash('sha256').update(directory).digest('hex'))
+
 function validControls(value: StorageMigrationSource['controls']): boolean {
   return !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length > 0 &&
     Object.entries(value).every(([name, receipt]) => legacyControlNames.includes(name as typeof legacyControlNames[number]) && !!receipt &&
       typeof receipt.digest === 'string' && /^[a-f0-9]{64}$/.test(receipt.digest) && typeof receipt.dev === 'string' && /^\d+$/.test(receipt.dev) && typeof receipt.ino === 'string' && /^\d+$/.test(receipt.ino))
 }
+
 function selectedLegacyFile(source: StorageMigrationSource, name: string): boolean {
   return source.layout === 'legacy-controls' ? !!source.controls?.[name as typeof legacyControlNames[number]] :
     source.layout === 'desktop-state' && legacyDesktopStateNames.includes(name as typeof legacyDesktopStateNames[number])
 }
 
-/** File schemas prove only these individual legacy UI files, never their parent. */
 function assertLegacyDesktopState(name: string, value: unknown): void {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Unproven legacy desktop state: ${name}`)
   const state = value as Record<string, unknown>
@@ -358,17 +393,26 @@ function assertLegacyDesktopState(name: string, value: unknown): void {
       : name === 'terminal-config.json' && Object.hasOwn(state, 'bash_path') && (state.bash_path === null || typeof state.bash_path === 'string')
   if (!valid) throw new Error(`Unproven legacy desktop state: ${name}`)
 }
+
 const isGlobalConfigName = (name: unknown): name is string => typeof name === 'string' && /^\.claude(?:-(?:custom|staging|local)-oauth)?\.json$/.test(name)
+
 const safeRelative = (value: unknown): value is string => typeof value === 'string' && !!value && !value.includes('\0') &&
   !path.isAbsolute(value) && !path.win32.isAbsolute(value) && value.split(/[\\/]/).every(part => !!part && part !== '.' && part !== '..')
+
 const archiveStateDestination = path.join('echoflow-code', sessionArchiveStateName)
+
 const archiveMarkerDestination = path.join('echoflow-code', sessionArchiveMarkerName)
+
 const archiveDestinations = [archiveStateDestination, archiveMarkerDestination]
+
 const transactionHome = (binding: StorageBinding): string => path.join(binding.internalDir, 'migrations')
+
 const issue = (error: unknown): string => error instanceof Error ? error.message : String(error)
 
 const sqliteSuffixes = ['', '-wal', '-shm', '-journal'] as const
+
 const sqliteSidecarBase = (relative: string): string => relative.replace(/-(wal|shm|journal)$/, '')
+
 async function isSQLiteFile(file: string): Promise<boolean> {
   const handle = await fs.open(file, 'r')
   const header = Buffer.alloc(16)
@@ -382,11 +426,13 @@ async function present(file: string): Promise<boolean> {
     throw error
   }
 }
+
 async function syncDirectory(directory: string): Promise<void> {
   if (process.platform === 'win32') return
   const handle = await fs.open(directory, 'r')
   try { await handle.sync() } finally { await handle.close() }
 }
+
 async function durableJson(file: string, value: unknown): Promise<void> {
   await assertUnlinkedDirectoryPath(path.dirname(file))
   const temporary = `${file}.${randomUUID()}.tmp`
@@ -397,6 +443,7 @@ async function durableJson(file: string, value: unknown): Promise<void> {
     await syncDirectory(path.dirname(file))
   } finally { await fs.rm(temporary, { force: true }) }
 }
+
 export async function regularIdentity(file: string): Promise<FileIdentity> {
   await assertUnlinkedDirectoryPath(path.dirname(file))
   const stat = await fs.lstat(file, { bigint: true })
@@ -406,6 +453,7 @@ export async function regularIdentity(file: string): Promise<FileIdentity> {
   if (stat.dev !== after.dev || stat.ino !== after.ino || stat.size !== after.size || stat.mtimeNs !== after.mtimeNs || stat.ctimeNs !== after.ctimeNs) throw new Error(`File changed while hashing: ${file}`)
   return { dev: String(stat.dev), ino: String(stat.ino), size: Number(stat.size), digest, mode: Number(stat.mode) }
 }
+
 export async function inspectOpenAiOauthFile(file: string): Promise<FileIdentity> {
   const identity = await regularIdentity(file)
   const invalid = () => new Error('Invalid OpenAI sign-in file')
@@ -433,6 +481,7 @@ export async function inspectOpenAiOauthFile(file: string): Promise<FileIdentity
 }
 
 const imFileNames = ['adapters.json', 'adapter-sessions.json']
+
 const maxImFileBytes = 16 * 1024 * 1024
 
 export function assertImFileSelection(files: readonly string[]): void {
@@ -633,9 +682,11 @@ export async function previewImAdoption(binding: StorageBinding, files: readonly
 function sameFile(a: FileIdentity, b: FileIdentity): boolean {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.digest === b.digest && a.mode === b.mode
 }
+
 async function checkFile(file: string, expected: FileIdentity): Promise<void> {
   if (!sameFile(await regularIdentity(file), expected)) throw new Error(`Migration file identity or bytes changed: ${file}`)
 }
+
 async function ownership(markerRoot: string): Promise<void> {
   await assertUnlinkedDirectoryPath(markerRoot)
   const file = path.join(markerRoot, 'app.json')
@@ -647,15 +698,21 @@ async function ownership(markerRoot: string): Promise<void> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Unproven or future storage ownership: ${markerRoot}`)
     throw error
   }
-  const marker = buildEchoFlowOwnershipMarker()
-  if (!value || typeof value !== 'object' || !('owner' in value) || !('appId' in value) || !('schemaVersion' in value) || value.owner !== marker.owner || value.appId !== marker.appId || value.schemaVersion !== 1) throw new Error(`Unproven or future storage ownership: ${markerRoot}`)
+  if (!isEchoFlowOwnershipMarker(value)) throw new Error(`Unproven or future storage ownership: ${markerRoot}`)
 }
+
 const handoffDirectory = path.join('echoflow-code', 'storage-handoffs')
+
 const handoffName = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.json$/
+
 export type StorageHandoffLaunch = { source: string; id: string; proof: string }
+
 export type StorageHandoffRequest = { version: 1; id: string; source: string; target: string; sourceIdentity: MigrationDirectoryIdentity; targetIdentity: MigrationDirectoryIdentity; state: 'pending' | 'cancelled'; desktop?: true; import?: true; [key: string]: unknown }
+
 type SourceHandoff = { relative: string; identity: FileIdentity; target: MigrationDirectoryIdentity; desktop?: true; import?: true }
+
 const handoffProof = (identity: FileIdentity): string => `${identity.digest}:${identity.dev}:${identity.ino}`
+
 function parseStorageHandoff(bytes: string, name: string): StorageHandoffRequest {
   const request = JSON.parse(bytes) as StorageHandoffRequest
   if (!request || !handoffName.test(name) || name !== `${request.id}.json` || request.version !== 1 ||
@@ -668,8 +725,11 @@ function parseStorageHandoff(bytes: string, name: string): StorageHandoffRequest
 }
 
 const approvalName = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/
+
 const approvalDirectory = 'storage-approvals'
+
 const approvalHome = (binding: StorageBinding): string => path.join(binding.internalDir, approvalDirectory)
+
 type StorageApprovalReceipt = {
   version: 1
   id: string
@@ -735,6 +795,7 @@ function parseStorageApproval(value: unknown, binding: StorageBinding, id: strin
   }
   return receipt
 }
+
 async function readApproval(binding: StorageBinding, id: string): Promise<StorageApprovalReceipt> {
   if (!approvalName.test(id)) throw new Error('Invalid storage approval id')
   const file = path.join(approvalHome(binding), `${id}.json`)
@@ -745,6 +806,7 @@ async function readApproval(binding: StorageBinding, id: string): Promise<Storag
   if (receipt.approvalCategory) await assertMigrationDirectory(binding.root, receipt.rootIdentity!)
   return receipt
 }
+
 async function approvalForSource(binding: StorageBinding, source: StorageMigrationSource): Promise<StorageApprovalReceipt> {
   const receipt = await readApproval(binding, source.approval!)
   if (source.approvalCategory === 'whatsapp-auth' && receipt.approvalCategory === 'whatsapp-auth') {
@@ -759,6 +821,7 @@ async function approvalForSource(binding: StorageBinding, source: StorageMigrati
     receipt.files.some((file, index) => file.source !== source.approvedFiles![index])) throw new Error('Approved storage source is not pending or does not match its approval')
   return receipt
 }
+
 type ApprovedFileSelection = { files: readonly string[]; cohort?: string; expected?: readonly FileIdentity[] } & (
   { destination: string; approvalCategory?: undefined } | { approvalCategory: 'im-adapters'; destination?: undefined }
 )
@@ -798,7 +861,6 @@ async function recordApprovedFileSource(binding: StorageBinding, id: string, opt
   return source
 }
 
-/** Record consent under the running desktop's root; only the cold transaction may consume it. */
 export async function recordColdStorageApproval(binding: StorageBinding, options: ApprovedFileSelection): Promise<StorageMigrationSource> {
   const release = await lockStorageMigration(binding, true)
   try { return await recordApprovedFileSource(binding, randomUUID(), options) } finally { await release() }
@@ -866,11 +928,11 @@ export async function readApprovedFileSource(binding: StorageBinding, id: string
   return source
 }
 
-/** Arm exact stopped files only; callers must guarantee that their writers are stopped. */
 export async function armApprovedFileSource(binding: StorageBinding, id: string, options: ApprovedFileSelection): Promise<StorageMigrationSource> {
   const release = await lockStorageMigration(binding)
   try { return await recordApprovedFileSource(binding, id, options) } finally { await release() }
 }
+
 export function cancelApprovedFileSource(binding: StorageBinding, id: string): Promise<void> {
   return cancelStorageApproval(binding, id, false)
 }
@@ -891,7 +953,6 @@ async function cancelStorageApproval(binding: StorageBinding, id: string, approv
   } finally { await release() }
 }
 
-/** The request itself is the durable barrier, not the lifetime of a launcher PID. */
 async function pendingSourceHandoff(root: string): Promise<SourceHandoff | undefined> {
   const directory = path.join(root, handoffDirectory)
   if (!await present(directory)) return
@@ -910,9 +971,11 @@ async function pendingSourceHandoff(root: string): Promise<SourceHandoff | undef
   }
   return pending
 }
+
 async function assertNoSourceHandoff(root: string): Promise<void> {
   if (await pendingSourceHandoff(root)) throw new Error('Storage source has a pending cold handoff; use its explicit target launch')
 }
+
 type StorageLocation = { version: 1; target: MigrationDirectoryIdentity; transaction: string }
 
 export function storageLocationFile(home = homedir()): string {
@@ -980,7 +1043,6 @@ function assertSeparateLocation(file: string, root: string): void {
   if (isWithin(root, directory) || isWithin(directory, root)) throw new Error('Storage root overlaps the active EchoFlow storage location')
 }
 
-// SQLite releases the lock when the process exits, including during an interrupted move.
 async function withStorageLocation<T>(binding: StorageBinding, action: (database?: DatabaseSync) => Promise<T>): Promise<T> {
   if (!binding.location) return await action()
   const { file } = binding.location
@@ -1110,7 +1172,6 @@ async function publishStorageLocation(binding: StorageBinding, journal: StorageJ
   await syncDirectory(path.dirname(file))
 }
 
-/** Only a verified explicit cold request can fill a missing record for a released v2 move. */
 export async function recordCompletedStorageMove(binding: StorageBinding, id: string): Promise<void> {
   const journal = (await readJournals(binding)).find(item => item.id === id)
   if (!journal || journal.phase !== 'completed' || journal.state !== 'ready' || !journal.sources.some(source => source.handoff && !source.handoff.import)) {
@@ -1139,6 +1200,7 @@ async function ensureStorageTarget(binding: StorageBinding): Promise<void> {
 }
 
 type ProcessReceipt = { version: 1; host: string; pid: number; token: string }
+
 function processAlive(receipt: ProcessReceipt): boolean {
   if (receipt.version !== 1 || receipt.host !== hostname() || !Number.isSafeInteger(receipt.pid) || receipt.pid <= 0 || typeof receipt.token !== 'string') throw new Error('Unknown storage process receipt; manual recovery required')
   try { process.kill(receipt.pid, 0); return true } catch (error) {
@@ -1146,6 +1208,7 @@ function processAlive(receipt: ProcessReceipt): boolean {
     throw error
   }
 }
+
 async function readProcessReceipt(file: string, writer: boolean): Promise<ProcessReceipt> {
   const receipt = JSON.parse(await fs.readFile(file, 'utf8')) as ProcessReceipt
   const name = path.basename(file)
@@ -1154,17 +1217,20 @@ async function readProcessReceipt(file: string, writer: boolean): Promise<Proces
     (writer ? !writerName || Number(writerName[1]) !== receipt.pid : name !== 'lock.json')) throw new Error('Unknown storage process receipt; manual recovery required')
   return receipt
 }
+
 async function stoppedReceipt(file: string, writer: boolean): Promise<FileIdentity | undefined> {
   const identity = await regularIdentity(file)
   if (processAlive(await readProcessReceipt(file, writer))) return
   await checkFile(file, identity)
   return identity
 }
+
 async function reapStoppedReceipt(file: string, writer: boolean): Promise<boolean> {
   if (!await stoppedReceipt(file, writer)) return false
   await fs.unlink(file)
   return true
 }
+
 async function processReceipt(file: string): Promise<() => Promise<void>> {
   const token = randomUUID()
   const handle = await fs.open(file, 'wx', 0o600)
@@ -1172,6 +1238,7 @@ async function processReceipt(file: string): Promise<() => Promise<void>> {
   const identity = await regularIdentity(file)
   return async () => { await checkFile(file, identity); await fs.unlink(file); await syncDirectory(path.dirname(file)) }
 }
+
 async function initializeTarget(binding: StorageBinding): Promise<void> {
   await withStorageLocation(binding, async database => {
     await assertLocationBinding(binding, database)
@@ -1206,7 +1273,7 @@ async function migrationLock(binding: StorageBinding, approvalOnly: boolean): Pr
     return release
   } catch (error) { await release(); throw error }
 }
-/** Hold this lease for the complete lifetime of a business writer, not just startup. */
+
 export async function acquireStorageWriter(binding: StorageBinding): Promise<{ release(): Promise<void> }> {
   const lock = path.join(transactionHome(binding), 'lock.json')
   // Refuse an unowned root before creating per-user coordination files.
@@ -1248,20 +1315,24 @@ export async function acquireStorageWriter(binding: StorageBinding): Promise<{ r
     return { release }
   } catch (error) { await release(); throw error }
 }
+
 function transactionPath(binding: StorageBinding, id: string): string {
   if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error('Invalid storage transaction id')
   return path.join(transactionHome(binding), id)
 }
+
 function validIdentity(value: unknown): value is FileIdentity {
   const entry = value as FileIdentity
   return !!entry && /^\d+$/.test(entry.dev) && /^\d+$/.test(entry.ino) && Number.isSafeInteger(entry.size) && entry.size >= 0 &&
     /^[a-f0-9]{64}$/.test(entry.digest) && Number.isSafeInteger(entry.mode)
 }
+
 function validDirectoryIdentity(value: unknown): value is MigrationDirectoryIdentity {
   const entry = value as MigrationDirectoryIdentity
   return !!entry && typeof entry.canonical === 'string' && path.isAbsolute(entry.canonical) && !entry.canonical.includes('\0') &&
     typeof entry.dev === 'string' && /^\d+$/.test(entry.dev) && typeof entry.ino === 'string' && /^\d+$/.test(entry.ino)
 }
+
 function legacySelectionEntry(journal: Pick<StorageJournal, 'legacySelection' | 'sources' | 'entries'>): ImportEntry | undefined {
   if (journal.legacySelection === undefined) return
   const selection = journal.legacySelection
@@ -1352,6 +1423,7 @@ function parseStorageJournal(value: unknown, binding: StorageBinding, id: string
   legacySelectionEntry(journal)
   return journal
 }
+
 async function readJournals(binding: StorageBinding, onlyId?: string): Promise<StorageJournal[]> {
   const directory = transactionHome(binding)
   if (!await present(directory)) return []
@@ -1389,13 +1461,16 @@ async function readJournals(binding: StorageBinding, onlyId?: string): Promise<S
   }
   return journals
 }
+
 async function saveJournal(binding: StorageBinding, journal: StorageJournal): Promise<void> {
   await assertMigrationDirectory(binding.root, journal.rootIdentity)
   const transaction = transactionPath(binding, journal.id)
   await assertMigrationDirectory(transaction, journal.transactionIdentity)
   await durableJson(path.join(transaction, journalName), journal)
 }
+
 function resultOf(journal: StorageJournal): StorageMigrationResult { return { state: journal.state, id: journal.id, issues: [...journal.issues] } }
+
 async function assertNoFork(journal: StorageJournal): Promise<void> {
   for (let index = 0; index < journal.sources.length; index++) {
     const source = journal.sources[index]!
@@ -1417,6 +1492,7 @@ async function assertNoFork(journal: StorageJournal): Promise<void> {
     } else if (await present(source.directory)) throw new Error(`Retired storage root was recreated or not emptied; possible old writer: ${source.directory}`)
   }
 }
+
 export async function readApprovedStorageTransaction(binding: StorageBinding, approval: string): Promise<StorageMigrationResult | undefined> {
   const journals = await readJournals(binding)
   const matching = journals.filter(journal => journal.sources.some(source => source.approval === approval))
@@ -1432,6 +1508,7 @@ export async function readApprovedStorageTransaction(binding: StorageBinding, ap
 function isFlatIndexName(name: string): boolean {
   return indexes.has(name.replace(/-(wal|shm|journal)$/, ''))
 }
+
 function assertSourceScope(source: StorageMigrationSource, binding: StorageBinding): void {
   if (source.approval !== undefined || source.approvalCategory !== undefined || source.layout === 'approved-external') {
     if (source.layout !== 'approved-external' || typeof source.approval !== 'string' || !approvalName.test(source.approval) ||
@@ -1480,9 +1557,10 @@ function assertSourceScope(source: StorageMigrationSource, binding: StorageBindi
     if (source.layout !== 'flat-indexes' || source.directory !== binding.internalDir || source.markerRoot !== binding.root || source.destination !== 'echoflow-code' || source.ownership !== undefined) throw new Error('Invalid flat index ownership scope')
     return
   }
-  if (isWithin(source.directory, binding.root) || (isWithin(binding.root, source.directory) && source.directory !== path.join(binding.root, 'cc-haha'))) throw new Error('Storage source overlaps active target')
+  if (isWithin(source.directory, binding.root) || (isWithin(binding.root, source.directory) && source.directory !== path.join(binding.root, LEGACY_INTERNAL_DIR))) throw new Error('Storage source overlaps active target')
   if (source.destination !== undefined && (!safeRelative(source.destination) || isWithin(source.directory, path.join(binding.root, source.destination)))) throw new Error('Invalid or self-overlapping storage destination')
 }
+
 async function assertLegacyProviders(directory: string): Promise<void> {
   const file = path.join(directory, 'providers.json')
   const identity = await regularIdentity(file)
@@ -1492,7 +1570,9 @@ async function assertLegacyProviders(directory: string): Promise<void> {
 }
 
 const inspectionDirectory = (binding: StorageBinding): string => path.join(binding.root, '.echoflow-index-inspection')
+
 const inspectionReceipt = 'owner.json'
+
 async function clearIndexInspection(directory: string): Promise<void> {
   await assertUnlinkedDirectoryPath(directory)
   const names = await fs.readdir(directory)
@@ -1506,6 +1586,7 @@ async function clearIndexInspection(directory: string): Promise<void> {
   }
   await syncDirectory(directory)
 }
+
 async function recoverIndexInspection(binding: StorageBinding): Promise<void> {
   const directory = inspectionDirectory(binding)
   if (!await present(directory)) return
@@ -1595,7 +1676,7 @@ async function assertLegacyIndex(directory: string, binding: StorageBinding): Pr
 
 function legacyInternalScope(source: StorageMigrationSource): boolean {
   return source.ownership === 'legacy-internal' && path.dirname(source.directory) === source.markerRoot &&
-    ['cc-haha', 'echoflow-code'].includes(path.basename(source.directory)) && source.destination === 'echoflow-code'
+    [LEGACY_INTERNAL_DIR, INTERNAL_DIR].includes(path.basename(source.directory)) && source.destination === INTERNAL_DIR
 }
 
 async function knownSourceCoordination(file: string, writer: boolean): Promise<FileIdentity> {
@@ -1605,7 +1686,7 @@ async function knownSourceCoordination(file: string, writer: boolean): Promise<F
   await checkFile(file, identity)
   return identity
 }
-/** Only complete, marker-owned roots can be fenced and retired as a unit. */
+
 function isCompleteSource(source: StorageMigrationSource): boolean {
   return !source.layout && !source.destination && source.directory === source.markerRoot
 }
@@ -1658,6 +1739,7 @@ async function assertHandoffRetirement(source: SourceSnapshot): Promise<void> {
   }
   await walk(source.directory)
 }
+
 async function cleanupSourceCoordination(source: SourceSnapshot): Promise<void> {
   if (!source.handoff) return
   const directory = path.join(source.directory, 'echoflow-code', 'migrations')
@@ -1678,6 +1760,7 @@ async function cleanupSourceCoordination(source: SourceSnapshot): Promise<void> 
     await syncDirectory(directory)
   }
 }
+
 async function assertWhatsAppSource(receipt: StorageApprovalReceipt, files: readonly ApprovedStorageFile[], cleanup = false): Promise<void> {
   const account = receipt.whatsapp!
   await assertUnlinkedDirectoryPath(account.directory)
@@ -1785,11 +1868,12 @@ async function collectSource(source: StorageMigrationSource, binding: StorageBin
   }
   return { snapshot, files }
 }
+
 function destinationFor(source: StorageMigrationSource, relative: string, globalConfigDestination?: string): string {
   if (source.archive || (!source.destination && legacyControlNames.includes(relative as typeof legacyControlNames[number]))) return path.join(legacyStorageArchive(source.directory), relative)
   if (!source.destination && relative === '.config.json' && globalConfigDestination) return globalConfigDestination
   const parts = (source.destination ? path.join(source.destination, relative) : relative).split(path.sep)
-  if (parts[0] === 'cc-haha') parts[0] = 'echoflow-code'
+  if (parts[0] === LEGACY_INTERNAL_DIR) parts[0] = INTERNAL_DIR
   if (parts[0] === 'echoflow-code' && (parts[1] === 'migrations' ||
     ((parts[1] === approvalDirectory || parts[1] === 'storage-handoffs') && !source.layout && !source.destination && source.directory === source.markerRoot))) {
     // Coordination from the previous root is history, not a barrier on the new root.
@@ -1800,12 +1884,11 @@ function destinationFor(source: StorageMigrationSource, relative: string, global
   if (parts[0] === 'echoflow-code' && parts.length === 2 && indexes.has(parts[1]!.replace(/-(wal|shm|journal)$/, ''))) parts.splice(1, 0, 'db')
   return parts.join(path.sep)
 }
+
 function historicalMaterial(destination: string): boolean {
   return destination.startsWith(path.join('echoflow-code', 'migration-history') + path.sep)
 }
 
-// Keep file descriptors bounded and drain every operation before releasing the
-// migration lock, including when a sibling fails partway through a batch.
 async function runMigrationBatches<T>(items: readonly T[], run: (item: T) => Promise<void>): Promise<void> {
   const batchSize = 8
   for (let start = 0; start < items.length; start += batchSize) {
@@ -1828,7 +1911,6 @@ async function assertBoundary(binding: StorageBinding, journal: StorageJournal, 
   }
 }
 
-/** Cold discovery may verify an interrupted copy, but only the migration lock holder can unlink it. */
 export async function inspectStorageCopyLink(transaction: string, target: string, digest: string) {
   const scratch = path.join(transaction, 'copying')
   const temporary = path.join(scratch, createHash('sha256').update(target).digest('hex'))
@@ -1906,7 +1988,6 @@ export type StorageMigrationPlan = {
 
 export type StorageHandoffPreview = { plan: StorageMigrationPlan; sourceIndex: number; ancestor: MigrationDirectoryIdentity }
 
-/** A single complete owned root; additional fixed projections keep their existing scope. */
 export async function prepareStorageHandoff(plan: StorageMigrationPlan): Promise<StorageHandoffPreview> {
   const indexes = plan.sources.flatMap((source, index) => !source.layout && !source.destination && !source.archive && source.directory === source.markerRoot ? [index] : [])
   if (indexes.length !== 1 || plan.sources.some((source, index) => index !== indexes[0] && !source.layout)) throw new Error('Storage handoff requires one complete owned source root')
@@ -1916,6 +1997,7 @@ export async function prepareStorageHandoff(plan: StorageMigrationPlan): Promise
   await assertStorageHandoffPreview(preview)
   return preview
 }
+
 export async function assertStorageHandoffPreview(preview: StorageHandoffPreview): Promise<void> {
   const { plan, sourceIndex } = preview
   const source = plan.sources[sourceIndex]!
@@ -1939,7 +2021,6 @@ async function verifiedHandoff(source: string, pending: SourceHandoff): Promise<
   return { source, id: path.basename(pending.relative, '.json'), proof: handoffProof(pending.identity) }
 }
 
-/** Read an armed request after a launcher crash; callers must recover target v2 receipts first. */
 export async function readStorageHandoff(source: string, target: string): Promise<StorageHandoffLaunch | undefined> {
   const pending = await pendingSourceHandoff(source)
   if (!pending) return
@@ -1947,7 +2028,6 @@ export async function readStorageHandoff(source: string, target: string): Promis
   return await verifiedHandoff(source, pending)
 }
 
-/** Only desktop requests carry enough scope for recovery without launch arguments. */
 export async function readPendingDesktopStorageHandoff(source: string): Promise<{ target: string; move: StorageHandoffLaunch } | undefined> {
   const pending = await pendingSourceHandoff(source)
   if (pending?.desktop !== true) return
@@ -1955,7 +2035,6 @@ export async function readPendingDesktopStorageHandoff(source: string): Promise<
   return { target: pending.target.canonical, move: await verifiedHandoff(source, pending) }
 }
 
-/** Arm only after draining owners/qualifying native validation. This never copies profile data. */
 export async function armStorageHandoff(preview: StorageHandoffPreview, id: string, options?: { desktop: true }): Promise<StorageHandoffLaunch> {
   if (!handoffName.test(`${id}.json`)) throw new Error('Invalid storage handoff id')
   const { plan, sourceIndex } = preview
@@ -2001,6 +2080,7 @@ async function persistStorageHandoff(request: StorageHandoffRequest): Promise<St
   await durableJson(file, request)
   return { source, id, proof: handoffProof(await regularIdentity(file)) }
 }
+
 export async function cancelStorageHandoff(launch: StorageHandoffLaunch): Promise<void> {
   if (!handoffName.test(`${launch.id}.json`)) throw new Error('Invalid storage handoff id')
   const relative = path.join(handoffDirectory, `${launch.id}.json`)
@@ -2019,7 +2099,6 @@ export async function cancelStorageHandoff(launch: StorageHandoffLaunch): Promis
   await durableJson(file, { ...request, state: 'cancelled' })
 }
 
-/** Non-claiming preview: only recoverable private ownership snapshots in R may be written, never sources. */
 export async function prepareStorageMigration(input: Omit<StorageMigrationInput, 'hooks'>): Promise<StorageMigrationPlan> {
   const { binding, sources } = input
   for (const source of sources) assertSourceScope(source, binding)
@@ -2044,7 +2123,6 @@ export async function prepareStorageMigration(input: Omit<StorageMigrationInput,
   return plan
 }
 
-/** Read only verified v2 evidence before interpreting any remaining v1 launch controls. */
 export async function readConsumedStorageControls(binding: StorageBinding): Promise<{ directory: string; name: typeof legacyControlNames[number]; digest: string }[]> {
   const controls: { directory: string; name: typeof legacyControlNames[number]; digest: string }[] = []
   for (const journal of await readJournals(binding)) {
@@ -2064,8 +2142,6 @@ export async function readStorageMigrationStatus(binding: StorageBinding): Promi
   return journal ? { ...resultOf(journal), sources: journal.sources.map(source => source.directory), files: journal.entries.length, bytes: journal.entries.reduce((sum, entry) => sum + entry.original.size, 0), handoff: journal.sources.some(source => source.handoff && !source.handoff.import), ...(journal.legacySelection ? { legacySelection: true as const } : {}) } : null
 }
 
-/** A single transaction owner for desktop and headless startup. No business writer may
- * start until completeStorageMigration returns ready. Ambiguity leaves all originals. */
 export async function executeStorageMigration(input: StorageMigrationInput): Promise<StorageMigrationResult> {
   const { binding, hooks } = input
   let release: (() => Promise<void>) | undefined
@@ -2595,7 +2671,7 @@ async function advanceTransaction(binding: StorageBinding, journal: StorageJourn
       if (source.layout || source.archive) continue
       const stage = path.join(stageRoot, String(index))
       await fs.mkdir(stage, { recursive: true, mode: 0o700 })
-      await relocateManagedData(source.directory, binding.root, stage, { internalDirectory: 'echoflow-code', sourceInternalDirectory: source.destination ? undefined : 'cc-haha', internalOnly: !!source.destination, writeRelocations: false })
+      await relocateManagedData(source.directory, binding.root, stage, { internalDirectory: INTERNAL_DIR, sourceInternalDirectory: source.destination ? undefined : LEGACY_INTERNAL_DIR, internalOnly: !!source.destination, writeRelocations: false })
     }
     for (const entry of journal.entries) {
       const staged = stagedFile(binding, journal, entry)
@@ -2721,8 +2797,8 @@ async function publishRelocations(binding: StorageBinding, journal: StorageJourn
       roots.push(...previousRoots as string[])
       if (record.version === 2) mappings.push(...previousMappings as { from: string; to: string }[])
       // V1 roots implied the old internal namespace; retain that interpretation
-      // when upgrading, rather than mapping older images back into cc-haha.
-      for (const root of previousRoots as string[]) mappings.push({ from: path.join(root, 'cc-haha'), to: 'echoflow-code' }, { from: root, to: '.' })
+      // when upgrading, rather than mapping older images back into AgentMates.
+      for (const root of previousRoots as string[]) mappings.push({ from: path.join(root, LEGACY_INTERNAL_DIR), to: INTERNAL_DIR }, { from: root, to: '.' })
     }
     for (let index = 0; index < journal.sources.length; index++) {
       const source = journal.sources[index]!
@@ -2738,7 +2814,7 @@ async function publishRelocations(binding: StorageBinding, journal: StorageJourn
       }
       // Selective source directories remain active; only their fixed legacy files retire.
       if (source.layout || source.archive) continue
-      mappings.push(...(source.destination ? [{ from: source.directory, to: source.destination }] : [{ from: path.join(source.directory, 'cc-haha'), to: 'echoflow-code' }, { from: source.directory, to: '.' }]))
+      mappings.push(...(source.destination ? [{ from: source.directory, to: source.destination }] : [{ from: path.join(source.directory, LEGACY_INTERNAL_DIR), to: INTERNAL_DIR }, { from: source.directory, to: '.' }]))
       if (!source.destination) roots.push(source.directory)
     }
     const unique = new Map<string, { from: string; to: string }>()
@@ -2792,7 +2868,6 @@ async function validatePublished(binding: StorageBinding, journal: StorageJourna
   await hooks.validateResources?.(transactionPath(binding, journal.id))
 }
 
-/** Recovery is roll-forward under the same barrier; never replay a completed import. */
 export async function recoverStorageMigration(binding: StorageBinding, hooks: StorageMigrationHooks, expectedId?: string): Promise<StorageMigrationResult> {
   let release: (() => Promise<void>) | undefined
   try {
@@ -2843,8 +2918,6 @@ export async function recoverStorageMigration(binding: StorageBinding, hooks: St
   } catch (error) { return { state: 'blocked', issues: [issue(error)] } } finally { await release?.() }
 }
 
-/** Invoke after restricted startup validation, BEFORE admitting business writes.
- * Acceptance is durable before cleanup. There is deliberately no rollback API. */
 export async function completeStorageMigration(
   binding: StorageBinding, id: string, hooks: StorageMigrationHooks,
   validateStartup?: (binding: StorageBinding) => Promise<void>,
@@ -2888,6 +2961,7 @@ export async function completeStorageMigration(
     return await cleanupTransaction(binding, journal, hooks)
   } catch (error) { return { state: 'blocked', id, issues: [issue(error)] } } finally { await release?.() }
 }
+
 async function cleanupTransaction(binding: StorageBinding, journal: StorageJournal, hooks: StorageMigrationHooks): Promise<StorageMigrationResult> {
   const transaction = transactionPath(binding, journal.id)
   const issues: string[] = []
@@ -2997,3 +3071,9 @@ async function cleanupTransaction(binding: StorageBinding, journal: StorageJourn
   await saveJournal(binding, journal)
   return resultOf(journal)
 }
+
+const LEGACY_INTERNAL_DIR = LEGACY_INTERNAL_DIRNAMES[0]
+
+const LEGACY_INTERNAL_DIR_PREFIX = `${LEGACY_INTERNAL_DIR}/`
+
+const INTERNAL_DIR = 'echoflow-code'

@@ -763,7 +763,7 @@ const NO_RESPONSE_REQUESTED_TEXT = 'No response requested.'
 const TASK_NOTIFICATION_RE = /^<task-notification>\s*[\s\S]*<\/task-notification>$/i
 const TASK_NOTIFICATION_BLOCK_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/i
 const TASK_NOTIFICATION_BLOCKS_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/gi
-const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE = 'cc-haha-task-notification'
+const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE = 'agentmates-task-notification'
 const LEGACY_TASK_NOTIFICATION_ENTRY_TYPE = 'echoflow-code-task-notification'
 const TASK_NOTIFICATION_ENTRY_TYPES = new Set([
   PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE,

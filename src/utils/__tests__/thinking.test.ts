@@ -22,6 +22,7 @@ import {
   resolveModelThinkingEnabled,
   shouldSendExplicitDisabledThinking,
 } from '../thinking.js'
+import { deleteEnvWithLegacy, legacyEnvName, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 describe('provider-aware thinking support', () => {
   let originalApiKey: string | undefined
@@ -45,7 +46,7 @@ describe('provider-aware thinking support', () => {
     originalBedrock = process.env.CLAUDE_CODE_USE_BEDROCK
     originalVertex = process.env.CLAUDE_CODE_USE_VERTEX
     originalFoundry = process.env.CLAUDE_CODE_USE_FOUNDRY
-    originalExplicitDisabledThinking = process.env.CC_HAHA_SEND_DISABLED_THINKING
+    originalExplicitDisabledThinking = readLegacyProductEnv('SEND_DISABLED_THINKING')
 
     delete process.env.ANTHROPIC_API_KEY
     delete process.env.CLAUDE_CODE_USE_BEDROCK
@@ -63,7 +64,7 @@ describe('provider-aware thinking support', () => {
     restoreEnv('CLAUDE_CODE_USE_BEDROCK', originalBedrock)
     restoreEnv('CLAUDE_CODE_USE_VERTEX', originalVertex)
     restoreEnv('CLAUDE_CODE_USE_FOUNDRY', originalFoundry)
-    restoreEnv('CC_HAHA_SEND_DISABLED_THINKING', originalExplicitDisabledThinking)
+    restoreEnv(legacyEnvName('SEND_DISABLED_THINKING'), originalExplicitDisabledThinking)
     clearCapabilityCache()
     clearBetaCache()
   })
@@ -141,10 +142,10 @@ describe('provider-aware thinking support', () => {
   })
 
   test('only sends explicit disabled thinking when the provider opts in', () => {
-    delete process.env.CC_HAHA_SEND_DISABLED_THINKING
+    deleteEnvWithLegacy(process.env, 'SEND_DISABLED_THINKING')
     expect(shouldSendExplicitDisabledThinking()).toBe(false)
 
-    process.env.CC_HAHA_SEND_DISABLED_THINKING = '1'
+    process.env.ECHOFLOW_SEND_DISABLED_THINKING = '1'
     expect(shouldSendExplicitDisabledThinking()).toBe(true)
   })
 
@@ -154,7 +155,7 @@ describe('provider-aware thinking support', () => {
     process.env.ANTHROPIC_DEFAULT_SONNET_MODEL = 'deepseek-v4-pro[1m]'
     process.env.ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES =
       'thinking,effort,adaptive_thinking,xhigh_effort,max_effort'
-    delete process.env.CC_HAHA_SEND_DISABLED_THINKING
+    deleteEnvWithLegacy(process.env, 'SEND_DISABLED_THINKING')
     clearCapabilityCache()
 
     expect(modelSupportsThinking('deepseek-v4-pro')).toBe(true)
@@ -233,10 +234,10 @@ describe('provider-aware thinking support', () => {
   })
 
   test('side queries inherit explicit disabled thinking for opted-in providers', () => {
-    delete process.env.CC_HAHA_SEND_DISABLED_THINKING
+    deleteEnvWithLegacy(process.env, 'SEND_DISABLED_THINKING')
     expect(resolveSideQueryThinkingConfig(undefined, 1024)).toBeUndefined()
 
-    process.env.CC_HAHA_SEND_DISABLED_THINKING = '1'
+    process.env.ECHOFLOW_SEND_DISABLED_THINKING = '1'
     expect(resolveSideQueryThinkingConfig(undefined, 1024)).toEqual({ type: 'disabled' })
     expect(resolveSideQueryThinkingConfig(false, 1024)).toEqual({ type: 'disabled' })
     expect(resolveSideQueryThinkingConfig(256, 1024)).toEqual({ type: 'enabled', budget_tokens: 256 })

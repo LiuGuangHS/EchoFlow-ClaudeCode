@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { getSessionBrowsablePath } from '../../lib/sessionWorkspace'
+import { SAFE_DOCTOR_STORAGE_KEYS } from '../../lib/doctorRepair'
 
 type DoctorPanelProps = {
   compact?: boolean
@@ -152,7 +153,7 @@ export function DoctorPanel({ compact = false }: DoctorPanelProps) {
       </div>
 
       <div className="mt-3 text-xs leading-[1.5] text-[var(--color-text-tertiary)]">
-        {t('settings.diagnostics.doctorSafeKeys')}
+        {t('settings.diagnostics.doctorSafeKeys', { keys: SAFE_DOCTOR_STORAGE_KEYS.join(', ') })}
       </div>
       <div className="mt-2 text-xs text-[var(--color-text-secondary)]">
         {t('settings.diagnostics.doctorScope')}: {cwd

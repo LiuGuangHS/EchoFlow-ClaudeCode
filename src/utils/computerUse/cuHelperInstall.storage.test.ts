@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment'
 
 const fixture = `
+import { LEGACY_CU_HELPER_IDENTIFIERS as IDS } from './src/shared/brandCompatibility.ts'
 import assert from 'node:assert/strict'
 import { mock, spyOn } from 'bun:test'
 import { createHash } from 'node:crypto'
@@ -39,12 +40,12 @@ spyOn(childProcess, 'spawnSync').mockImplementation((command, args) => {
     return { status: 0, stdout: '', stderr: '' }
   }
   const identifier = args.at(-1) === process.execPath
-    ? 'com.claude-code-haha.desktop.sidecar' : 'dev.cchaha.cu-helper'
+    ? IDS.sidecarSigningId : IDS.helperBundleId
   return { status: 0, stdout: '', stderr: 'Identifier=' + identifier + '\\nAuthority=Fixture\\nTeamIdentifier=FIXTURE\\n' }
 })
 const bytes = Buffer.from('fixture signed bundle bytes')
 const hash = createHash('sha256')
-for (const relative of [join('Contents', 'MacOS', 'cc-haha-computer-use'), join('Contents', 'Info.plist'), join('Contents', '_CodeSignature', 'CodeResources')]) {
+for (const relative of [join('Contents', 'MacOS', 'agentmates-computer-use'), join('Contents', 'Info.plist'), join('Contents', '_CodeSignature', 'CodeResources')]) {
   hash.update(relative).update('\\0').update(bytes).update('\\0')
 }
 const marker = hash.digest('hex')

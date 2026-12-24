@@ -33,7 +33,7 @@ test('mobile Logo renders the self-owned app-icon asset, not the inline upstream
     assert.equal(node.props.style.height, 34)
     assert.equal(node.props.style.resizeMode, 'contain')
     assert.equal(node.props.accessibilityRole, 'image')
-    assert.equal(node.props.accessibilityLabel, 'EchoFlow Code 标志')
+    assert.equal(node.props.accessibilityLabel, 'EchoFlow AgentMates 标志')
     assert.ok(!JSON.stringify(node).includes('437.75 695.01'), 'no inline CC geometry')
   `
   execFileSync(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] })

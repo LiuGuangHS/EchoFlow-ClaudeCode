@@ -1,7 +1,7 @@
 ---
 title: Connect a model
 nav_title: Connect a model
-description: Connect a model to EchoFlow Code through EchoFlow SiHub, official Claude/ChatGPT/Grok sign-in, a third-party API key, LM Studio or Ollama, or the local Magpie gateway.
+description: Connect a model to EchoFlow AgentMates through EchoFlow SiHub, official Claude/ChatGPT/Grok sign-in, a third-party API key, LM Studio or Ollama, or the local Magpie gateway.
 order: 2
 ---
 
@@ -48,7 +48,7 @@ Select a card to make it the default; only the default card expands its sign-in 
 
 Three things to watch for:
 
-- Leave EchoFlow Code running for the whole flow — the callback has to land in the running app.
+- Leave EchoFlow AgentMates running for the whole flow — the callback has to land in the running app.
 - On the ChatGPT, Grok, and DeepSeek cards, click "Copy authorization link" if the browser doesn't open by itself.
 - Proxies and blocking browser extensions can intercept either the authorization page or the local callback. Turn them off before retrying.
 

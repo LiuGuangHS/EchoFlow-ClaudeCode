@@ -173,7 +173,7 @@ export async function carryForwardApk(previous: Delivery, effects: {
 }
 
 export function buildMessage(platform: Platform, fingerprint: string) {
-  return `cc-haha-release:${platform}:${fingerprint}`
+  return `agentmates-release:${platform}:${fingerprint}`
 }
 
 export function selectReusableBuild(builds: Build[], input: { platform: Platform, commit: string, fingerprint: string, version: string }) {

@@ -11,7 +11,7 @@ test('WeChat retries a voice command reply without its expired context and ignor
   const env = {
     HOME: root, CLAUDE_CONFIG_DIR: root,
     WECHAT_BASE_URL: base, WECHAT_BOT_TOKEN: 'fixture-token', WECHAT_ACCOUNT_ID: 'fixture-account',
-    ADAPTER_SERVER_URL: 'ws://127.0.0.1:1', CC_HAHA_LOCAL_ACCESS_TOKEN: '',
+    ADAPTER_SERVER_URL: 'ws://127.0.0.1:1', ECHOFLOW_LOCAL_ACCESS_TOKEN: '',
   }
   const savedEnv = new Map(Object.keys(env).map(key => [key, process.env[key]]))
   const originalFetch = globalThis.fetch

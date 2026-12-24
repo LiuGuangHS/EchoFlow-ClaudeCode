@@ -1,13 +1,13 @@
 ---
 title: Agent Teams 协作工作台
 nav_title: Agent Teams
-description: EchoFlow Code 的 Agent Teams 工作台：集中查看多 Agent 团队的成员、共享任务、通信和依赖关系，被依赖卡住的任务会标成阻塞。
+description: EchoFlow AgentMates 的 Agent Teams 工作台：集中查看多 Agent 团队的成员、共享任务、通信和依赖关系，被依赖卡住的任务会标成阻塞。
 order: 4
 ---
 
 # Agent Teams 协作工作台
 
-Agent Teams 是 EchoFlow Code 的多 Agent 协作工作台，将团队成员、共享任务、成员通信和任务依赖集中展示。它适合需要角色分工与持续协调的任务，例如调研、实现、测试和复核；你可以看到谁在执行、谁被前置任务阻塞，并打开成员运行记录检查原因。它不只是普通 SubAgent 列表。
+Agent Teams 是 EchoFlow AgentMates 的多 Agent 协作工作台，将团队成员、共享任务、成员通信和任务依赖集中展示。它适合需要角色分工与持续协调的任务，例如调研、实现、测试和复核；你可以看到谁在执行、谁被前置任务阻塞，并打开成员运行记录检查原因。它不只是普通 SubAgent 列表。
 
 ## 什么时候用
 

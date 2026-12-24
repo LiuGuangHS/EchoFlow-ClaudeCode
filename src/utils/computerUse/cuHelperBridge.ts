@@ -4,6 +4,7 @@ import path from 'node:path'
 import { execFileNoThrow } from '../execFileNoThrow.js'
 import { prepareInstalledHelper, isNestedInHostApp, type CuHelperUnavailableReason } from './cuHelperInstall.js'
 import { getRuntimePaths } from './pythonBridge.js'
+import { currentEnvName, readEnvWithLegacy, LEGACY_COMPUTER_USE_APP_NAMES } from '../../shared/brandCompatibility.js'
 
 /**
  * Native macOS Computer Use helper (`cu-helper`) bridge.
@@ -20,7 +21,7 @@ import { getRuntimePaths } from './pythonBridge.js'
  */
 
 /** Env override for the binary path (custom installs / tests). */
-const ENV_OVERRIDE = 'CC_HAHA_CU_HELPER_PATH'
+const ENV_OVERRIDE = currentEnvName('CU_HELPER_PATH')
 
 let cachedBinary: string | null | undefined
 
@@ -46,7 +47,7 @@ function resolveUncached(exists: (p: string) => boolean): string | null {
   // enforcing the boundary here prevents alternate packaged launch paths from
   // turning an inherited environment variable into arbitrary code execution.
   if (!isPackaged) {
-    const override = process.env[ENV_OVERRIDE]
+    const override = readEnvWithLegacy(process.env, 'CU_HELPER_PATH')
     if (override && exists(override)) return override
   }
 
@@ -61,8 +62,8 @@ function resolveUncached(exists: (p: string) => boolean): string | null {
   }
 
   // bundled: in a packaged Electron app this resolver runs inside the spawned
-  // `claude-sidecar` bun binary, which receives `--app-root <appRoot>` and
-  // exports it as CLAUDE_APP_ROOT (see desktop/sidecars/claude-sidecar.ts).
+  // `agentmates-sidecar` bun binary, which receives `--app-root <appRoot>` and
+  // exports it as CLAUDE_APP_ROOT (see desktop/sidecars/agentmates-sidecar.ts).
   // On packaged macOS that path is `.../Contents/Resources/app.asar`, while the
   // unpacked native binaries live under `.../app.asar.unpacked/src-tauri/binaries`
   // (build-sidecars.ts drops `cu-helper` there and electron-builder asarUnpacks
@@ -74,14 +75,26 @@ function resolveUncached(exists: (p: string) => boolean): string | null {
       : appRoot
     candidates.push(path.join(
       unpacked, 'src-tauri', 'binaries',
-      'cc-haha-computer-use.app', 'Contents', 'MacOS', 'cc-haha-computer-use',
+      'agentmates-computer-use.app', 'Contents', 'MacOS', 'agentmates-computer-use',
     ))
   }
 
+  for (const appName of LEGACY_COMPUTER_USE_APP_NAMES) {
+    const exeName = appName.slice(0, -4)
+    candidates.push(path.join(projectRoot, 'native', 'cu-helper', '.build', swiftArchDir(process.arch), `${swiftArchDir(process.arch)}-apple-macosx`, 'release', appName, 'Contents', 'MacOS', exeName))
+    if (appRoot) {
+      const unpacked = appRoot.includes('.asar') ? appRoot.replace(/\.asar(?=$|[/\\])/, '.asar.unpacked') : appRoot
+      candidates.push(path.join(unpacked, 'src-tauri', 'binaries', appName, 'Contents', 'MacOS', exeName))
+    }
+  }
   for (const candidate of candidates) {
     if (exists(candidate)) return candidate
   }
   return null
+}
+
+function swiftArchDir(arch: string): string {
+  return arch === 'arm64' ? 'arm64' : 'x86_64'
 }
 
 export function resolveCuHelperDevelopmentBinary(
@@ -94,7 +107,7 @@ export function resolveCuHelperDevelopmentBinary(
       ? 'x86_64'
       : null
   if (!swiftArch) return null
-  return path.join(
+  const base = path.join(
     projectRoot,
     'native',
     'cu-helper',
@@ -102,15 +115,15 @@ export function resolveCuHelperDevelopmentBinary(
     swiftArch,
     `${swiftArch}-apple-macosx`,
     'release',
-    'cc-haha-computer-use.app',
-    'Contents',
-    'MacOS',
-    'cc-haha-computer-use',
   )
+  return [
+    path.join(base, 'agentmates-computer-use.app', 'Contents', 'MacOS', 'agentmates-computer-use'),
+    ...LEGACY_COMPUTER_USE_APP_NAMES.map(name => path.join(base, name, 'Contents', 'MacOS', name.slice(0, -4))),
+  ].find(candidate => existsSync(candidate)) ?? null
 }
 
 /**
- * Resolve the cu-helper `.app` BUNDLE directory (e.g. `…/cc-haha-computer-use.app`),
+ * Resolve the cu-helper `.app` BUNDLE directory (e.g. `…/agentmates-computer-use.app`),
  * derived from the resolved inner executable. This is the SOURCE bundle (dev build
  * or the one packaged inside the host app).
  *
@@ -124,7 +137,7 @@ export function resolveCuHelperDevelopmentBinary(
  * process its own TCC *responsible* process, but SR looks at the *subject*, not
  * the responsible process — that distinction is what earlier fixes got wrong.)
  *
- * Returns `null` when the resolved binary is not inside a `cc-haha-computer-use.app`
+ * Returns `null` when the resolved binary is not inside a `agentmates-computer-use.app`
  * (e.g. a bare-path test override) — callers then fall back to the CLI path.
  */
 export function resolveCuHelperAppBundle(
@@ -132,11 +145,12 @@ export function resolveCuHelperAppBundle(
 ): string | null {
   const inner = resolveCuHelperBinary(exists)
   if (!inner) return null
-  const appName = 'cc-haha-computer-use.app'
-  const marker = `${path.sep}${appName}${path.sep}`
-  const idx = inner.indexOf(marker)
-  if (idx < 0) return null
-  return inner.slice(0, idx + path.sep.length + appName.length)
+  for (const appName of ['agentmates-computer-use.app', ...LEGACY_COMPUTER_USE_APP_NAMES]) {
+    const marker = `${path.sep}${appName}${path.sep}`
+    const idx = inner.indexOf(marker)
+    if (idx >= 0) return inner.slice(0, idx + path.sep.length + appName.length)
+  }
+  return null
 }
 
 /** True only on macOS AND when the native binary is actually present. */

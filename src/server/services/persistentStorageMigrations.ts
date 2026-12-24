@@ -297,7 +297,7 @@ export function upgradePersistentStorageValue(relative: string, value: unknown):
 
 async function runPersistentStorageMigrations(configDir: string): Promise<MigrationReport> {
   const report: MigrationReport = { migratedEntries: [], failures: [] }
-  const ccHahaDir = getEchoFlowInternalDir(configDir)
+  const internalDir = getEchoFlowInternalDir(configDir)
   await ensureEchoFlowConfigRoot(configDir)
 
   // Task definitions are user-authored data: never quarantine/reset malformed JSON.
@@ -317,13 +317,13 @@ async function runPersistentStorageMigrations(configDir: string): Promise<Migrat
   }
 
   await migrateJsonEntry(
-    path.join(ccHahaDir, 'providers.json'),
+    path.join(internalDir, 'providers.json'),
     'echoflow-code/providers.json',
     report,
     migrateProvidersIndex,
   )
   await migrateJsonEntry(
-    path.join(ccHahaDir, 'settings.json'),
+    path.join(internalDir, 'settings.json'),
     'echoflow-code/settings.json',
     report,
     migrateManagedSettings,

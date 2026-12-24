@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { closeIndexConnection } from './database.js'
-import { getCcHahaDir, getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
+import { getInternalStorageDir, getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
 import {
   LOCAL_INDEX_BUSY_TIMEOUT_MS,
   prepareManagedDatabasePath,
@@ -297,7 +297,7 @@ export function paginateScheduledRunRecords(
 }
 
 export function getScheduledRunIndexDatabasePath(): string {
-  return join(getCcHahaDir(), 'db', 'scheduled-runs-v1.sqlite')
+  return join(getInternalStorageDir(), 'db', 'scheduled-runs-v1.sqlite')
 }
 
 export function openScheduledRunIndex(options?: {

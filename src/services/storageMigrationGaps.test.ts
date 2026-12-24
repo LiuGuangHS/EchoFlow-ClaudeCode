@@ -203,7 +203,7 @@ describe('local recovery CLI argument handling', () => {
   test.each([['-h'], ['--help'], ['--print', 'hello', '--help']])('%s prints usage without any API call', async (...argv) => {
     const out = captureCli()
     await run(argv, Readable.from([]))
-    expect(out.stdout).toContain('Usage: claude-haha')
+    expect(out.stdout).toContain('Usage: agentmates')
     expect(out.requests).toEqual([])
     expect(process.exitCode).toBeUndefined()
   })

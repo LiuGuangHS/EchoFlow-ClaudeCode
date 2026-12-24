@@ -89,6 +89,11 @@ describe('PR quality workflow', () => {
     expect(identityIndex).toBeLessThan(steps.findIndex(step => step.name === 'Install root dependencies'))
     expect(steps[identityIndex].if).toBeUndefined()
     expect(steps[identityIndex]['continue-on-error']).toBeUndefined()
+    const brandIndex = steps.findIndex(step => step.run === 'bun run check:brand-policy')
+    expect(brandIndex).toBeGreaterThan(identityIndex)
+    expect(brandIndex).toBeLessThan(steps.findIndex(step => step.name === 'Install root dependencies'))
+    expect(steps[brandIndex].if).toBeUndefined()
+    expect(steps[brandIndex]['continue-on-error']).toBeUndefined()
     expect(audit?.run).toBe('bun run check:upstream-content')
     // No `if`: a scope plan that selects no policy lane must not skip identity.
     expect(audit?.if).toBeUndefined()
@@ -107,6 +112,8 @@ describe('PR quality workflow', () => {
     const packageJson = JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string> }
     expect(packageJson.scripts['check:upstream-content']).toBe('bun run scripts/pr/upstream-content-audit.ts')
     expect(packageJson.scripts['check:policy']).toContain('./scripts/pr/upstream-content-audit.test.ts')
+    expect(packageJson.scripts['check:policy']).toContain('./scripts/pr/brand-policy-audit.test.ts')
+    expect(packageJson.scripts['check:brand-policy']).toBe('bun run scripts/pr/brand-policy-audit.ts')
   })
 
   test('uses packageManager as the single pinned Bun version source', () => {

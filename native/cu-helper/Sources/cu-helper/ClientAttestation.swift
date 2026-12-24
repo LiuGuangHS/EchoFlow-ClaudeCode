@@ -209,8 +209,8 @@ enum HelperClientPolicy {
             + "/Contents/Resources/app.asar.unpacked/src-tauri/binaries/"
         guard path.hasPrefix(directory) else { return false }
         let name = String(path.dropFirst(directory.count))
-        return name == "claude-sidecar-aarch64-apple-darwin"
-            || name == "claude-sidecar-x86_64-apple-darwin"
+        return name == "agentmates-sidecar-aarch64-apple-darwin"
+            || name == "agentmates-sidecar-x86_64-apple-darwin"
     }
 }
 

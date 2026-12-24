@@ -58,7 +58,7 @@ describe('Windows window and pinned taskbar identity', () => {
         appIconPath: f.externalIcon,
         appIconIndex: 0,
         relaunchCommand: `"${f.executablePath}"`,
-        relaunchDisplayName: 'EchoFlow Code',
+        relaunchDisplayName: 'EchoFlow AgentMates',
       })
     } finally {
       rmSync(f.root, { recursive: true, force: true })

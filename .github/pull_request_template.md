@@ -3,7 +3,7 @@
 
 ## 功能质量契约
 
-填写要求见[贡献指南](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/docs/internals/contributing.md#pr-提交流程)；证据各填一次，未运行标记 `not run` / pending，不计通过。
+填写要求见[贡献指南](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/docs/internals/contributing.md#pr-提交流程)；证据各填一次，未运行标记 `not run` / pending，不计通过。
 
 - 变更范围：<!-- desktop / server / adapter / native / docs / provider-runtime / agent-loop / release -->
 - 测试及结果：<!-- 哪个测试覆盖了本次改动，运行结果如何？ -->

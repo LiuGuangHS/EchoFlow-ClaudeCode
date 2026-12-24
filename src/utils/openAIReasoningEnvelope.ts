@@ -1,5 +1,6 @@
+import { LEGACY_OPENAI_REASONING_ENVELOPE_PREFIXES } from '../shared/brandCompatibility.js'
 export const OPENAI_REASONING_ENVELOPE_PREFIX =
-  'cc-haha:openai-reasoning:v1:'
+  'agentmates:openai-reasoning:v1:'
 
 export type OpenAIReasoningEnvelopeData = {
   id?: string
@@ -9,7 +10,7 @@ export type OpenAIReasoningEnvelopeData = {
 export function parseOpenAIReasoningEnvelope(
   data: string,
 ): OpenAIReasoningEnvelopeData | null {
-  const prefix = [OPENAI_REASONING_ENVELOPE_PREFIX, 'echoflow-code:openai-reasoning:v1:']
+  const prefix = [OPENAI_REASONING_ENVELOPE_PREFIX, ...LEGACY_OPENAI_REASONING_ENVELOPE_PREFIXES]
     .find(candidate => data.startsWith(candidate))
   if (!prefix) return null
 

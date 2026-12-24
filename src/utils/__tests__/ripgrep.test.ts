@@ -3,7 +3,7 @@ import { rm, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import {
-  CC_HAHA_RIPGREP_PATH_ENV,
+  RIPGREP_PATH_ENV,
   getBundledRipgrepPath,
   getRipgrepStatus,
   isUsableBuiltinRipgrepPath,
@@ -12,14 +12,14 @@ import {
 } from '../ripgrep.js'
 
 const tempFiles: string[] = []
-const originalExplicitPath = process.env[CC_HAHA_RIPGREP_PATH_ENV]
+const originalExplicitPath = process.env[RIPGREP_PATH_ENV]
 
 afterEach(async () => {
   await Promise.all(tempFiles.splice(0).map(path => rm(path, { force: true })))
   if (originalExplicitPath === undefined) {
-    delete process.env[CC_HAHA_RIPGREP_PATH_ENV]
+    delete process.env[RIPGREP_PATH_ENV]
   } else {
-    process.env[CC_HAHA_RIPGREP_PATH_ENV] = originalExplicitPath
+    process.env[RIPGREP_PATH_ENV] = originalExplicitPath
   }
   resetRipgrepStateForTests()
 })
@@ -41,7 +41,7 @@ describe('isUsableBuiltinRipgrepPath', () => {
   })
 
   test('accepts real filesystem paths', async () => {
-    const filePath = join(tmpdir(), `cc-haha-rg-${Date.now()}`)
+    const filePath = join(tmpdir(), `agentmates-rg-${Date.now()}`)
     await writeFile(filePath, '')
     tempFiles.push(filePath)
 
@@ -54,40 +54,40 @@ describe('packaged ripgrep resolution', () => {
     expect(getBundledRipgrepPath({
       platform: 'darwin',
       arch: 'arm64',
-      execPath: '/app/claude-sidecar-aarch64-apple-darwin',
+      execPath: '/app/agentmates-sidecar-aarch64-apple-darwin',
     })).toBe('/app/rg')
     expect(getBundledRipgrepPath({
       platform: 'darwin',
       arch: 'x64',
-      execPath: '/app/claude-sidecar-x86_64-apple-darwin',
+      execPath: '/app/agentmates-sidecar-x86_64-apple-darwin',
     })).toBe('/app/rg')
     expect(getBundledRipgrepPath({
       platform: 'win32',
       arch: 'x64',
-      execPath: 'C:\\app\\claude-sidecar-x86_64-pc-windows-msvc.exe',
+      execPath: 'C:\\app\\agentmates-sidecar-x86_64-pc-windows-msvc.exe',
     })).toBe('C:\\app\\rg.exe')
     expect(getBundledRipgrepPath({
       platform: 'win32',
       arch: 'arm64',
-      execPath: 'C:\\app\\claude-sidecar-aarch64-pc-windows-msvc.exe',
+      execPath: 'C:\\app\\agentmates-sidecar-aarch64-pc-windows-msvc.exe',
     })).toBe('C:\\app\\rg.exe')
     expect(getBundledRipgrepPath({
       platform: 'linux',
       arch: 'x64',
-      execPath: '/app/claude-sidecar-x86_64-unknown-linux-gnu',
+      execPath: '/app/agentmates-sidecar-x86_64-unknown-linux-gnu',
     })).toBe('/app/rg')
     expect(getBundledRipgrepPath({
       platform: 'linux',
       arch: 'arm64',
-      execPath: '/app/claude-sidecar-aarch64-unknown-linux-gnu',
+      execPath: '/app/agentmates-sidecar-aarch64-unknown-linux-gnu',
     })).toBe('/app/rg')
   })
 
   test('prefers an explicit packaged executable over PATH lookup', async () => {
-    const filePath = join(tmpdir(), `cc-haha-explicit-rg-${Date.now()}`)
+    const filePath = join(tmpdir(), `agentmates-explicit-rg-${Date.now()}`)
     await writeFile(filePath, '')
     tempFiles.push(filePath)
-    process.env[CC_HAHA_RIPGREP_PATH_ENV] = filePath
+    process.env[RIPGREP_PATH_ENV] = filePath
     resetRipgrepStateForTests()
 
     expect(getRipgrepStatus()).toMatchObject({

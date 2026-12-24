@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join, posix, win32 } from 'node:path'
 import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot'
+import { LEGACY_INTERNAL_PATHS } from '../shared/brandCompatibility.js'
 
 export type StorageRelocations = {
   version: 1 | 2
@@ -13,7 +14,7 @@ export const MANAGED_ATTACHMENT_PREFIXES = [
   'uploads',
   'image-cache',
   'im-downloads',
-  'cc-haha/generated-images',
+  LEGACY_INTERNAL_PATHS[4],
   'echoflow-code/generated-images',
 ] as const
 

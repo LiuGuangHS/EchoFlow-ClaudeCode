@@ -15,7 +15,7 @@ describe('release please configuration', () => {
 
   test('produces a bare vX.Y.Z tag instead of a component-qualified one', () => {
     // The desktop package name would otherwise be injected into the tag
-    // (claude-code-desktop-v0.7.3) and break the desktop release contract.
+    // (desktop-v0.7.3) and break the desktop release contract.
     expect(config.packages.desktop['include-component-in-tag']).toBe(false)
     expect(config.packages.desktop['include-v-in-tag']).toBe(true)
   })

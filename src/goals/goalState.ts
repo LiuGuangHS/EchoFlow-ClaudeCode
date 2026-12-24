@@ -15,6 +15,7 @@ import {
   shouldDisableAllHooksIncludingManaged,
 } from '../utils/hooks/hooksConfigSnapshot.js'
 import type { PromptHook } from '../utils/settings/types.js'
+import { CURRENT_GOAL_HOOK_MARKER, LEGACY_GOAL_HOOK_MARKERS } from '../shared/brandCompatibility.js'
 
 export type ThreadGoal = {
   threadId: string
@@ -27,7 +28,7 @@ export type ParsedGoalCommand =
   | { type: 'clear' }
   | { type: 'set'; objective: string }
 
-const GOAL_HOOK_MARKER = '<cc-haha-goal-hook>'
+const GOAL_HOOK_MARKER = CURRENT_GOAL_HOOK_MARKER
 const GOAL_HOOK_TIMEOUT_SECONDS = 45
 const RESERVED_GOAL_ARGS = new Set(['status', 'pause', 'resume', 'complete'])
 const goalsByThread = new Map<string, ThreadGoal>()
@@ -134,7 +135,7 @@ export function ensureThreadGoalHookFromTranscript(
 
 export function isGoalPromptHookCommand(command: string | undefined): boolean {
   return typeof command === 'string' && (
-    command.includes(GOAL_HOOK_MARKER) || command.includes('<echoflow-code-goal-hook>')
+    command.includes(GOAL_HOOK_MARKER) || LEGACY_GOAL_HOOK_MARKERS.some(marker => command.includes(marker))
   )
 }
 

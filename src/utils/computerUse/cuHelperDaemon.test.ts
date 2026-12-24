@@ -23,6 +23,7 @@ import {
 import { __resetCuHelperCache } from './cuHelperBridge.js'
 import { __resetInstalledHelperCache } from './cuHelperInstall.js'
 import { runCleanupFunctions } from '../cleanupRegistry.js'
+import { deleteEnvWithLegacy } from '../../shared/brandCompatibility.js'
 
 class FakeSocket extends EventEmitter {
   writes: string[] = []
@@ -66,7 +67,7 @@ afterEach(() => {
   __resetDaemonClientForTests()
   __resetCuHelperCache()
   __resetInstalledHelperCache()
-  delete process.env.CC_HAHA_CU_HELPER_PATH
+  deleteEnvWithLegacy(process.env, 'CU_HELPER_PATH')
 })
 
 describe('cu-helper daemon system commands', () => {
@@ -140,7 +141,7 @@ describe('cu-helper daemon system commands', () => {
   })
 
   test('creates a private runtime directory before the native daemon binds', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'cc-haha-cu-runtime-test-'))
+    const root = mkdtempSync(path.join(tmpdir(), 'agentmates-cu-runtime-test-'))
     try {
       const runtimeDir = path.join(root, '.runtime')
       __prepareDaemonSocketDirectoryForTests(
@@ -156,7 +157,7 @@ describe('cu-helper daemon system commands', () => {
   })
 
   test('refuses a symlinked runtime directory for the owner-only socket', () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'cc-haha-cu-runtime-test-'))
+    const root = mkdtempSync(path.join(tmpdir(), 'agentmates-cu-runtime-test-'))
     try {
       const actual = path.join(root, 'actual')
       const runtimeDir = path.join(root, '.runtime')
@@ -204,7 +205,7 @@ describe('cu-helper daemon failure classification', () => {
     // A bare executable can satisfy the availability probe but cannot be
     // launched as the helper .app daemon. The bridge must be allowed to use the
     // native one-shot CLI for this pre-dispatch failure.
-    process.env.CC_HAHA_CU_HELPER_PATH = '/bin/echo'
+    process.env.ECHOFLOW_CU_HELPER_PATH = '/bin/echo'
     __resetCuHelperCache()
     __resetInstalledHelperCache()
 

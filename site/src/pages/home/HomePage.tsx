@@ -231,16 +231,16 @@ function Film({ locale }: { locale: LandingLocale }) {
   const [started, setStarted] = useState(false)
   const videoRef = useRef<HTMLVideoElement>(null)
   useEffect(() => { if (started) videoRef.current?.focus() }, [started])
-  const posterAlt = en ? 'Frame from the EchoFlow Code film: an Agent Team with every task finished' : 'EchoFlow Code 宣传片画面：Agent Teams 四项任务全部完成'
+  const posterAlt = en ? 'Frame from the EchoFlow AgentMates film: an Agent Team with every task finished' : 'EchoFlow AgentMates 宣传片画面：Agent Teams 四项任务全部完成'
   return <section className="wander-film wander-section" id="film" aria-labelledby="film-title">
     <div className="wander-film__teaser" data-playing={started}>
       <div className="wander-film__media">
         {started
-          ? <video ref={videoRef} src={FILM} poster={filmPoster} controls autoPlay playsInline preload="metadata" aria-label={en ? 'EchoFlow Code film' : 'EchoFlow Code 宣传片'} />
+          ? <video ref={videoRef} src={FILM} poster={filmPoster} controls autoPlay playsInline preload="metadata" aria-label={en ? 'EchoFlow AgentMates film' : 'EchoFlow AgentMates 宣传片'} />
           : <button className="wander-film__start" onClick={() => setStarted(true)} aria-label={en ? 'Play the 62-second film' : '播放 62 秒宣传片'}><img src={filmPoster} alt={posterAlt} width={1600} height={900} loading="lazy" /><span className="wander-film__play"><Play size={18} /></span></button>}
       </div>
       <div className="wander-film__copy">
-        <span className="wander-eyebrow">EchoFlow Code / {en ? 'THE FILM · 1:02' : '62 秒短片'}</span>
+        <span className="wander-eyebrow">EchoFlow AgentMates / {en ? 'THE FILM · 1:02' : '62 秒短片'}</span>
         <h2 id="film-title">{en ? 'Want to see it move?' : '想看它动起来？'}</h2>
         <p>{en ? 'A team splits the work, you mark up the page, it works on its own cursor, and every session keeps moving.' : '组队分工、边看边批注、用自己的光标操作应用，多个会话同时推进。'}</p>
         <p className="wander-film__note">{en ? 'No narration; music and sound effects only. Demo data; on-screen times are staged.' : '无旁白，有配乐。片中为演示数据，画面中的时间为演示设定。'}</p>
@@ -305,7 +305,7 @@ function Closing({ locale, platform, onPlatformChange }: LocaleProps & {
     <footer className="wander-closing" id="download">
       <img className="wander-landscape" src={landscape} alt="" loading="lazy" />
       <div className="wander-closing__content">
-        <h2>{en ? 'Get EchoFlow Code' : '下载 EchoFlow Code'}</h2>
+        <h2>{en ? 'Get EchoFlow AgentMates' : '下载 EchoFlow AgentMates'}</h2>
         <PlatformSelector
           value={platform}
           onChange={onPlatformChange}
@@ -348,7 +348,7 @@ export default function HomePage({ locale = 'en' }: { locale?: LandingLocale }) 
       canonical: en ? '/en' : '/',
       description: landingContent[locale].hero.description.join(en ? ' ' : ''),
       lang: en ? 'en' : 'zh-CN',
-      title: en ? 'EchoFlow Code — One workspace, on your desktop and in your pocket' : 'EchoFlow Code — 同一个工作台，在桌面，也在口袋'
+      title: en ? 'EchoFlow AgentMates — One workspace, on your desktop and in your pocket' : 'EchoFlow AgentMates — 同一个工作台，在桌面，也在口袋'
     })
     const section = window.location.hash.slice(1)
     if (section) document.getElementById(section)?.scrollIntoView({ behavior: 'instant' })

@@ -10,6 +10,7 @@ import { cleanupLegacyDataMigrationRecovery, inspectLegacyDataMigrationRecovery,
 import type { MigrationCredentialStore } from './migrationCredentials'
 import { assertNoPendingDesktopMove, desktopMoveLaunch, inspectDesktopMove, lockDesktopMoveSource, type DesktopMoveLaunch } from './desktopStorageMove'
 import { desktopStorageAdoptionLaunch, desktopStorageAdoptionSwitches, executeDesktopStorageAdoption, type DesktopStorageAdoptionLaunch } from './desktopStorageAdoption'
+import { LEGACY_INTERNAL_DIRNAMES } from '../../../src/shared/brandCompatibility'
 
 const flatIndexFile = /^(?:index-v1|trace-index-v1|search-index-v1|scheduled-runs-v1)\.sqlite(?:-(?:wal|shm|journal))?$/
 const digest = (bytes: string): string => createHash('sha256').update(bytes).digest('hex')
@@ -110,7 +111,7 @@ export function discoverDesktopStorage(
     ? [env.APPDATA || path.join(homeDir, 'AppData', 'Roaming'), env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local')]
     : platform === 'darwin' ? [path.join(homeDir, 'Library', 'Application Support')] : [env.XDG_CONFIG_HOME || path.join(homeDir, '.config')]
   const candidates = new Set([app.getPath('userData'), defaultRoot, ...profileParents.flatMap(parent =>
-    [PRODUCT_IDENTITY.name, PRODUCT_IDENTITY.slug, PRODUCT_IDENTITY.legacyDesktopPackageName].map(name => path.join(parent, name))), ...roots].map(desktopStorageIdentity))
+    [PRODUCT_IDENTITY.storageName, ...PRODUCT_IDENTITY.legacyDesktopNames, ...PRODUCT_IDENTITY.legacyDesktopPackageNames].map(name => path.join(parent, name))), ...roots].map(desktopStorageIdentity))
   const shared = path.join(homeDir, '.claude')
   if (existsSync(path.join(shared, 'data-migration-v1.json')) || existsSync(path.join(shared, 'app-mode.json'))) candidates.add(desktopStorageIdentity(shared))
   const portable = activeRoot ? [] : [...candidates].flatMap(directory => {
@@ -274,7 +275,7 @@ function discoverDesktopStorageSources(binding: StorageBinding, discovery: NonNu
   }
   for (const parent of new Set([shared, root, ...(recovery?.protectedDirectories ?? [])])) {
     const archive = recovery?.archiveDirectories.includes(parent) ? true : undefined
-    for (const name of ['cc-haha', 'echoflow-code']) {
+    for (const name of [...LEGACY_INTERNAL_DIRNAMES, 'echoflow-code']) {
       if (parent === root && name === 'echoflow-code') continue
       const directory = path.join(parent, name)
       if (existsSync(directory) && lstatSync(directory).isSymbolicLink()) throw new Error(`Linked legacy storage requires explicit resolution: ${directory}`)

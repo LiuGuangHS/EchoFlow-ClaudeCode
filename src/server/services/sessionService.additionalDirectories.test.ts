@@ -24,6 +24,7 @@ beforeEach(async () => {
   main = join(directory, 'main')
   extra = join(directory, '数据 files')
   await mkdir(main)
+  await mkdir(join(main, '.git'))
   await mkdir(extra)
 })
 afterEach(async () => {

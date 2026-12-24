@@ -167,13 +167,13 @@ export class DoctorService {
     const targets: DoctorTarget[] = [
       this.jsonTarget('user-settings', 'User settings', 'user', path.join(this.configDir, 'settings.json')),
       this.jsonTarget(
-        'cc-haha-providers',
+        'managed-providers',
         'Managed providers',
         'user',
         path.join(getEchoFlowInternalDir(this.configDir), 'providers.json'),
       ),
       this.jsonTarget(
-        'cc-haha-settings',
+        'managed-settings',
         'Managed provider settings',
         'user',
         path.join(getEchoFlowInternalDir(this.configDir), 'settings.json'),
@@ -308,7 +308,7 @@ export class DoctorService {
 
     try {
       const parsed = JSON.parse(raw)
-      if (target.id === 'cc-haha-providers') {
+      if (target.id === 'managed-providers') {
         const result = ProvidersIndexSchema.safeParse(parsed)
         if (!result.success) {
           const error = result.error.issues

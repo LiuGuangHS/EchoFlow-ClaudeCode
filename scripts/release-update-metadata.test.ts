@@ -8,7 +8,7 @@ import { mergeUpdateMetadataArtifacts } from './release-update-metadata'
 
 const directories: string[] = []
 function tempDir() {
-  const directory = mkdtempSync(join(tmpdir(), 'cc-haha-release-metadata-'))
+  const directory = mkdtempSync(join(tmpdir(), 'agentmates-release-metadata-'))
   directories.push(directory)
   return directory
 }
@@ -37,7 +37,7 @@ describe('release update metadata merge', () => {
     const outDir = tempDir()
     const version = '0.9.0'
     const files = ['x64', 'arm64'].map(arch => {
-      const url = 'EchoFlow-Code-' + version + '-win-' + arch + '.exe'
+      const url = 'EchoFlow-AgentMates-' + version + '-win-' + arch + '.exe'
       writeFileSync(join(assetsDir, url), arch)
       return { url, size: arch.length, sha512: createHash('sha512').update(arch).digest('base64') }
     })
@@ -58,7 +58,7 @@ describe('release update metadata merge', () => {
       'latest-linux-arm64.yml': ['linux-arm64.AppImage', 'linux-arm64.deb', 'linux-aarch64.rpm'],
     })) {
       const artifacts = suffixes.map(suffix => {
-        const url = 'EchoFlow-Code-' + version + '-' + suffix
+        const url = 'EchoFlow-AgentMates-' + version + '-' + suffix
         writeFileSync(join(assetsDir, url), suffix)
         return { url, size: suffix.length, sha512: createHash('sha512').update(suffix).digest('base64') }
       })
@@ -76,7 +76,7 @@ describe('release update metadata merge', () => {
     const outDir = tempDir()
     const version = '0.9.0'
     const writeLane = (label: string, suffix: string) => {
-      const url = `EchoFlow-Code-${version}-${suffix}`
+      const url = `EchoFlow-AgentMates-${version}-${suffix}`
       writeFileSync(join(assetsDir, url), suffix)
       const file = { url, size: suffix.length, sha512: createHash('sha512').update(suffix).digest('base64') }
       writeFileSync(join(metadataDir, label), stringify({ version, files: [file], path: url, sha512: file.sha512 }))
@@ -100,7 +100,7 @@ describe('release update metadata merge', () => {
     writeLane('latest-Windows-ARM64.yml', 'win-arm64.exe')
     expect(await run()).toEqual({ code: 0, error: '' })
     expect(parse(readFileSync(join(outDir, 'latest.yml'), 'utf8')).files.map((file: { url: string }) => file.url))
-      .toEqual(['EchoFlow-Code-0.9.0-win-x64.exe', 'EchoFlow-Code-0.9.0-win-arm64.exe'])
+      .toEqual(['EchoFlow-AgentMates-0.9.0-win-x64.exe', 'EchoFlow-AgentMates-0.9.0-win-arm64.exe'])
   })
 
   test('merges namespaced macOS x64 and arm64 metadata into standard latest-mac.yml', () => {

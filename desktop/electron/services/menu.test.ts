@@ -254,7 +254,7 @@ describe('Electron application menu service', () => {
     const template = buildApplicationMenuTemplate('EchoFlow Code', vi.fn(), 'darwin', { hide })
     const appMenu = template[0]
     const submenu = appMenu!.submenu as MenuItemConstructorOptions[]
-    const hideItem = submenu.find(item => item.label === 'Hide EchoFlow Code')
+    const hideItem = submenu.find(item => item.label === 'Hide EchoFlow AgentMates')
 
     expect(hideItem).toBeDefined()
     expect(hideItem?.accelerator).toBe('Command+H')
@@ -389,7 +389,7 @@ describe('Electron application menu service', () => {
     const menuMocks = getElectronMenuMocks()
 
     await installApplicationMenu(
-      { name: 'EchoFlow Code', hide: appHide } as never,
+      { name: 'EchoFlow AgentMates', hide: appHide } as never,
       () => window as never,
       'darwin',
       vi.fn(),
@@ -398,7 +398,7 @@ describe('Electron application menu service', () => {
     const template = menuMocks.buildFromTemplate.mock.calls[0]?.[0] as MenuItemConstructorOptions[]
     const hideItem = template
       .flatMap(item => (item.submenu as MenuItemConstructorOptions[] | undefined) ?? [])
-      .find(item => item.label === 'Hide EchoFlow Code')
+      .find(item => item.label === 'Hide EchoFlow AgentMates')
 
     hideItem?.click?.({} as never, {} as never, {} as never)
     expect(window.setFullScreen).toHaveBeenCalledWith(false)

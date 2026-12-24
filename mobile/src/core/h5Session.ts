@@ -1,5 +1,6 @@
 import { isLocalHostname } from './connection'
 import type { Host } from './types'
+import { LEGACY_STORAGE_KEY_MAP } from '../../../src/shared/brandCompatibility'
 
 /**
  * H5：桌面服务端把这份网页版托管给手机浏览器。页面所在的电脑就是唯一的电脑，
@@ -8,8 +9,8 @@ import type { Host } from './types'
  */
 
 /** 桌面 H5 入口验证令牌后写下的两个键，见 desktop/src/lib/desktopRuntime.ts。 */
-export const H5_SERVER_URL_STORAGE_KEY = 'cc-haha-h5-server-url'
-export const H5_TOKEN_STORAGE_KEY = 'cc-haha-h5-token'
+export const H5_SERVER_URL_STORAGE_KEY = 'agentmates-h5-server-url'
+export const H5_TOKEN_STORAGE_KEY = 'agentmates-h5-token'
 export const H5_HOST_ID = 'h5'
 export const H5_HOST_NAME = '这台电脑'
 
@@ -33,8 +34,8 @@ export function storedH5Token(location: H5Location, storage: H5Storage | null): 
   let serverUrl: string | null
   let token: string | null
   try {
-    serverUrl = storage.getItem(H5_SERVER_URL_STORAGE_KEY)
-    token = storage.getItem(H5_TOKEN_STORAGE_KEY)
+    serverUrl = storage.getItem(H5_SERVER_URL_STORAGE_KEY) ?? storage.getItem(LEGACY_STORAGE_KEY_MAP.h5ServerUrl)
+    token = storage.getItem(H5_TOKEN_STORAGE_KEY) ?? storage.getItem(LEGACY_STORAGE_KEY_MAP.h5Token)
   } catch {
     return null
   }

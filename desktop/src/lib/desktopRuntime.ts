@@ -1,3 +1,4 @@
+import { copyLegacyStorageValue, LEGACY_STORAGE_KEY_MAP } from '../../../src/shared/brandCompatibility'
 import {
   api,
   getBaseUrl,
@@ -9,8 +10,8 @@ import {
 import { getDesktopHost } from './desktopHost'
 import { isPublicAccessRuntime } from './publicAccessRuntime'
 
-export const H5_SERVER_URL_STORAGE_KEY = 'cc-haha-h5-server-url'
-export const H5_TOKEN_STORAGE_KEY = 'cc-haha-h5-token'
+export const H5_SERVER_URL_STORAGE_KEY = 'agentmates-h5-server-url'
+export const H5_TOKEN_STORAGE_KEY = 'agentmates-h5-token'
 
 type H5ConnectionFailureReason =
   | 'missing-token'
@@ -94,6 +95,8 @@ export function readStoredH5Connection(): StoredH5Connection {
   }
 
   try {
+    copyLegacyStorageValue(window.localStorage, LEGACY_STORAGE_KEY_MAP.h5ServerUrl, H5_SERVER_URL_STORAGE_KEY)
+    copyLegacyStorageValue(window.localStorage, LEGACY_STORAGE_KEY_MAP.h5Token, H5_TOKEN_STORAGE_KEY)
     return {
       serverUrl: normalizeServerUrl(window.localStorage.getItem(H5_SERVER_URL_STORAGE_KEY)),
       token: normalizeToken(window.localStorage.getItem(H5_TOKEN_STORAGE_KEY)),

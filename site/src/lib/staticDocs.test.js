@@ -30,7 +30,7 @@ test('English docs resolve a shared diagram outside their locale directory', () 
 
 test('machine-readable index preserves source directories and bilingual section grouping', () => {
   assert.equal(markdownPath(records[0]), '/en/start/index.md')
-  const index = llmsIndex(records, 'https://code.echoflow.cn')
+  const index = llmsIndex(records, 'https://agentmates.echoflow.cn')
   assert.match(index, /## en \/ start/)
-  assert.match(index, /\[Overview\]\(https:\/\/code.echoflow.cn\/en\/start\/index.md\): Product overview/)
+  assert.match(index, /\[Overview\]\(https:\/\/agentmates.echoflow.cn\/en\/start\/index.md\): Product overview/)
 })

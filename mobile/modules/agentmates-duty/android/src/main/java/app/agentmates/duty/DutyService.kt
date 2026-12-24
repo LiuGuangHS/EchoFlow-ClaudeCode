@@ -1,4 +1,4 @@
-package app.cchaha.duty
+package app.agentmates.duty
 
 import android.app.AlarmManager
 import android.app.Notification
@@ -34,8 +34,8 @@ import java.net.URLEncoder
  */
 class DutyService : Service() {
   companion object {
-    private const val DUTY_CHANNEL = "cc-haha-duty"
-    private const val FALLBACK_CHANNEL = "cc-haha"
+    private const val DUTY_CHANNEL = "agentmates-duty"
+    private const val FALLBACK_CHANNEL = "agentmates"
     private const val ONGOING_ID = 7301
     private const val PULL_PATH = "/api/sessions/mobile-push/pull"
     // Bounds how late the first alert can be after a short outage (desktop restart, Wi-Fi hop).
@@ -226,7 +226,7 @@ class DutyService : Service() {
   }
 
   private fun ongoing(connected: Boolean): Notification = NotificationCompat.Builder(this, DUTY_CHANNEL)
-    .setSmallIcon(R.drawable.cchaha_duty_icon)
+    .setSmallIcon(R.drawable.agentmates_duty_icon)
     .setContentTitle(if (connected) "正在值守" else "正在连接电脑…")
     .setContentText(if (connected) "电脑需要你决定或任务结束时，会马上提醒你" else "连上后，电脑的审批和任务提醒会出现在这里")
     .setOngoing(true)
@@ -260,23 +260,23 @@ class DutyService : Service() {
     // in-app quiet below does not apply to it.
     val test = data.optString("eventType") == "test"
     val builder = NotificationCompat.Builder(this, channel)
-      .setSmallIcon(R.drawable.cchaha_duty_icon)
+      .setSmallIcon(R.drawable.agentmates_duty_icon)
       .setContentTitle(item.optString("title").ifEmpty { host.hostName })
       .setContentText(body)
       .setStyle(NotificationCompat.BigTextStyle().bigText(body))
       .setSubText(host.hostName)
       .setAutoCancel(true)
-      .setCategory(if (item.optString("category") == "cchahaResult") NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_REMINDER)
+      .setCategory(if (item.optString("category") == "agentmatesResult" || item.optString("category") == "cchahaResult") NotificationCompat.CATEGORY_STATUS else NotificationCompat.CATEGORY_REMINDER)
       .setPriority(NotificationCompat.PRIORITY_HIGH)
       .setContentIntent(launchIntent(base))
       .setSilent(appActive && !test)
     // Like the iOS category: the app opens, re-checks the exact pending request, then answers it.
-    if (item.optString("category") == "cchahaTool" && base != null && requestId != null) {
+    if (item.optString("category") == "agentmatesTool" || item.optString("category") == "cchahaTool" && base != null && requestId != null) {
       builder.addAction(0, "拒绝", launchIntent("$base&notificationAction=deny"))
       builder.addAction(0, "允许", launchIntent("$base&notificationAction=allow"))
     }
     // A newer alert for the same session replaces the older one instead of stacking.
-    try { manager.notify("cchaha:${host.hostId}:${sessionId ?: "test"}", 1, builder.build()) } catch (_: SecurityException) {}
+    try { manager.notify("agentmates:${host.hostId}:${sessionId ?: "test"}", 1, builder.build()) } catch (_: SecurityException) {}
   }
 
   private fun enc(value: String) = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
@@ -290,7 +290,7 @@ class DutyService : Service() {
    * retry, a dropped half-open pull) until the next pull is on the wire; while the
    * computer holds the pull, its reply is what wakes the phone again.
    */
-  private inner class Worker(val host: DutyHost) : Thread("cchaha-duty") {
+  private inner class Worker(val host: DutyHost) : Thread("agentmates-duty") {
     @Volatile private var stopped = false
     @Volatile private var connection: HttpURLConnection? = null
     /** `elapsedRealtime` when the current pull started, which keeps counting while asleep; 0 when idle. */
@@ -303,7 +303,7 @@ class DutyService : Service() {
     private var ack: String? = null
     private val seen = ArrayDeque<String>()
     private val waking = getSystemService(PowerManager::class.java)
-      .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cchaha:duty-pull")
+      .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "agentmates:duty-pull")
       .apply { setReferenceCounted(false) }
 
     fun halt() {

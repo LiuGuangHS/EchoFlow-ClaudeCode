@@ -1,6 +1,6 @@
 import { readProviderEnv, readProviderEnvForModel } from '../../utils/model/providerEnvScope.js'
 
-export const OUTPUT_BUDGET_SOURCE_HEADER = 'x-cc-haha-output-budget-source'
+export const OUTPUT_BUDGET_SOURCE_HEADER = 'x-agentmates-output-budget-source'
 export type OutputBudgetSource = 'default' | 'explicit'
 
 // Request-local metadata must never leak into the provider's JSON body or

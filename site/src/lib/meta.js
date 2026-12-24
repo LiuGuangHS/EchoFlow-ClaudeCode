@@ -1,4 +1,4 @@
-const SITE_ORIGIN = 'https://code.echoflow.cn'
+const SITE_ORIGIN = 'https://agentmates.echoflow.cn'
 
 function upsert(selector, create) {
   let node = document.head.querySelector(selector)

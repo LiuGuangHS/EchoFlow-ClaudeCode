@@ -30,7 +30,7 @@
       guesses from the page otherwise, and guesses gray here.
     -->
     <meta name="theme-color" content="#FFFFFF" />
-    <title>EchoFlow Code</title>
+    <title>EchoFlow AgentMates</title>
     <!--
       The Electron window draws its own chrome, but this same document is what
       the H5 remote client loads in a phone browser, where a missing favicon
@@ -51,7 +51,7 @@
         modules load, before any error handling exists. Only there, swap in a
         storage that lives in this page's memory: the app runs, nothing
         survives a reload. A browser whose storage can be read keeps it
-        untouched. __CC_HAHA_MEMORY_STORAGE__ lists what was swapped, for code
+        untouched. __AGENTMATES_MEMORY_STORAGE__ lists what was swapped, for code
         that needs storage to outlive the page (src/lib/browserStorage.ts).
       */
       (function () {
@@ -77,7 +77,7 @@
         var names = ['localStorage', 'sessionStorage']
         for (var i = 0; i < names.length; i++) {
           try {
-            window[names[i]].getItem('cc-haha-storage-probe')
+            window[names[i]].getItem('agentmates-storage-probe')
             continue
           } catch (_) {
             /* Denied: replace it below. */
@@ -89,7 +89,7 @@
             /* Not replaceable here; the app's own error handling applies. */
           }
         }
-        if (swapped.length) window.__CC_HAHA_MEMORY_STORAGE__ = swapped
+        if (swapped.length) window.__AGENTMATES_MEMORY_STORAGE__ = swapped
       })()
     </script>
     <script>
@@ -116,12 +116,14 @@
           var narrow = window.matchMedia('(max-width: 767px)').matches
           var coarse = window.matchMedia('(pointer: coarse)').matches
           if (!narrow && !coarse) return
-          var server = window.localStorage.getItem('cc-haha-h5-server-url')
-          var token = window.localStorage.getItem('cc-haha-h5-token')
+          // legacy-compatibility: pre-AgentMates H5 keys, removed with brandCompatibility.ts
+          var server = window.localStorage.getItem('agentmates-h5-server-url') || window.localStorage.getItem('cc-haha-h5-server-url')
+          var token = window.localStorage.getItem('agentmates-h5-token') || window.localStorage.getItem('cc-haha-h5-token')
           if (!server || !token || new URL(server).origin !== window.location.origin) return
           // Landing back here right after leaving means /m/ could not take the
           // page (not built into this server): let the app's entry decide.
-          var key = 'cc-haha-mobile-h5-handoff'
+          // legacy-compatibility: pre-AgentMates session handoff marker key
+          var key = window.sessionStorage.getItem('agentmates-mobile-h5-handoff') !== null ? 'agentmates-mobile-h5-handoff' : 'cc-haha-mobile-h5-handoff'
           if (Date.now() - Number(window.sessionStorage.getItem(key) || 0) < 15000) return
           window.sessionStorage.setItem(key, String(Date.now()))
           window.location.replace('/m/')
@@ -168,7 +170,17 @@
             if (meta && BACKGROUND[value]) meta.setAttribute('content', BACKGROUND[value])
           }
 
-          var mirrors = [read('echoflow-code-theme'), read('echoflow-code-light-theme'), read('echoflow-code-dark-theme'), read('echoflow-code-follow-system-theme')]
+          // legacy-compatibility: read-only fallback to echoflow-code-* / cc-haha-* keys before bundle migration runs
+          var readThemeKey = function (currentKey, intermediateKey, legacyKey) {
+            var value = read(currentKey)
+            return value !== null ? value : (read(intermediateKey) !== null ? read(intermediateKey) : read(legacyKey))
+          }
+          var mirrors = [
+            readThemeKey('agentmates-theme', 'echoflow-code-theme', 'cc-haha-theme'),
+            readThemeKey('agentmates-light-theme', 'echoflow-code-light-theme', 'cc-haha-light-theme'),
+            readThemeKey('agentmates-dark-theme', 'echoflow-code-dark-theme', 'cc-haha-dark-theme'),
+            readThemeKey('agentmates-follow-system-theme', 'echoflow-code-follow-system-theme', 'cc-haha-follow-system-theme')
+          ]
           var normalize = function (value) {
             var theme = (has(LIGHT, value.theme) || isDark(value.theme)) ? value.theme : 'white'
             return {
@@ -181,7 +193,13 @@
           // Legacy dirty-value behavior also interprets sequential downgrade edits.
           var preferences = normalize({ theme: mirrors[0], lightTheme: mirrors[1], darkTheme: mirrors[2], followSystem: mirrors[3] === '1' || (mirrors[3] !== '0' && mirrors[0] === null) })
           var record
-          try { record = JSON.parse(window.localStorage.getItem('echoflow-code-theme-preferences')) } catch (_) { /* display-only scalar fallback */ }
+          try {
+            var rawRecord = window.localStorage.getItem('agentmates-theme-preferences')
+            // legacy-compatibility: pre-AgentMates theme authority record fallback
+            if (rawRecord === null) rawRecord = window.localStorage.getItem('echoflow-code-theme-preferences')
+            if (rawRecord === null) rawRecord = window.localStorage.getItem('cc-haha-theme-preferences')
+            record = JSON.parse(rawRecord)
+          } catch (_) { /* display-only scalar fallback */ }
           if (record && typeof record === 'object' && !Array.isArray(record) && record.version === 1) {
             var sync = record.mirrorSync
             var validSync = sync && typeof sync === 'object' && !Array.isArray(sync) && typeof sync.pending === 'boolean' && Array.isArray(sync.baseline) && sync.baseline.length === 4 && sync.baseline.every(function (value) { return value === null || typeof value === 'string' })
@@ -250,7 +268,7 @@
         }
 
         function renderStartupError(reason) {
-          if (window.__CC_HAHA_BOOTSTRAPPED__) return
+          if (window.__AGENTMATES_BOOTSTRAPPED__) return
           var root = document.getElementById('root')
           if (!root) return
 
@@ -299,7 +317,7 @@
           root.appendChild(shell)
         }
 
-        window.__CC_HAHA_SHOW_STARTUP_ERROR__ = renderStartupError
+        window.__AGENTMATES_SHOW_STARTUP_ERROR__ = renderStartupError
 
         window.addEventListener('error', function (event) {
           var target = event.target

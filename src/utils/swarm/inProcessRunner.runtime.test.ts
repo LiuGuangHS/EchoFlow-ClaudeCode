@@ -47,7 +47,7 @@ let originalConfigDir: string | undefined
 
 beforeEach(async () => {
   originalConfigDir = process.env.CLAUDE_CONFIG_DIR
-  configDir = await mkdtemp(join(tmpdir(), 'cc-haha-runner-runtime-'))
+  configDir = await mkdtemp(join(tmpdir(), 'agentmates-runner-runtime-'))
   process.env.CLAUDE_CONFIG_DIR = configDir
   resetStateForTests()
   setIsInteractive(false)

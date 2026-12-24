@@ -1,12 +1,21 @@
 import { StrictMode } from 'react'
+
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+
 import '@testing-library/jest-dom'
+
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
 import { useSettingsStore } from '../stores/settingsStore'
+
 import { useUIStore } from '../stores/uiStore'
+
 import { destroyTerminalRuntime, getTerminalRuntime } from '../lib/terminalRuntime'
+
 import { browserHost } from '../lib/desktopHost/browserHost'
+
 import { useChatAppearanceStore } from '../stores/chatAppearanceStore'
+
 import { settingsApi } from '../api/settings'
 
 const terminalMocks = vi.hoisted(() => {
@@ -433,7 +442,7 @@ describe('TerminalSettings', () => {
 
     expect(button).toHaveAttribute('aria-expanded', 'true')
     expect(help).toHaveTextContent('plugin, skill, and MCP setup')
-    expect(help).toHaveTextContent('claude-haha plugin install')
+    expect(help).toHaveTextContent('agentmates plugin install')
   })
 
   it('lets the settings page keep scrolling when the terminal is not focused', async () => {

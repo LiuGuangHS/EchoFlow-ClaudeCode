@@ -1,41 +1,61 @@
 import { readRuntimeModes, reportedServiceTier, sameRuntimeModes, supportsClaudeFast, supportsClaudeXHigh, type FastModeStatus, type RuntimeConfig, type RuntimeModes } from '../../shared/runtimeModes.js'
+
 import { getMobileActivityTiming, mobileActivityClock } from './mobileActivityClock.js'
+
 import { getSideChat, isSideChatId } from '../services/sideChatRegistry.js'
+
 import { runtimeIncomplete, runtimeTurnOutput } from '../services/runtimeTurnOutput.js'
+
 import { cancelRuntimeSuggestion, suggestRuntimePrompt } from '../services/runtimePromptAssist.js'
+
 import { antigravityInstallation } from '../services/antigravityLifecycle.js'
+
 import { startRuntimeFileHistory } from '../services/runtimeFileHistory.js'
+
 import { withRuntimeHistory } from '../services/runtimeHistory.js'
+
 import { migrationMaintenance } from '../migrationMaintenance.js'
-/**
- * WebSocket connection handler
- *
- * 管理 WebSocket 连接生命周期，处理消息路由。
- * 用户消息通过 CLI 子进程（stream-json 模式）处理，
- * CLI stdout 消息被转换为 ServerMessage 并转发到 WebSocket。
- */
 
 import type { ServerWebSocket } from 'bun'
+
 import { persistRuntimeConfiguration, startAntigravitySession } from '../services/sessionExecutionBinding.js'
+
 import { isAbsolute } from 'node:path'
+
 import { readScheduledTaskMetadata, scheduledTaskDisplayText, type ScheduledTaskMetadata } from '../../utils/scheduledTaskMessage.js'
+
 import { sessionMessageUuid } from '../../utils/sessionMessageInbox.js'
+
 import { parseSessionCollaborationEnvelope } from '../../utils/sessionCollaborationEnvelope.js'
+
 import { isShutdownTeamPrompt } from '../../utils/swarm/teamShutdownPrompt.js'
+
 import { isTeamLeadNotice } from '../../utils/swarm/teamLeadNotice.js'
+
 import { admitSessionUserTurn, emitSessionTurnEvent, runtimeTurnMessage } from '../services/sessionTurnEvents.js'
+
 import type { RuntimeHost } from '../runtime/controlPlane.js'
+
 import { RuntimeConfigurationUnknownError, type RuntimeConfigKey, type RuntimeEvent, type RuntimeSession } from '../runtime/contract.js'
+
 import type { BrowserSessions } from '../services/browserSessions.js'
+
 import type { AntigravityLocalTools } from '../services/antigravityLocalTools.js'
+
 import type { BrowserSummary } from '../services/browserUseService.js'
+
 import { SessionTurnOwnership } from '../services/sessionTurnOwnership.js'
+
 import { ApiError } from '../middleware/errorHandler.js'
+
 import type { SessionRuntimeSelection } from '../../shared/sessionDelegation.js'
+
 import { validateSessionRuntime, resolveSessionRuntime } from '../services/sessionModelCatalog.js'
+
 import { resolveSessionReferenceContext, runtimeReferenceContext, splitSessionReferenceContext } from '../services/sessionReferenceContext.js'
 
 export type SessionConnection = Pick<ServerWebSocket<WebSocketData>, 'data' | 'send' | 'close'>
+
 import type {
   AgentRunStreamMessage,
   ClientMessage,
@@ -44,42 +64,64 @@ import type {
   TokenUsage,
   TurnTiming,
 } from './events.js'
+
 import { CLI_RUNTIME_APPLIED_EVENT, RUNTIME_CONFIG_APPLIED_EVENT } from './events.js'
+
 import { resolveClaudeCodeRuntimeId, resolveClaudeCodeRuntimePath, type ClaudeCodeRuntimeId } from '../services/claudeCodeRuntimeService.js'
+
 import { PLAN_EXECUTION_CONTINUE_MESSAGE } from '../../constants/messages.js'
+
 import * as os from 'node:os'
+
 import {
   ConversationStartupError,
   conversationService,
 } from '../services/conversationService.js'
+
 import { endTeamsForParent, hasActiveTeamWorkForParent, listTeamPlanRuntimeParentIds, noteLeadUserMessage } from '../services/teamPlanRuntime.js'
+
 import { powerActivityClock } from '../services/powerActivityClock.js'
+
 import { releasePowerActivityLease } from '../services/powerActivityLease.js'
+
 import { computerUseApprovalService } from '../services/computerUseApprovalService.js'
+
 import {
   sessionService,
 } from '../services/sessionService.js'
+
 import { SettingsService } from '../services/settingsService.js'
+
 import { ProviderService } from '../services/providerService.js'
+
 import {
   getPresetDefaultEnv,
   getPresetReasoningProviderKind,
 } from '../services/providerRuntimeEnv.js'
+
 import { isOpenAIOfficialProviderId } from '../services/openaiOfficialProvider.js'
+
 import { isGrokOfficialProviderId } from '../services/grokOfficialProvider.js'
+
 import {
   DEEPSEEK_ACCOUNT_PROVIDER,
   isDeepSeekAccountProviderId,
 } from '../services/deepseekAccountProvider.js'
+
 import { getDesktopOpenAICodexModelCatalog } from '../services/openaiModelCatalog.js'
+
 import {
   OPENAI_DEFAULT_MAIN_MODEL,
   getOpenAIModelCatalogEntry,
   isOpenAIReasoningEffort,
 } from '../../services/openaiAuth/models.js'
+
 import { GROK_DEFAULT_MAIN_MODEL, resolveGrokModel } from '../../services/grokAuth/models.js'
+
 import { getDesktopGrokModelCatalog } from '../services/grokModelCatalog.js'
+
 import { resolveClaudeOfficialRuntimeModel } from '../services/claudeOfficialRuntime.js'
+
 import {
   getModelReasoningCapabilityOverride,
   isModelReasoningEffort,
@@ -87,8 +129,11 @@ import {
   normalizeModelReasoningEffort,
   resolveModelReasoningProfile,
 } from '../../shared/modelReasoning.js'
+
 import { resolveEchoFlowSiHubFormat } from '../../shared/modelApiFormats.js'
+
 import { diagnosticsService } from '../services/diagnosticsService.js'
+
 import {
   buildConversationTitleInput,
   deriveTitle,
@@ -97,19 +142,25 @@ import {
   saveAiTitle,
   type TitleConversationTurn,
 } from '../services/titleService.js'
+
 import { parseSlashCommand } from '../../utils/slashCommandParsing.js'
+
 import { archiveRemoteSession } from '../../utils/teleport/api.js'
+
 import {
   prepareRuntimeWorkspace,
   shouldCreateWorktreeForSessionLaunch,
   verifyRuntimeWorkspace,
   withRuntimeCheckout,
 } from '../services/repositoryLaunchService.js'
+
 import { getDisconnectGraceMs } from './disconnectGraceConfig.js'
+
 import {
   isPetClientMessageAllowed,
   toPetServerMessage,
 } from '../petAccessPolicy.js'
+
 import {
   activeBackgroundTaskIds,
   activeAgentTasks,
@@ -128,11 +179,13 @@ import {
   clearAgentStopFinalizationRetry,
   markActiveAgentsStopping,
 } from './agentTaskState.js'
+
 import type {
   ActiveAgentTaskState,
   ActiveNonAgentTaskState,
   CliBackgroundTaskLifecycle,
 } from './agentTaskState.js'
+
 import {
   ROOT_STREAM_SCOPE,
   extractAssistantStreamTextForTitle,
@@ -155,6 +208,7 @@ import {
   extractReplayUserText,
   normalizeCliTaskNotification,
 } from './cliMessageParsing.js'
+
 import {
   resetCurrentStreamAttempt,
   streamBlockKey,
@@ -166,12 +220,15 @@ import {
   forgetToolParentUseId,
   consumeToolParentUseId,
 } from './streamBlocks.js'
+
 import type {
   SessionStreamState,
 } from './streamBlocks.js'
+
 import { projectLiveToolResult } from '../services/toolImageMedia.js'
 
 const settingsService = new SettingsService()
+
 const providerService = new ProviderService()
 
 function buildSdkWebSocketUrl(
@@ -183,9 +240,6 @@ function buildSdkWebSocketUrl(
   return url.toString()
 }
 
-/**
- * Cache slash commands from CLI init messages, keyed by sessionId.
- */
 export type SessionSlashCommand = {
   name: string
   description: string
@@ -194,55 +248,22 @@ export type SessionSlashCommand = {
 
 const sessionSlashCommands = new Map<string, SessionSlashCommand[]>()
 
-/**
- * Timers for delayed session cleanup after client disconnect.
- * If a client reconnects before the timer fires, the timer is cancelled.
- */
-// The longest automatic question wait is 30 minutes; leave room for its
-// bounded model request before reclaiming a disconnected CLI.
 const PENDING_PERMISSION_DISCONNECT_CLEANUP_MS = 31 * 60_000
-// A background shell task may legitimately outlive a disconnected client, but
-// nothing else bounds one that never emits a terminal notification — so a
-// forgotten run_in_background loop would pin the CLI (and its process group)
-// forever. Cap that keep-alive at the same order as the permission bound;
-// once it elapses with the client still gone, the shared runtime is stopped and
-// terminal bookends are published.
+
 const BACKGROUND_TASK_DISCONNECT_MAX_MS = 31 * 60_000
-/**
- * Close code for an SDK socket whose token is unknown or superseded. The CLI
- * transport treats 4003 as permanent (WebSocketTransport PERMANENT_CLOSE_CODES)
- * and shuts the runtime down. A retryable code (1008) kept a CLI the server no
- * longer tracks alive forever: the upgrade succeeds before the token check, and
- * every successful open resets the transport's reconnect give-up budget.
- */
+
 const SDK_SOCKET_REJECTED_CLOSE_CODE = 4003
+
 const sessionCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>()
-/**
- * Idle-grace decisions that expired while the session's CLI was still starting
- * (issue #1485). stopSession cannot reach a runtime that startSession has not
- * registered yet, so the decision waits for that startup. A reconnect, a newer
- * schedule or runtime cleanup supersedes the pending decision.
- */
+
 const startupDeferredDisconnectCleanups = new Map<string, object>()
+
 const backgroundTaskCleanupTimers = new Map<string, ReturnType<typeof setTimeout>>()
-/**
- * Per-session removers for the active-work watcher (issue #764). When the last
- * client disconnects while a turn or background task is still running, we let
- * that work finish instead of killing the CLI, then start the idle grace timer.
- * The remover is also cleared on reconnect/cleanup.
- */
+
 const sessionDisconnectWatchers = new Map<string, () => void>()
 
-/**
- * Track sessions where user requested stop. Until a replacement turn begins
- * or the runtime is cleaned up, this keeps late foreground output from
- * reviving the renderer and suppresses the CLI_ERROR produced by the interrupt.
- */
 const sessionStopRequested = new Set<string>()
 
-/**
- * Track user message count and title state per session for auto-title generation.
- */
 const sessionTitleState = new Map<string, {
   userMessageCount: number
   hasCustomTitle: boolean
@@ -261,6 +282,7 @@ type RuntimeOverride = RuntimeModes & {
   effort?: string
   requestedConfig?: RuntimeConfig
 }
+
 const strictCollaborationRuntimeSessions = new Set<string>()
 
 type ActiveUserTurnState = {
@@ -282,39 +304,46 @@ type ActiveUserTurnState = {
   cancelled?: boolean
 }
 
-
-
-
 const runtimeOverrides = new Map<string, RuntimeOverride>()
-// A rejected optimistic choice must not silently send later prompts to the
-// previous process. Keep the rejection until a valid selection or cleanup.
+
 const rejectedRuntimeConfigs = new Map<string, string>()
+
 const activeUserTurns = new SessionTurnOwnership<ActiveUserTurnState>()
+
 const activeCliRuns = new Set<string>()
+
 type ExecutingInput = { replyUuids: string[]; consumedTurnUuid?: string; explicitBatch?: boolean }
+
 const executingInputUuids = new Map<string, ExecutingInput>()
+
 const resultInputs = new WeakMap<object, { sessionId: string; input?: ExecutingInput }>()
+
 type ImReplyReceipt = Extract<ServerMessage, { type: 'input_committed' }>
+
 const imReplyReceipts = new Map<string, Map<string, { owner: string; message: ImReplyReceipt }>>()
+
 const MAX_IM_REPLY_RECEIPTS_PER_SESSION = 256
-/**
- * CLI runs that delivered their root foreground `result` and are now only
- * waiting on background tasks. print.ts keeps run() (session_state_changed:
- * running) alive in its waiting_for_agents loop until every background task
- * ends, so `idle` never arrives while a background shell still runs. Root
- * model output in the same run (a task-notification follow-up) clears the mark
- * until that follow-up's own root result.
- */
+
 const cliRunsAwaitingBackgroundTasks = new Set<string>()
+
 const pendingInterruptedTurnResults = new Map<string, number>()
+
 const interruptedTurnResultMessages = new WeakMap<object, string>()
+
 const scheduledTurnResults = new WeakMap<object, { sessionId: string; metadata: ScheduledTaskMetadata }>()
+
 const sessionClearInProgress = new Set<string>()
+
 const deferredRuntimeRestarts = new Map<string, RuntimeOverride>()
+
 const cliRuntimeOverrides = new Map<string, ClaudeCodeRuntimeId>()
+
 const deferredCliRuntimeRestarts = new Map<string, { runtimeId: ClaudeCodeRuntimeId; requester: SessionConnection }>()
+
 const rejectedCliRuntimeConfigs = new Map<string, string>()
+
 const ANTIGRAVITY_OPEN_FAILED = 'Antigravity could not open the selected session.'
+
 const deferredPermissionModes = new Map<string, PermissionMode>()
 
 export type SessionChatActivityState =
@@ -324,13 +353,10 @@ export type SessionChatActivityState =
   | 'running'
   | 'idle'
 
-/**
- * Pet/activity status deliberately reuses the authoritative WebSocket turn and
- * permission state above. Only failures and the legacy REST queue fallback
- * need their own memory; successful completion returns directly to idle.
- */
 const terminalSessionChatStates = new Map<string, 'failed'>()
+
 const legacyQueuedSessionChats = new Set<string>()
+
 const interruptedSessionChats = new Set<string>()
 
 function beginSessionChatActivity(sessionId: string): void {
@@ -375,12 +401,6 @@ function settleSessionChatActivity(sessionId: string, cliMsg: any): void {
   // the user has an outstanding review action.
   terminalSessionChatStates.delete(sessionId)
 }
-
-
-
-
-
-
 
 function trackCliBackgroundTaskLifecycle(
   sessionId: string,
@@ -514,7 +534,6 @@ function trackCliBackgroundTaskLifecycle(
   return lifecycle
 }
 
-
 function projectUserReplay(cliMsg: any): Extract<ServerMessage, { type: 'user_message_replay' }> | undefined {
   if (cliMsg.isSynthetic === true) return
   const text = extractReplayUserText(cliMsg)
@@ -644,12 +663,6 @@ function trackCliRunState(sessionId: string, cliMsg: any): 'running' | 'idle' | 
   return null
 }
 
-/**
- * The root `result` leaves a still-running CLI waiting only on background
- * tasks. A new root model turn in that run (a task-notification follow-up
- * starts with system/init and streams root output) takes the mark back, along
- * with any background-only ceiling armed from it, until its own root result.
- */
 function trackCliRunForegroundBoundary(sessionId: string, cliMsg: any): void {
   if (cliMsg?.type === 'result') {
     if (activeCliRuns.has(sessionId)) cliRunsAwaitingBackgroundTasks.add(sessionId)
@@ -669,12 +682,6 @@ function resumeCliRunForeground(sessionId: string): void {
   clearBackgroundTaskDisconnectCeiling(sessionId)
 }
 
-/**
- * A replaced runtime's own `idle` can be lost: it is rejected with the retired
- * SDK token, or never sent while that CLI shuts down. Left `running`, the run
- * would count as active work forever, so neither the server nor a client that
- * releases a hidden session once its CLI is idle could ever let go (#1485).
- */
 function endReplacedCliRun(sessionId: string): void {
   forgetRuntimeInput(sessionId)
   pendingInterruptedTurnResults.delete(sessionId)
@@ -702,8 +709,6 @@ function hasActiveSessionWork(sessionId: string): boolean {
     hasActiveTeamWorkForParent(sessionId)
 }
 
-/** Archiving changes visibility only; it must never hide work at admission or
- * require stopping a CLI, permission request, background task, or team. */
 export function assertSessionCanArchive(sessionId: string): void {
   if (hasActiveSessionWork(sessionId) || getSessionChatActivityState(sessionId) === 'waiting' || legacyQueuedSessionChats.has(sessionId)) {
     throw new ApiError(409, 'Wait for this session to finish before archiving it', 'SESSION_ACTIVE')
@@ -736,7 +741,6 @@ export type LiveSessionActivity = {
   activityState: Extract<SessionChatActivityState, 'running' | 'waiting'>
 }
 
-/** Power safety uses work ownership, never the visual Stop/failed projection. */
 export function hasSessionPowerActivity(): boolean {
   if (conversationService.hasPendingTeamStops() || conversationService.hasPromptSuggestionPowerActivity()) return true
   const ids = new Set([
@@ -755,13 +759,6 @@ export function hasSessionPowerActivity(): boolean {
   return false
 }
 
-/**
- * Every session that is working or waiting on the user right now, in one
- * answer. The phone's session list has to sort sessions it never opened a
- * socket to, and asking each one would cost a request per row. Team workers
- * are left out by default: their requests already surface on the lead. The
- * power aggregate also counts team runtime work, including retry backoff.
- */
 export function listLiveSessionActivity(options: { includeTeamWorkers?: boolean } = {}): LiveSessionActivity[] {
   const ids = new Set<string>([
     ...conversationService.getActiveSessions(),
@@ -825,18 +822,17 @@ export function listMobileSessionActivity() {
   })
 }
 
-/** Compatibility fallback for the legacy REST enqueue endpoint. */
 export function markSessionChatQueued(sessionId: string): void {
   beginSessionChatActivity(sessionId)
   legacyQueuedSessionChats.add(sessionId)
 }
 
-/** Compatibility reset for the legacy REST stop endpoint. */
 export function clearLegacySessionChatState(sessionId: string): void {
   legacyQueuedSessionChats.delete(sessionId)
   terminalSessionChatStates.delete(sessionId)
   interruptedSessionChats.delete(sessionId)
 }
+
 const validPermissionModes = new Set<PermissionMode>([
   'default',
   'acceptEdits',
@@ -851,14 +847,23 @@ function isPermissionMode(value: unknown): value is PermissionMode {
 }
 
 const runtimeTransitionPromises = new Map<string, Promise<void>>()
+
 const sessionStartupPromises = new Map<string, Promise<void>>()
+
 const runtimeOverrideVersions = new Map<string, number>()
+
 const sessionStartupRuntimeVersions = new Map<string, number>()
+
 const lastResolvedStartupWorkDirs = new Map<string, string>()
+
 const prewarmPendingSessions = new Set<string>()
+
 const prewarmedSessions = new Set<string>()
+
 const prewarmIdleTimers = new Map<string, ReturnType<typeof setTimeout>>()
+
 const DEFAULT_PREWARM_IDLE_TIMEOUT_MS = 5 * 60_000
+
 const VALID_CLAUDE_EFFORT_LEVELS = new Set(['low', 'medium', 'high', 'xhigh', 'max'])
 
 async function sendRepositoryStartupStatus(
@@ -892,15 +897,6 @@ function usageNumber(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
 
-/**
- * Generation timings the CLI reports on its `result` message.
- *
- * These used to be dropped here, which is why nothing downstream could say how fast tokens were
- * being produced. `decode_ms` is the one that matters: it spans only the time the model spent
- * emitting tokens, so `output_tokens / decode_ms` is a rate rather than a number diluted by
- * prefill and tool execution. All four are 0/absent together when the turn produced no timed
- * stream (non-streaming fallback, or a CLI too old to report them).
- */
 function translateCliTiming(cliMsg: Record<string, unknown>): TurnTiming | undefined {
   const durationMs = usageNumber(cliMsg.duration_ms)
   const durationApiMs = usageNumber(cliMsg.duration_api_ms)
@@ -963,9 +959,8 @@ export type WebSocketData = {
   terminal?: boolean
 }
 
-// Active WebSocket clients, grouped by session. Desktop, H5, and IM adapters can
-// legitimately watch the same running session at the same time.
 const activeSessions = new Map<string, Set<SessionConnection>>()
+
 let activePetClient: SessionConnection | null = null
 
 const clientOutputCallbacks = new Map<
@@ -975,7 +970,9 @@ const clientOutputCallbacks = new Map<
     callback: (cliMsg: any) => void
   }
 >()
+
 const taskNotificationPersistence = new Map<string, Map<string, Promise<void>>>()
+
 const sessionTranscriptEpochs = new Map<string, number>()
 
 export const handleWebSocket = {
@@ -1303,10 +1300,6 @@ export const handleWebSocket = {
     // Backpressure handling - called when the socket is ready to receive more data
   },
 }
-
-// ============================================================================
-// Message handlers
-// ============================================================================
 
 function releaseAcceptedPowerLease(ws: SessionConnection, leaseId: unknown): void {
   if (ws.data.powerActivityLeaseAuthorized === true) releasePowerActivityLease(leaseId)
@@ -1883,7 +1876,6 @@ async function handleUserMessage(
   }
 }
 
-/** Shared turn admission for desktop input and independent background sessions. */
 export async function submitSessionTurn(
   sessionId: string,
   content: string,
@@ -1910,7 +1902,6 @@ export async function submitSessionTurn(
   return { status: turn.collaborationAck }
 }
 
-/** Host-only scheduled input uses normal admission and its own provenance. */
 export async function submitScheduledTaskTurn(
   sessionId: string,
   content: string,
@@ -1957,14 +1948,11 @@ export function stopSessionTurn(sessionId: string): void {
   handleStopGeneration(sessionTurnConnection(sessionId, { serverHost: '127.0.0.1', serverPort: 0 }))
 }
 
-/** Cancel only the scheduled delivery that still owns this session's turn. */
 export function stopScheduledTaskTurn(sessionId: string, messageId: string): void {
   if (activeUserTurns.get(sessionId)?.expectedReplayUuid !== sessionMessageUuid(messageId)) return
   stopSessionTurn(sessionId)
 }
 
-// Background connections carry no RuntimeHost. Check the durable binding before
-// using any live CLI, provider override or global default for delivery.
 async function getCliDeliveryLaunch(sessionId: string) {
   const saved = await sessionService.getSessionLaunchInfo(sessionId)
   const binding = saved?.executionBinding
@@ -1974,7 +1962,6 @@ async function getCliDeliveryLaunch(sessionId: string) {
   return saved
 }
 
-/** Read the applied process snapshot; never substitute the global provider for a stale explicit choice. */
 export async function getCollaborationRuntime(sessionId: string): Promise<SessionRuntimeSelection> {
   const saved = await getCliDeliveryLaunch(sessionId)
   strictCollaborationRuntimeSessions.add(sessionId)
@@ -1995,7 +1982,6 @@ export async function getCollaborationRuntime(sessionId: string): Promise<Sessio
   return resolveSessionRuntime({ providerId: activeId }, { providerId: activeId, modelId: 'default' })
 }
 
-/** Programmatic user Stop: revoke admissions and wait for process shutdown, not a UI idle frame. */
 export async function stopCollaborationRuntime(sessionId: string): Promise<void> {
   await enqueueRuntimeTransition(sessionId, async () => {
     const pendingStartup = sessionStartupPromises.get(sessionId)
@@ -2013,7 +1999,6 @@ export async function stopCollaborationRuntime(sessionId: string): Promise<void>
   })
 }
 
-/** Apply an idle worker's complete runtime without a renderer or a speculative CLI launch. */
 export async function applyCollaborationRuntime(sessionId: string, selection: SessionRuntimeSelection): Promise<void> {
   await enqueueRuntimeTransition(sessionId, async () => {
     await getCliDeliveryLaunch(sessionId)
@@ -2076,6 +2061,7 @@ export function getSessionTurnState(sessionId: string): 'running' | 'blocked' | 
 }
 
 const sessionTurnObservers = new Map<string, (message: any) => void>()
+
 function bindSessionTurnObserver(sessionId: string): void {
   const previous = sessionTurnObservers.get(sessionId)
   if (previous) conversationService.removeOutputCallback(sessionId, previous)
@@ -2132,12 +2118,6 @@ function clearActiveUserTurn(sessionId: string, activeTurn: ActiveUserTurnState)
   }
 }
 
-/**
- * Release a user turn that ends without a CLI result (it never reached the
- * CLI). While it was registered, close() armed only an output watcher, and no
- * CLI output will follow, so a session nobody watches would otherwise keep its
- * live CLI with no idle grace at all (issue #1485).
- */
 function releaseUserTurnWithoutResult(sessionId: string, activeTurn: ActiveUserTurnState): void {
   if (activeUserTurns.get(sessionId) !== activeTurn) return
   clearActiveUserTurn(sessionId, activeTurn)
@@ -2522,6 +2502,7 @@ async function handlePrewarmSession(ws: SessionConnection) {
 }
 
 const EXIT_PLAN_MODE_TOOL_NAME = 'ExitPlanMode'
+
 const planApprovalTransitions = new Map<string, Set<string>>()
 
 function imReplyOwner(ws: SessionConnection): string | undefined {
@@ -2677,8 +2658,6 @@ function finalizePermissionResponse(
   return resolved
 }
 
-// Reuse the desktop, mobile and IM tool card. The turn scopes the wire id,
-// even if two native sessions use the same request id.
 export function runtimeRequestId(turnId: string, requestId: string) {
   return 'runtime:' + turnId + ':' + requestId
 }
@@ -2813,12 +2792,6 @@ async function handlePermissionResponseWithAttachments(
   finalizePermissionResponse(ws, message, contentBlocks)
 }
 
-/**
- * Extract the session-scoped setMode entry a plan approval may carry, so the
- * approved mode is persisted before the runtime restart reads it back via
- * getRuntimeSettings — the CLI's own status broadcast → persist round-trip can
- * lose the race against our interrupt → restart sequence.
- */
 function extractSessionModeUpdate(
   permissionUpdates: unknown[] | undefined,
 ): PermissionMode | undefined {
@@ -3090,11 +3063,6 @@ async function handleSetPermissionMode(
 const BYPASS_CAPABILITY_UNAVAILABLE =
   'Cannot set permission mode to bypassPermissions because the session was not launched with --dangerously-skip-permissions'
 
-/**
- * Sessions launched by this desktop build can switch into bypass in-process.
- * A session that was already running before an app update may lack that launch
- * capability, so retain the old restart path only for that exact CLI error.
- */
 export function shouldFallbackToPermissionRestart(
   mode: PermissionMode,
   error: unknown,
@@ -3155,12 +3123,6 @@ function runtimeConfigError(reason: 'model' | 'effort' | 'fast' | 'ultracode'): 
   }
 }
 
-/**
- * Shared normalization for runtime overrides arriving over WS
- * (set_runtime_config and the plan-approval runtimeOverride): trims and
- * validates the model id, applies the Grok catalog model fixup, and validates
- * the requested effort against the provider's reasoning profile.
- */
 async function normalizeRuntimeOverrideInput(
   input: RuntimeConfig,
 ): Promise<
@@ -3226,7 +3188,9 @@ async function normalizeRuntimeOverrideInput(
 }
 
 type AntigravityChange = Extract<ClientMessage, { type: 'set_antigravity_config' }>
+
 type AntigravityState = Extract<ServerMessage, { type: 'antigravity_session' }>
+
 const deferredAntigravity = new WeakMap<RuntimeSession, Map<AntigravityChange['key'], string>>()
 
 function activeAntigravity(owner: RuntimeSession, configStatus?: AntigravityState['configStatus']): AntigravityState {
@@ -4022,12 +3986,6 @@ async function requestStopBackgroundTask(
   }
 }
 
-/**
- * Stop a tracked background shell task without an originating socket, for a
- * whole-session Stop. Failures are logged rather than answered to one client,
- * and a late `not_found` is converged to a terminal bookend just like the
- * panel's per-task Stop.
- */
 function stopTrackedBackgroundTask(sessionId: string, taskId: string): void {
   const task = activeNonAgentTasks.get(sessionId)?.get(taskId)
   if (!task || task.stopRequested || task.localStopConfirmed) return
@@ -4082,15 +4040,6 @@ function stopLateNonAgentTaskIfRequested(
   }, 3_000)
 }
 
-/**
- * The CLI evicts a shell task the turn after it terminates (and a process
- * restart clears the registry outright), so a Stop that lands late is
- * answered with `not_found`. Persist that terminal state before dropping
- * local tracking and sending the terminal notification
- * clients need to converge an entry they still show as running. Reporting
- * `No task found with ID` here only re-arms the stop button for a task that
- * can never be stopped again.
- */
 function convergeEvictedBackgroundTaskStop(sessionId: string, taskId: string): Promise<boolean> {
   let tracked = activeNonAgentTasks.get(sessionId)?.get(taskId)
   if (!tracked) {
@@ -4111,8 +4060,11 @@ function convergeEvictedBackgroundTaskStop(sessionId: string, taskId: string): P
 }
 
 const AGENT_STOP_CONTROL_TIMEOUT_MS = 3_000
+
 const AUTHORITATIVE_STOP_PERSIST_ATTEMPTS = 3
+
 const AUTHORITATIVE_STOP_PERSIST_TIMEOUT_MS = 1_000
+
 const AGENT_STOP_FINALIZATION_RETRY_DELAYS_MS = [250, 500] as const
 
 async function requestStopTrackedAgentTask(
@@ -4286,7 +4238,6 @@ function replayAgentStopFailures(
     })
   }
 }
-
 
 function scheduleAgentStopFinalizationRetry(
   sessionId: string,
@@ -4625,7 +4576,6 @@ async function stopAgentsForSessionClear(
   }))
 }
 
-
 function closeStoppedAgentsAfterRuntimeExit(sessionId: string, cliMsg: any): void {
   if (
     cliMsg?.type === 'result' &&
@@ -4642,23 +4592,10 @@ function closeStoppedAgentsAfterRuntimeExit(sessionId: string, cliMsg: any): voi
   }
 }
 
-// ============================================================================
-// Title generation
-// ============================================================================
-
 type TitleGenerationPhase = 'user-message' | 'turn-complete'
 
 const TITLE_STATE_HISTORY_RETRY_DELAYS_MS = [10, 40]
 
-/**
- * Title bookkeeping only needs to know whether the session already has a custom
- * title or transcript messages. Startup's placeholder replacement and /clear
- * rewrite the transcript, so a strict metadata read running concurrently can
- * report HISTORY_CHANGED; that optional lookup must not fail the user's turn.
- * Retry briefly, then continue as a fresh session: saveAiTitle re-checks for a
- * custom title before it writes, so this never replaces one. Any other error
- * still fails the turn.
- */
 async function readTitleStateMetadata(
   sessionId: string,
 ): Promise<{ hasCustomTitle: boolean; hasExistingTranscript: boolean }> {
@@ -4865,8 +4802,6 @@ function appendAssistantTextForTitle(sessionId: string, cliMsg: any): void {
   }
 }
 
-
-
 function completeActiveTitleTurn(sessionId: string): number | null {
   const state = sessionTitleState.get(sessionId)
   const activeTurn = state?.activeTurn
@@ -4887,13 +4822,6 @@ function discardActiveTitleTurn(sessionId: string, count: number | null): void {
     state.activeTurn = undefined
   }
 }
-
-// ============================================================================
-// CLI message translation
-// ============================================================================
-
-
-/** Per-session state for correlating raw stream events with buffered messages. */
 
 const sessionStreamStates = new Map<string, SessionStreamState>()
 
@@ -4999,7 +4927,6 @@ function translateAgentRunMessage(
     .map(event => ({ type: 'agent_run_event', ...route, event }))
 }
 
-/** Clean up stream state when session disconnects */
 function cleanupStreamState(sessionId: string) {
   sessionStreamStates.delete(sessionId)
   const agentPrefix = `${sessionId}\u0000agent-run:`
@@ -5050,7 +4977,7 @@ function cleanupSessionRuntimeState(
 }
 
 function getPrewarmIdleTimeoutMs(): number {
-  const raw = process.env.CC_HAHA_PREWARM_IDLE_TIMEOUT_MS
+  const raw = readLegacyProductEnv('PREWARM_IDLE_TIMEOUT_MS')
   if (!raw) return DEFAULT_PREWARM_IDLE_TIMEOUT_MS
   const parsed = Number.parseInt(raw, 10)
   return Number.isFinite(parsed) && parsed >= 0
@@ -5114,9 +5041,6 @@ function cacheSessionInitMetadata(sessionId: string, cliMsg: any) {
   }
 }
 
-
-
-
 function isDuplicateOfLastApiError(
   lastApiError: SessionStreamState['lastApiError'],
   resultMessage: string,
@@ -5128,7 +5052,6 @@ function isDuplicateOfLastApiError(
     /CLI (?:process exited unexpectedly|exited during startup)/i.test(resultMessage)
   )
 }
-
 
 function bindPrewarmMetadataCapture(sessionId: string) {
   for (const msg of conversationService.getRecentSdkMessages(sessionId)) {
@@ -5946,17 +5869,6 @@ export function translateCliMessage(cliMsg: any, sessionId: string): ServerMessa
   }
 }
 
-// ============================================================================
-// Helpers
-// ============================================================================
-
-
-
-
-
-
-
-
 function sendMessage(ws: SessionConnection, message: ServerMessage) {
   let outgoing = ws.data.clientKind === 'pet'
     ? toPetServerMessage(message)
@@ -5974,27 +5886,12 @@ function sendError(ws: SessionConnection, message: string, code: string) {
   sendMessage(ws, { type: 'error', message, code })
 }
 
-/**
- * Idle disconnect cleanup delay. A session waiting on a pending permission
- * keeps the long 30-minute window so a transient renderer disconnect does not
- * abort a prompt the user is about to answer. Otherwise we honor the
- * user-configured grace period (issue #764).
- */
 function getDisconnectCleanupDelayMs(sessionId: string): number {
   return conversationService.getPendingPermissionRequests(sessionId).length > 0
     ? PENDING_PERMISSION_DISCONNECT_CLEANUP_MS
     : getDisconnectGraceMs()
 }
 
-/**
- * Whether a user turn has been registered for this session and not yet settled,
- * INCLUDING the CLI-startup window before messageSent flips true. handleUserMessage
- * registers the turn in its synchronous prefix (activeUserTurns.set), well before
- * the message is actually sent. Checking the registration is not blind to that
- * window, so the prewarm idle timer can neither arm on nor fire against a
- * session a user turn has already claimed — even when a concurrent
- * prewarm_session/user_message flush inverts their ordering.
- */
 function hasPendingOrActiveUserTurn(sessionId: string): boolean {
   return activeUserTurns.has(sessionId)
 }
@@ -6010,10 +5907,6 @@ export function scheduleDisconnectedRuntimeApprovalCleanup(sessionId: string, ho
   if (host.pendingApprovals(sessionId).length) scheduleDisconnectCleanup(sessionId, host)
 }
 
-/**
- * Start the idle grace timer for a disconnected, idle session. If no client
- * reconnects before it fires, the CLI subprocess is stopped.
- */
 function scheduleDisconnectCleanup(sessionId: string, host?: RuntimeHost): void {
   if (migrationMaintenance.isActive) return
   computerUseApprovalService.cancelSession(sessionId)
@@ -6032,13 +5925,6 @@ function scheduleDisconnectCleanup(sessionId: string, host?: RuntimeHost): void 
   sessionCleanupTimers.set(sessionId, cleanupTimer)
 }
 
-/**
- * Decide an expired idle grace. A CLI that is still starting — first start or
- * a runtime restart — is not registered with ConversationService yet:
- * stopSession would be a no-op, and runtime cleanup would drop the startup's
- * own bookkeeping, leaving the runtime it is about to spawn with no timer at
- * all (issue #1485). Wait for that startup, then apply the same rules.
- */
 function finishDisconnectCleanup(
   sessionId: string,
   cleanupDelayMs: number,
@@ -6107,11 +5993,6 @@ function scheduleDisconnectedSessionCleanupIfIdle(sessionId: string, host?: Runt
   watchTurnCompletionForCleanup(sessionId)
 }
 
-/**
- * Keep a session with active foreground/background work alive after the last
- * client leaves, and start the idle grace timer only once all work completes
- * (issue #764). If a client reconnects first, the watcher is torn down.
- */
 function watchTurnCompletionForCleanup(sessionId: string): void {
   if (migrationMaintenance.isActive) return
   cancelSessionDisconnectWatcher(sessionId)
@@ -6183,12 +6064,6 @@ function watchTurnCompletionForCleanup(sessionId: string): void {
   })
 }
 
-/**
- * Re-arm the disconnect watcher once CLI startup has completed. A client can
- * leave during the startup window, when the user turn is registered but the
- * ConversationService session (and therefore its output callback list) does
- * not exist yet.
- */
 function refreshDisconnectedTurnCleanupWatcher(sessionId: string): void {
   if (
     hasActiveClients(sessionId) ||
@@ -6203,7 +6078,6 @@ function refreshDisconnectedTurnCleanupWatcher(sessionId: string): void {
   watchTurnCompletionForCleanup(sessionId)
 }
 
-/** Remove any pending active-work completion watcher for a session. */
 function cancelSessionDisconnectWatcher(sessionId: string): void {
   const remove = sessionDisconnectWatchers.get(sessionId)
   if (remove) {
@@ -6212,11 +6086,6 @@ function cancelSessionDisconnectWatcher(sessionId: string): void {
   }
 }
 
-/**
- * Arm the hard ceiling for a disconnected session kept alive only by background
- * shell tasks. Idempotent: an already-armed ceiling is left in place so the
- * clock measures from the first observation, not from the latest event.
- */
 function isDisconnectedBackgroundOnlySession(sessionId: string): boolean {
   return !migrationMaintenance.isActive &&
     !hasActiveClients(sessionId) &&
@@ -6262,20 +6131,11 @@ function clearBackgroundTaskDisconnectCeiling(sessionId: string): void {
   }
 }
 
-/**
- * Any tracked task record, Agent or not. Used to decide whether a dead runtime
- * left behind ghost "Running" entries that need a terminal bookend.
- */
 function hasTrackedTaskRecords(sessionId: string): boolean {
   return (activeNonAgentTasks.get(sessionId)?.size ?? 0) > 0 ||
     (activeAgentTasks.get(sessionId)?.size ?? 0) > 0
 }
 
-/**
- * Non-Agent background shell tasks only (Bash/Dream/workflow). Unlike
- * {@link hasActiveBackgroundTasks}, this never counts an Agent task, whose
- * lifecycle is owned by the Agent finalization path.
- */
 function hasTrackedNonAgentTasks(sessionId: string): boolean {
   return [...(activeNonAgentTasks.get(sessionId)?.values() ?? [])]
     .some((task) => !task.localStopConfirmed)
@@ -6394,17 +6254,6 @@ function isLocalCommandOutputMessage(cliMsg: any): boolean {
   ) !== null
 }
 
-
-
-
-
-
-
-
-
-
-
-
 function addActiveClient(
   sessionId: string,
   ws: SessionConnection,
@@ -6463,7 +6312,6 @@ function removeClientOutputCallback(ws: SessionConnection): void {
   conversationService.removeOutputCallback(entry.sessionId, entry.callback)
   clientOutputCallbacks.delete(ws)
 }
-
 
 function boundTaskNotificationPersistence(
   persistence: Promise<void>,
@@ -7002,7 +6850,7 @@ async function getDefaultRuntimeSettings(): Promise<RuntimeSettings> {
 
   let model: string | undefined
   if (resolvedActiveId) {
-    // Provider is active — only consult provider-managed cc-haha settings.
+    // Provider is active — only consult provider-managed AgentMates settings.
     // Global ~/.claude/settings.json model values must not bleed into provider mode.
     const baseModel =
       typeof modelSettings.model === 'string' && modelSettings.model.trim()
@@ -7183,9 +7031,6 @@ async function waitForRuntimeTransitionBeforeUserTurn(
   return { ok: true, waited }
 }
 
-/**
- * Send a message to a specific session's WebSocket (for use by services)
- */
 export function sendThemePreview(
   source: AntigravityLocalTools, sessionId: string, draft: Extract<ServerMessage, { type: 'theme_preview' }>['draft'],
 ) {
@@ -7352,22 +7197,16 @@ export function __markPrewarmPendingForTests(sessionId: string): void {
   prewarmPendingSessions.add(sessionId)
 }
 
-/** Test hook: mark a session as mid-turn so disconnect keeps the CLI alive. */
 export function __markActiveTurnForTests(sessionId: string): void {
   beginSessionChatActivity(sessionId)
   activeUserTurns.set(sessionId, { messageSent: true })
 }
 
-/**
- * Test hook: register a user turn still in the pre-send (messageSent:false)
- * window — i.e. the CLI-startup window before messageSent becomes true.
- */
 export function __registerPendingUserTurnForTests(sessionId: string): void {
   beginSessionChatActivity(sessionId)
   activeUserTurns.set(sessionId, { messageSent: false })
 }
 
-/** Test hook: hold user admission in the shared CLI-startup seam. */
 export function __registerPendingSessionStartupForTests(
   sessionId: string,
   startup: Promise<void>,
@@ -7381,7 +7220,6 @@ export function __registerPendingSessionStartupForTests(
   void startup.then(clearStartup, clearStartup)
 }
 
-/** Test hook: put a deterministic barrier ahead of user/clear admission. */
 export function __enqueueRuntimeTransitionForTests(
   sessionId: string,
   transition: Promise<void>,
@@ -7393,18 +7231,24 @@ export function __resolveRuntimeRestartWorkDirForTests(sessionId: string): Promi
   return resolveRuntimeRestartWorkDir(sessionId)
 }
 
-/** Test hook: settle a registered turn through the same CLI-result seam. */
 export function __settleActiveTurnForTests(sessionId: string, cliMsg: any): void {
   settleSessionChatActivity(sessionId, cliMsg)
   activeUserTurns.delete(sessionId)
 }
 
-/** Test hook: simulate CLI startup completing after the last client left. */
 export function __refreshDisconnectedTurnCleanupWatcherForTests(sessionId: string): void {
   refreshDisconnectedTurnCleanupWatcher(sessionId)
 }
 
-/** Test hook: arm the prewarm idle timer for a session, as markPrewarmed does. */
 export function __markPrewarmedForTests(sessionId: string): void {
   markPrewarmed(sessionId)
+}
+
+function getPrewarmIdleTimeoutMs(): number {
+  const raw = readLegacyProductEnv('PREWARM_IDLE_TIMEOUT_MS')
+  if (!raw) return DEFAULT_PREWARM_IDLE_TIMEOUT_MS
+  const parsed = Number.parseInt(raw, 10)
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : DEFAULT_PREWARM_IDLE_TIMEOUT_MS
 }

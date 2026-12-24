@@ -1,13 +1,13 @@
 ---
 title: Dynamic Workflow
 nav_title: Dynamic Workflow
-description: EchoFlow Code Dynamic Workflow: let the agent write an orchestration script, run agents in parallel or in a pipeline, and observe, interrupt and recover runs from the Activity panel.
+description: EchoFlow AgentMates Dynamic Workflow: let the agent write an orchestration script, run agents in parallel or in a pipeline, and observe, interrupt and recover runs from the Activity panel.
 order: 5
 ---
 
 # Dynamic Workflow
 
-Dynamic Workflow is EchoFlow Code's multi-step agent orchestration capability. The agent writes an executable script, schedules parallel checks or ordered handoffs in the same session, and shows phase and member progress in Activity. Use it for coordinated work with explicit dependencies, combined findings, or reusable steps; ordinary questions and small edits do not need a workflow.
+Dynamic Workflow is EchoFlow AgentMates's multi-step agent orchestration capability. The agent writes an executable script, schedules parallel checks or ordered handoffs in the same session, and shows phase and member progress in Activity. Use it for coordinated work with explicit dependencies, combined findings, or reusable steps; ordinary questions and small edits do not need a workflow.
 
 ## Good fits
 

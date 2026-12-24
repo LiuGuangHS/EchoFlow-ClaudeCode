@@ -1,5 +1,6 @@
 import type { Host } from '../../core/types'
 import { hostStatusLine, networkName, type HostLink, type StatusTone } from './homeModel'
+import { PRODUCT_NAME } from '../../config/productIdentity.generated'
 
 /** 公网配对剩余天数不超过这个值，才在卡片上提醒（设计稿 B2「公网配对快到期」）。 */
 export const pairingWarnDays = 7
@@ -28,7 +29,7 @@ export type ComputerCardView = {
   trailing: 'chevron' | 'repair'
 }
 
-export const offlineDetail = '电脑可能睡着了，或者 EchoFlow Code 没在运行。手机没法远程唤醒它。'
+export const offlineDetail = `电脑可能睡着了，或者 ${PRODUCT_NAME} 没在运行。手机没法远程唤醒它。`
 
 /**
  * 公网配对的到期提醒。只有公网、读到了到期时间、且剩余不超过 7 天才返回文案；

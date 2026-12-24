@@ -14,7 +14,7 @@ afterEach(async () => {
 })
 
 test.serial('in-process shutdown waits for stdout drain and callback before exit', async () => {
-  const isolatedDir = await mkdtemp(join(tmpdir(), 'cc-haha-shutdown-direct-'))
+  const isolatedDir = await mkdtemp(join(tmpdir(), 'agentmates-shutdown-direct-'))
   const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
   const originalHome = process.env.HOME
   const originalNonessentialTraffic =
@@ -78,7 +78,7 @@ test.serial('in-process shutdown waits for stdout drain and callback before exit
 })
 
 test('subprocess shutdown exits only after pending stdout is flushed', async () => {
-  tempDir = await mkdtemp(join(tmpdir(), 'cc-haha-shutdown-drain-'))
+  tempDir = await mkdtemp(join(tmpdir(), 'agentmates-shutdown-drain-'))
   const markerPath = join(tempDir, 'write-callback-completed')
   const processModule = pathToFileURL(resolve('src/utils/process.ts')).href
   const shutdownModule = pathToFileURL(
@@ -117,7 +117,7 @@ test('subprocess shutdown exits only after pending stdout is flushed', async () 
         CI: '1',
         HOME: tempDir,
         CLAUDE_CONFIG_DIR: join(tempDir, '.claude'),
-        CC_HAHA_SKIP_DOTENV: '1',
+        ECHOFLOW_SKIP_DOTENV: '1',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         DISABLE_AUTOUPDATER: '1',
         DISABLE_TELEMETRY: '1',
@@ -138,7 +138,7 @@ test('subprocess shutdown exits only after pending stdout is flushed', async () 
 }, 15_000)
 
 test('extended native cleanup preserves the full SessionEnd hook budget', async () => {
-  tempDir = await mkdtemp(join(tmpdir(), 'cc-haha-native-hook-budget-'))
+  tempDir = await mkdtemp(join(tmpdir(), 'agentmates-native-hook-budget-'))
   const markerPath = join(tempDir, 'events')
   const root = process.cwd()
   const code = `
@@ -163,7 +163,7 @@ test('extended native cleanup preserves the full SessionEnd hook budget', async 
   const child = Bun.spawn([process.execPath, '--no-env-file', '--preload', resolve('preload.ts'), '-e', code], {
     cwd: root,
     env: createSandboxedTestEnvironment(tempDir, {
-      NODE_ENV: 'production', CI: '1', CC_HAHA_SKIP_DOTENV: '1',
+      NODE_ENV: 'production', CI: '1', ECHOFLOW_SKIP_DOTENV: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', DISABLE_AUTOUPDATER: '1',
     }),
     stdout: 'ignore', stderr: 'pipe',

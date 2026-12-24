@@ -10,7 +10,7 @@ export function renderStaticDoc(record, records) {
   const resolve = (href) => {
     if (/^(?:https?:|mailto:|#)/i.test(href)) return href
     if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return null
-    const url = new URL(href, `https://code.echoflow.cn/${source}`)
+    const url = new URL(href, `https://agentmates.echoflow.cn/${source}`)
     const target = records.find((doc) => doc.sourcePath === `docs${decodeURIComponent(url.pathname)}`)
     return `${target?.path || url.pathname}${url.search}${url.hash}`
   }

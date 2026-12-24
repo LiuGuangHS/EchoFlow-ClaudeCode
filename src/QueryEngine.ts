@@ -1,14 +1,21 @@
 import { consumeSessionMessage, isPendingSessionMessage, getPendingScheduledTask } from './utils/sessionMessageInbox.js'
+
 import { feature } from 'bun:bundle'
+
 import type { ContentBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs'
+
 import { randomUUID } from 'crypto'
+
 import last from 'lodash-es/last.js'
+
 import {
   getSessionId,
   getMainThreadAgentType,
   isSessionPersistenceDisabled,
 } from 'src/bootstrap/state.js'
+
 import { isGoalLocalCommandOutputContent } from './goals/goalState.js'
+
 import type {
   PermissionMode,
   SDKCompactBoundaryMessage,
@@ -17,53 +24,88 @@ import type {
   SDKStatus,
   SDKUserMessageReplay,
 } from 'src/entrypoints/agentSdkTypes.js'
+
 import { accumulateUsage, updateUsage } from 'src/services/api/claude.js'
+
 import type { NonNullableUsage } from 'src/services/api/logging.js'
+
 import { EMPTY_USAGE } from 'src/services/api/logging.js'
+
 import stripAnsi from 'strip-ansi'
+
 import type { Command } from './commands.js'
+
 import { findCommand, getSlashCommandToolSkills } from './commands.js'
+
 import {
   COMMAND_NAME_TAG,
   LOCAL_COMMAND_STDERR_TAG,
   LOCAL_COMMAND_STDOUT_TAG,
 } from './constants/xml.js'
+
 import {
   getModelUsage,
   getTotalAPIDuration,
   getTotalCost,
 } from './cost-tracker.js'
+
 import type { CanUseToolFn } from './hooks/useCanUseTool.js'
+
 import { loadMemoryPrompt } from './memdir/memdir.js'
+
 import { hasAutoMemPathOverride } from './memdir/paths.js'
+
 import { query } from './query.js'
+
 import { categorizeRetryableAPIError, getRetryableAPIErrorDiagnostics } from './services/api/errors.js'
+
 import type { MCPServerConnection } from './services/mcp/types.js'
+
 import { getComputerUsePrompt } from './skills/bundled/computerUse.js'
+
 import type { AppState } from './state/AppState.js'
+
 import {
   type SDKStatusDetail,
   type Tools,
   type ToolUseContext,
   toolMatchesName,
 } from './Tool.js'
+
 import type { AgentDefinition } from './tools/AgentTool/loadAgentsDir.js'
+
 import { ASK_USER_QUESTION_TOOL_NAME } from './tools/AskUserQuestionTool/prompt.js'
+
 import { SYNTHETIC_OUTPUT_TOOL_NAME } from './tools/SyntheticOutputTool/SyntheticOutputTool.js'
+
 import type { Message, MessageOrigin } from './types/message.js'
+
 import type { OrphanedPermission, PromptSegment } from './types/textInputTypes.js'
+
 import { createAbortController } from './utils/abortController.js'
+
 import type { AttributionState } from './utils/commitAttribution.js'
+
 import { isComputerUseMCPServer, isComputerUseRuntimeTool } from './utils/computerUse/common.js'
+
 import { getGlobalConfig } from './utils/config.js'
+
 import { getCommandQueueSnapshot } from './utils/messageQueueManager.js'
+
 import { createAssistantMessage, createUserMessage, formatCommandInputTags } from './utils/messages.js'
+
 import { parseSlashCommand } from './utils/slashCommandParsing.js'
+
 import { createTranscriptTimingAccumulator } from './utils/usageAccounting.js'
+
 import { getCwd } from './utils/cwd.js'
+
 import { isBareMode, isEnvTruthy } from './utils/envUtils.js'
+
 import { canEnableUltracode, describeUltracodeRefusal } from './utils/workflows/ultracode.js'
+
 import { getFastModeState } from './utils/fastMode.js'
+
 import {
   type FileHistoryState,
   fileHistoryEnabled,
@@ -71,39 +113,51 @@ import {
   fileHistoryCompleteSnapshot,
   withFileHistoryCompletion,
 } from './utils/fileHistory.js'
+
 import {
   cloneFileStateCache,
   type FileStateCache,
 } from './utils/fileStateCache.js'
+
 import { headlessProfilerCheckpoint } from './utils/headlessProfiler.js'
+
 import { registerStructuredOutputEnforcement } from './utils/hooks/hookHelpers.js'
+
 import { getInMemoryErrors, logError } from './utils/log.js'
+
 import { countToolCalls, SYNTHETIC_MESSAGES } from './utils/messages.js'
+
 import {
   getMainLoopModel,
   parseUserSpecifiedModel,
 } from './utils/model/model.js'
+
 import { loadAllPluginsCacheOnly } from './utils/plugins/pluginLoader.js'
+
 import {
   type ProcessUserInputContext,
   type ProcessUserInputBaseResult,
   processUserInput,
 } from './utils/processUserInput/processUserInput.js'
+
 import { fetchSystemPromptParts } from './utils/queryContext.js'
+
 import { setCwd } from './utils/Shell.js'
+
 import {
   flushSessionStorage,
   recordTranscript,
 } from './utils/sessionStorage.js'
+
 import { asSystemPrompt } from './utils/systemPromptType.js'
+
 import { resolveThemeSetting } from './utils/systemTheme.js'
+
 import {
   shouldEnableThinkingByDefault,
   type ThinkingConfig,
 } from './utils/thinking.js'
 
-// Lazy: MessageSelector.tsx pulls React/ink; only needed for message filtering at query time
-/* eslint-disable @typescript-eslint/no-require-imports */
 const messageSelector =
   (): typeof import('src/components/MessageSelector.js') =>
     require('src/components/MessageSelector.js')
@@ -112,40 +166,39 @@ import {
   localCommandOutputToSDKAssistantMessage,
   toSDKCompactMetadata,
 } from './utils/messages/mappers.js'
+
 import {
   buildSystemInitMessage,
   sdkCompatToolName,
 } from './utils/messages/systemInit.js'
+
 import {
   getScratchpadDir,
   isScratchpadEnabled,
 } from './utils/permissions/filesystem.js'
-/* eslint-enable @typescript-eslint/no-require-imports */
+
 import {
   handleOrphanedPermission,
   isResultSuccessful,
   normalizeMessage,
 } from './utils/queryHelpers.js'
 
-// Dead code elimination: conditional import for coordinator mode
-/* eslint-disable @typescript-eslint/no-require-imports */
+import { readLegacyProductEnv } from './shared/brandCompatibility.js'
+
 const getCoordinatorUserContext: (
   mcpClients: ReadonlyArray<{ name: string }>,
   scratchpadDir?: string,
 ) => { [k: string]: string } = feature('COORDINATOR_MODE')
   ? require('./coordinator/coordinatorMode.js').getCoordinatorUserContext
   : () => ({})
-/* eslint-enable @typescript-eslint/no-require-imports */
 
-// Dead code elimination: conditional import for snip compaction
-/* eslint-disable @typescript-eslint/no-require-imports */
 const snipModule = feature('HISTORY_SNIP')
   ? (require('./services/compact/snipCompact.js') as typeof import('./services/compact/snipCompact.js'))
   : null
+
 const snipProjection = feature('HISTORY_SNIP')
   ? (require('./services/compact/snipProjection.js') as typeof import('./services/compact/snipProjection.js'))
   : null
-/* eslint-enable @typescript-eslint/no-require-imports */
 
 export type QueryEngineConfig = {
   cwd: string
@@ -193,17 +246,8 @@ export type QueryEngineConfig = {
   ) => { messages: Message[]; executed: boolean } | undefined
 }
 
-/**
- * QueryEngine owns the query lifecycle and session state for a conversation.
- * It extracts the core logic from ask() into a standalone class that can be
- * used by both the headless/SDK path and (in a future phase) the REPL.
- *
- * One QueryEngine per conversation. Each submitMessage() call starts a new
- * turn within the same conversation. State (messages, file cache, usage, etc.)
- * persists across turns.
- */
 type WorkerPresetState = { runtime?: Awaited<ReturnType<typeof import('./utils/swarm/teamWorkerPreset.js')['prepareTeamWorkerPreset']>>; activated: boolean }
-// ask() creates an engine per turn; SDK state accessors live for the worker session.
+
 const workerPresetSessions = new WeakMap<QueryEngineConfig['getAppState'], WorkerPresetState>()
 
 type PromptOptions = {
@@ -215,8 +259,6 @@ type PromptOptions = {
   promptSegments?: readonly PromptSegment[]
 }
 
-// Process hooks and normalize images once for the entire turn. Only split the
-// actual prompt, leaving hook output and image metadata in their own records.
 function promptRecords(user: ReturnType<typeof createUserMessage>, options?: PromptOptions) {
   const segments = options?.promptSegments
   if (!segments?.length) {
@@ -321,11 +363,11 @@ export class QueryEngine {
     } = this.config
 
     setCwd(cwd)
-    const selectedWorkerAgent = process.env.CC_HAHA_TEAM_WORKER === '1'
+    const selectedWorkerAgent = readLegacyProductEnv('TEAM_WORKER') === '1'
       ? agents.find(agent => agent.agentType === (getMainThreadAgentType() ?? getAppState().agent))
       : undefined
-    const workerAgent = selectedWorkerAgent ? { ...selectedWorkerAgent, agentType: process.env.CC_HAHA_TEAM_WORKER_PRESET_TYPE || selectedWorkerAgent.agentType, source: (process.env.CC_HAHA_TEAM_WORKER_PRESET_SOURCE || selectedWorkerAgent.source) as AgentDefinition['source'] } : undefined
-    if (process.env.CC_HAHA_TEAM_WORKER === '1' && !workerAgent) throw new Error('Approved team worker preset is unavailable')
+    const workerAgent = selectedWorkerAgent ? { ...selectedWorkerAgent, agentType: readLegacyProductEnv('TEAM_WORKER_PRESET_TYPE') || selectedWorkerAgent.agentType, source: (readLegacyProductEnv('TEAM_WORKER_PRESET_SOURCE') || selectedWorkerAgent.source) as AgentDefinition['source'] } : undefined
+    if (readLegacyProductEnv('TEAM_WORKER') === '1' && !workerAgent) throw new Error('Approved team worker preset is unavailable')
     let workerPreset = workerPresetSessions.get(getAppState)
     if (workerAgent && !workerPreset) {
       workerPreset = { activated: false }
@@ -473,7 +515,7 @@ export class QueryEngine {
       ),
     }
 
-    if (workerAgent && process.env.CC_HAHA_TEAM_WORKER_OMIT_CLAUDE_MD === '1') delete userContext.claudeMd
+    if (workerAgent && readLegacyProductEnv('TEAM_WORKER_OMIT_CLAUDE_MD') === '1') delete userContext.claudeMd
 
     // When an SDK caller provides a custom system prompt AND has set
     // CLAUDE_COWORK_MEMORY_PATH_OVERRIDE, inject the memory-mechanics prompt.
@@ -1494,13 +1536,6 @@ function readXmlTag(text: string, tag: string): string | null {
   return match?.[1]?.trim() ?? null
 }
 
-/**
- * Sends a single prompt to the Claude API and returns the response.
- * Assumes that claude is being used non-interactively -- will not
- * ask the user for permissions or further input.
- *
- * Convenience wrapper around QueryEngine for one-shot usage.
- */
 export async function* ask({
   commands,
   prompt,

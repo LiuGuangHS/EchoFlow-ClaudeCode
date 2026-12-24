@@ -1,4 +1,4 @@
-package app.cchaha.duty
+package app.agentmates.duty
 
 import android.content.BroadcastReceiver
 import android.content.Context

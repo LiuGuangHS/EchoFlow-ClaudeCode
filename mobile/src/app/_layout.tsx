@@ -14,6 +14,7 @@ import { useEffect } from 'react'
 import { Text } from '../ui/Text'
 import { installWebViewport } from '../ui/webKeyboard'
 import Constants, { ExecutionEnvironment } from 'expo-constants'
+import { PRODUCT_NAME } from '../config/productIdentity.generated'
 
 // web 预览：输入框的聚焦反馈由设计自己画（光标、描边），去掉浏览器默认的蓝色外框。
 if (Platform.OS === 'web' && typeof document !== 'undefined') {
@@ -58,7 +59,7 @@ function Navigation() {
         }}
       >
         <Text style={{ color: colors.ink, fontSize: 22 }}>
-          请安装 EchoFlow Code 原生 App
+          {`请安装 ${PRODUCT_NAME} 原生 App`}
         </Text>
         <Text style={{ color: colors.ink3, lineHeight: 24 }}>
           请使用项目生成的开发版或安装包，以启用原生连接保护。

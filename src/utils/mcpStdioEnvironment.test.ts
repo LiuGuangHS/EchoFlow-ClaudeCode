@@ -6,6 +6,7 @@ import {
   getMcpStdioEnvironment,
   resetMcpStdioEnvironmentCacheForTests,
 } from './mcpStdioEnvironment.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../shared/brandCompatibility.js'
 
 let tmpDir: string
 let originalEnv: {
@@ -13,7 +14,7 @@ let originalEnv: {
   PATH?: string
   SHELL?: string
   ZDOTDIR?: string
-  CC_HAHA_DISABLE_TERMINAL_SHELL_ENV?: string
+  ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV?: string
 }
 
 async function writeExecutable(filePath: string, content: string) {
@@ -51,10 +52,10 @@ describe('MCP stdio environment', () => {
       PATH: process.env.PATH,
       SHELL: process.env.SHELL,
       ZDOTDIR: process.env.ZDOTDIR,
-      CC_HAHA_DISABLE_TERMINAL_SHELL_ENV:
-        process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV,
+      ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV:
+        readLegacyProductEnv('DISABLE_TERMINAL_SHELL_ENV'),
     }
-    delete process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV
+    deleteEnvWithLegacy(process.env, 'DISABLE_TERMINAL_SHELL_ENV')
     resetMcpStdioEnvironmentCacheForTests()
   })
 

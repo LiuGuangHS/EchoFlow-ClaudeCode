@@ -1,0 +1,52 @@
+{
+  "brandName": "EchoFlow",
+  "shortName": "AgentMates",
+  "name": "EchoFlow AgentMates",
+  "slug": "agentmates",
+  "cliCommand": "agentmates",
+  "npmScope": "@echoflow",
+  "packages": {
+    "root": "@echoflow/agentmates-workspace",
+    "cli": "@echoflow/agentmates",
+    "desktop": "@echoflow/agentmates-desktop",
+    "mobile": "@echoflow/agentmates-mobile",
+    "adapters": "@echoflow/agentmates-adapters",
+    "site": "@echoflow/agentmates-site"
+  },
+  "storageName": "EchoFlow Code",
+  "configDir": "echoflow-code",
+  "appId": "com.echoflow.code.desktop",
+  "mobilePackage": "com.echoflow.code.mobile",
+  "mobileBundleId": "com.echoflow.code.mobile",
+  "scheme": "codemobile",
+  "protocol": "echoflowcode",
+  "envPrefix": "ECHOFLOW_",
+  "repoUrl": "https://github.com/LiuGuangHS/EchoFlow-AgentMates",
+  "repoSlug": "LiuGuangHS/EchoFlow-AgentMates",
+  "docsUrl": "https://agentmates.echoflow.cn",
+  "legacyRepoUrls": [
+    "https://github.com/LiuGuangHS/EchoFlow-ClaudeCode"
+  ],
+  "legacyDocsUrls": [
+    "https://code.echoflow.cn"
+  ],
+  "legacyDesktopNames": [
+    "EchoFlow Code",
+    "echoflow-code"
+  ],
+  "legacyDesktopPackageNames": [
+    "claude-code-desktop"
+  ],
+  "legacyMobileArtifactPrefixes": [
+    "echoflow-code-mobile"
+  ],
+  "legacyCliCommands": [
+    "echoflow-code"
+  ],
+  "mobileArtifactPrefix": "agentmates-mobile",
+  "adsPublisherId": "pub-1962125033823297",
+  "wordmark": {
+    "primary": "EchoFlow",
+    "accent": "AgentMates"
+  }
+}

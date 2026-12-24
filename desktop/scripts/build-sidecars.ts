@@ -1,6 +1,7 @@
 import { chmod, copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { assertPreparedCloudflared } from './prepare-cloudflared'
+import { LEGACY_COMPUTER_USE_EXECUTABLE_NAMES } from '../../src/shared/brandCompatibility'
 import { assertWindowsConsoleSubsystem } from './assert-windows-console-subsystem'
 import { buildNativeAgentDesktop } from './native-agent-desktop'
 import {
@@ -28,8 +29,8 @@ const binariesDir = path.join(desktopRoot, 'src-tauri', 'binaries')
 // `await buildCuHelper()` below) so it is initialized when that runs — a
 // `const` placed after the call site hits the temporal dead zone (ReferenceError).
 // SwiftPM names the resource bundle `${PackageName}_${TargetName}.bundle`.
-// Package stays `cu-helper`; the executable target is now `cc-haha-computer-use`.
-const CU_HELPER_RESOURCE_BUNDLE = 'cu-helper_cc-haha-computer-use.bundle'
+// Package stays `cu-helper`; the executable target is agentmates-computer-use.
+const CU_HELPER_RESOURCE_BUNDLE = 'cu-helper_agentmates-computer-use.bundle'
 
 const targetTriple =
   process.env.SIDECAR_TARGET_TRIPLE ||
@@ -62,11 +63,11 @@ await buildNativeAgentDesktop({ repoRoot, binariesDir, targetTriple })
 
 // 单一合并 sidecar：server / cli 共享一份 bun runtime + 共享依赖代码。
 // 调用方（Electron sidecar manager / legacy Tauri host / conversationService）
-// 通过第一个 positional 参数选择 'server' 或 'cli' 模式，详见 desktop/sidecars/claude-sidecar.ts。
+// 通过第一个 positional 参数选择 'server' 或 'cli' 模式，详见 desktop/sidecars/agentmates-sidecar.ts。
 await compileExecutable({
-  entrypoint: path.join(desktopRoot, 'sidecars/claude-sidecar.ts'),
-  outfileBase: path.join(binariesDir, `claude-sidecar-${targetTriple}`),
-  productName: 'Claude Code Sidecar',
+  entrypoint: path.join(desktopRoot, 'sidecars/agentmates-sidecar.ts'),
+  outfileBase: path.join(binariesDir, `agentmates-sidecar-${targetTriple}`),
+  productName: 'EchoFlow AgentMates Sidecar',
   bunTarget,
 })
 
@@ -74,7 +75,7 @@ if (bunTarget.startsWith('bun-windows-')) {
   await compileExecutable({
     entrypoint: path.join(desktopRoot, 'sidecars/installerStorageRecoveryMain.ts'),
     outfileBase: path.join(binariesDir, `installer-storage-recovery-${targetTriple}`),
-    productName: 'EchoFlow Code Installer Storage Recovery',
+    productName: 'EchoFlow AgentMates Installer Storage Recovery',
     bunTarget,
   })
 }
@@ -293,8 +294,8 @@ async function compileExecutable({
  *
  * The identifier is the reason this is not just `codesign -s -`. Ad-hoc signing
  * derives the identifier from the file name plus a content hash
- * (`claude-sidecar-aarch64-apple-darwin-5555…`), which never matches
- * `com.claude-code-haha.desktop.sidecar`. `ClientAttestation.swift` compares
+ * (`agentmates-sidecar-aarch64-apple-darwin-5555…`), which never matches
+ * frozen sidecar signing identifier (SIDECAR_SIGNING_IDENTIFIER). `ClientAttestation.swift` compares
  * that identifier exactly, so a hash-suffixed one makes every Computer Use call
  * fail closed with `unauthorized_client`.
  *
@@ -303,7 +304,7 @@ async function compileExecutable({
  * the policy, which is inherent to having no certificate.
  *
  * electron-builder must not overwrite this signature; `mac.signIgnore` in
- * package.json excludes `claude-sidecar-…` for exactly that reason. That also
+ * package.json excludes `agentmates-sidecar-…` for exactly that reason. That also
  * means entitlements are OUR job here — electron-builder's `entitlementsInherit`
  * never reaches a file it does not sign.
  */
@@ -358,7 +359,7 @@ async function signMacBinary(outputPath: string) {
  * `desktop/src-tauri/binaries/` so electron-builder packs them (the existing
  * `src-tauri/binaries/**` glob already covers both).
  *
- * The copy is byte-preserving (`cp -R`) so cu-helper's stable `dev.cchaha.cu-helper`
+ * The copy is byte-preserving (`cp -R`) so cu-helper's stable `frozen TCC bundle id`
  * Mach-O signature is left intact — we never strip or re-sign it here.
  */
 async function buildCuHelper(arch: CuHelperArch) {
@@ -391,15 +392,16 @@ async function buildCuHelper(arch: CuHelperArch) {
   // build.sh now emits the .app BUNDLE path (Screen Recording only works for a
   // real .app bundle subject, not a bare Mach-O). Copy the WHOLE bundle — the
   // resource bundle lives inside it at Contents/Resources/, and the spawnable
-  // executable is at Contents/MacOS/cc-haha-computer-use (see cuHelperBridge.ts).
-  const destApp = path.join(binariesDir, 'cc-haha-computer-use.app')
+  // executable is at Contents/MacOS/agentmates-computer-use (see cuHelperBridge.ts).
+  const destApp = path.join(binariesDir, 'agentmates-computer-use.app')
 
   // Remove any stale copies first (incl. ALL legacy bare-binary / bundle / old
   // -name artifacts) so `cp -R` does not nest into an existing dir.
   await Bun.spawn(
     ['rm', '-rf',
      destApp,
-     path.join(binariesDir, 'cc-haha-computer-use'),         // legacy bare binary
+     ...LEGACY_COMPUTER_USE_EXECUTABLE_NAMES.map(name => path.join(binariesDir, name)), // legacy bare binary cleanup
+     path.join(binariesDir, 'agentmates-computer-use'),          // stale bare binary cleanup
      path.join(binariesDir, 'cu-helper'),                    // legacy old-name binary
      path.join(binariesDir, CU_HELPER_RESOURCE_BUNDLE),      // legacy sibling bundle
      path.join(binariesDir, 'cu-helper_cu-helper.bundle')],

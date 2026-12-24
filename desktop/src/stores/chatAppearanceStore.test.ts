@@ -11,7 +11,7 @@ describe('chat appearance lifecycle', () => {
   afterEach(() => { dispose?.(); vi.restoreAllMocks() })
 
   it('restores preferences before rendering and resets only reading preferences', () => {
-    localStorage.setItem('cc-haha-app-zoom', '1.25')
+    localStorage.setItem('agentmates-app-zoom', '1.25')
     localStorage.setItem(CHAT_APPEARANCE_STORAGE_KEY, JSON.stringify({ version: 1, font: 'mono', fontSize: 20, width: 'wide' }))
     dispose = initializeChatAppearance()
     expect(document.documentElement.style.getPropertyValue('--chat-font-size')).toBe('20px')
@@ -21,7 +21,7 @@ describe('chat appearance lifecycle', () => {
     expect(JSON.parse(localStorage.getItem(CHAT_APPEARANCE_STORAGE_KEY)!).fontSize).toBe(24)
     useChatAppearanceStore.getState().resetAppearance()
     expect(useChatAppearanceStore.getState().appearance).toEqual(DEFAULT_CHAT_APPEARANCE)
-    expect(localStorage.getItem('cc-haha-app-zoom')).toBe('1.25')
+    expect(localStorage.getItem('agentmates-app-zoom')).toBe('1.25')
   })
 
   it('updates other windows without echoing writes and handles key removal', () => {

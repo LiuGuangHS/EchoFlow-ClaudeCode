@@ -16,6 +16,7 @@ import { getSettings_DEPRECATED } from '../../utils/settings/settings.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
 import { isPreapprovedHost } from './preapproved.js'
 import { makeSecondaryModelPrompt } from './prompt.js'
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 // Custom error classes for domain blocking
 class DomainBlockedError extends Error {
@@ -87,7 +88,7 @@ export function shouldSkipWebFetchPreflight(
   // Desktop sessions often route through third-party providers or constrained
   // corporate networks where Anthropic's domain preflight fails despite the
   // actual target URL being reachable through the configured provider path.
-  return Boolean(process.env.CC_HAHA_DESKTOP_SERVER_URL)
+  return Boolean(readLegacyProductEnv('DESKTOP_SERVER_URL'))
 }
 
 export function clearWebFetchCache(): void {

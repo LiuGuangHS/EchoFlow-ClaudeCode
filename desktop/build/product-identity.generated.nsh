@@ -1,4 +1,11 @@
-; GENERATED FROM product.json — do not edit.
-!define ECHOFLOW_PRODUCT_NAME "EchoFlow Code"
-!define ECHOFLOW_PRODUCT_SLUG "echoflow-code"
+; GENERATED FROM brand/product.json — do not edit.
+!define ECHOFLOW_PRODUCT_NAME "EchoFlow AgentMates"
+!define ECHOFLOW_PRODUCT_SLUG "agentmates"
+!define ECHOFLOW_STORAGE_NAME "EchoFlow Code"
+!define ECHOFLOW_PRODUCT_CONFIG_DIR "echoflow-code"
 !define ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME "claude-code-desktop"
+!define ECHOFLOW_LEGACY_PRODUCT_NAME "EchoFlow Code"
+!define ECHOFLOW_LEGACY_SLUG_PROFILE_NAME "echoflow-code"
+!define ECHOFLOW_LEGACY_PORTABLE_ENV "CC_HAHA_APP_PORTABLE_DIR"
+!define ECHOFLOW_LEGACY_PROCESS_CSV "agentmates-processes.csv"
+!define ECHOFLOW_LEGACY_SIDECAR_FINDSTR_ARGS "/C:"claude-sidecar-x86_64-pc-windows-msvc.exe" /C:"claude-sidecar-aarch64-pc-windows-msvc.exe" /C:"claude-sidecar.exe""

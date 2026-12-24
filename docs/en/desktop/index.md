@@ -1,13 +1,13 @@
 ---
 title: Desktop feature map
 nav_title: Feature map
-description: Feature map of the EchoFlow Code desktop app: sessions and permissions, diff review, Agent Teams, Dynamic Workflow, Computer Use, scheduled tasks, and phone or IM relay.
+description: Feature map of the EchoFlow AgentMates desktop app: sessions and permissions, diff review, Agent Teams, Dynamic Workflow, Computer Use, scheduled tasks, and phone or IM relay.
 order: 0
 ---
 
 # Desktop feature map
 
-EchoFlow Code is a local-first AI coding desktop client for macOS, Windows, and Linux. Choose your model, let the agent read and edit project files or run commands, and inspect permission requests, tool calls, and file-by-file diffs in one window. Projects and sessions sit on the left, the conversation in the middle, and files, diffs, and browser previews on the right. Agent Teams, Dynamic Workflow, scheduled tasks, and phone relay extend this workflow; each linked guide explains its platform and network limits.
+EchoFlow AgentMates is a local-first AI coding desktop client for macOS, Windows, and Linux. Choose your model, let the agent read and edit project files or run commands, and inspect permission requests, tool calls, and file-by-file diffs in one window. Projects and sessions sit on the left, the conversation in the middle, and files, diffs, and browser previews on the right. Agent Teams, Dynamic Workflow, scheduled tasks, and phone relay extend this workflow; each linked guide explains its platform and network limits.
 
 This page is a map, not a manual. One line per feature — click through for the details. If you haven't installed it or connected a model yet, start with [Get started](../start/index.md).
 

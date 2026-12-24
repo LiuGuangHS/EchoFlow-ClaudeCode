@@ -17,7 +17,7 @@ test('a desktop grant follows actual ACP and bundled CLI turns, revocation and s
     label: 'browser-runtime', seedProviders: false,
     source: createOfflineTestEnvironment({}, original), sourceConfigDir: original.CLAUDE_CONFIG_DIR,
     envOverrides: {
-      NODE_ENV: 'test', CC_HAHA_LOCAL_ACCESS_TOKEN: 'fixture-desktop', ECHOFLOW_AGY_EXECUTABLE: fixture,
+      NODE_ENV: 'test', ECHOFLOW_LOCAL_ACCESS_TOKEN: 'fixture-desktop', ECHOFLOW_AGY_EXECUTABLE: fixture,
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1',
       DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1', ENABLE_TOOL_SEARCH: 'false',
     },

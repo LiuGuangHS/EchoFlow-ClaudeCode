@@ -260,7 +260,7 @@ async function checkLandingContent(routes) {
   const appLinksPath = 'desktop/src/pages/settings/mobileAppLinks.ts'
   const landing = await fs.readFile(path.join(paths.repoDir, landingPath), 'utf8')
   const appLinks = await fs.readFile(path.join(paths.repoDir, appLinksPath), 'utf8')
-  const { docsUrl } = JSON.parse(await fs.readFile(path.join(paths.repoDir, 'product.json'), 'utf8'))
+  const { docsUrl } = JSON.parse(await fs.readFile(path.join(paths.repoDir, 'brand/product.json'), 'utf8'))
 
   const landingRoutes = [...landing.matchAll(/\broute:\s*'([^']+)'/g)].map((match) => match[1])
   if (landingRoutes.length === 0) {

@@ -1,9 +1,9 @@
 #!/usr/bin/env bun
 
 /**
- * Generates the product identity modules from `product.json`.
+ * Generates the product identity modules from `brand/product.json`.
  *
- * `product.json` owns the generated constants. `--check` also verifies the
+ * `brand/product.json` owns the generated constants. `--check` also verifies the
  * desktop and mobile packaging fields that must match this identity.
  *
  *   bun run scripts/generate-product-identity.ts            # write
@@ -13,43 +13,79 @@
 
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { LEGACY_SIDECAR_PREFIX } from '../src/shared/brandCompatibility'
+import { LEGACY_ENV_NAMES } from '../src/shared/brandCompatibility'
 
 export type ProductIdentity = {
+  brandName: string
+  shortName: string
   name: string
   slug: string
-  legacyDesktopPackageName: string
+  cliCommand: string
+  npmScope: string
+  packages: {
+    root: string
+    cli: string
+    desktop: string
+    mobile: string
+    adapters: string
+    site: string
+  }
+  storageName: string
   mobileArtifactPrefix: string
-  legacyMobileArtifactPrefix: string
   appId: string
   mobilePackage: string
   mobileBundleId: string
   scheme: string
   protocol: string
   repoUrl: string
+  repoSlug: string
   docsUrl: string
+  legacyRepoUrls: string[]
+  legacyDocsUrls: string[]
+  legacyDesktopNames: string[]
+  legacyDesktopPackageNames: string[]
+  legacyMobileArtifactPrefixes: string[]
+  legacyCliCommands: string[]
   envPrefix: string
-  legacyEnvPrefix: string
   configDir: string
   adsPublisherId: string
+  wordmark: {
+    primary: string
+    accent: string
+  }
 }
 
 export const TARGETS = [
   'src/utils/productIdentity.generated.ts',
   'desktop/src/lib/productIdentity.generated.ts',
   'mobile/src/config/productIdentity.generated.ts',
+  'src/shared/brandIdentity.generated.ts',
 ] as const
 
 export const NSIS_TARGET = 'desktop/build/product-identity.generated.nsh'
+export const PRODUCT_SOURCE = 'brand/product.json'
 
-const HEADER = '// GENERATED FROM product.json — do not edit. Run `bun run product:identity`.\n'
+const HEADER = '// GENERATED FROM brand/product.json — do not edit. Run `bun run product:identity`.\n'
 
 export function renderNsis(identity: ProductIdentity): string {
   const values = {
     ECHOFLOW_PRODUCT_NAME: identity.name,
     ECHOFLOW_PRODUCT_SLUG: identity.slug,
-    ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME: identity.legacyDesktopPackageName,
+    ECHOFLOW_STORAGE_NAME: identity.storageName,
+    ECHOFLOW_PRODUCT_CONFIG_DIR: identity.configDir,
+    ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME: identity.legacyDesktopPackageNames[0] ?? identity.slug,
+    ECHOFLOW_LEGACY_PRODUCT_NAME: identity.legacyDesktopNames[0] ?? identity.name,
+    ECHOFLOW_LEGACY_SLUG_PROFILE_NAME: identity.legacyDesktopNames.find(name => /^[a-z0-9][a-z0-9-]*$/.test(name)) ?? identity.configDir,
+    ECHOFLOW_LEGACY_PORTABLE_ENV: LEGACY_ENV_NAMES.APP_PORTABLE_DIR,
+    ECHOFLOW_LEGACY_PROCESS_CSV: 'agentmates-processes.csv',
+    ECHOFLOW_LEGACY_SIDECAR_FINDSTR_ARGS: [
+      `x86_64-pc-windows-msvc`,
+      `aarch64-pc-windows-msvc`,
+      '',
+    ].map(suffix => `/C:"${LEGACY_SIDECAR_PREFIX}${suffix ? `-${suffix}` : ''}.exe"`).join(' '),
   }
-  return '; GENERATED FROM product.json — do not edit.\n' + Object.entries(values)
+  return '; GENERATED FROM brand/product.json — do not edit.\n' + Object.entries(values)
     .map(([key, value]) => `!define ${key} "${value}"\n`).join('')
 }
 
@@ -66,32 +102,46 @@ export function render(identity: ProductIdentity): string {
     'export type ProductIdentity = typeof PRODUCT_IDENTITY',
     '',
     'export const PRODUCT_NAME = PRODUCT_IDENTITY.name',
+    'export const PRODUCT_SHORT_NAME = PRODUCT_IDENTITY.shortName',
+    'export const PRODUCT_BRAND_NAME = PRODUCT_IDENTITY.brandName',
     'export const PRODUCT_SLUG = PRODUCT_IDENTITY.slug',
+    'export const PRODUCT_CLI_COMMAND = PRODUCT_IDENTITY.cliCommand',
     'export const PRODUCT_APP_ID = PRODUCT_IDENTITY.appId',
     'export const PRODUCT_REPO_URL = PRODUCT_IDENTITY.repoUrl',
     'export const PRODUCT_ENV_PREFIX = PRODUCT_IDENTITY.envPrefix',
-    'export const PRODUCT_LEGACY_ENV_PREFIX = PRODUCT_IDENTITY.legacyEnvPrefix',
     'export const PRODUCT_CONFIG_DIR = PRODUCT_IDENTITY.configDir',
+    'export const PRODUCT_ALLOWED_DOCS_URLS = [PRODUCT_IDENTITY.docsUrl, ...PRODUCT_IDENTITY.legacyDocsUrls] as const',
     '',
   ].join('\n')
 }
 
 export function readIdentity(root: string): ProductIdentity {
-  const raw = JSON.parse(readFileSync(path.join(root, 'product.json'), 'utf8')) as ProductIdentity
+  const raw = JSON.parse(readFileSync(path.join(root, PRODUCT_SOURCE), 'utf8')) as ProductIdentity
   const required: Array<keyof ProductIdentity> = [
-    'name', 'slug', 'appId', 'mobilePackage', 'mobileBundleId', 'scheme',
-    'protocol', 'repoUrl', 'docsUrl', 'envPrefix', 'legacyEnvPrefix',
-    'configDir', 'adsPublisherId', 'legacyDesktopPackageName',
-    'mobileArtifactPrefix', 'legacyMobileArtifactPrefix',
+    'brandName', 'shortName', 'name', 'slug', 'cliCommand', 'npmScope', 'storageName',
+    'appId', 'mobilePackage', 'mobileBundleId', 'scheme',
+    'protocol', 'repoUrl', 'repoSlug', 'docsUrl', 'envPrefix',
+    'configDir', 'adsPublisherId', 'mobileArtifactPrefix',
   ]
-  const missing = required.filter(key => typeof raw[key] !== 'string' || raw[key].length === 0)
+  const missing = required.filter(key => typeof raw[key] !== 'string' || (raw[key] as string).length === 0)
   if (missing.length > 0) {
-    throw new Error(`product.json is missing required string fields: ${missing.join(', ')}`)
+    throw new Error(`${PRODUCT_SOURCE} is missing required string fields: ${missing.join(', ')}`)
   }
-  for (const key of ['name', 'slug', 'legacyDesktopPackageName'] as const) {
-    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(raw[key])) {
-      throw new Error(`product.json: ${key} is not a safe filesystem/installer name`)
+  for (const key of ['name', 'shortName', 'slug', 'cliCommand', 'storageName'] as const) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(raw[key] as string)) {
+      throw new Error(`${PRODUCT_SOURCE}: ${key} is not a safe filesystem/installer name`)
     }
+  }
+  for (const key of ['legacyRepoUrls', 'legacyDocsUrls', 'legacyDesktopNames', 'legacyDesktopPackageNames', 'legacyMobileArtifactPrefixes', 'legacyCliCommands'] as const) {
+    if (!Array.isArray(raw[key]) || raw[key].some(item => typeof item !== 'string' || item.length === 0)) {
+      throw new Error(`${PRODUCT_SOURCE}: ${key} must be a string array`)
+    }
+  }
+  if (!raw.packages || typeof raw.packages !== 'object') {
+    throw new Error(`${PRODUCT_SOURCE}: packages is required`)
+  }
+  if (!raw.wordmark || typeof raw.wordmark !== 'object') {
+    throw new Error(`${PRODUCT_SOURCE}: wordmark is required`)
   }
   return raw
 }
@@ -122,13 +172,26 @@ export function check(root: string, outDir = root): string[] {
     }
   }).map(([target]) => target)
   const packagingFields: Record<string, Record<string, string | string[]>> = {
+    'package.json': {
+      name: identity.packages.root,
+    },
     'desktop/package.json': {
-      name: identity.slug,
+      name: identity.packages.desktop,
       productName: identity.name,
-      'build.artifactName': `${identity.name.replaceAll(' ', '-')}-\${version}-\${os}-\${arch}.\${ext}`,
+      'build.artifactName': `${identity.name.replaceAll(' ', '-')}-${'${version}'}-${'${os}'}-${'${arch}'}.${'${ext}'}`,
       'build.productName': identity.name,
       'build.appId': identity.appId,
       'build.protocols.schemes': [identity.protocol],
+      'build.publish.0.repo': identity.repoSlug.split('/')[1]!,
+    },
+    'mobile/package.json': {
+      name: identity.packages.mobile,
+    },
+    'adapters/package.json': {
+      name: identity.packages.adapters,
+    },
+    'site/package.json': {
+      name: identity.packages.site,
     },
     'desktop/src-tauri/tauri.conf.json': {
       productName: identity.name,
@@ -149,7 +212,7 @@ export function check(root: string, outDir = root): string[] {
       for (const [field, value] of Object.entries(fields)) {
         const actual = field.split('.').reduce((entry, key) => entry?.[key], config)
         if (JSON.stringify(actual) !== JSON.stringify(value)) {
-          errors.push(`${file}: ${field} does not match product.json`)
+          errors.push(`${file}: ${field} does not match ${PRODUCT_SOURCE}`)
         }
       }
     } catch (error) {
@@ -158,8 +221,8 @@ export function check(root: string, outDir = root): string[] {
   }
   try {
     const cargo = Bun.TOML.parse(readFileSync(path.join(root, 'desktop/src-tauri/Cargo.toml'), 'utf8')) as { package: { name: string }, lib: { name: string } }
-    if (cargo.package.name !== identity.slug) errors.push('desktop/src-tauri/Cargo.toml: package.name does not match product.json')
-    if (cargo.lib.name !== `${identity.slug.replaceAll('-', '_')}_lib`) errors.push('desktop/src-tauri/Cargo.toml: lib.name does not match product.json')
+    if (cargo.package.name !== identity.slug) errors.push(`desktop/src-tauri/Cargo.toml: package.name does not match ${PRODUCT_SOURCE}`)
+    if (cargo.lib.name !== `${identity.slug.replaceAll('-', '_')}_lib`) errors.push(`desktop/src-tauri/Cargo.toml: lib.name does not match ${PRODUCT_SOURCE}`)
   } catch (error) {
     errors.push(`desktop/src-tauri/Cargo.toml: ${error instanceof Error ? error.message : String(error)}`)
   }
@@ -175,7 +238,7 @@ if (import.meta.main) {
       console.error(`[product-identity] identity inconsistencies:\n${stale.map(file => `- ${file}`).join('\n')}`)
       process.exit(1)
     }
-    console.log('[product-identity] generated files match product.json')
+    console.log('[product-identity] generated files match brand/product.json')
   } else {
     const outDir = args.find(arg => !arg.startsWith('--'))
     for (const file of generate(root, outDir)) console.log(`[product-identity] wrote ${file}`)

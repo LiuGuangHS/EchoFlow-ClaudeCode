@@ -1,6 +1,7 @@
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import { readLegacyProductEnv } from '../../src/shared/brandCompatibility'
 
 export type RecentProject = {
   projectPath: string
@@ -97,7 +98,7 @@ export class AdapterHttpClient {
       .map(resolveExistingProjectPath)
       .filter((value): value is string => Boolean(value))
     this.localAccessToken = options?.localAccessToken?.trim() ||
-      process.env.CC_HAHA_LOCAL_ACCESS_TOKEN?.trim() ||
+      readLegacyProductEnv('LOCAL_ACCESS_TOKEN')?.trim() ||
       null
   }
 

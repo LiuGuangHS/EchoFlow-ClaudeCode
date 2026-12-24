@@ -9,7 +9,7 @@ order: 5
 
 A long task is running on your computer and you need to step away. Open **Phone connection** in the desktop's left sidebar and scan with your phone browser to see the same session, answer questions, and respond to permission requests. The work still runs on the computer.
 
-Check [EchoFlow Releases](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest) and the [phone connection guide](../desktop/remote.md) for EchoFlow mobile distribution status; upstream APKs and TestFlight groups are not EchoFlow installation channels. The upstream mobile implementation requires desktop v0.7.6 or later, not an EchoFlow version promise. The steps below use the phone browser, with no app installation required. Connect directly on the same Wi-Fi, or use the desktop-managed Cloudflare tunnel while away; no phone VPN is needed.
+Check [EchoFlow Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest) and the [phone connection guide](../desktop/remote.md) for EchoFlow mobile distribution status; upstream APKs and TestFlight groups are not EchoFlow installation channels. The upstream mobile implementation requires desktop v0.7.6 or later, not an EchoFlow version promise. The steps below use the phone browser, with no app installation required. Connect directly on the same Wi-Fi, or use the desktop-managed Cloudflare tunnel while away; no phone VPN is needed.
 
 ## Before you start
 

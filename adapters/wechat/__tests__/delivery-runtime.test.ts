@@ -26,7 +26,7 @@ beforeEach(async () => {
     HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: home,
     ADAPTER_DEFAULT_PROJECT_DIR: home, ADAPTER_ALLOWED_PROJECT_ROOTS: home, ADAPTER_SERVER_URL: 'ws://fixture.invalid',
     WECHAT_ACCOUNT_ID: 'fixture-account', WECHAT_BOT_TOKEN: 'fixture-token', WECHAT_BASE_URL: base,
-    CC_HAHA_LOCAL_ACCESS_TOKEN: '',
+    ECHOFLOW_LOCAL_ACCESS_TOKEN: '',
   }
   savedEnv = new Map(Object.keys(env).map(key => [key, process.env[key]]))
   Object.assign(process.env, env)

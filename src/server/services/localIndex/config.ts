@@ -1,6 +1,7 @@
 import { join } from 'node:path'
-import { getCcHahaDir } from '../../../utils/envUtils.js'
+import { getInternalStorageDir } from '../../../utils/envUtils.js'
 import type { LocalIndexMode } from './types.js'
+import { readLegacyProductEnv } from '../../../shared/brandCompatibility.js'
 
 export const LOCAL_INDEX_INVALID_MODE = 'LOCAL_INDEX_INVALID_MODE' as const
 
@@ -10,7 +11,7 @@ export type LocalIndexModeResolution = {
 }
 
 export function resolveLocalIndexMode(
-  value = process.env.CC_HAHA_LOCAL_INDEX,
+  value = readLegacyProductEnv('LOCAL_INDEX'),
 ): LocalIndexModeResolution {
   // SQLite is the normal product read path. Explicit modes remain available
   // only for deterministic parity/fallback tests and emergency diagnosis.
@@ -27,5 +28,5 @@ export function resolveLocalIndexMode(
 }
 
 export function getLocalIndexDatabasePath(): string {
-  return join(getCcHahaDir(), 'db', 'index-v1.sqlite')
+  return join(getInternalStorageDir(), 'db', 'index-v1.sqlite')
 }

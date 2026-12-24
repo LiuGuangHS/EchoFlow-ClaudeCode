@@ -3,6 +3,9 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { createSandboxedTestEnvironment } from '../pr/test-environment'
 import { buildEchoFlowOwnershipMarker, getEchoFlowInternalDir, resolveStorageBinding } from '../../src/utils/echoFlowConfigRoot.js'
+import { legacyEnvName } from '../../src/shared/brandCompatibility'
+import { LEGACY_INTERNAL_DIRNAMES } from '../../src/shared/brandCompatibility'
+
 
 /**
  * Quality-gate sandboxing for lanes that boot the real product server.
@@ -43,7 +46,7 @@ export const LIVE_PASSTHROUGH_ENV_NAMES = [
   'QUALITY_GATE_PROVIDER_AUTH_STRATEGY',
   'QUALITY_GATE_PROVIDER_BASE_URL',
   'QUALITY_GATE_PROVIDER_MODEL',
-  'CC_HAHA_SYSTEM_PROXY_URL',
+  legacyEnvName('SYSTEM_PROXY_URL'),
 ] as const
 
 export type UserStateFingerprint = Record<string, string>
@@ -135,11 +138,7 @@ export const GUARDED_USER_STATE_PATHS = [
   'echoflow-code/oauth.json',
   'echoflow-code/openai-oauth.json',
   'echoflow-code/grok-oauth.json',
-  'cc-haha/providers.json',
-  'cc-haha/settings.json',
-  'cc-haha/oauth.json',
-  'cc-haha/openai-oauth.json',
-  'cc-haha/grok-oauth.json',
+  ...LEGACY_INTERNAL_DIRNAMES.flatMap(dir => ['providers.json', 'settings.json', 'oauth.json', 'openai-oauth.json', 'grok-oauth.json'].map(file => `${dir}/${file}`)),
 ] as const
 
 /**
@@ -260,7 +259,7 @@ export function createQualityGateSandbox(options: {
 }): QualityGateSandbox {
   const source = options.source ?? process.env
   const sourceConfigDir = options.sourceConfigDir ?? realUserConfigDir(source)
-  const home = mkdtempSync(join(tmpdir(), `cc-haha-qa-${options.label}-`))
+  const home = mkdtempSync(join(tmpdir(), `agentmates-qa-${options.label}-`))
   const env = buildSandboxLaneEnv(home, options.envOverrides ?? {}, source)
   const configDir = env.CLAUDE_CONFIG_DIR
   const configSuffix = relative(home, configDir)

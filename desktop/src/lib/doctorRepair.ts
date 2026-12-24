@@ -8,29 +8,44 @@ import {
 import { APP_ZOOM_STORAGE_KEY, LEGACY_UI_ZOOM_STORAGE_KEY } from './appZoom'
 import { DESKTOP_PERSISTENCE_VERSION_KEY } from './persistenceMigrations'
 import { WORKSPACE_STORAGE_KEY } from './workspace/storageKey'
+import {
+  getLegacyDesktopStorageKeys,
+  INTERMEDIATE_DESKTOP_STORAGE_KEYS,
+  LEGACY_STORAGE_KEY_MAP,
+} from '../../../src/shared/brandCompatibility'
 
-export const SAFE_DOCTOR_STORAGE_KEYS = [
-  'cc-haha-open-tabs',
-  'cc-haha-session-runtime',
+const CURRENT_SAFE_DOCTOR_STORAGE_KEYS = [
+  'agentmates-open-tabs',
+  'agentmates-session-runtime',
   THEME_STORAGE_KEY,
-  // Clear both appearance halves and the legacy keys so a later migration
-  // cannot restore an old preference after an explicit reset.
   FOLLOW_SYSTEM_THEME_STORAGE_KEY,
   LIGHT_THEME_STORAGE_KEY,
   DARK_THEME_STORAGE_KEY,
-  'cc-haha-theme',
-  'cc-haha-follow-system-theme',
-  'cc-haha-light-theme',
-  'cc-haha-dark-theme',
-  'cc-haha-locale',
+  INTERMEDIATE_DESKTOP_STORAGE_KEYS.theme,
+  INTERMEDIATE_DESKTOP_STORAGE_KEYS.followSystemTheme,
+  INTERMEDIATE_DESKTOP_STORAGE_KEYS.lightTheme,
+  INTERMEDIATE_DESKTOP_STORAGE_KEYS.darkTheme,
+  LEGACY_STORAGE_KEY_MAP.theme,
+  LEGACY_STORAGE_KEY_MAP.followSystemTheme,
+  LEGACY_STORAGE_KEY_MAP.lightTheme,
+  LEGACY_STORAGE_KEY_MAP.darkTheme,
+  LEGACY_STORAGE_KEY_MAP.locale,
   APP_ZOOM_STORAGE_KEY,
   LEGACY_UI_ZOOM_STORAGE_KEY,
-  // Regenerable by the same standard as the open-tab list: it holds panel
-  // layout and tab descriptors, never content. Leaving it out would mean a
-  // corrupt entry has no documented way to be cleared.
   WORKSPACE_STORAGE_KEY,
-  DESKTOP_PERSISTENCE_VERSION_KEY,
 ] as const
+
+export const SAFE_DOCTOR_STORAGE_KEYS = [
+  ...new Set<string>([
+    ...CURRENT_SAFE_DOCTOR_STORAGE_KEYS,
+    ...CURRENT_SAFE_DOCTOR_STORAGE_KEYS.flatMap(key => getLegacyDesktopStorageKeys(key)),
+    'agentmates-theme-preferences',
+    'agentmates-locale',
+    'echoflow-code-locale',
+    ...getLegacyDesktopStorageKeys('agentmates-locale'),
+    DESKTOP_PERSISTENCE_VERSION_KEY,
+  ]),
+]
 
 type DoctorStorage = Pick<Storage, 'getItem' | 'removeItem'>
 

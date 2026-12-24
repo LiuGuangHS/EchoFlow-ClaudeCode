@@ -404,7 +404,7 @@ describe('release desktop workflow', () => {
     }
 
     expect(desktopPackage.description).toBeTruthy()
-    expect(desktopPackage.homepage).toBe('https://github.com/LiuGuangHS/EchoFlow-ClaudeCode')
+    expect(desktopPackage.homepage).toBe('https://github.com/LiuGuangHS/EchoFlow-AgentMates')
     expect(desktopPackage.author?.name).toBe('LiuGuangHS')
     expect(desktopPackage.author?.email).toBe('zhijun2003@users.noreply.github.com')
     expect(desktopPackage.build?.linux?.maintainer)
@@ -514,7 +514,7 @@ describe('release desktop workflow', () => {
     expect(importIdentityStep).toContain('echo "ECHOFLOW_CI_KEYCHAIN=$keychain_path" >> "$GITHUB_ENV"')
     expect(signedBuildStep).toContain('export CSC_KEYCHAIN="${ECHOFLOW_CI_KEYCHAIN:?macOS signing keychain was not prepared}"')
     // All three signers must consume the exact identity selected from the imported keychain.
-    for (const key of ['ECHOFLOW_SIGN_IDENTITY', 'CC_HAHA_SIGN_IDENTITY', 'CSC_NAME']) {
+    for (const key of ['ECHOFLOW_SIGN_IDENTITY', 'CSC_NAME']) {
       expect(importIdentityStep).toContain(`echo "${key}=$identity" >> "$GITHUB_ENV"`)
     }
     expect(signedBuildStep).not.toContain('CSC_LINK:')
@@ -592,7 +592,7 @@ describe('release desktop workflow', () => {
     expect(caller.jobs['publish-release'].with.macos_signing).toBe("${{ vars.MACOS_SIGNING_MODE || 'unsigned' }}")
     const prepare = extractStep(readReleaseWorkflow(), 'Select unsigned macOS native runtime identities')
     expect(prepare).toContain("needs.signing-preflight.outputs.macos_signed == 'false'")
-    for (const assignment of ['ECHOFLOW_SIGN_IDENTITY=-', 'CC_HAHA_SIGN_IDENTITY=-', 'ECHOFLOW_MACOS_SIGNING_MODE=unsigned']) {
+    for (const assignment of ['ECHOFLOW_SIGN_IDENTITY=-', 'ECHOFLOW_MACOS_SIGNING_MODE=unsigned']) {
       expect(prepare).toContain(assignment)
     }
     expect(readReleaseWorkflow().indexOf('Select unsigned macOS native runtime identities')).toBeLessThan(readReleaseWorkflow().indexOf('- name: Build sidecars'))
@@ -789,7 +789,7 @@ describe('release desktop workflow', () => {
     const { build } = JSON.parse(readFileSync('desktop/package.json', 'utf8'))
     expect(stageApplicationStep).toContain(`${build.productName}.exe`)
     expect(restoreApplicationStep).toContain(`${build.productName}.exe`)
-    expect(stageApplicationStep).toContain('claude-sidecar-${{ matrix.target_triple }}.exe')
+    expect(stageApplicationStep).toContain('agentmates-sidecar-${{ matrix.target_triple }}.exe')
     expect(stageApplicationStep).toContain('agent-desktop.exe')
     expect(stageApplicationStep).toContain('Copy-Item -LiteralPath $agentDesktopExecutable')
     expect(stageApplicationStep).not.toContain('rg.exe')
@@ -811,10 +811,10 @@ describe('release desktop workflow', () => {
     expect(refreshMetadataStep).toContain('scripts/refresh-windows-update-metadata.ts')
     expect(refreshMetadataStep).toContain('desktop/build-artifacts/electron/latest.yml')
     expect(applicationConfiguration).toContain(`<pe-file path="${build.productName}.exe">`)
-    expect(applicationConfiguration).toContain('<pe-file path="claude-sidecar-*.exe">')
+    expect(applicationConfiguration).toContain('<pe-file path="agentmates-sidecar-*.exe">')
     expect(applicationConfiguration).toContain('<pe-file path="agent-desktop.exe">')
     expect(applicationConfiguration).not.toContain('rg.exe')
-    expect(installerConfiguration).toContain('<pe-file path="EchoFlow-Code-*-win-*.exe">')
+    expect(installerConfiguration).toContain('<pe-file path="EchoFlow-AgentMates-*-win-*.exe">')
     const stageInstallerStep = extractStep(workflow, 'Stage unsigned Windows installer')
     for (const row of releaseMatrix().filter(row => row.label.startsWith('Windows-'))) {
       const staged = stageInstallerStep?.match(/\$installerName = "([^"]+)"/)?.[1]
@@ -852,7 +852,7 @@ describe('release desktop workflow', () => {
     expect(buildJob).toContain('builder_args: --win nsis --arm64')
     expect(buildJob).toContain('builder_args: --linux AppImage deb rpm --x64')
     expect(buildJob).toContain('builder_args: --linux AppImage deb rpm --arm64')
-    expect(buildJob).toContain('EchoFlow-Code-${APP_VERSION}-win-arm64.exe')
+    expect(buildJob).toContain('EchoFlow-AgentMates-${APP_VERSION}-win-arm64.exe')
     expect(buildJob).toContain('Upload release artifacts for final publish')
     // Blockmaps ship with installers so installed clients can use differential updates.
     expect(extractStep(buildJob ?? '', 'Upload release artifacts for final publish')).toContain('desktop/build-artifacts/electron/*.blockmap')
@@ -914,14 +914,14 @@ describe('release desktop workflow', () => {
           env: {
             PATH: `${fakeBin}:${process.env.PATH}`,
             HOME: directory,
-            GITHUB_REPOSITORY: 'NanmiCoder/cc-haha',
+            GITHUB_REPOSITORY: 'fixture-org/upstream-repo',
             FAKE_GH_MODE: scenario.mode,
             FAKE_GH_LOG: log,
           },
         })
         const output = `${result.stdout.toString()}${result.stderr.toString()}`
         expect(result.exitCode, `${scenario.mode}: ${output}`).toBe(scenario.code)
-        expect(readFileSync(log, 'utf8')).toBe("api repos/NanmiCoder/cc-haha/releases/tags/v0.7.7 --jq .draft\n")
+        expect(readFileSync(log, 'utf8')).toBe("api repos/fixture-org/upstream-repo/releases/tags/v0.7.7 --jq .draft\n")
         if (scenario.mode === 'published') {
           expect(output).toContain('::error::Refusing to overwrite published release v0.7.7')
         }
@@ -949,7 +949,7 @@ elif [[ "$*" == *"--method DELETE"* ]]; then
   printf '{}'
 elif [[ "$*" == *"/releases/42/assets?"* ]]; then
   if [[ "$*" == *"--paginate --slurp" ]]; then printf '%s\\n' "$FAKE_UPLOADED_ASSETS"
-  else printf '[{"id":99,"name":"EchoFlow-Code-1.2.3-win-x64.exe"},{"id":100,"name":"latest-mac.yml"}]'; fi
+  else printf '[{"id":99,"name":"EchoFlow-AgentMates-1.2.3-win-x64.exe"},{"id":100,"name":"latest-mac.yml"}]'; fi
 elif [[ "$*" == *"/releases/42"* ]]; then
   printf '%s\\n' "$FAKE_RELEASE"
 elif [[ "$*" == *"/releases?"* ]]; then
@@ -965,15 +965,15 @@ fi
 `)
     chmodSync(join(fakeBin, 'gh'), 0o755)
     const release = { id: 42, tag_name: 'v1.2.3', draft: true }
-    const metadata = { name: 'EchoFlow Code v1.2.3', body: 'Fixture release\n\nSecond paragraph.\n', prerelease: false }
+    const metadata = { name: 'EchoFlow AgentMates v1.2.3', body: 'Fixture release\n\nSecond paragraph.\n', prerelease: false }
     const log = join(directory, 'gh.log')
     const output = join(directory, 'output')
     const receiptPath = join(directory, 'desktop-release-receipt.json')
     const releaseSha = '1'.repeat(40)
     const workflowSha = '2'.repeat(40)
     const assets = [
-      ['EchoFlow-Code-1.2.3-win-x64.exe', 'fixture installer'],
-      ['EchoFlow-Code-1.2.3-win-x64.exe.blockmap', 'fixture blockmap'],
+      ['EchoFlow-AgentMates-1.2.3-win-x64.exe', 'fixture installer'],
+      ['EchoFlow-AgentMates-1.2.3-win-x64.exe.blockmap', 'fixture blockmap'],
       ['latest.yml', 'fixture metadata'],
     ].map(([name, contents]) => ({ name, digest: `sha256:${new Bun.CryptoHasher('sha256').update(contents).digest('hex')}`, state: 'uploaded' }))
     const run = (name: string, overrides: Record<string, string> = {}) => {
@@ -1026,8 +1026,8 @@ fi
       const metadataDir = join(directory, 'artifacts/update-metadata-standard')
       mkdirSync(assetsDir, { recursive: true })
       mkdirSync(metadataDir, { recursive: true })
-      writeFileSync(join(assetsDir, 'EchoFlow-Code-1.2.3-win-x64.exe'), 'fixture installer')
-      writeFileSync(join(assetsDir, 'EchoFlow-Code-1.2.3-win-x64.exe.blockmap'), 'fixture blockmap')
+      writeFileSync(join(assetsDir, 'EchoFlow-AgentMates-1.2.3-win-x64.exe'), 'fixture installer')
+      writeFileSync(join(assetsDir, 'EchoFlow-AgentMates-1.2.3-win-x64.exe.blockmap'), 'fixture blockmap')
       writeFileSync(join(metadataDir, 'latest.yml'), 'fixture metadata')
       const upload = 'Publish existing GitHub release by ID'
       const uploaded = run(upload)
@@ -1047,9 +1047,9 @@ fi
       expect(uploaded.log).toContain('--method DELETE repos/fixture/release/releases/assets/99')
       expect(uploaded.log).toContain('--method DELETE repos/fixture/release/releases/assets/100')
       expect(run(upload, { MACOS_SIGNED: 'true' }).log).not.toContain('--method DELETE repos/fixture/release/releases/assets/100')
-      expect(uploaded.log).toContain('https://uploads.github.com/repos/fixture/release/releases/42/assets?name=EchoFlow-Code-1.2.3-win-x64.exe')
+      expect(uploaded.log).toContain('https://uploads.github.com/repos/fixture/release/releases/42/assets?name=EchoFlow-AgentMates-1.2.3-win-x64.exe')
       expect(uploaded.log).toContain('assets?name=latest.yml')
-      expect(uploaded.log).toContain('assets?name=EchoFlow-Code-1.2.3-win-x64.exe.blockmap')
+      expect(uploaded.log).toContain('assets?name=EchoFlow-AgentMates-1.2.3-win-x64.exe.blockmap')
       expect(uploaded.log).not.toContain('draft=false')
       expect(uploaded.log.indexOf('--method DELETE')).toBeLessThan(uploaded.log.indexOf('--method POST'))
 
@@ -1134,7 +1134,7 @@ fi
     expect(gateRun).toContain('exit 1')
 
     const laneChecks: Record<string, string[]> = {
-      'verify-governance': ['check:policy', 'check:upstream-content', 'check:product-identity'],
+      'verify-governance': ['check:policy', 'check:upstream-content', 'check:product-identity', 'check:brand-policy'],
       'verify-runtime': ['check:server', 'check:agent-flow', 'check:adapters'],
       'verify-desktop': ['check:desktop', 'check:persistence-upgrade'],
     }
@@ -1289,24 +1289,24 @@ fi
     }
 
     expect(releaseAssets.sort()).toEqual([
-      `EchoFlow-Code-${version}-linux-arm64.AppImage`,
-      `EchoFlow-Code-${version}-linux-arm64.deb`,
-      `EchoFlow-Code-${version}-linux-aarch64.rpm`,
-      `EchoFlow-Code-${version}-linux-x86_64.AppImage`,
-      `EchoFlow-Code-${version}-linux-amd64.deb`,
-      `EchoFlow-Code-${version}-linux-x86_64.rpm`,
-      `EchoFlow-Code-${version}-win-arm64.exe`,
-      `EchoFlow-Code-${version}-win-arm64.exe.blockmap`,
-      `EchoFlow-Code-${version}-win-x64.exe`,
-      `EchoFlow-Code-${version}-win-x64.exe.blockmap`,
-      `EchoFlow-Code-${version}-mac-arm64.dmg`,
-      `EchoFlow-Code-${version}-mac-arm64.dmg.blockmap`,
-      `EchoFlow-Code-${version}-mac-x64.dmg`,
-      `EchoFlow-Code-${version}-mac-x64.dmg.blockmap`,
-      `EchoFlow-Code-${version}-mac-arm64.zip`,
-      `EchoFlow-Code-${version}-mac-arm64.zip.blockmap`,
-      `EchoFlow-Code-${version}-mac-x64.zip`,
-      `EchoFlow-Code-${version}-mac-x64.zip.blockmap`,
+      `EchoFlow-AgentMates-${version}-linux-arm64.AppImage`,
+      `EchoFlow-AgentMates-${version}-linux-arm64.deb`,
+      `EchoFlow-AgentMates-${version}-linux-aarch64.rpm`,
+      `EchoFlow-AgentMates-${version}-linux-x86_64.AppImage`,
+      `EchoFlow-AgentMates-${version}-linux-amd64.deb`,
+      `EchoFlow-AgentMates-${version}-linux-x86_64.rpm`,
+      `EchoFlow-AgentMates-${version}-win-arm64.exe`,
+      `EchoFlow-AgentMates-${version}-win-arm64.exe.blockmap`,
+      `EchoFlow-AgentMates-${version}-win-x64.exe`,
+      `EchoFlow-AgentMates-${version}-win-x64.exe.blockmap`,
+      `EchoFlow-AgentMates-${version}-mac-arm64.dmg`,
+      `EchoFlow-AgentMates-${version}-mac-arm64.dmg.blockmap`,
+      `EchoFlow-AgentMates-${version}-mac-x64.dmg`,
+      `EchoFlow-AgentMates-${version}-mac-x64.dmg.blockmap`,
+      `EchoFlow-AgentMates-${version}-mac-arm64.zip`,
+      `EchoFlow-AgentMates-${version}-mac-arm64.zip.blockmap`,
+      `EchoFlow-AgentMates-${version}-mac-x64.zip`,
+      `EchoFlow-AgentMates-${version}-mac-x64.zip.blockmap`,
     ].sort())
     expect(listed(publishStep.match(/expected=\(([\s\S]*?)\)/)?.[1]).sort()).toEqual([...releaseAssets].sort())
 
@@ -1394,7 +1394,7 @@ fi
       {
         provider: 'github',
         owner: 'LiuGuangHS',
-        repo: 'EchoFlow-ClaudeCode',
+        repo: 'EchoFlow-AgentMates',
       },
     ])
     expect(desktopPackage.build.mac?.publish).toBeUndefined()
@@ -1432,8 +1432,8 @@ fi
     expect(desktopPackage.build.mac?.signIgnore).toEqual([
       '/Contents/Frameworks/.+\\.(?:pak|bin|dat|nib)$',
       '/Contents/Resources/.+\\.(?:asar|pak|bin|dat|icns|png|jpg|jpeg|gif|svg|ttf|woff|woff2)$',
-      'cc-haha-computer-use\\.app',
-      'claude-sidecar-[^/]+$',
+      'agentmates-computer-use\\.app',
+      'agentmates-sidecar-[^/]+$',
     ])
   })
 
@@ -1447,7 +1447,7 @@ fi
   // `ClientAttestation.swift` compares that identifier EXACTLY when it walks the
   // helper -> sidecar -> desktop process chain. If electron-builder re-signs the
   // sidecar it drops that flag, and codesign falls back to deriving the
-  // identifier from the file name (`claude-sidecar-aarch64-apple-darwin`), which
+  // identifier from the file name (`agentmates-sidecar-aarch64-apple-darwin`), which
   // never matches. So this test asserts the behaviour (real sidecar file names
   // are excluded) rather than the spelling of one array element.
   test('macOS signIgnore keeps electron-builder off the attested sidecar', () => {
@@ -1461,8 +1461,8 @@ fi
     // Both architectures ship under these names; ClientAttestation.swift accepts
     // exactly these two, so both must survive electron-builder's signing pass.
     for (const sidecar of [
-      '/Contents/Resources/app.asar.unpacked/src-tauri/binaries/claude-sidecar-aarch64-apple-darwin',
-      '/Contents/Resources/app.asar.unpacked/src-tauri/binaries/claude-sidecar-x86_64-apple-darwin',
+      '/Contents/Resources/app.asar.unpacked/src-tauri/binaries/agentmates-sidecar-aarch64-apple-darwin',
+      '/Contents/Resources/app.asar.unpacked/src-tauri/binaries/agentmates-sidecar-x86_64-apple-darwin',
     ]) {
       expect(
         patterns.some(p => p.test(sidecar)),
@@ -1475,7 +1475,7 @@ fi
     // ClientAttestation.swift's `sidecarIdentifier` has to move with it.
     expect(
       readFileSync('desktop/scripts/sign-identity.ts', 'utf8'),
-    ).toContain("SIDECAR_SIGNING_IDENTIFIER = 'com.claude-code-haha.desktop.sidecar'")
+    ).toContain("SIDECAR_SIGNING_IDENTIFIER = LEGACY_CU_HELPER_IDENTIFIERS.sidecarSigningId")
     expect(
       readFileSync('native/cu-helper/Sources/cu-helper/ClientAttestation.swift', 'utf8'),
     ).toContain('sidecarIdentifier = "com.claude-code-haha.desktop.sidecar"')
@@ -1524,24 +1524,24 @@ fi
     expect(installerHook).toContain('!macro customInit')
     expect(installerHook).toContain('!macro customCheckAppRunning')
     expect(installerHook).toContain('!macro customPageAfterChangeDir')
-    expect(installerHook).toContain('UAC_AsUser_Call Function CcHahaRecoverLegacy')
+    expect(installerHook).toContain('UAC_AsUser_Call Function AgentMatesRecoverLegacy')
     expect(installerHook).toContain('${UAC_IsInnerInstance}')
     expect(installerHook).toContain('recover-legacy-install-data.ps1')
     expect(installerHook).toContain('ReadRegStr $4 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation')
     expect(installerHook).toContain('ReadRegStr $5 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation')
-    expect(installerHook).toContain('Function CcHahaUninstallerParent')
-    expect(installerHook).toContain('Function CcHahaFinalInstallDir')
+    expect(installerHook).toContain('Function AgentMatesUninstallerParent')
+    expect(installerHook).toContain('Function AgentMatesFinalInstallDir')
     expect(installerHook).toContain('HKCU "${UNINSTALL_REGISTRY_KEY}" UninstallString')
     expect(installerHook).toContain('HKLM "${UNINSTALL_REGISTRY_KEY}" UninstallString')
     expect(installerHook).toContain('UNINSTALL_REGISTRY_KEY_2')
     expect(installerHook).toContain('ReadEnvStr $2 APPDATA')
     expect(installerHook).toContain('ReadEnvStr $3 USERPROFILE')
     expect(installerHook).toContain('ReadEnvStr $6 CLAUDE_CONFIG_DIR')
-    expect(installerHook).toContain('ReadEnvStr $7 CC_HAHA_APP_PORTABLE_DIR')
+    expect(installerHook).toContain('ReadEnvStr $7 ECHOFLOW_APP_PORTABLE_DIR')
     expect(installerHook).toContain('No registered installation needs legacy data recovery')
-    expect(installerHook).toContain('Var ccHahaPerUserInstallLocation')
-    expect(installerHook).toContain('Var ccHahaPerMachineInstallLocation')
-    expect(installerHook).toMatch(/!macro CcHahaRunLegacyRecovery[\s\S]*ReadRegStr \$ccHahaPerUserInstallLocation[\s\S]*\$ccHahaPerUserUninstallString == ""[\s\S]*No registered installation needs legacy data recovery[\s\S]*Call CcHahaRecoverLegacy/)
+    expect(installerHook).toContain('Var agentMatesPerUserInstallLocation')
+    expect(installerHook).toContain('Var agentMatesPerMachineInstallLocation')
+    expect(installerHook).toMatch(/!macro AgentMatesRunLegacyRecovery[\s\S]*ReadRegStr \$agentMatesPerUserInstallLocation[\s\S]*\$agentMatesPerUserUninstallString == ""[\s\S]*No registered installation needs legacy data recovery[\s\S]*Call AgentMatesRecoverLegacy/)
     expect(installerHook).toContain('SetErrorLevel 20')
     expect(installerHook).toContain('/SD IDOK')
     expect(installerHook).toContain('Quit')
@@ -1565,7 +1565,7 @@ fi
     expect(recoveryHelper).not.toContain('robocopy.exe')
     expect(recoveryHelper).not.toContain('function Copy-VerifiedTree')
     expect(recoveryHelper).toContain('Multiple distinct legacy data sources')
-    expect(recoveryHelper).toContain('Active CLAUDE_CONFIG_DIR is managed outside EchoFlow Code')
+    expect(recoveryHelper).toContain('Active CLAUDE_CONFIG_DIR is managed outside EchoFlow AgentMates')
     expect(recoveryHelper).toContain('Test-LexicalPathAtOrBelow')
     expect(recoveryHelper).toContain('-SharedInstallDirs @($PerMachineInstallDir)')
     expect(normalizedRecoveryHelper).toContain("function Invoke-LegacyRecovery {\n  param(\n    [Parameter(Mandatory = $true)][AllowEmptyCollection()][AllowEmptyString()][string[]]$InstallDirs")
@@ -1608,9 +1608,9 @@ fi
     expect(installerSmoke).toContain('$Stage completed successfully.')
     expect(installerSmoke).toContain('Fresh install did not create the application executable')
     expect(installerSmoke).toContain('Reinstall removed the application executable')
-    expect(installerSmoke).toContain("'中文 安装目录\\EchoFlow Code'")
+    expect(installerSmoke).toContain("'中文 安装目录\\EchoFlow AgentMates'")
     expect(installerSmoke).toContain('Invoke-InstalledApplicationSmoke')
-    expect(installerSmoke).toContain('CC_HAHA_ELECTRON_WINDOW_SMOKE_LOG')
+    expect(installerSmoke).toContain('ECHOFLOW_ELECTRON_WINDOW_SMOKE_LOG')
     expect(installerSmoke).toContain('desktop-server-state.json')
     expect(installerSmoke).toContain('"reason":"after-final-show"')
     expect(installerSmoke).toContain('"http://127.0.0.1:$port/health"')

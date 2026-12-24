@@ -7,7 +7,7 @@ order: 2
 
 # 环境变量
 
-EchoFlow Code 有两条配置路径：
+EchoFlow AgentMates 有两条配置路径：
 
 - 桌面端用户优先在 **设置 → 服务商** 中选择、测试并激活提供商。应用会管理对应的认证、模型映射和协议代理。
 - 从源码运行 CLI 时，可以使用 `.env`、Shell 环境变量或 Claude Code 的 `settings.json`。
@@ -59,7 +59,7 @@ AZURE_OPENAI_CODEX_DEPLOYMENT=your_codex_deployment
 | 变量 | 说明 |
 |------|------|
 | `CLAUDE_CONFIG_DIR` | 为桌面、CLI 和 IM 指定同一个绝对数据根目录；覆盖下表的平台默认目录。为空时使用默认值，适合便携模式和隔离测试 |
-| `CC_HAHA_TRACE_DIR` | 指定 Trace 的绝对目录。在采用统一数据根的版本中，默认使用 `<data-root>/echoflow-code/traces`，根外值须先迁移；v0.7.7 等旧版本允许直接写入根外目录。详见 [设置](../desktop/settings.md) |
+| `ECHOFLOW_TRACE_DIR`（兼容旧 `CC_HAHA_TRACE_DIR`） | 指定 Trace 的绝对目录。在采用统一数据根的版本中，默认使用 `<data-root>/echoflow-code/traces`，根外值须先迁移；v0.7.7 等旧版本允许直接写入根外目录。详见 [设置](../desktop/settings.md) |
 | `CLAUDE_CODE_FORCE_RECOVERY_CLI` | 设为 `1` 使用简化的 Recovery CLI |
 | `CLAUDE_CODE_SHELL_PREFIX` | 为 Bash 工具增加 Shell 前缀，例如 Windows 下的 `wsl -e bash -lc` |
 | `DISABLE_TELEMETRY` | 设为 `1` 禁用遥测 |
@@ -69,8 +69,8 @@ AZURE_OPENAI_CODEX_DEPLOYMENT=your_codex_deployment
 
 | 平台 | 默认数据根 |
 |---|---|
-| Windows | `%LOCALAPPDATA%/EchoFlow Code` |
-| macOS | `~/Library/Application Support/EchoFlow Code` |
+| Windows | `%LOCALAPPDATA%/EchoFlow AgentMates` |
+| macOS | `~/Library/Application Support/EchoFlow AgentMates` |
 | Linux | `${XDG_DATA_HOME:-~/.local/share}/echoflow-code` |
 
 `CLAUDE_CONFIG_DIR` 覆盖的是完整数据根，不是其中的 `echoflow-code` 子目录。旧 `~/.claude` 和 `cc-haha` 路径只用于迁移兼容；项目里的 `.claude` 仍是工作区配置，不属于用户数据根。

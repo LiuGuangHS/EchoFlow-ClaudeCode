@@ -38,6 +38,7 @@ import type {
 } from '../../utils/workflows/types.js'
 import { readWorkflowTranscriptProjection } from './workflowTranscriptProjection.js'
 import { ApiError } from '../middleware/errorHandler.js'
+import { LEGACY_PERSISTED_TAGS } from '../../shared/brandCompatibility.js'
 export type WorkflowDefinitionSummary = {
   name: string
   description: string
@@ -942,8 +943,9 @@ class WorkflowService {
     }
 
     const persisted = (
-      entry.type === 'echoflow-code-task-notification' ||
-      entry.type === 'cc-haha-task-notification'
+      entry.type === 'agentmates-task-notification' ||
+      entry.type === LEGACY_PERSISTED_TAGS.taskNotificationEntryPrevious ||
+      entry.type === LEGACY_PERSISTED_TAGS.taskNotificationEntry
     ) && isObjectRecord(entry.taskNotification)
       ? entry.taskNotification
       : undefined

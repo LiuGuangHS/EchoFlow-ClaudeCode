@@ -68,7 +68,7 @@ describe('settingsStore locale defaults', () => {
 
   it('keeps a stored locale override', async () => {
     mockSystemLanguages(['en-US'])
-    window.localStorage.setItem('cc-haha-locale', 'zh-TW')
+    window.localStorage.setItem('agentmates-locale', 'zh-TW')
 
     const { useSettingsStore } = await import('./settingsStore')
 
@@ -77,7 +77,7 @@ describe('settingsStore locale defaults', () => {
 
     useSettingsStore.getState().setLocale('jp')
 
-    expect(window.localStorage.getItem('cc-haha-locale')).toBe('jp')
+    expect(window.localStorage.getItem('agentmates-locale')).toBe('jp')
     expect(document.documentElement.lang).toBe('ja')
   })
 
@@ -100,7 +100,7 @@ describe('settingsStore locale defaults', () => {
     await vi.waitFor(() => {
       expect(setLocalePreference).toHaveBeenCalledWith('jp')
     })
-    expect(window.localStorage.getItem('cc-haha-locale')).toBe('jp')
+    expect(window.localStorage.getItem('agentmates-locale')).toBe('jp')
 
     vi.resetModules()
     mockSystemLanguages(['ko-KR'])
@@ -134,7 +134,7 @@ describe('settingsStore locale defaults', () => {
       )
     })
     expect(useSettingsStore.getState().locale).toBe('kr')
-    expect(window.localStorage.getItem('cc-haha-locale')).toBe('kr')
+    expect(window.localStorage.getItem('agentmates-locale')).toBe('kr')
   })
 
   it('applies a locale event from another desktop window', async () => {
@@ -184,7 +184,7 @@ describe('settingsStore UI zoom', () => {
   })
 
   it('hydrates from the app zoom storage key', async () => {
-    window.localStorage.setItem('cc-haha-app-zoom', '1.25')
+    window.localStorage.setItem('agentmates-app-zoom', '1.25')
 
     const { useSettingsStore } = await import('./settingsStore')
 
@@ -197,7 +197,7 @@ describe('settingsStore UI zoom', () => {
     useSettingsStore.getState().setUiZoom(1.25)
 
     await vi.waitFor(() => {
-      expect(window.localStorage.getItem('cc-haha-app-zoom')).toBe('1.25')
+      expect(window.localStorage.getItem('agentmates-app-zoom')).toBe('1.25')
     })
     expect(useSettingsStore.getState().uiZoom).toBe(1.25)
     expect(document.documentElement.getAttribute('data-app-zoom-percent')).toBe('125')
@@ -209,7 +209,7 @@ describe('settingsStore UI zoom', () => {
     useSettingsStore.getState().setUiZoom(9)
 
     await vi.waitFor(() => {
-      expect(window.localStorage.getItem('cc-haha-app-zoom')).toBe('2')
+      expect(window.localStorage.getItem('agentmates-app-zoom')).toBe('2')
     })
     expect(useSettingsStore.getState().uiZoom).toBe(2)
   })
@@ -1929,8 +1929,8 @@ describe('settingsStore theme persistence', () => {
 
     await useSettingsStore.getState().setTheme('warm-classic')
 
-    expect(window.localStorage.getItem('echoflow-code-theme')).toBe('warm-classic')
-    expect(window.localStorage.getItem('cc-haha-theme')).toBe('dark')
+    expect(window.localStorage.getItem('agentmates-theme')).toBe('warm-classic')
+    expect(window.localStorage.getItem('echoflow-code-theme')).toBeNull()
     expect(updateUser).not.toHaveBeenCalled()
     teardownTheme()
   })
@@ -1947,7 +1947,7 @@ describe('settingsStore delegates versioned theme intent', () => {
     expect(useUIStore.getState()).toMatchObject({ theme: 'white', followSystemTheme: true, darkTheme: 'ink-blue' })
     const write = vi.spyOn(Storage.prototype, 'setItem')
     await useSettingsStore.getState().setTheme('celadon', false)
-    const records = write.mock.calls.filter(([key]) => key === 'echoflow-code-theme-preferences').map(([, value]) => JSON.parse(value))
+    const records = write.mock.calls.filter(([key]) => key === 'agentmates-theme-preferences').map(([, value]) => JSON.parse(value))
     expect(records).toHaveLength(2)
     expect(records[0]).toMatchObject({ theme: 'celadon', followSystem: false, mirrorSync: { pending: true } })
     expect(records[1]).toMatchObject({ theme: 'celadon', followSystem: false, mirrorSync: { pending: false } })

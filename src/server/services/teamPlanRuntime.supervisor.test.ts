@@ -15,7 +15,7 @@ beforeEach(async () => {
   home = await realpath(await mkdtemp(join(tmpdir(), 'team-supervisor-')))
   process.env.HOME = home
   process.env.CLAUDE_CONFIG_DIR = home
-  process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV = '1'
+  process.env.ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV = '1'
   delete process.env.ECHOFLOW_CLAUDE_CODE_RUNTIME_CONFIG
   // The lead fixture's own model call lands mid-test, as it does on a loaded CI
   // runner. Assertions about members must not depend on when the lead speaks.

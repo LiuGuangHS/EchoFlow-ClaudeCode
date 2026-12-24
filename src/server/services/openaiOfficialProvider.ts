@@ -19,10 +19,11 @@ import {
   OPENAI_OFFICIAL_PROVIDER_ID,
   type SavedProvider,
 } from '../types/provider.js'
+import { currentEnvName } from '../../shared/brandCompatibility.js'
 
 export { OPENAI_OFFICIAL_PROVIDER_ID }
 export const OPENAI_OFFICIAL_PROVIDER_NAME = 'ChatGPT Official'
-export const OPENAI_OAUTH_PROVIDER_ENV_KEY = 'CC_HAHA_OPENAI_OAUTH_PROVIDER'
+export const OPENAI_OAUTH_PROVIDER_ENV_KEY = currentEnvName('OPENAI_OAUTH_PROVIDER')
 export const OPENAI_CODEX_OAUTH_FILE_ENV_KEY = 'OPENAI_CODEX_OAUTH_FILE'
 
 export function isOpenAIOfficialProviderId(

@@ -92,6 +92,7 @@ import { PublicAccessServer, isPublicAccessControlPath } from './publicAccess.js
 import { resolveRemoteAccessProxy, verifyRemoteAccessGateway } from './services/remoteAccessConnectivity.js'
 import { getMobilePushService, stopMobilePushServices } from './services/mobilePushRuntime.js'
 import { settleResponseOnRequestAbort } from './requestLifecycle.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../shared/brandCompatibility.js'
 
 function readArgValue(flag: string): string | undefined {
   const args = process.argv.slice(2)
@@ -279,9 +280,9 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
   // the sidecar "never started listening", this line splits that time from
   // the work below that still runs before Bun.serve binds (#1746).
   console.log(`[Server] modules loaded ${Math.round(performance.now())} ms after process start; binding ${host}:${port}`)
-  if (process.env.CC_HAHA_MIGRATION_VALIDATION === '1') migrationMaintenance.beginValidation()
+  if (readLegacyProductEnv('MIGRATION_VALIDATION') === '1') migrationMaintenance.beginValidation()
   if (!migrationMaintenance.isActive) enableConfigs()
-  const trustedRendererOrigin = resolveTrustedRendererOrigin(process.env.CC_HAHA_TRUSTED_RENDERER_ORIGIN)
+  const trustedRendererOrigin = resolveTrustedRendererOrigin(readLegacyProductEnv('TRUSTED_RENDERER_ORIGIN'))
   // Warm the synchronous disconnect-grace cache from managed settings so the
   // first client disconnect honors the configured value (issue #764).
   if (!migrationMaintenance.isActive) void refreshDisconnectGraceMs()
@@ -449,7 +450,7 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
             recover: quiesceServerRuntimeForRecovery,
             activate: async () => {
               migrationMaintenance.activateValidation()
-              delete process.env.CC_HAHA_MIGRATION_VALIDATION
+              deleteEnvWithLegacy(process.env, 'MIGRATION_VALIDATION')
               enableConfigs()
               void refreshDisconnectGraceMs()
               if (process.env.NODE_ENV !== 'test') {

@@ -26,6 +26,7 @@ import { buildOpenAICodexFetch } from '../../services/openaiAuth/fetch.js'
 import { clearOpenAIOAuthTokenCache } from '../../services/openaiAuth/storage.js'
 import { getTraceIndexDatabasePath } from '../services/localIndex/traceDatabase.js'
 import { ECHOFLOW_INTERNAL_DIR } from '../../utils/echoFlowConfigRoot.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 let tmpDir: string
 let originalConfigDir: string | undefined
@@ -46,9 +47,9 @@ async function waitForTrace(
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'trace-capture-'))
   originalConfigDir = process.env.CLAUDE_CONFIG_DIR
-  originalLocalIndexMode = process.env.CC_HAHA_LOCAL_INDEX
+  originalLocalIndexMode = readLegacyProductEnv('LOCAL_INDEX')
   process.env.CLAUDE_CONFIG_DIR = tmpDir
-  process.env.CC_HAHA_LOCAL_INDEX = 'on'
+  process.env.ECHOFLOW_LOCAL_INDEX = 'on'
   clearTraceCaptureStateForTests()
 })
 
@@ -60,9 +61,9 @@ afterEach(async () => {
     process.env.CLAUDE_CONFIG_DIR = originalConfigDir
   }
   if (originalLocalIndexMode === undefined) {
-    delete process.env.CC_HAHA_LOCAL_INDEX
+    deleteEnvWithLegacy(process.env, 'LOCAL_INDEX')
   } else {
-    process.env.CC_HAHA_LOCAL_INDEX = originalLocalIndexMode
+    process.env.ECHOFLOW_LOCAL_INDEX = originalLocalIndexMode
   }
   await fs.rm(tmpDir, { recursive: true, force: true })
 })
@@ -286,7 +287,7 @@ describe('trace capture service', () => {
     process.env.CLAUDE_CONFIG_DIR = scopeB
     await record('scope-b-model')
     process.env.CLAUDE_CONFIG_DIR = scopeA
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
 
     const traceDirA = path.join(scopeA, ECHOFLOW_INTERNAL_DIR, 'traces')
     const originalReaddir = mutableFs.readdir.bind(mutableFs)
@@ -776,14 +777,14 @@ describe('trace capture service', () => {
 
   test('captures direct Anthropic-compatible provider calls from desktop fetch override', async () => {
     const originalFetch = globalThis.fetch
-    const originalTraceEnv = process.env.CC_HAHA_TRACE_API_CALLS
-    const originalProviderId = process.env.CC_HAHA_TRACE_PROVIDER_ID
-    const originalProviderName = process.env.CC_HAHA_TRACE_PROVIDER_NAME
-    const originalProviderFormat = process.env.CC_HAHA_TRACE_PROVIDER_FORMAT
-    process.env.CC_HAHA_TRACE_API_CALLS = '1'
-    process.env.CC_HAHA_TRACE_PROVIDER_ID = 'provider-sub2api'
-    process.env.CC_HAHA_TRACE_PROVIDER_NAME = 'Sub2API-ChatGPT'
-    process.env.CC_HAHA_TRACE_PROVIDER_FORMAT = 'anthropic'
+    const originalTraceEnv = readLegacyProductEnv('TRACE_API_CALLS')
+    const originalProviderId = readLegacyProductEnv('TRACE_PROVIDER_ID')
+    const originalProviderName = readLegacyProductEnv('TRACE_PROVIDER_NAME')
+    const originalProviderFormat = readLegacyProductEnv('TRACE_PROVIDER_FORMAT')
+    process.env.ECHOFLOW_TRACE_API_CALLS = '1'
+    process.env.ECHOFLOW_TRACE_PROVIDER_ID = 'provider-sub2api'
+    process.env.ECHOFLOW_TRACE_PROVIDER_NAME = 'Sub2API-ChatGPT'
+    process.env.ECHOFLOW_TRACE_PROVIDER_FORMAT = 'anthropic'
     try {
       globalThis.fetch = (async () => new Response(
         JSON.stringify({ id: 'msg-direct-trace', content: [{ type: 'text', text: 'ok' }] }),
@@ -822,20 +823,20 @@ describe('trace capture service', () => {
       expect(trace.events.map((event) => event.phase)).toEqual(['api_call_started', 'api_call_completed'])
     } finally {
       globalThis.fetch = originalFetch
-      if (originalTraceEnv === undefined) delete process.env.CC_HAHA_TRACE_API_CALLS
-      else process.env.CC_HAHA_TRACE_API_CALLS = originalTraceEnv
-      if (originalProviderId === undefined) delete process.env.CC_HAHA_TRACE_PROVIDER_ID
-      else process.env.CC_HAHA_TRACE_PROVIDER_ID = originalProviderId
-      if (originalProviderName === undefined) delete process.env.CC_HAHA_TRACE_PROVIDER_NAME
-      else process.env.CC_HAHA_TRACE_PROVIDER_NAME = originalProviderName
-      if (originalProviderFormat === undefined) delete process.env.CC_HAHA_TRACE_PROVIDER_FORMAT
-      else process.env.CC_HAHA_TRACE_PROVIDER_FORMAT = originalProviderFormat
+      if (originalTraceEnv === undefined) deleteEnvWithLegacy(process.env, 'TRACE_API_CALLS')
+      else process.env.ECHOFLOW_TRACE_API_CALLS = originalTraceEnv
+      if (originalProviderId === undefined) deleteEnvWithLegacy(process.env, 'TRACE_PROVIDER_ID')
+      else process.env.ECHOFLOW_TRACE_PROVIDER_ID = originalProviderId
+      if (originalProviderName === undefined) deleteEnvWithLegacy(process.env, 'TRACE_PROVIDER_NAME')
+      else process.env.ECHOFLOW_TRACE_PROVIDER_NAME = originalProviderName
+      if (originalProviderFormat === undefined) deleteEnvWithLegacy(process.env, 'TRACE_PROVIDER_FORMAT')
+      else process.env.ECHOFLOW_TRACE_PROVIDER_FORMAT = originalProviderFormat
     }
   })
 
   test('audits trusted OAuth plaintext while the actual transport receives zstd bytes', async () => {
     const originalFetch = globalThis.fetch
-    const overrides = { CC_HAHA_TRACE_API_CALLS: '1', OPENAI_CODEX_OAUTH_FILE: path.join(tmpDir, 'oauth-fixture.json'), CC_HAHA_OPENAI_REQUEST_COMPRESSION: 'true' }
+    const overrides = { ECHOFLOW_TRACE_API_CALLS: '1', OPENAI_CODEX_OAUTH_FILE: path.join(tmpDir, 'oauth-fixture.json'), ECHOFLOW_OPENAI_REQUEST_COMPRESSION: 'true' }
     const prior = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]))
     Object.assign(process.env, overrides)
     clearOpenAIOAuthTokenCache()
@@ -881,8 +882,8 @@ describe('trace capture service', () => {
 
   test('captures direct provider headers when fetch input is a Request', async () => {
     const originalFetch = globalThis.fetch
-    const originalTraceEnv = process.env.CC_HAHA_TRACE_API_CALLS
-    process.env.CC_HAHA_TRACE_API_CALLS = '1'
+    const originalTraceEnv = readLegacyProductEnv('TRACE_API_CALLS')
+    process.env.ECHOFLOW_TRACE_API_CALLS = '1'
     try {
       globalThis.fetch = (async () => new Response(
         JSON.stringify({ id: 'msg-request-input', content: [{ type: 'text', text: 'ok' }] }),
@@ -920,15 +921,15 @@ describe('trace capture service', () => {
       expect(trace.calls[0].response.body.preview).toContain('msg-request-input')
     } finally {
       globalThis.fetch = originalFetch
-      if (originalTraceEnv === undefined) delete process.env.CC_HAHA_TRACE_API_CALLS
-      else process.env.CC_HAHA_TRACE_API_CALLS = originalTraceEnv
+      if (originalTraceEnv === undefined) deleteEnvWithLegacy(process.env, 'TRACE_API_CALLS')
+      else process.env.ECHOFLOW_TRACE_API_CALLS = originalTraceEnv
     }
   })
 
   test('captures direct provider fetch failures without changing thrown behavior', async () => {
     const originalFetch = globalThis.fetch
-    const originalTraceEnv = process.env.CC_HAHA_TRACE_API_CALLS
-    process.env.CC_HAHA_TRACE_API_CALLS = '1'
+    const originalTraceEnv = readLegacyProductEnv('TRACE_API_CALLS')
+    process.env.ECHOFLOW_TRACE_API_CALLS = '1'
     try {
       globalThis.fetch = (async () => {
         throw new Error('network down for trace')
@@ -962,16 +963,16 @@ describe('trace capture service', () => {
       expect(trace.events.map((event) => event.phase)).toEqual(['api_call_started', 'api_call_failed'])
     } finally {
       globalThis.fetch = originalFetch
-      if (originalTraceEnv === undefined) delete process.env.CC_HAHA_TRACE_API_CALLS
-      else process.env.CC_HAHA_TRACE_API_CALLS = originalTraceEnv
+      if (originalTraceEnv === undefined) deleteEnvWithLegacy(process.env, 'TRACE_API_CALLS')
+      else process.env.ECHOFLOW_TRACE_API_CALLS = originalTraceEnv
     }
   })
 
   test('passes session id to local provider proxy without duplicating client-side trace', async () => {
     const originalFetch = globalThis.fetch
-    const originalTraceEnv = process.env.CC_HAHA_TRACE_API_CALLS
+    const originalTraceEnv = readLegacyProductEnv('TRACE_API_CALLS')
     let seenHeader: string | null = null
-    process.env.CC_HAHA_TRACE_API_CALLS = '1'
+    process.env.ECHOFLOW_TRACE_API_CALLS = '1'
     try {
       globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
         seenHeader = new Headers(init?.headers).get('x-claude-code-session-id')
@@ -995,15 +996,15 @@ describe('trace capture service', () => {
       expect(trace.summary.apiCalls).toBe(0)
     } finally {
       globalThis.fetch = originalFetch
-      if (originalTraceEnv === undefined) delete process.env.CC_HAHA_TRACE_API_CALLS
-      else process.env.CC_HAHA_TRACE_API_CALLS = originalTraceEnv
+      if (originalTraceEnv === undefined) deleteEnvWithLegacy(process.env, 'TRACE_API_CALLS')
+      else process.env.ECHOFLOW_TRACE_API_CALLS = originalTraceEnv
     }
   })
 
   test('records an aborted error call when the request is aborted mid-stream', async () => {
     const originalFetch = globalThis.fetch
-    const originalTraceEnv = process.env.CC_HAHA_TRACE_API_CALLS
-    process.env.CC_HAHA_TRACE_API_CALLS = '1'
+    const originalTraceEnv = readLegacyProductEnv('TRACE_API_CALLS')
+    process.env.ECHOFLOW_TRACE_API_CALLS = '1'
     try {
       // A stream that sends one chunk then goes silent forever, like the
       // wedged upstream in #766. The mock ignores the abort signal, so the
@@ -1058,15 +1059,15 @@ describe('trace capture service', () => {
       expect(trace.events.at(-1)?.severity).toBe('error')
     } finally {
       globalThis.fetch = originalFetch
-      if (originalTraceEnv === undefined) delete process.env.CC_HAHA_TRACE_API_CALLS
-      else process.env.CC_HAHA_TRACE_API_CALLS = originalTraceEnv
+      if (originalTraceEnv === undefined) deleteEnvWithLegacy(process.env, 'TRACE_API_CALLS')
+      else process.env.ECHOFLOW_TRACE_API_CALLS = originalTraceEnv
     }
   })
 
   test('synthesizes an AbortError when the abort signal carries no reason', async () => {
     const originalFetch = globalThis.fetch
-    const originalTraceEnv = process.env.CC_HAHA_TRACE_API_CALLS
-    process.env.CC_HAHA_TRACE_API_CALLS = '1'
+    const originalTraceEnv = readLegacyProductEnv('TRACE_API_CALLS')
+    process.env.ECHOFLOW_TRACE_API_CALLS = '1'
     try {
       globalThis.fetch = (async () => {
         const stream = new ReadableStream<Uint8Array>({
@@ -1106,15 +1107,15 @@ describe('trace capture service', () => {
       expect(trace.events.map((event) => event.phase)).toEqual(['api_call_started', 'api_call_aborted'])
     } finally {
       globalThis.fetch = originalFetch
-      if (originalTraceEnv === undefined) delete process.env.CC_HAHA_TRACE_API_CALLS
-      else process.env.CC_HAHA_TRACE_API_CALLS = originalTraceEnv
+      if (originalTraceEnv === undefined) deleteEnvWithLegacy(process.env, 'TRACE_API_CALLS')
+      else process.env.ECHOFLOW_TRACE_API_CALLS = originalTraceEnv
     }
   })
 
   test('keeps a completed call ok when the signal aborts after the response finished', async () => {
     const originalFetch = globalThis.fetch
-    const originalTraceEnv = process.env.CC_HAHA_TRACE_API_CALLS
-    process.env.CC_HAHA_TRACE_API_CALLS = '1'
+    const originalTraceEnv = readLegacyProductEnv('TRACE_API_CALLS')
+    process.env.ECHOFLOW_TRACE_API_CALLS = '1'
     try {
       globalThis.fetch = (async () => new Response(
         JSON.stringify({ id: 'msg-late-abort', content: [{ type: 'text', text: 'ok' }] }),
@@ -1153,15 +1154,15 @@ describe('trace capture service', () => {
       expect(trace.events.map((event) => event.phase)).toEqual(['api_call_started', 'api_call_completed'])
     } finally {
       globalThis.fetch = originalFetch
-      if (originalTraceEnv === undefined) delete process.env.CC_HAHA_TRACE_API_CALLS
-      else process.env.CC_HAHA_TRACE_API_CALLS = originalTraceEnv
+      if (originalTraceEnv === undefined) deleteEnvWithLegacy(process.env, 'TRACE_API_CALLS')
+      else process.env.ECHOFLOW_TRACE_API_CALLS = originalTraceEnv
     }
   })
 
   test('marks fetch rejections from an aborted signal with abort metadata', async () => {
     const originalFetch = globalThis.fetch
-    const originalTraceEnv = process.env.CC_HAHA_TRACE_API_CALLS
-    process.env.CC_HAHA_TRACE_API_CALLS = '1'
+    const originalTraceEnv = readLegacyProductEnv('TRACE_API_CALLS')
+    process.env.ECHOFLOW_TRACE_API_CALLS = '1'
     try {
       const abortController = new AbortController()
       globalThis.fetch = (async () => {
@@ -1196,8 +1197,8 @@ describe('trace capture service', () => {
       expect(trace.events.map((event) => event.phase)).toEqual(['api_call_started', 'api_call_failed'])
     } finally {
       globalThis.fetch = originalFetch
-      if (originalTraceEnv === undefined) delete process.env.CC_HAHA_TRACE_API_CALLS
-      else process.env.CC_HAHA_TRACE_API_CALLS = originalTraceEnv
+      if (originalTraceEnv === undefined) deleteEnvWithLegacy(process.env, 'TRACE_API_CALLS')
+      else process.env.ECHOFLOW_TRACE_API_CALLS = originalTraceEnv
     }
   })
 })
@@ -1376,8 +1377,8 @@ describe('session trace API', () => {
   })
 
   test('reports an invalid trace directory as a configuration error instead of an opaque 500', async () => {
-    const original = process.env.CC_HAHA_TRACE_DIR
-    process.env.CC_HAHA_TRACE_DIR = 'relative/traces'
+    const original = readLegacyProductEnv('TRACE_DIR')
+    process.env.ECHOFLOW_TRACE_DIR = 'relative/traces'
     try {
       for (const route of ['/api/traces', '/api/traces/settings']) {
         const request = new Request(`http://localhost:3456${route}`)
@@ -1389,8 +1390,8 @@ describe('session trace API', () => {
         })
       }
     } finally {
-      if (original === undefined) delete process.env.CC_HAHA_TRACE_DIR
-      else process.env.CC_HAHA_TRACE_DIR = original
+      if (original === undefined) deleteEnvWithLegacy(process.env, 'TRACE_DIR')
+      else process.env.ECHOFLOW_TRACE_DIR = original
     }
   })
 
@@ -2321,7 +2322,7 @@ describe('trace read cache', () => {
     await fs.utimes(filePath, fixedTime, fixedTime)
 
     const projected = (await traceCaptureService.getSessionTraceOverview(sessionId)).summary.models
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     const canonical = (await traceCaptureService.listSessionTraces({
       sessionIds: [sessionId],
     })).traces[0]!.summary.models
@@ -2361,7 +2362,7 @@ describe('trace read cache', () => {
     })
 
     const projected = (await traceCaptureService.getSessionTraceOverview(sessionId)).summary.models
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     const canonical = (await traceCaptureService.listSessionTraces({
       sessionIds: [sessionId],
     })).traces[0]!.summary.models
@@ -2450,7 +2451,7 @@ describe('trace read cache', () => {
   })
 
   test('keeps trace SQLite completely untouched in off mode, including after a runtime rollback', async () => {
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     clearTraceCaptureStateForTests()
 
     await traceCaptureService.recordCall({
@@ -2470,11 +2471,11 @@ describe('trace read cache', () => {
       .toBe('call-off-a')
     await expect(fs.stat(databasePath)).rejects.toThrow()
 
-    process.env.CC_HAHA_LOCAL_INDEX = 'on'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'on'
     await traceCaptureService.listSessionTraces()
     expect((await fs.stat(databasePath)).isFile()).toBe(true)
 
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     await traceCaptureService.getSessionTraceRevision('session-off')
     await fs.rm(databasePath, { force: true })
     await traceCaptureService.recordCall({
@@ -2524,9 +2525,9 @@ describe('trace read cache', () => {
     expect(duringCooldown.traces[0]?.summary.apiCalls).toBe(0)
     expect(elapsedMs).toBeLessThan(250)
 
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     await traceCaptureService.listSessionTraces({ sessionIds: ['session-busy-open'] })
-    process.env.CC_HAHA_LOCAL_INDEX = 'on'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'on'
     const recovered = await traceCaptureService.listSessionTraces({
       sessionIds: ['session-busy-open'],
     })
@@ -2581,9 +2582,9 @@ describe('trace read cache', () => {
     expect(fallback.traces[0]?.summary.apiCalls).toBe(1)
     expect(getTraceCaptureDiagnosticsForTests().fullJsonlBytesRead).toBe(fullReadsBefore)
 
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     await traceCaptureService.listSessionTraces({ sessionIds: ['session-busy-operation'] })
-    process.env.CC_HAHA_LOCAL_INDEX = 'on'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'on'
     await traceCaptureService.listSessionTraces({ sessionIds: ['session-busy-operation'] })
     await drainTraceCaptureForTests()
     const recovered = await traceCaptureService.listSessionTraces({
@@ -2614,7 +2615,7 @@ describe('trace read cache', () => {
       ['session-shadow'],
     )
     database.close()
-    process.env.CC_HAHA_LOCAL_INDEX = 'shadow'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'shadow'
 
     const list = await traceCaptureService.listSessionTraces({ sessionIds: ['session-shadow'] })
 
@@ -2657,7 +2658,7 @@ describe('trace read cache', () => {
     const projected = (await traceCaptureService.listSessionTraces({
       sessionIds: ['session-model-order'],
     })).traces[0]!.summary.models
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     const canonical = (await traceCaptureService.listSessionTraces({
       sessionIds: ['session-model-order'],
     })).traces[0]!.summary.models
@@ -2701,7 +2702,7 @@ describe('trace read cache', () => {
     const projected = (await traceCaptureService.listSessionTraces({
       sessionIds: ['session-start-tie'],
     })).traces[0]!.summary.updatedAt
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     const canonical = (await traceCaptureService.listSessionTraces({
       sessionIds: ['session-start-tie'],
     })).traces[0]!.summary.updatedAt
@@ -2749,7 +2750,7 @@ describe('trace read cache', () => {
     const projected = (await traceCaptureService.getSessionTraceOverview(
       'session-rebuild-lww-order',
     )).summary
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     const canonical = (await traceCaptureService.listSessionTraces({
       sessionIds: ['session-rebuild-lww-order'],
     })).traces[0]!.summary

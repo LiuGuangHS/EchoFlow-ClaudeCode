@@ -166,7 +166,7 @@ function readReleaseSummary(tag: string, notesDir: string): string | undefined {
   if (!existsSync(path)) return undefined
 
   const [title, ...body] = readFileSync(path, 'utf8').replace(/\r\n/g, '\n').split('\n')
-  if (title !== `# EchoFlow Code ${tag}`) return undefined
+  if (title !== `# EchoFlow AgentMates ${tag}`) return undefined
 
   const overview = body.join('\n').split(/^##\s/m, 1)[0]
     .split(/\n\s*\n/)[0]

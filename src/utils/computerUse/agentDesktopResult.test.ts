@@ -30,16 +30,16 @@ test('an empty clipboard image in a batch does not discard the other observation
 
 test.each([
   ['', { attempted: false, rendered: null }],
-  ['CC_HAHA_CURSOR_FEEDBACK {"acknowledged":true,"warning":null}', { attempted: true, rendered: true }],
-  ['CC_HAHA_CURSOR_FEEDBACK {"acknowledged":false,"warning":null}', { attempted: true, rendered: null }],
-  ['CC_HAHA_CURSOR_FEEDBACK {"acknowledged":false,"warning":{"code":"TIMEOUT","message":"renderer pipe did not respond"}}', {
+  ['AGENTMATES_CURSOR_FEEDBACK {"acknowledged":true,"warning":null}', { attempted: true, rendered: true }],
+  ['AGENTMATES_CURSOR_FEEDBACK {"acknowledged":false,"warning":null}', { attempted: true, rendered: null }],
+  ['AGENTMATES_CURSOR_FEEDBACK {"acknowledged":false,"warning":{"code":"TIMEOUT","message":"renderer pipe did not respond"}}', {
     attempted: true, rendered: false, warning: { code: 'TIMEOUT', message: 'renderer pipe did not respond' },
   }],
 ])('preserves input delivery independently of cursor feedback %#', async (line, feedback) => {
   const envelope = { ok: true, command: 'click', data: { disposition: { delivery: 'delivered_verified' } } }
   const result = await agentDesktopToolResult({
     stdout: JSON.stringify(envelope),
-    stderr: `native warning\r\n${line}\r\nCC_HAHA_CURSOR_FEEDBACK invalid`,
+    stderr: `native warning\r\n${line}\r\nAGENTMATES_CURSOR_FEEDBACK invalid`,
     exitCode: 0,
   }, '/unused-host-artifacts', false, 'click', { configured: true })
 

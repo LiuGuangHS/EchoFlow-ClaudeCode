@@ -21,7 +21,7 @@ type CheckOptions = {
   background?: boolean
 }
 
-const DISMISSED_UPDATE_VERSION_KEY = 'cc-haha-dismissed-update-version'
+const DISMISSED_UPDATE_VERSION_KEY = 'agentmates-dismissed-update-version'
 const RELAUNCH_WATCHDOG_MS = 15_000
 const UPDATE_CHECK_INTERVAL_MS = 8 * 60 * 60 * 1_000
 const UPDATE_CHECK_MIN_INTERVAL_MS = 5 * 60 * 1_000

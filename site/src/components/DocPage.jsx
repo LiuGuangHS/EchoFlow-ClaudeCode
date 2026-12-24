@@ -99,7 +99,7 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
       description: doc.description,
       lang: doc.locale === 'en' ? 'en' : 'zh-CN',
       alternate: alternate === doc.path ? null : alternate,
-      title: `${doc.title} · EchoFlow Code`
+      title: `${doc.title} · EchoFlow AgentMates`
     })
   }, [doc])
 

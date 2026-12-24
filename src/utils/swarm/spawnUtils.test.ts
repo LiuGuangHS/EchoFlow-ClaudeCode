@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { buildInheritedEnvVars } from './spawnUtils.js'
+import { legacyEnvName, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 const originalSubagentModel = process.env.CLAUDE_CODE_SUBAGENT_MODEL
 const originalEffort = process.env.CLAUDE_CODE_EFFORT_LEVEL
-const originalOpenAIEffort = process.env.CC_HAHA_OPENAI_REASONING_EFFORT
+const originalOpenAIEffort = readLegacyProductEnv('OPENAI_REASONING_EFFORT')
 const forwardedRuntimeKeys = [
   'CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS',
   'CLAUDE_CODE_DISABLE_THINKING',
   'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING',
-  'CC_HAHA_SEND_DISABLED_THINKING',
+  legacyEnvName('SEND_DISABLED_THINKING'),
   'DISABLE_INTERLEAVED_THINKING',
   'ANTHROPIC_DEFAULT_FABLE_MODEL',
   'ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES',
@@ -22,7 +23,7 @@ const originalForwardedRuntimeEnv = new Map(
 afterEach(() => {
   restoreEnv('CLAUDE_CODE_SUBAGENT_MODEL', originalSubagentModel)
   restoreEnv('CLAUDE_CODE_EFFORT_LEVEL', originalEffort)
-  restoreEnv('CC_HAHA_OPENAI_REASONING_EFFORT', originalOpenAIEffort)
+  restoreEnv(legacyEnvName('OPENAI_REASONING_EFFORT'), originalOpenAIEffort)
   for (const key of forwardedRuntimeKeys) {
     restoreEnv(key, originalForwardedRuntimeEnv.get(key))
   }
@@ -52,10 +53,10 @@ describe('buildInheritedEnvVars', () => {
   })
 
   test('forwards the Desktop OpenAI session effort to tmux teammates', () => {
-    process.env.CC_HAHA_OPENAI_REASONING_EFFORT = 'max'
+    process.env.ECHOFLOW_OPENAI_REASONING_EFFORT = 'max'
 
     expect(buildInheritedEnvVars()).toContain(
-      'CC_HAHA_OPENAI_REASONING_EFFORT=max',
+      'process.env.ECHOFLOW_OPENAI_REASONING_EFFORT=max',
     )
   })
 
@@ -63,7 +64,7 @@ describe('buildInheritedEnvVars', () => {
     process.env.CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS = '1'
     process.env.CLAUDE_CODE_DISABLE_THINKING = '1'
     process.env.CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING = '1'
-    process.env.CC_HAHA_SEND_DISABLED_THINKING = '1'
+    process.env.ECHOFLOW_SEND_DISABLED_THINKING = '1'
     process.env.DISABLE_INTERLEAVED_THINKING = '1'
     process.env.ANTHROPIC_DEFAULT_FABLE_MODEL = 'provider-fable'
     process.env.ANTHROPIC_DEFAULT_FABLE_MODEL_SUPPORTED_CAPABILITIES =

@@ -1,5 +1,5 @@
 import * as fs from 'fs'
-import { getEchoFlowInternalDir as getCcHahaDir } from '../../utils/echoFlowConfigRoot.js'
+import { getEchoFlowInternalDir as getInternalStorageDir } from '../../utils/echoFlowConfigRoot.js'
 import * as path from 'path'
 import memoize from 'lodash-es/memoize.js'
 import { getSecureStorage } from '../../utils/secureStorage/index.js'
@@ -26,12 +26,12 @@ function getDesktopTokenFilePath(): string | null {
 }
 
 function getFileBackedStorageMarkerPath(): string {
-  return path.join(getCcHahaDir(), FILE_BACKED_STORAGE_MARKER_FILE)
+  return path.join(getInternalStorageDir(), FILE_BACKED_STORAGE_MARKER_FILE)
 }
 
 function markFileBackedStorageUsed(): void {
   try {
-    fs.mkdirSync(getCcHahaDir(), { recursive: true })
+    fs.mkdirSync(getInternalStorageDir(), { recursive: true })
     fs.writeFileSync(getFileBackedStorageMarkerPath(), '1\n', { mode: 0o600 })
   } catch (error) {
     logError(error)

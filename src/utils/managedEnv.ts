@@ -22,6 +22,7 @@ import {
   getSettings_DEPRECATED,
   getSettingsForSource,
 } from './settings/settings.js'
+import { envNamesWithLegacy } from '../shared/brandCompatibility.js'
 
 /**
  * `claude ssh` remote: ANTHROPIC_UNIX_SOCKET routes auth through a -R forwarded
@@ -70,13 +71,13 @@ function withoutHostManagedProviderVars(
 // Internal launch controls are never supplied by settings.env. This also
 // covers sdk-cli/OAuth sessions without host-managed provider routing.
 const HOST_TEAM_ENV_KEYS = new Set([
-  'CC_HAHA_AGENT_TEAMS_ENABLED',
-  'CC_HAHA_AGENT_TEAMS_DEFAULT',
+  ...envNamesWithLegacy('AGENT_TEAMS_ENABLED'),
+  ...envNamesWithLegacy('AGENT_TEAMS_DEFAULT'),
 ])
 
 const HOST_OWNED_ENV_KEYS = new Set([
   'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST',
-  'CC_HAHA_LOCAL_ACCESS_TOKEN',
+  ...envNamesWithLegacy('LOCAL_ACCESS_TOKEN'),
 ])
 
 function withoutHostOwnedEnvVars(
@@ -141,8 +142,8 @@ function getEchoFlowSettingsEnv(): Record<string, string> {
       ? ensureStandaloneProviderProxy()
       : undefined
   try {
-    const ccHahaSettings = join(getEchoFlowInternalDir(configDir), 'settings.json')
-    const raw = readFileSync(ccHahaSettings, 'utf-8')
+    const internalSettings = join(getEchoFlowInternalDir(configDir), 'settings.json')
+    const raw = readFileSync(internalSettings, 'utf-8')
     const parsed = JSON.parse(raw) as { env?: Record<string, string> }
     const settingsEnv = normalizeLegacyDeepSeekManagedEnv(parsed.env ?? {}).env
     return mergeActiveProviderManagedEnv(settingsEnv, configDir, { serverPort })
@@ -209,7 +210,7 @@ export function applySafeConfigEnvironmentVariables(): void {
     )
   }
 
-  // cc-haha provider isolation: apply env from <EchoFlow config root>/echoflow-code/settings.json
+  // AgentMates provider isolation: apply env from <EchoFlow config root>/echoflow-code/settings.json
   // AFTER userSettings so Haha-specific provider config takes priority over
   // the original Claude Code's settings. This prevents Haha from polluting
   // ~/.claude/settings.json while still allowing it to override provider vars.
@@ -256,7 +257,7 @@ export function applyConfigEnvironmentVariables(): void {
 
   Object.assign(process.env, filterSettingsEnv(getSettings_DEPRECATED()?.env))
 
-  // cc-haha provider isolation: same as in applySafeConfigEnvironmentVariables,
+  // AgentMates provider isolation: same as in applySafeConfigEnvironmentVariables,
   // apply Haha-specific env last so it overrides the original settings.
   Object.assign(process.env, filterSettingsEnv(getEchoFlowSettingsEnv()))
 

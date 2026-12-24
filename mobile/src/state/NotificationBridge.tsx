@@ -12,6 +12,7 @@ import { useDashboard } from './DashboardContext'
 import { notificationData, routeNotificationResponse, type NotificationRequestData } from '../core/notifications'
 import { addressNotice } from './hostAddress'
 import { NotificationFallback } from '../core/notificationFallback'
+import { CURRENT_PUSH_CATEGORIES, LEGACY_PERSISTED_TAGS } from '../../../src/shared/brandCompatibility'
 
 /** System buttons always open the app and revalidate the exact pending request. */
 export function NotificationBridge() {
@@ -69,7 +70,7 @@ export function NotificationBridge() {
         ),
     })
     void Promise.all([
-      Notifications.setNotificationCategoryAsync('cchahaTool', [
+      Notifications.setNotificationCategoryAsync(CURRENT_PUSH_CATEGORIES.tool, [
         {
           identifier: 'deny',
           buttonTitle: '拒绝',
@@ -87,14 +88,14 @@ export function NotificationBridge() {
           },
         },
       ]),
-      Notifications.setNotificationCategoryAsync('cchahaDecision', [
+      Notifications.setNotificationCategoryAsync(CURRENT_PUSH_CATEGORIES.decision, [
         {
           identifier: 'open',
           buttonTitle: '查看并处理',
           options: { opensAppToForeground: true },
         },
       ]),
-      Notifications.setNotificationCategoryAsync('cchahaResult', [
+      Notifications.setNotificationCategoryAsync(CURRENT_PUSH_CATEGORIES.result, [
         {
           identifier: 'open',
           buttonTitle: '查看结果',
@@ -102,6 +103,10 @@ export function NotificationBridge() {
         },
       ]),
       ensureNotificationChannel(),
+      // Keep legacy category registrations so in-flight APNs pushes from older desktops keep actions.
+      Notifications.setNotificationCategoryAsync(LEGACY_PERSISTED_TAGS.pushCategoryTool, []),
+      Notifications.setNotificationCategoryAsync(LEGACY_PERSISTED_TAGS.pushCategoryDecision, []),
+      Notifications.setNotificationCategoryAsync(LEGACY_PERSISTED_TAGS.pushCategoryResult, []),
     ]).catch(() => {})
   }, [])
   useEffect(() => {

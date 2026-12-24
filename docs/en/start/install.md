@@ -1,7 +1,7 @@
 ---
 title: Download and install
 nav_title: Install
-description: Download the EchoFlow Code desktop app for macOS, Windows and Linux. No separate Node.js or Claude Code install needed, plus what to do when the OS blocks the installer.
+description: Download the EchoFlow AgentMates desktop app for macOS, Windows and Linux. No separate Node.js or Claude Code install needed, plus what to do when the OS blocks the installer.
 order: 1
 ---
 
@@ -9,24 +9,24 @@ order: 1
 
 Install and go. You don't need Node.js, Python, or any external CLI tool — the CLI engine and the ripgrep binary used for file search are both bundled inside the installer.
 
-The product is now called **EchoFlow Code**. Existing packages, installed apps, and system processes may still use a legacy name; filenames and commands below match those published packages.
+The product is now called **EchoFlow AgentMates**. Upgrading from an older release preserves or migrates your data directory, configuration, and sign-in state automatically.
 
 ## Pick the right package
 
-EchoFlow installers live on [GitHub Releases](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest). Choose by operating system and CPU architecture, using the filenames actually listed there. The upstream filenames retained below do not imply that EchoFlow has published those artifacts:
+EchoFlow installers live on [GitHub Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest). Choose by operating system and CPU architecture, using the filenames actually listed there:
 
 | Your system | Download |
 |---|---|
-| macOS, Apple Silicon (M series) | `Claude-Code-Haha-<version>-macOS-Apple-Silicon.dmg` |
-| macOS, Intel | `Claude-Code-Haha-<version>-macOS-Intel.dmg` |
-| Windows x64 | `Claude-Code-Haha-<version>-Windows-x64-Setup.exe` |
-| Windows ARM64 | `Claude-Code-Haha-<version>-Windows-arm64-Setup.exe` |
-| Linux x64 | `Claude-Code-Haha-<version>-Linux-x64.AppImage`, `.deb` or `.rpm` |
-| Linux ARM64 | `Claude-Code-Haha-<version>-Linux-arm64.AppImage`, `.deb` or `.rpm` |
+| macOS, Apple Silicon (M series) | `EchoFlow-AgentMates-<version>-mac-arm64.dmg` |
+| macOS, Intel | `EchoFlow-AgentMates-<version>-mac-x64.dmg` |
+| Windows x64 | `EchoFlow-AgentMates-<version>-win-x64.exe` |
+| Windows ARM64 | `EchoFlow-AgentMates-<version>-win-arm64.exe` |
+| Linux x64 | `EchoFlow-AgentMates-<version>-linux-x86_64.AppImage`, `.deb` or `.rpm` |
+| Linux ARM64 | `EchoFlow-AgentMates-<version>-linux-arm64.AppImage`, `.deb` or `.rpm` |
 
 Not sure which architecture you have? On macOS check the chip listed in "About This Mac"; on Windows check the system type under Settings → System → About. Don't guess from the brand of the machine.
 
-Files ending in `-update.zip` and the `latest*.yml` files are used by the app's own updater. You don't need to download them. Platform and architecture labels can differ between releases; select files from the corresponding EchoFlow release page rather than inferring package names from upstream version numbers.
+Files ending in `-update.zip` and the `latest*.yml` files are used by the app's own updater. You don't need to download them. Select files from the corresponding release page for your system and CPU architecture.
 
 ## macOS
 
@@ -54,7 +54,7 @@ The script picks the DMG matching your architecture, mounts it, installs the app
 If the app is already in Applications:
 
 ```bash
-xattr -dr com.apple.quarantine "/Applications/Claude Code Haha.app"
+xattr -dr com.apple.quarantine "/Applications/EchoFlow AgentMates.app"
 ```
 
 Only do this for packages you have confirmed came from this repository's Releases. Never bypass Gatekeeper for software of unknown origin.
@@ -74,8 +74,8 @@ When upgrading in place, the installer inspects user data in the old install dir
 **AppImage** (no installation, just run it):
 
 ```bash
-chmod +x Claude-Code-Haha-<version>-Linux-x64.AppImage
-./Claude-Code-Haha-<version>-Linux-x64.AppImage
+chmod +x EchoFlow-AgentMates-<version>-linux-x86_64.AppImage
+./EchoFlow-AgentMates-<version>-linux-x86_64.AppImage
 ```
 
 If it fails with a FUSE-related error, install the runtime: `sudo apt install libfuse2` on Ubuntu 22.04 and earlier, `libfuse2t64` on 24.04 and later.
@@ -83,13 +83,13 @@ If it fails with a FUSE-related error, install the runtime: `sudo apt install li
 **deb** (Ubuntu, Debian and similar; installs into your application menu):
 
 ```bash
-sudo apt install ./Claude-Code-Haha-<version>-Linux-x64.deb
+sudo apt install ./EchoFlow-AgentMates-<version>-linux-amd64.deb
 ```
 
 **rpm** (Fedora, openSUSE and similar):
 
 ```bash
-sudo dnf install ./Claude-Code-Haha-<version>-Linux-x64.rpm
+sudo dnf install ./EchoFlow-AgentMates-<version>-linux-x86_64.rpm
 ```
 
 On ARM64 machines, use the corresponding `Linux-arm64` file.
@@ -99,11 +99,11 @@ On ARM64 machines, use the corresponding `Linux-arm64` file.
 If you want to modify the code, debug the engine, or just use the CLI in a terminal:
 
 ```bash
-git clone https://github.com/LiuGuangHS/EchoFlow-ClaudeCode.git
-cd EchoFlow-ClaudeCode
+git clone https://github.com/LiuGuangHS/EchoFlow-AgentMates.git
+cd EchoFlow-AgentMates
 bun install
 cp .env.example .env
-./bin/echoflow-code
+./bin/agentmates
 ```
 
 Requires [Bun](https://bun.sh) and Git. This runs the CLI only; for building the desktop app and configuring the local server, see [Command line](../cli/index.md).

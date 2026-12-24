@@ -9,7 +9,7 @@ export type DutyStatus = {
   batteryOptimizationIgnored: boolean
 }
 
-type CCHahaDutyModule = {
+type AgentMatesDutyModule = {
   /** Adds or updates one `DutyHost` (JSON) and starts the service. */
   setHost(json: string): void
   /** The service stops when its last computer is removed. */
@@ -22,4 +22,4 @@ type CCHahaDutyModule = {
 }
 
 /** Android only; `null` elsewhere. */
-export default requireOptionalNativeModule<CCHahaDutyModule>('CCHahaDuty')
+export default requireOptionalNativeModule<AgentMatesDutyModule>('AgentMatesDuty')

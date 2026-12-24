@@ -38,7 +38,7 @@ describe('Windows Git Bash discovery', () => {
   })
 
   test('checks an explicit path as a literal file without launching a command shell', () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-haha-shell-discovery-'))
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentmates-shell-discovery-'))
     cleanups.push(() => fs.rmSync(directory, { recursive: true, force: true }))
     const binary = path.join(directory, 'bash & 100%.exe')
     fs.writeFileSync(binary, '')

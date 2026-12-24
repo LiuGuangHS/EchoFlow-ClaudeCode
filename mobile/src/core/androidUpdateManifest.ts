@@ -27,14 +27,15 @@ const version = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 
 export function isApkAsset(value: unknown): value is string {
   return typeof value === 'string' && value.length <= 255 &&
-    [PRODUCT_IDENTITY.mobileArtifactPrefix, PRODUCT_IDENTITY.legacyMobileArtifactPrefix]
+    [PRODUCT_IDENTITY.mobileArtifactPrefix, ...PRODUCT_IDENTITY.legacyMobileArtifactPrefixes]
       .some(prefix => value.startsWith(`${prefix}-`) && /^[\w.-]+\.apk$/.test(value.slice(prefix.length + 1)))
 }
 
 export function isAndroidUpdate(
   value: unknown,
-  repoUrl: string = PRODUCT_IDENTITY.repoUrl
+  repoUrl?: string
 ): value is AndroidUpdate {
+  const allowedRepoUrls = repoUrl ? [repoUrl] : [PRODUCT_IDENTITY.repoUrl, ...PRODUCT_IDENTITY.legacyRepoUrls]
   if (!value || typeof value !== 'object') return false
   const apk = value as AndroidUpdate
   return apk.schemaVersion === 1 && apk.platform === 'android' && apk.destination === 'github-release' &&
@@ -45,7 +46,7 @@ export function isAndroidUpdate(
     Number.isSafeInteger(apk.size) && apk.size > 0 && apk.size <= 2 ** 31 &&
     typeof apk.sha256 === 'string' && digest.test(apk.sha256) &&
     typeof apk.certificateSha256 === 'string' && digest.test(apk.certificateSha256) &&
-    apk.downloadUrl === `${repoUrl}/releases/download/${apk.tag}/${apk.asset}`
+    allowedRepoUrls.some(allowed => apk.downloadUrl === `${allowed}/releases/download/${apk.tag}/${apk.asset}`)
 }
 
 /** An unchanged APK may be carried forward under another desktop tag. */

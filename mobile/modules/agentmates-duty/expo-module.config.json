@@ -1,6 +1,6 @@
 {
   "platforms": ["android"],
   "android": {
-    "modules": ["app.cchaha.duty.DutyModule"]
+    "modules": ["app.agentmates.duty.DutyModule"]
   }
 }

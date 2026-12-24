@@ -10,6 +10,13 @@ import { CLAUDE_CODE_COMPAT_VERSION } from '../../constants/claudeCodeCompatibil
 import { enableConfigs } from '../../utils/config.js'
 import { get3PModelCapabilityOverride } from '../../utils/model/modelSupportOverrides.js'
 import { buildProviderManagedEnv } from '../../server/services/providerRuntimeEnv.js'
+import type { SavedProvider } from '../../server/types/provider.js'
+import { queryModelWithStreaming, queryWithModel } from './claude.js'
+import { createUserMessage } from '../../utils/messages.js'
+import { asSystemPrompt } from '../../utils/systemPromptType.js'
+import { getEmptyToolPermissionContext } from '../../Tool.js'
+import type { Message } from '../../types/message.js'
+
 const CUSTOM_ANTHROPIC_OFFLINE_FIXTURE = {
   id: 'custom', name: 'Custom namespaced Anthropic fixture',
   baseUrl: 'https://anthropic-fixture.example.test/api',
@@ -21,12 +28,6 @@ const CUSTOM_ANTHROPIC_OFFLINE_FIXTURE = {
     opus: 'anthropic/claude-opus-5.5',
   },
 } as const
-import type { SavedProvider } from '../../server/types/provider.js'
-import { queryModelWithStreaming, queryWithModel } from './claude.js'
-import { createUserMessage } from '../../utils/messages.js'
-import { asSystemPrompt } from '../../utils/systemPromptType.js'
-import { getEmptyToolPermissionContext } from '../../Tool.js'
-import type { Message } from '../../types/message.js'
 
 function sseEvent(name: string, data: unknown): string {
   return `event: ${name}\ndata: ${JSON.stringify(data)}\n\n`
@@ -367,7 +368,7 @@ async function captureQueryRequest({
       })
     },
   })
-  const configDir = await mkdtemp(join(tmpdir(), 'cc-haha-required-thinking-'))
+  const configDir = await mkdtemp(join(tmpdir(), 'agentmates-required-thinking-'))
   const managedEnv = provider
     ? buildProviderManagedEnv({
         ...provider,
@@ -958,21 +959,21 @@ test('marks model defaults separately from explicit proxy output budgets', async
     env: { CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: undefined, CLAUDE_CODE_MAX_OUTPUT_TOKENS: undefined },
   })
   expect(defaults.requests[0]?.max_tokens).toBe(32_000)
-  expect(defaults.requestHeaders[0]?.get('x-cc-haha-output-budget-source')).toBe('default')
+  expect(defaults.requestHeaders[0]?.get('x-agentmates-output-budget-source')).toBe('default')
 
   const configured = await captureQueryRequest({ model: 'fixture-output-model', localProxy: true,
     configureCapabilityOverrides: false,
     env: { CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: '131072', CLAUDE_CODE_MAX_OUTPUT_TOKENS: undefined },
   })
   expect(configured.requests[0]?.max_tokens).toBe(131_072)
-  expect(configured.requestHeaders[0]?.get('x-cc-haha-output-budget-source')).toBe('explicit')
+  expect(configured.requestHeaders[0]?.get('x-agentmates-output-budget-source')).toBe('explicit')
 }, 10_000)
 
 test('does not attach internal budget provenance to direct provider requests', async () => {
   const { requestHeaders } = await captureQueryRequest({ model: 'fixture-output-model',
     configureCapabilityOverrides: false,
   })
-  expect(requestHeaders[0]?.has('x-cc-haha-output-budget-source')).toBe(false)
+  expect(requestHeaders[0]?.has('x-agentmates-output-budget-source')).toBe(false)
 }, 10_000)
 
 test('honors explicit provider output budget on direct requests without leaking provenance', async () => {
@@ -981,7 +982,7 @@ test('honors explicit provider output budget on direct requests without leaking 
     env: { CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: '131072', CLAUDE_CODE_MAX_OUTPUT_TOKENS: undefined },
   })
   expect(requests[0]?.max_tokens).toBe(131_072)
-  expect(requestHeaders[0]?.has('x-cc-haha-output-budget-source')).toBe(false)
+  expect(requestHeaders[0]?.has('x-agentmates-output-budget-source')).toBe(false)
 }, 10_000)
 
 test('invalid global output overrides fall back to the configured provider budget', async () => {
@@ -991,7 +992,7 @@ test('invalid global output overrides fall back to the configured provider budge
       env: { CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: '96000', CLAUDE_CODE_MAX_OUTPUT_TOKENS: globalBudget },
     })
     expect(result.requests[0]?.max_tokens).toBe(globalBudget === '64' ? 64 : 96_000)
-    expect(result.requestHeaders[0]?.get('x-cc-haha-output-budget-source')).toBe('explicit')
+    expect(result.requestHeaders[0]?.get('x-agentmates-output-budget-source')).toBe('explicit')
   }
 }, 10_000)
 
@@ -1207,7 +1208,7 @@ for (const budget of [1, 100, 1000, 1024, 1025, 4096]) {
       ? { type: 'disabled' }
       : { type: 'enabled', budget_tokens: Math.min(2048, budget - 1) })
     expect(requests[0]?.temperature).toBe(budget <= 1024 ? 1 : undefined)
-    expect(requestHeaders[0]?.has('x-cc-haha-output-budget-source')).toBe(false)
+    expect(requestHeaders[0]?.has('x-agentmates-output-budget-source')).toBe(false)
   })
 }
 

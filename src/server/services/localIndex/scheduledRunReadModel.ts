@@ -16,6 +16,7 @@ import {
   type SourceFingerprint,
 } from './sourceFingerprint.js'
 import { resolveLocalIndexMode } from './config.js'
+import { LEGACY_FINGERPRINT_PREFIXES } from '../../../shared/brandCompatibility.js'
 
 type PageOptions = {
   taskId?: string
@@ -51,7 +52,7 @@ const busyCooldownUntil = new Map<string, number>()
 
 const SCHEDULED_RUN_PARSER_VERSION = 1
 const FINGERPRINT_WINDOW_BYTES = 64 * 1024
-const SCHEDULED_RUN_FINGERPRINT_PREFIX = 'cc-haha-scheduled-run-fingerprint:v1:'
+const SCHEDULED_RUN_FINGERPRINT_PREFIX = 'agentmates-scheduled-run-fingerprint:v1:'
 
 type SourceStats = Pick<Stats, 'size' | 'mtimeMs' | 'ctimeMs' | 'dev' | 'ino'>
 
@@ -126,10 +127,11 @@ function deserializeScheduledRunFingerprint(value: string): {
   fingerprint: SourceFingerprint
   ctimeMs: number
 } | null {
-  if (!value.startsWith(SCHEDULED_RUN_FINGERPRINT_PREFIX)) return null
+  const prefix = value.startsWith(SCHEDULED_RUN_FINGERPRINT_PREFIX) ? SCHEDULED_RUN_FINGERPRINT_PREFIX : value.startsWith(LEGACY_FINGERPRINT_PREFIXES.scheduledRun) ? LEGACY_FINGERPRINT_PREFIXES.scheduledRun : null
+  if (!prefix) return null
   try {
     const parsed = JSON.parse(Buffer.from(
-      value.slice(SCHEDULED_RUN_FINGERPRINT_PREFIX.length),
+      value.slice(prefix.length),
       'base64url',
     ).toString('utf8')) as unknown
     if (

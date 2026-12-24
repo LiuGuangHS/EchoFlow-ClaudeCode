@@ -49,9 +49,9 @@ function runCase(body: string) {
     mock.module('react-native', () => ({ Platform: { OS: 'ios' }, AppState }))
     const hostA = { id: 'fixture-a', name: 'Fixture A', url: 'https://a.fixture.invalid', auth: 'remote' }
     const hostB = { id: 'fixture-b', name: 'Fixture B', url: 'http://127.0.0.1:3456', auth: 'lan' }
-    const metadata = new Map([['cc-haha.hosts', JSON.stringify({ version: 1, hosts: [hostA, hostB], selectedId: hostA.id })]])
-    const secrets = new Map([['cc-haha.host.fixture-a', 'native_fake-a'], ['cc-haha.host.fixture-b', 'fake-lan-b']])
-    const originalMetadata = metadata.get('cc-haha.hosts')
+    const metadata = new Map([['agentmates.hosts', JSON.stringify({ version: 1, hosts: [hostA, hostB], selectedId: hostA.id })]])
+    const secrets = new Map([['agentmates.host.fixture-a', 'native_fake-a'], ['agentmates.host.fixture-b', 'fake-lan-b']])
+    const originalMetadata = metadata.get('agentmates.hosts')
     const reads = [], writes = []
     let read = async key => secrets.get(key) ?? null
     mock.module('@react-native-async-storage/async-storage', () => ({ default: {
@@ -65,7 +65,7 @@ function runCase(body: string) {
       deleteItemAsync: async key => { writes.push(['secret-remove', key]); secrets.delete(key) },
     }))
     mock.module('expo-crypto', () => ({ getRandomBytes: () => new Uint8Array(16) }))
-    mock.module(${JSON.stringify(import.meta.resolve('../../modules/cchaha-duty'))}, () => ({ default: null }))
+    mock.module(${JSON.stringify(import.meta.resolve('../../modules/agentmates-duty'))}, () => ({ default: null }))
     mock.module(${JSON.stringify(import.meta.resolve('./pushRegistrations'))}, () => ({ PushRegistrationCoordinator: class {} }))
     mock.module(${JSON.stringify(import.meta.resolve('./pushProvider'))}, () => ({ PushTokens: class {} }))
     mock.module(${JSON.stringify(import.meta.resolve('./backgroundDuty'))}, () => ({ BackgroundDuty: class { setAppActive() {} retain() {} } }))
@@ -99,7 +99,7 @@ function runCase(body: string) {
     unmount()
     assert.equal(timers.size, 0, 'unmount cancels retry timers')
     assert.equal(writes.length, 0, 'recovery must not mutate metadata or secrets')
-    assert.equal(metadata.get('cc-haha.hosts'), originalMetadata)
+    assert.equal(metadata.get('agentmates.hosts'), originalMetadata)
   `
   try {
     const path = join(directory, 'recovery.ts')

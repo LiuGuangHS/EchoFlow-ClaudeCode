@@ -15,6 +15,7 @@ import {
   traceCaptureService,
 } from './traceCapture.js'
 import type { TraceBodySnapshot, TraceProviderInfo, TraceResponseCapture } from './traceCapture.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
 const TRACE_SESSION_HEADER = 'x-claude-code-session-id'
 
@@ -74,9 +75,9 @@ function isLocalProviderProxyUrl(value: string): boolean {
 }
 
 function getTraceProviderFromEnv(): TraceProviderInfo | undefined {
-  const id = readProviderEnv('CC_HAHA_TRACE_PROVIDER_ID')?.trim()
-  const name = readProviderEnv('CC_HAHA_TRACE_PROVIDER_NAME')?.trim()
-  const format = readProviderEnv('CC_HAHA_TRACE_PROVIDER_FORMAT')?.trim()
+  const id = (readProviderEnv('ECHOFLOW_TRACE_PROVIDER_ID') ?? readProviderEnv(legacyEnvName('TRACE_PROVIDER_ID')))?.trim()
+  const name = (readProviderEnv('ECHOFLOW_TRACE_PROVIDER_NAME') ?? readProviderEnv(legacyEnvName('TRACE_PROVIDER_NAME')))?.trim()
+  const format = (readProviderEnv('ECHOFLOW_TRACE_PROVIDER_FORMAT') ?? readProviderEnv(legacyEnvName('TRACE_PROVIDER_FORMAT')))?.trim()
   if (!id && !name && !format) return undefined
 
   return {

@@ -2,6 +2,7 @@ import { mkdir, appendFile, readFile, writeFile, readdir } from 'node:fs/promise
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { formatSessionCollaborationPrompt } from '../../../utils/sessionCollaborationEnvelope.js'
+import { readLegacyProductEnv } from '../../../shared/brandCompatibility.js'
 
 const args = process.argv.slice(2)
 
@@ -388,7 +389,7 @@ function sendInit() {
 
 function auditTeamWorker(phase: 'boot' | 'release') {
   const path = process.env.MOCK_SDK_TEAM_WORKER_AUDIT
-  if (!path || process.env.CC_HAHA_TEAM_WORKER !== '1') return
+  if (!path || readLegacyProductEnv('TEAM_WORKER') !== '1') return
   void appendFile(path, JSON.stringify({ phase, sessionId, model: getArg('--model'), baseUrl: process.env.ANTHROPIC_BASE_URL }) + '\n')
 }
 

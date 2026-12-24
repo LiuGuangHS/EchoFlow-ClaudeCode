@@ -35,13 +35,13 @@ describe('locale detection', () => {
     await expect(initializeLocale(host)).resolves.toBe('zh')
     expect(document.documentElement.lang).toBe('zh-CN')
     expect(host.setLocalePreference).toHaveBeenCalledWith('zh')
-    expect(localStorage.getItem('cc-haha-locale')).toBe('zh')
+    expect(localStorage.getItem('agentmates-locale')).toBe('zh')
     expect(localStorage.getItem('echoflow-code-locale')).toBe('zh')
   })
 
   it('prefers the current locale over the retained legacy choice', async () => {
     localStorage.setItem('echoflow-code-locale', 'zh')
-    localStorage.setItem('cc-haha-locale', 'kr')
+    localStorage.setItem('agentmates-locale', 'kr')
     await expect(initializeLocale({
       getLocalePreference: vi.fn().mockResolvedValue(null),
       getPreferredSystemLanguages: vi.fn().mockResolvedValue(['en-US']),
@@ -55,7 +55,7 @@ describe('locale detection', () => {
     localStorage.setItem('cc-haha.persistence.schemaVersion', '8')
     localStorage.setItem('echoflow-code-locale', 'zh')
     expect(readStoredLocale()).toBe('zh')
-    localStorage.removeItem('cc-haha-locale')
+    localStorage.removeItem('agentmates-locale')
     expect(readStoredLocale()).toBeNull()
     expect(localStorage.getItem('echoflow-code-locale')).toBe('zh')
   })
@@ -66,7 +66,7 @@ describe('locale detection', () => {
     expect(() => migrateLegacyLocalePreference({
       getItem: localStorage.getItem.bind(localStorage),
       setItem: (key, value) => {
-        if (key === 'cc-haha-locale') throw new Error('quota')
+        if (key === 'agentmates-locale') throw new Error('quota')
         setItem(key, value)
       },
     })).toThrow()

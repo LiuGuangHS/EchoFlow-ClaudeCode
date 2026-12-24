@@ -1,3 +1,4 @@
+import { deleteEnvWithLegacy, readEnvWithLegacy } from '../shared/brandCompatibility.js'
 const DEEPSEEK_THINKING_CAPABILITIES =
   'thinking,effort,adaptive_thinking,xhigh_effort,max_effort'
 
@@ -27,12 +28,12 @@ function looksLikeDeepSeekManagedEnv(env: Record<string, string>): boolean {
 export function normalizeLegacyDeepSeekManagedEnv(
   env: Record<string, string>,
 ): { env: Record<string, string>; changed: boolean } {
-  if (!env.CC_HAHA_SEND_DISABLED_THINKING || !looksLikeDeepSeekManagedEnv(env)) {
+  if (!readEnvWithLegacy(env, 'SEND_DISABLED_THINKING') || !looksLikeDeepSeekManagedEnv(env)) {
     return { env, changed: false }
   }
 
   const next = { ...env }
-  delete next.CC_HAHA_SEND_DISABLED_THINKING
+  deleteEnvWithLegacy(next, 'SEND_DISABLED_THINKING')
 
   for (const key of DEEPSEEK_CAPABILITY_ENV_KEYS) {
     next[key] = DEEPSEEK_THINKING_CAPABILITIES

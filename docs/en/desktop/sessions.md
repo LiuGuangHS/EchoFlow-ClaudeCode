@@ -1,7 +1,7 @@
 ---
 title: Sessions, permissions, and review
 nav_title: Sessions
-description: The EchoFlow Code session screen: a session from first question to reviewed diff, the five permission modes, what to press when Claude asks, and how to undo a turn.
+description: The EchoFlow AgentMates session screen: a session from first question to reviewed diff, the five permission modes, what to press when Claude asks, and how to undo a turn.
 order: 1
 ---
 

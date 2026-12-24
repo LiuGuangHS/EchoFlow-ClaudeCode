@@ -1,4 +1,5 @@
 import type { Storage } from './storage'
+import { LEGACY_MOBILE_STORAGE_KEYS } from '../../../src/shared/brandCompatibility'
 
 /**
  * How this phone receives one computer's pushes:
@@ -35,7 +36,7 @@ export function choosePushProvider(
 }
 
 /** One per computer: a computer learns only its own, so it cannot read another's alerts. */
-export const pullTokenKey = (hostId: string) => `cc-haha.pushPullToken.${hostId}`
+export const pullTokenKey = (hostId: string) => `agentmates.pushPullToken.${hostId}`
 const PULL_TOKEN = /^[A-Za-z0-9_-]{43,128}$/
 const ALPHABET =
   'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
@@ -73,7 +74,14 @@ export class PushTokens {
     let pending = this.pulls.get(hostId)
     if (!pending) {
       pending = (async () => {
-        const stored = await this.secrets.getItem(pullTokenKey(hostId))
+        let stored = await this.secrets.getItem(pullTokenKey(hostId))
+        if (stored === null) {
+          const legacy = await this.secrets.getItem(LEGACY_MOBILE_STORAGE_KEYS.pushPullToken(hostId))
+          if (legacy !== null) {
+            await this.secrets.setItem(pullTokenKey(hostId), legacy)
+            stored = legacy
+          }
+        }
         if (stored && PULL_TOKEN.test(stored)) return stored
         const token = base64url(this.deps.random(32))
         await this.secrets.setItem(pullTokenKey(hostId), token)
@@ -91,5 +99,6 @@ export class PushTokens {
   async forget(hostId: string) {
     this.pulls.delete(hostId)
     await this.secrets.removeItem(pullTokenKey(hostId))
+    await this.secrets.removeItem(LEGACY_MOBILE_STORAGE_KEYS.pushPullToken(hostId))
   }
 }

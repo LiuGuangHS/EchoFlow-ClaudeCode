@@ -1,13 +1,13 @@
 ---
 title: Dynamic Workflow
 nav_title: Dynamic Workflow
-description: EchoFlow Code 的 Dynamic Workflow：让 Agent 把多步骤协作写成编排脚本，并发或流水线运行多个 Agent，并在活动面板观察、停止和恢复。
+description: EchoFlow AgentMates 的 Dynamic Workflow：让 Agent 把多步骤协作写成编排脚本，并发或流水线运行多个 Agent，并在活动面板观察、停止和恢复。
 order: 5
 ---
 
 # Dynamic Workflow
 
-Dynamic Workflow 是 EchoFlow Code 的多步骤 Agent 编排能力：Agent 将任务写成可执行脚本，在同一会话中安排并发检查或按顺序交接结果，并在活动面板展示阶段与成员进度。它适合有明确依赖、需要汇总或希望重复使用的协作流程；普通提问和小改动不必使用工作流。
+Dynamic Workflow 是 EchoFlow AgentMates 的多步骤 Agent 编排能力：Agent 将任务写成可执行脚本，在同一会话中安排并发检查或按顺序交接结果，并在活动面板展示阶段与成员进度。它适合有明确依赖、需要汇总或希望重复使用的协作流程；普通提问和小改动不必使用工作流。
 
 ## 适合的场景
 

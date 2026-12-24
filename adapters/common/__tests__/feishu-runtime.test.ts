@@ -7,6 +7,7 @@ import { enqueue } from '../chat-queue.js'
 import { formatImHelp, formatImStatus } from '../format.js'
 import { AdapterMigrationLifecycle, adapterMigrationLifecycle } from '../migration-lifecycle.js'
 import { FeishuMediaService } from '../../feishu/media.js'
+import { legacyEnvName } from '../../../src/shared/brandCompatibility'
 
 type Feishu = typeof import('../../feishu/runtime.js')
 type Sent = { msgType: string; content: string; reply?: string }
@@ -17,7 +18,7 @@ const signalNames = ['SIGINT', 'SIGTERM'] as const
 const envKeys = [
   'HOME', 'CLAUDE_CONFIG_DIR', 'ADAPTER_SERVER_URL', 'ADAPTER_ALLOWED_PROJECT_ROOTS',
   'FEISHU_APP_ID', 'FEISHU_APP_SECRET', 'FEISHU_ENCRYPT_KEY', 'FEISHU_VERIFICATION_TOKEN',
-  'FEISHU_DOMAIN', 'CC_HAHA_LOCAL_ACCESS_TOKEN',
+  'FEISHU_DOMAIN', legacyEnvName('LOCAL_ACCESS_TOKEN'),
 ]
 const savedEnv = new Map(envKeys.map(key => [key, process.env[key]]))
 const savedSignals = new Map(signalNames.map(signal => [signal, new Set(process.listeners(signal))]))
@@ -93,7 +94,7 @@ beforeAll(async () => {
     FEISHU_ENCRYPT_KEY: '',
     FEISHU_VERIFICATION_TOKEN: '',
     FEISHU_DOMAIN: '',
-    CC_HAHA_LOCAL_ACCESS_TOKEN: '',
+    ECHOFLOW_LOCAL_ACCESS_TOKEN: '',
   })
   writeAdapterConfig()
   // Only the loopback fixture may be reached; anything else is a test bug.

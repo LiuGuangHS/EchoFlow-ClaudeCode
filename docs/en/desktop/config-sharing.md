@@ -7,7 +7,7 @@ order: 14
 
 # Config sharing
 
-EchoFlow Code desktop can open `echoflowcode://` configuration import links from trusted sources. An administrator or service provider creates and distributes the link; the app no longer includes a link generator. Before importing, the app shows a confirmation dialog and skips providers with the same name and base URL rather than overwriting local configuration.
+EchoFlow AgentMates desktop can open `echoflowcode://` configuration import links from trusted sources. An administrator or service provider creates and distributes the link; the app no longer includes a link generator. Before importing, the app shows a confirmation dialog and skips providers with the same name and base URL rather than overwriting local configuration.
 
 **Config templates share provider connection parameters and model mappings, not API keys.** The compatible `provider/add` format can carry an API key separately; only open links received through trusted channels.
 
@@ -15,7 +15,7 @@ There is one more guard on import: **a provider with the same name and the same 
 
 ## Opening and importing
 
-The recipient needs the EchoFlow Code desktop app installed and should verify the source, provider names, and endpoints before confirming. Regular config templates leave API keys blank; a `provider/add` link can provide a key for the new provider.
+The recipient needs the EchoFlow AgentMates desktop app installed and should verify the source, provider names, and endpoints before confirming. Regular config templates leave API keys blank; a `provider/add` link can provide a key for the new provider.
 
 The link creator supplies an optional source label. It appears in the recipient's import preview but is **not a verified identity**. The label is unsigned and cannot prove who created the link.
 

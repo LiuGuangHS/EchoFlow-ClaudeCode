@@ -17,7 +17,7 @@ function completion() {
 }
 
 // Feed stdin through a pipe, the way the server drives the CLI. On Linux a Blob
-// stdin does not survive bin/claude-haha re-spawning the CLI with inherited stdin:
+// stdin does not survive bin/agentmates re-spawning the CLI with inherited stdin:
 // the CLI reads nothing and exits 0 with empty output.
 function spawnWithInput(command: string[], env: Record<string, string>, input: string) {
   const child = Bun.spawn(command, { env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
@@ -34,7 +34,7 @@ test.each(['collaboration', 'scheduled'] as const)('headless %s inbox acknowledg
     return new Response(completion(), { headers: { 'content-type': 'text/event-stream' } })
   } })
   const env = createSandboxedTestEnvironment(home, {
-    CC_HAHA_SESSION_ID: 'fixture-session', NODE_ENV: 'production', CI: '1', CC_HAHA_SKIP_DOTENV: '1',
+    ECHOFLOW_SESSION_ID: 'fixture-session', NODE_ENV: 'production', CI: '1', ECHOFLOW_SKIP_DOTENV: '1',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
     ANTHROPIC_API_KEY: 'fixture-key', ANTHROPIC_BASE_URL: server.url.origin,
@@ -46,7 +46,7 @@ test.each(['collaboration', 'scheduled'] as const)('headless %s inbox acknowledg
     : { subtype: 'enqueue_session_message', start_if_idle: true, message_id: 'stable', sender_session_id: 'peer', text: '/clear @missing-fixture-file.txt' }
   const input = ['first', 'retry'].map(request_id => JSON.stringify({ type: 'control_request', request_id, request: payload })).join('\n') + '\n'
   try {
-    const child = spawnWithInput(['./bin/claude-haha', '--bare', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages'], env, input)
+    const child = spawnWithInput(['./bin/agentmates', '--bare', '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages'], env, input)
     const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited])
     expect({ code, stderr }).toMatchObject({ code: 0 })
     const events = stdout.trim().split('\n').map(line => JSON.parse(line))
@@ -60,7 +60,7 @@ test.each(['collaboration', 'scheduled'] as const)('headless %s inbox acknowledg
     expect(requests).toBe(1)
     if (kind === 'scheduled') expect(events.find(event => event.type === 'user' && event.isReplay)?.scheduledTask).toEqual(scheduledTask)
     const sessionId = events.find(event => event.subtype === 'session_message_receipt').session_id
-    const resumed = spawnWithInput(['./bin/claude-haha', '--bare', '-p', '--resume', sessionId, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages'], env, input)
+    const resumed = spawnWithInput(['./bin/agentmates', '--bare', '-p', '--resume', sessionId, '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages'], env, input)
     const [resumedText, resumedError, resumedCode] = await Promise.all([new Response(resumed.stdout).text(), new Response(resumed.stderr).text(), resumed.exited])
     expect({ code: resumedCode, stderr: resumedError, stdout: resumedText }).toMatchObject({ code: 0 })
     const resumedEvents = resumedText.trim().split('\n').map(line => JSON.parse(line))

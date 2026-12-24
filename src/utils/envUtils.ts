@@ -9,7 +9,7 @@ export const getClaudeConfigHomeDir = memoize(
   () => getEchoFlowConfigDir(),
 )
 
-export function getCcHahaDir(): string {
+export function getInternalStorageDir(): string {
   return getEchoFlowInternalDir()
 }
 

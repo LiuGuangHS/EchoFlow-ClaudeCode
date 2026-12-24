@@ -6,6 +6,7 @@ import type { ConnectorInstallation } from '../services/connectors/types.js'
 import { renderNativeConnectorSkill } from '../services/connectors/nativeConnectorSkill.js'
 import { LEGACY_CONNECTOR_MARKETPLACE, connectorPluginName } from '../services/connectors/pluginIdentity.js'
 import { parseStorageRelocations } from './storageRelocations.js'
+import { LEGACY_INTERNAL_DIRNAMES } from '../shared/brandCompatibility.js'
 
 type JsonObject = Record<string, unknown>
 
@@ -59,7 +60,7 @@ async function saveFile(stage: string, file: string, content: string): Promise<v
 /** Transform only the private staged copy. Stored conversation bytes are never rewritten. */
 export async function relocateManagedData(sourceDir: string, targetDir: string, stagedDir: string, options?: {
   internalDirectory: 'echoflow-code'
-  sourceInternalDirectory?: 'cc-haha'
+  sourceInternalDirectory?: (typeof LEGACY_INTERNAL_DIRNAMES)[number]
   internalOnly?: boolean
   writeRelocations?: boolean
 }): Promise<void> {
@@ -90,7 +91,7 @@ export async function relocateManagedData(sourceDir: string, targetDir: string, 
     if (!inside(target, resolve(finalPath))) throw new Error('Managed connector path escaped migration target')
     return join(stage, relative(target, resolve(finalPath)))
   }
-  const mappingPath = join(stage, options?.internalDirectory ?? 'cc-haha', 'storage-relocations.json')
+  const mappingPath = join(stage, options?.internalDirectory ?? LEGACY_INTERNAL_DIRNAMES[0], 'storage-relocations.json')
   const mapping = parseStorageRelocations(await optionalJson(stage, mappingPath) ?? { version: 1, previousRoots: [] })
   const roots = [...mapping.previousRoots as string[], ...sourceRoots]
   const previousRoots: string[] = []

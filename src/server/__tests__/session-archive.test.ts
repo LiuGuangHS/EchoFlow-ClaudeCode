@@ -34,6 +34,7 @@ beforeEach(async () => {
   process.env.CLAUDE_CONFIG_DIR = configDir
   projectRoot = path.join(await fs.realpath(configDir), 'project')
   await fs.mkdir(projectRoot)
+  await fs.mkdir(path.join(projectRoot, '.git'))
 })
 afterEach(async () => {
   clearLegacySessionChatState(idFor(0))

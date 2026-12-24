@@ -1,5 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+
 import '@testing-library/jest-dom'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('@/api/voice', () => ({
@@ -13,20 +15,28 @@ vi.mock('@/api/voice', () => ({
     transcribe: vi.fn(),
   },
 }))
+
 vi.mock('@/features/voiceInput/devices', () => ({ listAudioInputs: vi.fn().mockResolvedValue([]) }))
+
 vi.mock('@/features/voiceInput/recorder', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/features/voiceInput/recorder')>()),
   isVoiceCaptureSupported: vi.fn(() => true),
 }))
-// The browser (H5) shell renders these two panels; their own tests cover them.
+
 vi.mock('./settings/ProviderSettings', () => ({ ProviderSettings: () => <div>provider-panel</div> }))
+
 vi.mock('./settings/H5GeneralSettings', () => ({ H5GeneralSettings: () => <div>general-panel</div> }))
 
 import { voiceApi } from '@/api/voice'
+
 import { DesktopSettings } from './Settings'
+
 import { H5Settings } from './settings/H5Settings'
+
 import { useSettingsStore } from '../stores/settingsStore'
+
 import { useUIStore } from '../stores/uiStore'
+
 import { useVoiceInputStore } from '../stores/voiceInputStore'
 
 const catalog = {
@@ -62,7 +72,7 @@ describe('Voice Input settings tab wiring', () => {
 
     expect(await screen.findByRole('heading', { level: 2, name: 'Voice Input' })).toBeInTheDocument()
     expect(useUIStore.getState().activeSettingsTab).toBe('voice')
-    expect(localStorage.getItem('cc-haha-active-settings-tab')).toBe('voice')
+    expect(localStorage.getItem('agentmates-active-settings-tab')).toBe('voice')
   })
 
   it('opens the panel for a pending request, so other screens can deep-link to it', async () => {
@@ -75,7 +85,7 @@ describe('Voice Input settings tab wiring', () => {
   })
 
   it('restores the tab from storage on the next launch', async () => {
-    localStorage.setItem('cc-haha-active-settings-tab', 'voice')
+    localStorage.setItem('agentmates-active-settings-tab', 'voice')
     vi.resetModules()
     const fresh = await import('../stores/uiStore')
     expect(fresh.useUIStore.getState().activeSettingsTab).toBe('voice')

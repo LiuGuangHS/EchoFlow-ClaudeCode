@@ -1064,6 +1064,33 @@ describe('Magpie on the provider list', () => {
     expect(screen.queryByTestId('magpie-connect-banner')).not.toBeInTheDocument()
   })
 
+  it('offers a local Magpie connect action in the empty API Key list even after the banner is dismissed', async () => {
+    useMagpieStore.setState({ bannerDismissed: true })
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [], activeId: null })
+    vi.spyOn(providersApi, 'magpie').mockResolvedValue(running)
+    render(<ProviderSettings />)
+
+    await waitFor(() => expect(useMagpieStore.getState().state?.status.running).toBe(true))
+    expect(screen.queryByTestId('magpie-connect-banner')).not.toBeInTheDocument()
+
+    const connect = await screen.findByRole('button', { name: 'Connect local magpie gateway' })
+    expect(connect.querySelector('img[src*="magpie-logo"]')).not.toBeNull()
+    fireEvent.click(connect)
+    expect(await screen.findByRole('dialog', { name: 'Connect Magpie' })).toBeInTheDocument()
+  })
+
+  it('normalizes default-cased Magpie titles to the canonical name and keeps custom names', async () => {
+    const lowerCased = { ...magpieProvider, id: 'magpie-lower', name: 'magpie' }
+    const renamed = { ...magpieProvider, id: 'magpie-home', name: 'Magpie home' }
+    vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [lowerCased, renamed], activeId: 'magpie-lower' })
+    vi.spyOn(providersApi, 'magpie').mockResolvedValue(running)
+    render(<ProviderSettings />)
+
+    expect(await screen.findByTestId('provider-magpie-lower')).toHaveTextContent('Magpie')
+    expect(within(screen.getByTestId('provider-magpie-lower')).getByText('Magpie')).toBeInTheDocument()
+    expect(within(screen.getByTestId('provider-magpie-home')).getByText('Magpie home')).toBeInTheDocument()
+  })
+
   it('shows a connected Magpie as a local gateway with its state, and edits it in its own dialog', async () => {
     vi.spyOn(providersApi, 'list').mockResolvedValue({ providers: [magpieProvider], activeId: 'magpie-1' })
     vi.spyOn(providersApi, 'magpie').mockResolvedValue(running)

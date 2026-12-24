@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test'
 import { listInstalledMacApps } from '../api/macInstalledApps.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 type FakeEntry = {
   name: string
@@ -122,8 +123,8 @@ describe('macOS installed app enumeration', () => {
       ['Custom.app', { bundleId: 'com.example.custom-host', displayName: 'Custom Host' }],
       ['Notes.app', { bundleId: 'com.example.notes', displayName: 'Notes' }],
     ])
-    const previousHost = process.env.CC_HAHA_COMPUTER_USE_HOST_BUNDLE_ID
-    process.env.CC_HAHA_COMPUTER_USE_HOST_BUNDLE_ID = 'com.example.custom-host'
+    const previousHost = readLegacyProductEnv('COMPUTER_USE_HOST_BUNDLE_ID')
+    process.env.ECHOFLOW_COMPUTER_USE_HOST_BUNDLE_ID = 'com.example.custom-host'
     let apps: Awaited<ReturnType<typeof listInstalledMacApps>>
     try {
       apps = await listInstalledMacApps({
@@ -133,8 +134,8 @@ describe('macOS installed app enumeration', () => {
         readMetadata: async appPath => metadata.get(appPath.split('/').at(-1) ?? '') ?? null,
       })
     } finally {
-      if (previousHost === undefined) delete process.env.CC_HAHA_COMPUTER_USE_HOST_BUNDLE_ID
-      else process.env.CC_HAHA_COMPUTER_USE_HOST_BUNDLE_ID = previousHost
+      if (previousHost === undefined) deleteEnvWithLegacy(process.env, 'COMPUTER_USE_HOST_BUNDLE_ID')
+      else process.env.ECHOFLOW_COMPUTER_USE_HOST_BUNDLE_ID = previousHost
     }
 
     expect(apps).toEqual([

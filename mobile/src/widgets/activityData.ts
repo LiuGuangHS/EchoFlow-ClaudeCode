@@ -1,6 +1,7 @@
 import type { Host, Session } from '../core/types'
 import { formatDuration, type MobileActivity } from '../core/dashboard'
 import { decisionLabel } from '../core/notifications'
+import { CURRENT_TASK_ACTIVITY_NAME } from '../../../src/shared/brandCompatibility'
 
 /**
  * Live Activity 的 content state。这份结构也由电脑端 APNs 推送（只带基础字段），
@@ -28,7 +29,7 @@ export type TaskActivityProps = {
   openUrl: string
   connectionState?: 'stale'
 }
-export const TASK_ACTIVITY_NAME = 'CCHahaTaskActivity'
+export const TASK_ACTIVITY_NAME = CURRENT_TASK_ACTIVITY_NAME
 /** 结束态在锁屏上停留的时间，与电脑端 APNs 结束推送的 dismissal-date（60 秒）一致。 */
 export const FINISHED_ACTIVITY_MS = 60_000
 const SIMPLE_DECISIONS = ['AskUserQuestion', 'ExitPlanMode', 'ComputerUse']

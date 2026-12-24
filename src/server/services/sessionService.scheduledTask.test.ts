@@ -6,6 +6,7 @@ import { SessionService } from './sessionService.js'
 import { sanitizePath } from '../../utils/sessionStoragePortable.js'
 import { formatScheduledTaskPrompt } from '../../utils/scheduledTaskMessage.js'
 import { translateCliMessage } from '../ws/handler.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 let dir: string
 let oldConfig: string | undefined
@@ -13,15 +14,15 @@ let oldIndex: string | undefined
 beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), 'scheduled-history-'))
   oldConfig = process.env.CLAUDE_CONFIG_DIR
-  oldIndex = process.env.CC_HAHA_LOCAL_INDEX
+  oldIndex = readLegacyProductEnv('LOCAL_INDEX')
   process.env.CLAUDE_CONFIG_DIR = dir
-  process.env.CC_HAHA_LOCAL_INDEX = 'off'
+  process.env.ECHOFLOW_LOCAL_INDEX = 'off'
 })
 afterEach(async () => {
   if (oldConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = oldConfig
-  if (oldIndex === undefined) delete process.env.CC_HAHA_LOCAL_INDEX
-  else process.env.CC_HAHA_LOCAL_INDEX = oldIndex
+  if (oldIndex === undefined) deleteEnvWithLegacy(process.env, 'LOCAL_INDEX')
+  else process.env.ECHOFLOW_LOCAL_INDEX = oldIndex
   await rm(dir, { recursive: true, force: true })
 })
 

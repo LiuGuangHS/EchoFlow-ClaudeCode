@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SessionService } from './sessionService.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 let directory: string
 let previous: { config?: string; index?: string }
@@ -11,9 +12,9 @@ const sessionId = 'cf32fbbc-67ee-4309-b531-dd258547f320'
 
 beforeEach(async () => {
   directory = await fs.mkdtemp(join(tmpdir(), 'strict-session-existence-'))
-  previous = { config: process.env.CLAUDE_CONFIG_DIR, index: process.env.CC_HAHA_LOCAL_INDEX }
+  previous = { config: process.env.CLAUDE_CONFIG_DIR, index: readLegacyProductEnv('LOCAL_INDEX') }
   process.env.CLAUDE_CONFIG_DIR = directory
-  process.env.CC_HAHA_LOCAL_INDEX = 'off'
+  process.env.ECHOFLOW_LOCAL_INDEX = 'off'
   service = new SessionService()
 })
 
@@ -21,8 +22,8 @@ afterEach(async () => {
   mock.restore()
   if (previous.config === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = previous.config
-  if (previous.index === undefined) delete process.env.CC_HAHA_LOCAL_INDEX
-  else process.env.CC_HAHA_LOCAL_INDEX = previous.index
+  if (previous.index === undefined) deleteEnvWithLegacy(process.env, 'LOCAL_INDEX')
+  else process.env.ECHOFLOW_LOCAL_INDEX = previous.index
   await fs.rm(directory, { recursive: true, force: true })
 })
 

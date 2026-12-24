@@ -10,7 +10,7 @@ test('WhatsApp accepts a retried approval once and reconciles it when the chat r
   const chat = '101@s.whatsapp.net'
   const auth = join(root, 'whatsapp-auth', 'default')
   const env = createSandboxedTestEnvironment(root, {
-    CLAUDE_CONFIG_DIR: root, WHATSAPP_AUTH_DIR: auth, CC_HAHA_LOCAL_ACCESS_TOKEN: '', ADAPTER_SERVER_URL: 'ws://127.0.0.1:1',
+    CLAUDE_CONFIG_DIR: root, WHATSAPP_AUTH_DIR: auth, ECHOFLOW_LOCAL_ACCESS_TOKEN: '', ADAPTER_SERVER_URL: 'ws://127.0.0.1:1',
   })
   const saved = new Map(Object.keys(env).map(key => [key, process.env[key]]))
   let runtime: typeof import('../runtime.js') | undefined

@@ -58,15 +58,15 @@ async function runCli(batch: ReturnType<typeof input>[], duringTool = false) {
     server = startMockLlmServer(reply)
     if (duringTool) await Bun.write(fixture, 'fixture read by the mock turn')
     const env = createSandboxedTestEnvironment(home, {
-      NODE_ENV: 'production', CI: '1', CC_HAHA_SKIP_DOTENV: '1',
-      CC_HAHA_SESSION_ID: crypto.randomUUID(), CLAUDE_CODE_EAGER_FLUSH: '1',
+      NODE_ENV: 'production', CI: '1', ECHOFLOW_SKIP_DOTENV: '1',
+      ECHOFLOW_SESSION_ID: crypto.randomUUID(), CLAUDE_CODE_EAGER_FLUSH: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1',
       DISABLE_TELEMETRY: '1', DISABLE_ERROR_REPORTING: '1',
       ANTHROPIC_API_KEY: 'fixture-key', ANTHROPIC_BASE_URL: server.url,
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',
     })
     const child = Bun.spawn([
-      resolve('bin/claude-haha'), '--bare', '-p', '--input-format', 'stream-json',
+      resolve('bin/agentmates'), '--bare', '-p', '--input-format', 'stream-json',
       '--output-format', 'stream-json', '--verbose', '--replay-user-messages',
     ], { cwd: home, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
     const timer = setTimeout(() => child.kill(), 20_000)

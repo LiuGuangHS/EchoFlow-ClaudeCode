@@ -25,7 +25,7 @@ EchoFlow 只有一个 iOS / Android App 主线：使用 Expo 与 React Native �
 
 | 手机上的打开方式 | 当前状态 | 如何使用 |
 |---|---|---|
-| Android App | EchoFlow 发布状态以发布页为准 | 查看 [EchoFlow Releases](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest) 实际列出的产物；上游 APK 不属于 EchoFlow 下载渠道 |
+| Android App | EchoFlow 发布状态以发布页为准 | 查看 [EchoFlow Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest) 实际列出的产物；上游 APK 不属于 EchoFlow 下载渠道 |
 | iPhone / iPad App | 尚未核验 EchoFlow 分发渠道 | 本页不提供上游 TestFlight 群组入口，可先用手机浏览器连接 |
 | 手机浏览器（H5） | 现在可用 | 在桌面端点击「先用浏览器连接」，按[桌面端远程访问](../desktop/remote.md)开启连接并扫码 |
 

@@ -32,14 +32,14 @@ test('CLI draft controls see the live turn, never execute tools or write history
       }
     })
     const env = createSandboxedTestEnvironment(home, {
-      NODE_ENV: 'production', CI: '1', CC_HAHA_SKIP_DOTENV: '1', CLAUDE_CODE_EAGER_FLUSH: '1',
+      NODE_ENV: 'production', CI: '1', ECHOFLOW_SKIP_DOTENV: '1', CLAUDE_CODE_EAGER_FLUSH: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '0', DISABLE_TELEMETRY: '1', DISABLE_AUTOUPDATER: '1',
       ANTHROPIC_API_KEY: 'fixture', ANTHROPIC_BASE_URL: server.url, ANTHROPIC_MODEL: 'claude-sonnet-4-5',
       CLAUDE_CODE_MAX_RETRIES: '0', CLAUDE_STREAM_TRANSIENT_RETRY_MAX: '0', CLAUDE_CODE_DISABLE_NONSTREAMING_FALLBACK: '1',
     })
     const cli = Bun.spawn([
-      resolve('bin/claude-haha'), '--bare', '--print', '--verbose', '--input-format', 'stream-json',
+      resolve('bin/agentmates'), '--bare', '--print', '--verbose', '--input-format', 'stream-json',
       '--output-format', 'stream-json', '--tools', 'Edit', '--system-prompt', 'fixture shared prefix',
     ], { cwd: home, env, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' })
     const timeout = setTimeout(() => cli.kill(), 22_000)

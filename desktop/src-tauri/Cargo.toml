@@ -1,10 +1,10 @@
 [package]
-name = "echoflow-code"
+name = "agentmates"
 version = "0.3.2"
 edition = "2021"
 
 [lib]
-name = "echoflow_code_lib"
+name = "agentmates_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]

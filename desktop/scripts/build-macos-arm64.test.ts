@@ -25,7 +25,7 @@ async function runBuildFixture(options: {
   ci?: string
   githubActions?: string
 } = {}) {
-  const fixtureRoot = await mkdtemp(path.join(tmpdir(), 'cc-haha-macos-build-'))
+  const fixtureRoot = await mkdtemp(path.join(tmpdir(), 'agentmates-macos-build-'))
   const desktopDir = path.join(fixtureRoot, 'desktop')
   const adaptersDir = path.join(fixtureRoot, 'adapters')
   // `bun run build` exports the phone H5 from mobile/ into dist/m.
@@ -72,7 +72,7 @@ if [[ "\${*}" == *"build:sidecars"* ]]; then
   for package_dir in "\${TEST_REPO_ROOT}" "\${TEST_REPO_ROOT}/desktop" "\${TEST_REPO_ROOT}/adapters" "\${TEST_REPO_ROOT}/mobile"; do
     [[ -d "\${package_dir}/node_modules" ]] || exit 42
   done
-  printf '%s\\n' "\${CC_HAHA_SIGN_IDENTITY:-}" "\${CSC_NAME:-}" "\${CC_HAHA_LOCAL_UNSIGNED_BUILD:-}" > "\${TEST_REPO_ROOT}/sidecar-env.txt"
+  printf '%s\\n' "\${ECHOFLOW_SIGN_IDENTITY:-}" "\${CSC_NAME:-}" "\${ECHOFLOW_LOCAL_UNSIGNED_BUILD:-}" > "\${TEST_REPO_ROOT}/sidecar-env.txt"
   /bin/bash -c 'source "$1"; resolve_identity' helper-signing-test "\${TEST_NATIVE_BUILD_SCRIPT}"
   exit 86
 fi
@@ -110,8 +110,8 @@ exit 0
         TEST_FAKE_BIN_DIR: fakeBinDir,
         MAC_TARGETS: 'zip',
         SIGN_BUILD: options.signBuild ?? '',
-        CC_HAHA_SIGN_IDENTITY: options.signIdentity ?? '',
-        CC_HAHA_LOCAL_UNSIGNED_BUILD: options.localUnsignedBuild ?? '',
+        ECHOFLOW_SIGN_IDENTITY: options.signIdentity ?? '',
+        ECHOFLOW_LOCAL_UNSIGNED_BUILD: options.localUnsignedBuild ?? '',
         CSC_NAME: '',
         TEST_REPO_ROOT: fixtureRoot,
         TEST_NATIVE_BUILD_SCRIPT: path.resolve(import.meta.dirname, '../../native/cu-helper/build.sh'),

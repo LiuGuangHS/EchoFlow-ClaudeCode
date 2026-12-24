@@ -4,9 +4,10 @@ import { access } from 'node:fs/promises'
 import path from 'node:path'
 import { isEnvTruthy } from './envUtils.js'
 import { logForDebugging } from './debug.js'
+import { readEnvWithLegacy } from '../shared/brandCompatibility.js'
 
 const TERMINAL_SHELL_ENV_TIMEOUT_MS = 5000
-const TERMINAL_ENV_MARKER = '__CC_HAHA_TERMINAL_ENV_START__'
+const TERMINAL_ENV_MARKER = '__AGENTMATES_TERMINAL_ENV_START__'
 
 let cachedTerminalShellEnv:
   | Promise<Record<string, string> | null>
@@ -104,7 +105,7 @@ async function captureTerminalShellEnvironment(
 ): Promise<Record<string, string> | null> {
   if (
     process.platform === 'win32' ||
-    isEnvTruthy(baseEnv.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV) ||
+    isEnvTruthy(readEnvWithLegacy(baseEnv, 'DISABLE_TERMINAL_SHELL_ENV')) ||
     // Direct terminal launches already inherit shell env; spawning an
     // interactive login shell here can interfere with the active TTY.
     (process.stdin.isTTY && process.stdout.isTTY)

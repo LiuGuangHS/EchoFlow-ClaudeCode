@@ -17,6 +17,7 @@ import type {
   MagpieState,
   OpenMagpieResult,
 } from '../types/provider'
+import { LEGACY_PERSISTED_TAGS } from '../../../src/shared/brandCompatibility'
 
 type ProvidersResponse = { providers: SavedProvider[]; activeId: string | null }
 type ProvidersListResponse = ProvidersResponse & {
@@ -30,7 +31,7 @@ type TestResultResponse = { result: ProviderTestResult }
 type OfficialProviderModelsResponse = { models: ModelMapping }
 type AuthStatusResponse = {
   hasAuth: boolean
-  source: 'cc-haha-provider' | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'echoflowsihub-app-oauth' | 'echoflow-main-free' | 'original-settings' | 'env' | 'none'
+  source: 'agentmates-provider' | typeof LEGACY_PERSISTED_TAGS.providerSource | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'echoflowsihub-app-oauth' | 'echoflow-main-free' | 'original-settings' | 'env' | 'none'
   activeProvider?: string
 }
 

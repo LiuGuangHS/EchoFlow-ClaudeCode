@@ -1,12 +1,16 @@
+import { INTERMEDIATE_DESKTOP_STORAGE_KEYS, LEGACY_STORAGE_KEY_MAP, CURRENT_DESKTOP_PERSISTENCE } from '../../../src/shared/brandCompatibility'
 import { beforeEach, describe, expect, test } from 'vitest'
 import {
   CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION,
   DESKTOP_PERSISTENCE_VERSION_KEY,
   runDesktopPersistenceMigrations,
 } from './persistenceMigrations'
-import { WORKSPACE_STORAGE_VERSION } from './workspace/storageKey'
+import { WORKSPACE_STORAGE_KEY, WORKSPACE_STORAGE_VERSION } from './workspace/storageKey'
 import { CHAT_APPEARANCE_STORAGE_KEY, DEFAULT_CHAT_APPEARANCE } from './chatAppearance'
 import { PREVENT_SLEEP_STORAGE_KEY } from './preventSleepPreference'
+import { THEME_PREFERENCES_STORAGE_KEY } from '../theme/systemAppearance'
+
+const I = INTERMEDIATE_DESKTOP_STORAGE_KEYS
 
 describe('desktop persistence migrations', () => {
   beforeEach(() => {
@@ -14,40 +18,40 @@ describe('desktop persistence migrations', () => {
   })
 
   test('migrates legacy appearance keys to canonical keys without overwriting a newer preference', () => {
-    localStorage.setItem('cc-haha-theme', 'light')
-    localStorage.setItem('cc-haha-follow-system-theme', '0')
-    localStorage.setItem('cc-haha-light-theme', 'light')
-    localStorage.setItem('cc-haha-dark-theme', 'ink-blue')
-    localStorage.setItem('echoflow-code-dark-theme', 'dark')
+    localStorage.setItem(LEGACY_STORAGE_KEY_MAP.theme, 'light')
+    localStorage.setItem(LEGACY_STORAGE_KEY_MAP.followSystemTheme, '0')
+    localStorage.setItem(LEGACY_STORAGE_KEY_MAP.lightTheme, 'light')
+    localStorage.setItem(LEGACY_STORAGE_KEY_MAP.darkTheme, 'ink-blue')
+    localStorage.setItem(I.darkTheme, 'dark')
     runDesktopPersistenceMigrations()
-    expect(localStorage.getItem('echoflow-code-theme')).toBe('warm-classic')
-    expect(localStorage.getItem('echoflow-code-follow-system-theme')).toBe('0')
-    expect(localStorage.getItem('echoflow-code-light-theme')).toBe('warm-classic')
-    expect(localStorage.getItem('echoflow-code-dark-theme')).toBe('dark')
-    expect(localStorage.getItem('cc-haha-theme')).toBe('light')
-    expect(localStorage.getItem('cc-haha-light-theme')).toBe('light')
+    expect(localStorage.getItem('agentmates-theme')).toBe('warm-classic')
+    expect(localStorage.getItem('agentmates-follow-system-theme')).toBe('0')
+    expect(localStorage.getItem('agentmates-light-theme')).toBe('warm-classic')
+    expect(localStorage.getItem('agentmates-dark-theme')).toBe('dark')
+    expect(localStorage.getItem(LEGACY_STORAGE_KEY_MAP.theme)).toBe('light')
+    expect(localStorage.getItem(LEGACY_STORAGE_KEY_MAP.lightTheme)).toBe('light')
     runDesktopPersistenceMigrations()
-    expect(localStorage.getItem('echoflow-code-dark-theme')).toBe('dark')
+    expect(localStorage.getItem('agentmates-dark-theme')).toBe('dark')
   })
 
   test('normalizes malformed canonical appearance without replacing it with a stale legacy value', () => {
-    localStorage.setItem('cc-haha-theme', 'dark')
-    localStorage.setItem('echoflow-code-theme', 'not-a-theme')
-    localStorage.setItem('echoflow-code-light-theme', 'light')
+    localStorage.setItem(LEGACY_STORAGE_KEY_MAP.theme, 'dark')
+    localStorage.setItem('agentmates-theme', 'not-a-theme')
+    localStorage.setItem('agentmates-light-theme', 'light')
     runDesktopPersistenceMigrations()
-    expect(localStorage.getItem('echoflow-code-theme')).toBeNull()
-    expect(localStorage.getItem('echoflow-code-light-theme')).toBe('warm-classic')
-    expect(localStorage.getItem('cc-haha-theme')).toBe('dark')
+    expect(localStorage.getItem('agentmates-theme')).toBeNull()
+    expect(localStorage.getItem('agentmates-light-theme')).toBe('warm-classic')
+    expect(localStorage.getItem(LEGACY_STORAGE_KEY_MAP.theme)).toBe('dark')
     runDesktopPersistenceMigrations()
-    expect(localStorage.getItem('echoflow-code-theme')).toBeNull()
+    expect(localStorage.getItem('agentmates-theme')).toBeNull()
   })
 
   test.each(['supported', 'future', 'corrupt', 'unreadable'])('reserves the theme domain before any legacy copy or scalar normalization for %s records', (kind) => {
-    const key = 'echoflow-code-theme-preferences'
-    const mirrors = ['echoflow-code-theme', 'echoflow-code-light-theme', 'echoflow-code-dark-theme', 'echoflow-code-follow-system-theme']
+    const key = THEME_PREFERENCES_STORAGE_KEY
+    const mirrors = ['agentmates-theme', 'agentmates-light-theme', 'agentmates-dark-theme', 'agentmates-follow-system-theme']
     const raw = kind === 'future' ? '{"version":2,"opaque":true}' : kind === 'corrupt' ? '{broken' : JSON.stringify({ version: 1, theme: 'paper', lightTheme: 'paper', darkTheme: 'dark', followSystem: false, mirrorSync: { baseline: ['light', null, 'bad', 'true'], pending: false } })
     localStorage.setItem(key, raw)
-    localStorage.setItem('cc-haha-light-theme', 'celadon')
+    localStorage.setItem('agentmates-light-theme', 'celadon')
     localStorage.setItem(mirrors[0]!, 'light')
     localStorage.setItem(mirrors[2]!, 'bad')
     localStorage.setItem(mirrors[3]!, 'true')
@@ -67,9 +71,9 @@ describe('desktop persistence migrations', () => {
     expect(report.unchangedKeys.includes(key)).toBe(kind === 'supported')
   })
 
-  test.each(['echoflow-code-theme', 'echoflow-code-light-theme', 'echoflow-code-dark-theme', 'echoflow-code-follow-system-theme'])('blocks the missing-authority theme domain when %s cannot be read', (failedKey) => {
-    const key = 'echoflow-code-theme-preferences'
-    const mirrors = ['echoflow-code-theme', 'echoflow-code-light-theme', 'echoflow-code-dark-theme', 'echoflow-code-follow-system-theme']
+  test.each(['agentmates-theme', 'agentmates-light-theme', 'agentmates-dark-theme', 'agentmates-follow-system-theme'])('blocks the missing-authority theme domain when %s cannot be read', (failedKey) => {
+    const key = THEME_PREFERENCES_STORAGE_KEY
+    const mirrors = ['agentmates-theme', 'agentmates-light-theme', 'agentmates-dark-theme', 'agentmates-follow-system-theme']
     const domain = [key, ...mirrors]
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '6')
     ;['light', 'light', 'invalid', 'true'].forEach((value, i) => localStorage.setItem(mirrors[i]!, value))
@@ -95,11 +99,11 @@ describe('desktop persistence migrations', () => {
 
   test('upgrades a frozen schema-6 install with prevent sleep off and preserves existing preferences', () => {
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '6')
-    localStorage.setItem('cc-haha-theme', 'ink-blue')
+    localStorage.setItem('agentmates-theme', 'ink-blue')
     localStorage.setItem('unrelated-user-key', 'keep')
     expect(runDesktopPersistenceMigrations().migratedKeys).toContain(PREVENT_SLEEP_STORAGE_KEY)
     expect(localStorage.getItem(PREVENT_SLEEP_STORAGE_KEY)).toBe('0')
-    expect(localStorage.getItem('cc-haha-theme')).toBe('ink-blue')
+    expect(localStorage.getItem('agentmates-theme')).toBe('ink-blue')
     expect(localStorage.getItem('unrelated-user-key')).toBe('keep')
     expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain(PREVENT_SLEEP_STORAGE_KEY)
     localStorage.setItem(PREVENT_SLEEP_STORAGE_KEY, '1')
@@ -112,13 +116,13 @@ describe('desktop persistence migrations', () => {
 
   test('upgrades a frozen schema-4 install with reading defaults without changing zoom or theme', () => {
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '4')
-    localStorage.setItem('cc-haha-app-zoom', '1.25')
-    localStorage.setItem('cc-haha-theme', 'ink-blue')
+    localStorage.setItem('agentmates-app-zoom', '1.25')
+    localStorage.setItem('agentmates-theme', 'ink-blue')
     localStorage.setItem('unrelated-user-key', 'keep')
     runDesktopPersistenceMigrations()
     expect(JSON.parse(localStorage.getItem(CHAT_APPEARANCE_STORAGE_KEY)!)).toEqual({ version: 1, ...DEFAULT_CHAT_APPEARANCE })
-    expect(localStorage.getItem('cc-haha-app-zoom')).toBe('1.25')
-    expect(localStorage.getItem('cc-haha-theme')).toBe('ink-blue')
+    expect(localStorage.getItem('agentmates-app-zoom')).toBe('1.25')
+    expect(localStorage.getItem('agentmates-theme')).toBe('ink-blue')
     expect(localStorage.getItem('unrelated-user-key')).toBe('keep')
     expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain(CHAT_APPEARANCE_STORAGE_KEY)
   })
@@ -136,7 +140,7 @@ describe('desktop persistence migrations', () => {
   })
 
   test('migrates legacy open-tab arrays into the current tab persistence shape', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify([
+    window.localStorage.setItem('agentmates-open-tabs', JSON.stringify([
       { sessionId: 'session-1', title: 'Old tab' },
       { sessionId: '__terminal__legacy', title: 'Terminal 1', type: 'terminal' },
       { sessionId: 123, title: 'bad' },
@@ -144,8 +148,8 @@ describe('desktop persistence migrations', () => {
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('cc-haha-open-tabs')
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs') || '{}')).toEqual({
+    expect(report.migratedKeys).toContain('agentmates-open-tabs')
+    expect(JSON.parse(window.localStorage.getItem('agentmates-open-tabs') || '{}')).toEqual({
       openTabs: [{ sessionId: 'session-1', title: 'Old tab', type: 'session' }],
       activeTabId: 'session-1',
     })
@@ -153,7 +157,7 @@ describe('desktop persistence migrations', () => {
   })
 
   test.each([undefined, 'session', 'connectors'])('preserves connector identities from legacy startup fixtures with type %s', (type) => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    window.localStorage.setItem('agentmates-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: 'session-1', title: 'Task' },
         { sessionId: '__connectors__', title: 'Connectors', ...(type ? { type } : {}) },
@@ -168,13 +172,13 @@ describe('desktop persistence migrations', () => {
       ],
       activeTabId: '__market__',
     }
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs')!)).toEqual(expected)
+    expect(JSON.parse(window.localStorage.getItem('agentmates-open-tabs')!)).toEqual(expected)
     runDesktopPersistenceMigrations()
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs')!)).toEqual(expected)
+    expect(JSON.parse(window.localStorage.getItem('agentmates-open-tabs')!)).toEqual(expected)
   })
 
   test('preserves persisted market tabs during startup migration', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    window.localStorage.setItem('agentmates-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: '__market__', title: 'Market', type: 'market' },
       ],
@@ -183,9 +187,9 @@ describe('desktop persistence migrations', () => {
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).not.toContain('cc-haha-open-tabs')
-    expect(report.unchangedKeys).toContain('cc-haha-open-tabs')
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs') || '{}')).toEqual({
+    expect(report.migratedKeys).not.toContain('agentmates-open-tabs')
+    expect(report.unchangedKeys).toContain('agentmates-open-tabs')
+    expect(JSON.parse(window.localStorage.getItem('agentmates-open-tabs') || '{}')).toEqual({
       openTabs: [
         { sessionId: '__market__', title: 'Market', type: 'market' },
       ],
@@ -201,7 +205,7 @@ describe('desktop persistence migrations', () => {
     // Settings entry is restored, however, so a persisted 'trace' settings tab
     // must survive untouched instead of being rewritten to 'general'.
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '5')
-    localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    localStorage.setItem('agentmates-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: 'session-a', title: 'Chat A', type: 'session' },
         { sessionId: '__traces__', title: 'Traces', type: 'traces' },
@@ -211,7 +215,7 @@ describe('desktop persistence migrations', () => {
       ],
       activeTabId: '__trace__session-b',
     }))
-    localStorage.setItem('cc-haha-active-settings-tab', 'trace')
+    localStorage.setItem('agentmates-active-settings-tab', 'trace')
 
     const report = runDesktopPersistenceMigrations()
 
@@ -223,22 +227,22 @@ describe('desktop persistence migrations', () => {
       ],
       activeTabId: 'session-b',
     }
-    expect(JSON.parse(localStorage.getItem('cc-haha-open-tabs')!)).toEqual(expected)
-    expect(localStorage.getItem('cc-haha-active-settings-tab')).toBe('trace')
-    expect(report.migratedKeys).not.toContain('cc-haha-active-settings-tab')
+    expect(JSON.parse(localStorage.getItem('agentmates-open-tabs')!)).toEqual(expected)
+    expect(localStorage.getItem('agentmates-active-settings-tab')).toBe('trace')
+    expect(report.migratedKeys).not.toContain('agentmates-active-settings-tab')
     expect(localStorage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY)).toBe(String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION))
 
     // Idempotent: a second launch leaves both keys alone.
     const second = runDesktopPersistenceMigrations()
-    expect(JSON.parse(localStorage.getItem('cc-haha-open-tabs')!)).toEqual(expected)
-    expect(second.migratedKeys).not.toContain('cc-haha-active-settings-tab')
+    expect(JSON.parse(localStorage.getItem('agentmates-open-tabs')!)).toEqual(expected)
+    expect(second.migratedKeys).not.toContain('agentmates-active-settings-tab')
   })
 
   test.each([
     ['the Trace list', '__traces__'],
     ['an unresolvable trace tab', '__trace__'],
   ])('falls back to the first surviving tab when %s was focused', (_label, activeTabId) => {
-    localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    localStorage.setItem('agentmates-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: '__traces__', title: 'Traces', type: 'traces' },
         { sessionId: '__trace__', title: 'Broken', type: 'trace' },
@@ -249,25 +253,25 @@ describe('desktop persistence migrations', () => {
 
     runDesktopPersistenceMigrations()
 
-    expect(JSON.parse(localStorage.getItem('cc-haha-open-tabs')!)).toEqual({
+    expect(JSON.parse(localStorage.getItem('agentmates-open-tabs')!)).toEqual({
       openTabs: [{ sessionId: 'session-a', title: 'Chat A', type: 'session' }],
       activeTabId: 'session-a',
     })
   })
 
   test('drops the open-tabs key when only retired Trace tabs were open', () => {
-    localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    localStorage.setItem('agentmates-open-tabs', JSON.stringify({
       openTabs: [{ sessionId: '__traces__', title: 'Traces', type: 'traces' }],
       activeTabId: '__traces__',
     }))
 
     runDesktopPersistenceMigrations()
 
-    expect(localStorage.getItem('cc-haha-open-tabs')).toBeNull()
+    expect(localStorage.getItem('agentmates-open-tabs')).toBeNull()
   })
 
   test('canonicalizes mismatched persisted special tab ids and types during startup migration', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    window.localStorage.setItem('agentmates-open-tabs', JSON.stringify({
       openTabs: [
         { sessionId: '__settings__', title: 'Settings', type: 'market' },
         { sessionId: '__market__', title: 'Skills', type: 'settings' },
@@ -277,7 +281,7 @@ describe('desktop persistence migrations', () => {
 
     runDesktopPersistenceMigrations()
 
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs') || '{}')).toEqual({
+    expect(JSON.parse(window.localStorage.getItem('agentmates-open-tabs') || '{}')).toEqual({
       openTabs: [
         { sessionId: '__settings__', title: 'Settings', type: 'settings' },
         { sessionId: '__market__', title: 'Skills', type: 'market' },
@@ -288,7 +292,7 @@ describe('desktop persistence migrations', () => {
 
   test('filters stale session runtime selections without clearing unrelated keys', () => {
     window.localStorage.setItem('unrelated-user-key', 'keep')
-    window.localStorage.setItem('cc-haha-session-runtime', JSON.stringify({
+    window.localStorage.setItem('agentmates-session-runtime', JSON.stringify({
       good: { providerId: null, modelId: 'claude-sonnet' },
       alsoGood: { providerId: 'openai-official', modelId: 'gpt-5.6-sol', effortLevel: 'xhigh' },
       bad: { providerId: 'provider-2' },
@@ -296,7 +300,7 @@ describe('desktop persistence migrations', () => {
 
     runDesktopPersistenceMigrations()
 
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-session-runtime') || '{}')).toEqual({
+    expect(JSON.parse(window.localStorage.getItem('agentmates-session-runtime') || '{}')).toEqual({
       alsoGood: { providerId: 'openai-official', modelId: 'gpt-5.6-sol', effortLevel: 'xhigh' },
       good: { providerId: null, modelId: 'claude-sonnet' },
     })
@@ -304,118 +308,124 @@ describe('desktop persistence migrations', () => {
   })
 
   test('removes malformed known keys without throwing during startup', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', '{"openTabs":')
-    window.localStorage.setItem('cc-haha-theme', 'sepia')
+    window.localStorage.setItem('agentmates-open-tabs', '{"openTabs":')
+    window.localStorage.setItem('agentmates-theme', 'sepia')
+    window.localStorage.setItem(LEGACY_STORAGE_KEY_MAP.theme, 'sepia')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('cc-haha-open-tabs')
-    expect(report.migratedKeys).toContain('echoflow-code-theme')
-    expect(window.localStorage.getItem('cc-haha-open-tabs')).toBeNull()
-    expect(window.localStorage.getItem('echoflow-code-theme')).toBeNull()
-    expect(window.localStorage.getItem('cc-haha-theme')).toBe('sepia')
+    expect(report.migratedKeys).toContain('agentmates-open-tabs')
+    expect(report.migratedKeys).toContain('agentmates-theme')
+    expect(window.localStorage.getItem('agentmates-open-tabs')).toBeNull()
+    expect(window.localStorage.getItem('agentmates-theme')).toBeNull()
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY_MAP.theme)).toBe('sepia')
   })
 
   test('preserves the pure white theme as a valid persisted theme', () => {
-    window.localStorage.setItem('cc-haha-theme', 'white')
+    window.localStorage.setItem('agentmates-theme', 'white')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).not.toContain('cc-haha-theme')
-    expect(window.localStorage.getItem('cc-haha-theme')).toBe('white')
+    expect(report.migratedKeys).not.toContain('agentmates-theme')
+    expect(window.localStorage.getItem('agentmates-theme')).toBe('white')
   })
 
   test('renames the retired light theme to warm-classic instead of resetting it', () => {
     // `light` was the warm workspace, labelled 经典暖色 in the picker. Falling
     // through to the enum check would drop it and silently reset those
     // installs to pure white, which reads as the app forgetting the setting.
-    window.localStorage.setItem('cc-haha-theme', 'light')
+    window.localStorage.setItem('agentmates-theme', 'light')
+    window.localStorage.setItem(LEGACY_STORAGE_KEY_MAP.theme, 'light')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('echoflow-code-theme')
-    expect(window.localStorage.getItem('echoflow-code-theme')).toBe('warm-classic')
-    expect(window.localStorage.getItem('cc-haha-theme')).toBe('light')
+    expect(report.migratedKeys).toContain('agentmates-theme')
+    expect(window.localStorage.getItem('agentmates-theme')).toBe('warm-classic')
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY_MAP.theme)).toBe('light')
   })
 
   test('applies the same rename to the light half of follow-the-system', () => {
     // The preference holds a theme name too, so a rename that only reached the
     // applied theme would silently reset which palette daytime returns to.
-    window.localStorage.setItem('cc-haha-light-theme', 'light')
+    window.localStorage.setItem('agentmates-light-theme', 'light')
+    window.localStorage.setItem(LEGACY_STORAGE_KEY_MAP.lightTheme, 'light')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('echoflow-code-light-theme')
-    expect(window.localStorage.getItem('echoflow-code-light-theme')).toBe('warm-classic')
-    expect(window.localStorage.getItem('cc-haha-light-theme')).toBe('light')
+    expect(report.migratedKeys).toContain('agentmates-light-theme')
+    expect(window.localStorage.getItem('agentmates-light-theme')).toBe('warm-classic')
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY_MAP.lightTheme)).toBe('light')
   })
 
   test('preserves every palette introduced by the redesign', () => {
     for (const theme of ['white', 'paper', 'warm-classic', 'celadon', 'dark', 'ink-blue']) {
-      window.localStorage.setItem('cc-haha-theme', theme)
+      window.localStorage.setItem('agentmates-theme', theme)
 
       const report = runDesktopPersistenceMigrations()
 
-      expect(report.migratedKeys, `${theme} should survive startup migration`).not.toContain('cc-haha-theme')
-      expect(window.localStorage.getItem('cc-haha-theme')).toBe(theme)
+      expect(report.migratedKeys, `${theme} should survive startup migration`).not.toContain('agentmates-theme')
+      expect(window.localStorage.getItem('agentmates-theme')).toBe(theme)
     }
   })
 
   test('drops a malformed follow-the-system flag rather than reading it as opted in', () => {
     // Anything but 0/1 has to go: an unset flag is how a fresh install is
     // recognised, and a junk value would make that inference unpredictable.
-    window.localStorage.setItem('cc-haha-follow-system-theme', 'yes')
+    window.localStorage.setItem('agentmates-follow-system-theme', 'yes')
+    window.localStorage.setItem(LEGACY_STORAGE_KEY_MAP.followSystemTheme, 'yes')
+    window.localStorage.setItem(LEGACY_STORAGE_KEY_MAP.lightTheme, 'ink-blue')
+    window.localStorage.setItem(LEGACY_STORAGE_KEY_MAP.darkTheme, 'celadon')
     // A dark palette is not a valid light half, and vice versa.
-    window.localStorage.setItem('cc-haha-light-theme', 'ink-blue')
-    window.localStorage.setItem('cc-haha-dark-theme', 'celadon')
+    window.localStorage.setItem('agentmates-light-theme', 'ink-blue')
+    window.localStorage.setItem('agentmates-dark-theme', 'celadon')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('echoflow-code-follow-system-theme')
-    expect(report.migratedKeys).toContain('echoflow-code-light-theme')
-    expect(report.migratedKeys).toContain('echoflow-code-dark-theme')
-    expect(window.localStorage.getItem('echoflow-code-follow-system-theme')).toBeNull()
-    expect(window.localStorage.getItem('echoflow-code-light-theme')).toBeNull()
-    expect(window.localStorage.getItem('echoflow-code-dark-theme')).toBeNull()
-    expect(window.localStorage.getItem('cc-haha-follow-system-theme')).toBe('yes')
-    expect(window.localStorage.getItem('cc-haha-light-theme')).toBe('ink-blue')
-    expect(window.localStorage.getItem('cc-haha-dark-theme')).toBe('celadon')
+    expect(report.migratedKeys).toContain('agentmates-follow-system-theme')
+    expect(report.migratedKeys).toContain('agentmates-light-theme')
+    expect(report.migratedKeys).toContain('agentmates-dark-theme')
+    expect(window.localStorage.getItem('agentmates-follow-system-theme')).toBeNull()
+    expect(window.localStorage.getItem('agentmates-light-theme')).toBeNull()
+    expect(window.localStorage.getItem('agentmates-dark-theme')).toBeNull()
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY_MAP.followSystemTheme)).toBe('yes')
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY_MAP.lightTheme)).toBe('ink-blue')
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY_MAP.darkTheme)).toBe('celadon')
   })
 
   test('preserves a valid follow-the-system flag and both ground preferences', () => {
-    window.localStorage.setItem('cc-haha-follow-system-theme', '1')
-    window.localStorage.setItem('cc-haha-light-theme', 'celadon')
-    window.localStorage.setItem('cc-haha-dark-theme', 'ink-blue')
+    window.localStorage.setItem('agentmates-follow-system-theme', '1')
+    window.localStorage.setItem('agentmates-light-theme', 'celadon')
+    window.localStorage.setItem('agentmates-dark-theme', 'ink-blue')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).not.toContain('cc-haha-follow-system-theme')
-    expect(report.migratedKeys).not.toContain('cc-haha-light-theme')
-    expect(report.migratedKeys).not.toContain('cc-haha-dark-theme')
-    expect(window.localStorage.getItem('cc-haha-follow-system-theme')).toBe('1')
-    expect(window.localStorage.getItem('cc-haha-light-theme')).toBe('celadon')
-    expect(window.localStorage.getItem('cc-haha-dark-theme')).toBe('ink-blue')
+    expect(report.migratedKeys).not.toContain('agentmates-follow-system-theme')
+    expect(report.migratedKeys).not.toContain('agentmates-light-theme')
+    expect(report.migratedKeys).not.toContain('agentmates-dark-theme')
+    expect(window.localStorage.getItem('agentmates-follow-system-theme')).toBe('1')
+    expect(window.localStorage.getItem('agentmates-light-theme')).toBe('celadon')
+    expect(window.localStorage.getItem('agentmates-dark-theme')).toBe('ink-blue')
   })
 
   test.each([null, '7', '8'])('restores legacy preferences from schema %s without deleting old or unrelated values', (version) => {
     if (version !== null) localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, version)
-    localStorage.setItem('echoflow-code-locale', 'zh')
-    localStorage.setItem('echoflow-code-sidebar-width', '367.5')
+    localStorage.setItem(I.locale, 'zh')
+    localStorage.setItem(I.sidebarWidth, '367.5')
     localStorage.setItem('unrelated-user-key', '{"future":true}')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(localStorage.getItem('cc-haha-locale')).toBe('zh')
-    expect(localStorage.getItem('cc-haha-sidebar-width')).toBe('367.5')
-    expect(report.migratedKeys).toEqual(expect.arrayContaining(['cc-haha-locale', 'cc-haha-sidebar-width']))
-    expect(localStorage.getItem('echoflow-code-locale')).toBe('zh')
-    expect(localStorage.getItem('echoflow-code-sidebar-width')).toBe('367.5')
+    expect(localStorage.getItem('agentmates-locale')).toBe('zh')
+    expect(localStorage.getItem('agentmates-sidebar-width')).toBe('367.5')
+    expect(report.migratedKeys).toEqual(expect.arrayContaining(['agentmates-locale', 'agentmates-sidebar-width']))
+    expect(localStorage.getItem(I.locale)).toBe('zh')
+    expect(localStorage.getItem(I.sidebarWidth)).toBe('367.5')
     expect(localStorage.getItem('unrelated-user-key')).toBe('{"future":true}')
     const second = runDesktopPersistenceMigrations()
-    expect(second.migratedKeys).not.toContain('cc-haha-locale')
-    expect(second.migratedKeys).not.toContain('cc-haha-sidebar-width')
-    expect(localStorage.getItem('cc-haha-locale')).toBe('zh')
-    expect(localStorage.getItem('cc-haha-sidebar-width')).toBe('367.5')
+    expect(second.migratedKeys).not.toContain('agentmates-locale')
+    expect(second.migratedKeys).not.toContain('agentmates-sidebar-width')
+    expect(localStorage.getItem('agentmates-locale')).toBe('zh')
+    expect(localStorage.getItem('agentmates-sidebar-width')).toBe('367.5')
   })
 
   test.each([
@@ -423,79 +433,79 @@ describe('desktop persistence migrations', () => {
     ['invalid', 'invalid', null, 'invalid'],
   ] as const)('keeps current preference precedence even for %s / %s', (locale, width, expectedLocale, expectedWidth) => {
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '8')
-    localStorage.setItem('echoflow-code-locale', 'zh')
-    localStorage.setItem('echoflow-code-sidebar-width', '400')
-    localStorage.setItem('cc-haha-locale', locale)
-    localStorage.setItem('cc-haha-sidebar-width', width)
+    localStorage.setItem(I.locale, 'zh')
+    localStorage.setItem(I.sidebarWidth, '400')
+    localStorage.setItem('agentmates-locale', locale)
+    localStorage.setItem('agentmates-sidebar-width', width)
 
     for (let launch = 0; launch < 2; launch++) {
       runDesktopPersistenceMigrations()
-      expect(localStorage.getItem('cc-haha-locale')).toBe(expectedLocale)
-      expect(localStorage.getItem('cc-haha-sidebar-width')).toBe(expectedWidth)
-      expect(localStorage.getItem('echoflow-code-locale')).toBe('zh')
-      expect(localStorage.getItem('echoflow-code-sidebar-width')).toBe('400')
+      expect(localStorage.getItem('agentmates-locale')).toBe(expectedLocale)
+      expect(localStorage.getItem('agentmates-sidebar-width')).toBe(expectedWidth)
+      expect(localStorage.getItem(I.locale)).toBe('zh')
+      expect(localStorage.getItem(I.sidebarWidth)).toBe('400')
     }
   })
 
   test.each(['', '0', '-1', 'NaN', 'Infinity', 'wide'])('does not copy invalid legacy preferences (%s)', (width) => {
-    localStorage.setItem('echoflow-code-locale', 'unsupported')
-    localStorage.setItem('echoflow-code-sidebar-width', width)
+    localStorage.setItem(I.locale, 'unsupported')
+    localStorage.setItem(I.sidebarWidth, width)
     runDesktopPersistenceMigrations()
-    expect(localStorage.getItem('cc-haha-locale')).toBeNull()
-    expect(localStorage.getItem('cc-haha-sidebar-width')).toBeNull()
-    expect(localStorage.getItem('echoflow-code-locale')).toBe('unsupported')
-    expect(localStorage.getItem('echoflow-code-sidebar-width')).toBe(width)
+    expect(localStorage.getItem('agentmates-locale')).toBeNull()
+    expect(localStorage.getItem('agentmates-sidebar-width')).toBeNull()
+    expect(localStorage.getItem(I.locale)).toBe('unsupported')
+    expect(localStorage.getItem(I.sidebarWidth)).toBe(width)
   })
 
   test('does not resurrect legacy preferences after a migrated install clears its selections', () => {
-    localStorage.setItem('echoflow-code-locale', 'zh')
-    localStorage.setItem('echoflow-code-sidebar-width', '400')
+    localStorage.setItem(I.locale, 'zh')
+    localStorage.setItem(I.sidebarWidth, '400')
     runDesktopPersistenceMigrations()
-    localStorage.removeItem('cc-haha-locale')
-    localStorage.removeItem('cc-haha-sidebar-width')
+    localStorage.removeItem('agentmates-locale')
+    localStorage.removeItem('agentmates-sidebar-width')
     runDesktopPersistenceMigrations()
-    expect(localStorage.getItem('cc-haha-locale')).toBeNull()
-    expect(localStorage.getItem('cc-haha-sidebar-width')).toBeNull()
+    expect(localStorage.getItem('agentmates-locale')).toBeNull()
+    expect(localStorage.getItem('agentmates-sidebar-width')).toBeNull()
   })
 
   test('preserves every supported locale during startup migration', () => {
     for (const locale of ['en', 'zh', 'zh-TW', 'jp', 'kr']) {
-      window.localStorage.setItem('cc-haha-locale', locale)
+      window.localStorage.setItem('agentmates-locale', locale)
 
       const report = runDesktopPersistenceMigrations()
 
-      expect(report.migratedKeys).not.toContain('cc-haha-locale')
-      expect(window.localStorage.getItem('cc-haha-locale')).toBe(locale)
+      expect(report.migratedKeys).not.toContain('agentmates-locale')
+      expect(window.localStorage.getItem('agentmates-locale')).toBe(locale)
     }
   })
 
   test('preserves valid app zoom and removes invalid app zoom values', () => {
-    window.localStorage.setItem('cc-haha-app-zoom', '1.2')
+    window.localStorage.setItem('agentmates-app-zoom', '1.2')
 
     const validReport = runDesktopPersistenceMigrations()
 
-    expect(validReport.migratedKeys).not.toContain('cc-haha-app-zoom')
-    expect(window.localStorage.getItem('cc-haha-app-zoom')).toBe('1.2')
+    expect(validReport.migratedKeys).not.toContain('agentmates-app-zoom')
+    expect(window.localStorage.getItem('agentmates-app-zoom')).toBe('1.2')
 
-    window.localStorage.setItem('cc-haha-app-zoom', '4')
+    window.localStorage.setItem('agentmates-app-zoom', '4')
 
     const invalidReport = runDesktopPersistenceMigrations()
 
-    expect(invalidReport.migratedKeys).toContain('cc-haha-app-zoom')
-    expect(window.localStorage.getItem('cc-haha-app-zoom')).toBeNull()
+    expect(invalidReport.migratedKeys).toContain('agentmates-app-zoom')
+    expect(window.localStorage.getItem('agentmates-app-zoom')).toBeNull()
   })
 
   test('migrates the legacy UI zoom key into app zoom storage', () => {
-    window.localStorage.setItem('cc-haha-ui-zoom', '1.25')
+    window.localStorage.setItem(LEGACY_STORAGE_KEY_MAP.uiZoom, '1.25')
 
     const report = runDesktopPersistenceMigrations()
 
     expect(report.migratedKeys).toEqual(expect.arrayContaining([
-      'cc-haha-app-zoom',
-      'cc-haha-ui-zoom',
+      'agentmates-app-zoom',
+      LEGACY_STORAGE_KEY_MAP.uiZoom,
     ]))
-    expect(window.localStorage.getItem('cc-haha-app-zoom')).toBe('1.25')
-    expect(window.localStorage.getItem('cc-haha-ui-zoom')).toBeNull()
+    expect(window.localStorage.getItem('agentmates-app-zoom')).toBe('1.25')
+    expect(window.localStorage.getItem(LEGACY_STORAGE_KEY_MAP.uiZoom)).toBeNull()
   })
 
   test('does not throw if schema version persistence is blocked', () => {
@@ -538,19 +548,19 @@ describe('desktop persistence migrations', () => {
     expect(report.status).toBe('blocked')
   })
   test('keeps a schema-1 install usable: no workspace key means nothing to migrate', () => {
-    window.localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    window.localStorage.setItem('agentmates-open-tabs', JSON.stringify({
       openTabs: [{ sessionId: 'session-1', title: 'Chat', type: 'session' }],
       activeTabId: 'session-1',
     }))
-    window.localStorage.setItem('cc-haha-theme', 'ink-blue')
+    window.localStorage.setItem('agentmates-theme', 'ink-blue')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).not.toContain('echoflow-code.workspace')
-    expect(window.localStorage.getItem('echoflow-code.workspace')).toBeNull()
+    expect(report.migratedKeys).not.toContain(WORKSPACE_STORAGE_KEY)
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull()
     // The schema-1 keys a v0.6.2 install carries must survive untouched.
-    expect(window.localStorage.getItem('cc-haha-theme')).toBe('ink-blue')
-    expect(JSON.parse(window.localStorage.getItem('cc-haha-open-tabs')!).openTabs).toHaveLength(1)
+    expect(window.localStorage.getItem('agentmates-theme')).toBe('ink-blue')
+    expect(JSON.parse(window.localStorage.getItem('agentmates-open-tabs')!).openTabs).toHaveLength(1)
     expect(window.localStorage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY)).toBe(String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION))
   })
 
@@ -559,30 +569,30 @@ describe('desktop persistence migrations', () => {
       version: WORKSPACE_STORAGE_VERSION + 1,
       sessions: { s1: { tabs: [{ kind: 'file', id: 'f1', path: 'a.ts' }] } },
     })
-    window.localStorage.setItem('echoflow-code.workspace', future)
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, future)
 
     const report = runDesktopPersistenceMigrations()
 
     // The hydrator already refuses an unknown version. Deleting it here would
     // mean a single downgrade launch permanently discards the workspace the
     // newer build is still using.
-    expect(report.migratedKeys).not.toContain('echoflow-code.workspace')
-    expect(window.localStorage.getItem('echoflow-code.workspace')).toBe(future)
+    expect(report.migratedKeys).not.toContain(WORKSPACE_STORAGE_KEY)
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBe(future)
   })
 
   test.each([undefined, null, [], 'new-shape'])('protects a future workspace before validating old sessions (%s)', (sessions) => {
     const future = ` ${JSON.stringify({ version: WORKSPACE_STORAGE_VERSION + 1, navigation: { keep: true }, sessions })}\n`
-    localStorage.setItem('echoflow-code.workspace', future)
+    localStorage.setItem(WORKSPACE_STORAGE_KEY, future)
 
     for (let launch = 0; launch < 2; launch++) {
-      expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain('echoflow-code.workspace')
-      expect(localStorage.getItem('echoflow-code.workspace')).toBe(future)
+      expect(runDesktopPersistenceMigrations().migratedKeys).not.toContain(WORKSPACE_STORAGE_KEY)
+      expect(localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBe(future)
     }
   })
 
   test('upgrades workspace v1 without losing the Files launcher, turns, or unknown metadata', () => {
     window.localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '2')
-    window.localStorage.setItem('echoflow-code.workspace', JSON.stringify({
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify({
       version: 1,
       futureMetadata: { keep: true },
       sessions: {
@@ -599,7 +609,7 @@ describe('desktop persistence migrations', () => {
     }))
 
     runDesktopPersistenceMigrations()
-    const stored = JSON.parse(window.localStorage.getItem('echoflow-code.workspace')!)
+    const stored = JSON.parse(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)!)
     expect(stored).toMatchObject({
       version: WORKSPACE_STORAGE_VERSION,
       futureMetadata: { keep: true },
@@ -617,13 +627,13 @@ describe('desktop persistence migrations', () => {
     })
     expect(window.localStorage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY))
       .toBe(String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION))
-    const once = window.localStorage.getItem('echoflow-code.workspace')
+    const once = window.localStorage.getItem(WORKSPACE_STORAGE_KEY)
     runDesktopPersistenceMigrations()
-    expect(window.localStorage.getItem('echoflow-code.workspace')).toBe(once)
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBe(once)
   })
 
   test('strips tab entries that name a host resource the previous run owned', () => {
-    window.localStorage.setItem('echoflow-code.workspace', JSON.stringify({
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify({
       version: 1,
       sideWidth: 860,
       bottomHeight: 420,
@@ -645,18 +655,18 @@ describe('desktop persistence migrations', () => {
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('echoflow-code.workspace')
-    const stored = JSON.parse(window.localStorage.getItem('echoflow-code.workspace')!)
+    expect(report.migratedKeys).toContain(WORKSPACE_STORAGE_KEY)
+    const stored = JSON.parse(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)!)
     expect(stored.sessions.s1.tabs.map((tab: { id: string }) => tab.id)).toEqual(['f1'])
   })
 
   test('removes a corrupt workspace entry rather than throwing at startup', () => {
-    window.localStorage.setItem('echoflow-code.workspace', '{not json')
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, '{not json')
 
     const report = runDesktopPersistenceMigrations()
 
-    expect(report.migratedKeys).toContain('echoflow-code.workspace')
-    expect(window.localStorage.getItem('echoflow-code.workspace')).toBeNull()
+    expect(report.migratedKeys).toContain(WORKSPACE_STORAGE_KEY)
+    expect(window.localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBeNull()
   })
 
 })
@@ -665,13 +675,13 @@ test('merges legacy connector and skill market tabs while preserving the active 
   localStorage.clear()
   localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '3')
   localStorage.setItem('custom-user-state', JSON.stringify({ selectedSkill: 'my-skill' }))
-  localStorage.setItem('cc-haha-open-tabs', JSON.stringify({ openTabs: [
+  localStorage.setItem('agentmates-open-tabs', JSON.stringify({ openTabs: [
     { sessionId: 'session-1', title: 'Work', type: 'session' },
     { sessionId: '__market__', title: 'Skills', type: 'market' },
     { sessionId: '__connectors__', title: 'Connectors', type: 'connectors' },
   ], activeTabId: '__connectors__' }))
   runDesktopPersistenceMigrations()
-  expect(JSON.parse(localStorage.getItem('cc-haha-open-tabs')!)).toEqual({ openTabs: [
+  expect(JSON.parse(localStorage.getItem('agentmates-open-tabs')!)).toEqual({ openTabs: [
     { sessionId: 'session-1', title: 'Work', type: 'session' },
     { sessionId: '__market__', title: 'Skills', type: 'market' },
   ], activeTabId: '__market__' })
@@ -681,20 +691,20 @@ test('merges legacy connector and skill market tabs while preserving the active 
 describe('v0.7.4 reading, zoom and editor preference forward copy', () => {
   const preferences = [
     {
-      legacyKey: 'echoflow-code-chat-appearance',
+      legacyKey: I.chatAppearance,
       currentKey: CHAT_APPEARANCE_STORAGE_KEY,
       legacyValue: JSON.stringify({ version: 1, font: 'serif', fontSize: 18, width: 'wide', extra: { keep: true } }),
       currentValue: JSON.stringify({ version: 1, font: 'mono', fontSize: 16, width: 'full', extra: { current: true } }),
     },
     {
-      legacyKey: 'echoflow-code-app-zoom',
-      currentKey: 'cc-haha-app-zoom',
+      legacyKey: I.appZoom,
+      currentKey: 'agentmates-app-zoom',
       legacyValue: '1.25',
       currentValue: '1.1',
     },
     {
-      legacyKey: 'echoflow-code-open-target-preferences',
-      currentKey: 'cc-haha-open-target-preferences',
+      legacyKey: I.openTargetPreferences,
+      currentKey: 'agentmates-open-target-preferences',
       legacyValue: JSON.stringify({ version: 1, editorTargetId: 'sublime', extra: { keep: true } }),
       currentValue: JSON.stringify({ version: 1, editorTargetId: null, extra: { current: true } }),
     },
@@ -765,8 +775,8 @@ describe('v0.7.4 reading, zoom and editor preference forward copy', () => {
   test.each(['transient', 'persistent'] as const)('blocks all mutations after a %s schema-only read failure', (failure) => {
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, String(CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION + 1))
     for (const preference of preferences) localStorage.setItem(preference.legacyKey, preference.legacyValue)
-    localStorage.setItem('cc-haha-open-tabs', '{"futureTabs":[1,2]}')
-    localStorage.setItem('echoflow-code-theme', 'future-theme')
+    localStorage.setItem('agentmates-open-tabs', '{"futureTabs":[1,2]}')
+    localStorage.setItem('agentmates-theme', 'future-theme')
     localStorage.setItem(CHAT_APPEARANCE_STORAGE_KEY, '{"font":"future-font","extra":true}')
     const before = { ...localStorage }
     const mutations: string[] = []
@@ -850,8 +860,8 @@ describe('v0.7.4 reading, zoom and editor preference forward copy', () => {
     for (let launch = 0; launch < 2; launch++) {
       runDesktopPersistenceMigrations()
       expect(JSON.parse(localStorage.getItem(CHAT_APPEARANCE_STORAGE_KEY)!)).toEqual({ version: 1, ...DEFAULT_CHAT_APPEARANCE })
-      expect(localStorage.getItem('cc-haha-app-zoom')).toBeNull()
-      expect(localStorage.getItem('cc-haha-open-target-preferences')).toBeNull()
+      expect(localStorage.getItem('agentmates-app-zoom')).toBeNull()
+      expect(localStorage.getItem('agentmates-open-target-preferences')).toBeNull()
       for (const preference of preferences) expect(localStorage.getItem(preference.legacyKey)).toBe(preference.legacyValue)
     }
   })
@@ -859,10 +869,10 @@ describe('v0.7.4 reading, zoom and editor preference forward copy', () => {
 
 describe('v0.7.4 legacy key forward copy', () => {
   // Frozen v0.7.4 fixture keys, before the product prefix rename.
-  const LEGACY_TAB_KEY = 'echoflow-code-open-tabs'
-  const LEGACY_SESSION_RUNTIME_KEY = 'echoflow-code-session-runtime'
-  const CURRENT_TAB_KEY = 'cc-haha-open-tabs'
-  const CURRENT_SESSION_RUNTIME_KEY = 'cc-haha-session-runtime'
+  const LEGACY_TAB_KEY = I.openTabs
+  const LEGACY_SESSION_RUNTIME_KEY = I.sessionRuntime
+  const CURRENT_TAB_KEY = 'agentmates-open-tabs'
+  const CURRENT_SESSION_RUNTIME_KEY = 'agentmates-session-runtime'
 
   const legacyTabs = JSON.stringify({
     openTabs: [{ sessionId: 'session-legacy', title: 'Legacy tab' }],
@@ -945,14 +955,14 @@ describe('B2 truthful outcomes and bounded legacy retries', () => {
   beforeEach(() => localStorage.clear())
 
   const imports = [
-    ['cc-haha-theme', 'echoflow-code-theme', 'dark'],
-    ['cc-haha-follow-system-theme', 'echoflow-code-follow-system-theme', '0'],
-    ['cc-haha-light-theme', 'echoflow-code-light-theme', 'paper'],
-    ['cc-haha-dark-theme', 'echoflow-code-dark-theme', 'ink-blue'],
-    ['echoflow-code-locale', 'cc-haha-locale', 'zh'],
-    ['echoflow-code-sidebar-width', 'cc-haha-sidebar-width', '368'],
-    ['echoflow-code-open-tabs', 'cc-haha-open-tabs', JSON.stringify([{ sessionId: 's', title: 'Keep' }])],
-    ['echoflow-code-session-runtime', 'cc-haha-session-runtime', JSON.stringify({ s: { providerId: null, modelId: 'model' } })],
+    [I.theme, 'agentmates-theme', 'dark'],
+    [I.followSystemTheme, 'agentmates-follow-system-theme', '0'],
+    [I.lightTheme, 'agentmates-light-theme', 'paper'],
+    [I.darkTheme, 'agentmates-dark-theme', 'ink-blue'],
+    [I.locale, 'agentmates-locale', 'zh'],
+    [I.sidebarWidth, 'agentmates-sidebar-width', '368'],
+    [I.openTabs, 'agentmates-open-tabs', JSON.stringify([{ sessionId: 's', title: 'Keep' }])],
+    [I.sessionRuntime, 'agentmates-session-runtime', JSON.stringify({ s: { providerId: null, modelId: 'model' } })],
   ] as const
 
   test.each(imports)('retries only the failed import %s and never revives cleared successful imports', (_source, failedKey) => {
@@ -986,10 +996,10 @@ describe('B2 truthful outcomes and bounded legacy retries', () => {
   })
 
   test('retains explicit retry eligibility even if another startup has already written schema 9', () => {
-    localStorage.setItem('cc-haha-theme', 'dark')
-    localStorage.setItem('echoflow-code-locale', 'zh')
-    localStorage.setItem('echoflow-code-sidebar-width', '368')
-    const targets = ['echoflow-code-theme', 'cc-haha-locale', 'cc-haha-sidebar-width']
+    localStorage.setItem(I.theme, 'dark')
+    localStorage.setItem(I.locale, 'zh')
+    localStorage.setItem(I.sidebarWidth, '368')
+    const targets = ['agentmates-theme', 'agentmates-locale', 'agentmates-sidebar-width']
     runDesktopPersistenceMigrations({
       getItem: localStorage.getItem.bind(localStorage),
       removeItem: localStorage.removeItem.bind(localStorage),
@@ -1001,15 +1011,15 @@ describe('B2 truthful outcomes and bounded legacy retries', () => {
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '9')
     const retry = runDesktopPersistenceMigrations()
     expect(retry.status).toBe('completed')
-    expect(localStorage.getItem('echoflow-code-theme')).toBe('dark')
-    expect(localStorage.getItem('cc-haha-locale')).toBe('zh')
-    expect(localStorage.getItem('cc-haha-sidebar-width')).toBe('368')
+    expect(localStorage.getItem('agentmates-theme')).toBe('dark')
+    expect(localStorage.getItem('agentmates-locale')).toBe('zh')
+    expect(localStorage.getItem('agentmates-sidebar-width')).toBe('368')
   })
 
   test.each([
-    ['cc-haha-open-tabs', '[{"sessionId":"s","title":"Keep"}]'],
-    ['cc-haha-session-runtime', '{"s":{"providerId":null,"modelId":"m"},"bad":{}}'],
-    ['echoflow-code.workspace', '{"version":1,"sessions":{"s":{"tabs":[{"id":"f","kind":"file","path":""}]}}}'],
+    ['agentmates-open-tabs', '[{"sessionId":"s","title":"Keep"}]'],
+    ['agentmates-session-runtime', '{"s":{"providerId":null,"modelId":"m"},"bad":{}}'],
+    [WORKSPACE_STORAGE_KEY, '{"version":1,"sessions":{"s":{"tabs":[{"id":"f","kind":"file","path":""}]}}}'],
   ])('does not treat a failed normalization write as malformed JSON for %s', (key, raw) => {
     localStorage.setItem(key, raw)
     const report = runDesktopPersistenceMigrations({
@@ -1027,9 +1037,9 @@ describe('B2 truthful outcomes and bounded legacy retries', () => {
   })
 
   test.each(['intent', 'completion'])('blocks an uncertain %s marker write without reporting the import as successful', (phase) => {
-    const target = 'cc-haha-locale'
-    const marker = `cc-haha.persistence.legacyCopied.${target}`
-    localStorage.setItem('echoflow-code-locale', 'zh')
+    const target = 'agentmates-locale'
+    const marker = `${CURRENT_DESKTOP_PERSISTENCE.legacyCopiedPrefix}${target}`
+    localStorage.setItem(I.locale, 'zh')
     let blocked = true
     const storage = {
       getItem: localStorage.getItem.bind(localStorage),
@@ -1061,11 +1071,11 @@ describe('B2 truthful outcomes and bounded legacy retries', () => {
 
   test('reports unsupported workspace before old-shape validation and leaves the schema promise incomplete', () => {
     const raw = ' {"version":99,"navigation":{"keep":true}}\n'
-    localStorage.setItem('echoflow-code.workspace', raw)
+    localStorage.setItem(WORKSPACE_STORAGE_KEY, raw)
     const report = runDesktopPersistenceMigrations()
-    expect(report.unsupportedKeys).toContain('echoflow-code.workspace')
-    expect(report.migratedKeys).not.toContain('echoflow-code.workspace')
-    expect(localStorage.getItem('echoflow-code.workspace')).toBe(raw)
+    expect(report.unsupportedKeys).toContain(WORKSPACE_STORAGE_KEY)
+    expect(report.migratedKeys).not.toContain(WORKSPACE_STORAGE_KEY)
+    expect(localStorage.getItem(WORKSPACE_STORAGE_KEY)).toBe(raw)
     expect(localStorage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY)).toBeNull()
   })
 
@@ -1074,7 +1084,7 @@ describe('B2 truthful outcomes and bounded legacy retries', () => {
     expect(first.status).toBe('completed')
     const second = runDesktopPersistenceMigrations()
     expect(second.migratedKeys).toEqual([])
-    expect(second.unchangedKeys).toContain('cc-haha-locale')
+    expect(second.unchangedKeys).toContain('agentmates-locale')
     const future = ' 10\n'
     localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, future)
     const before = { ...localStorage }

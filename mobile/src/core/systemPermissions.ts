@@ -29,7 +29,7 @@ export async function readPhotosStatus(): Promise<MediaPermission> {
   return ImagePicker.getMediaLibraryPermissionsAsync()
 }
 
-/** 打开 cc-haha 的系统通知设置；打不开具体页面时退回到 App 设置首页。 */
+/** 打开 AgentMates 的系统通知设置；打不开具体页面时退回到 App 设置首页。 */
 export async function openNotificationSettings() {
   try {
     if (Platform.OS === 'ios') await Linking.openURL('app-settings:notifications')

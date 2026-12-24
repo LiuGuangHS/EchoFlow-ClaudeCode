@@ -1,7 +1,7 @@
 ---
 title: 连接模型服务
 nav_title: 连接模型
-description: 给 EchoFlow Code 连接模型：EchoFlow SiHub、Claude/ChatGPT/Grok 官方登录、第三方 API Key、LM Studio 与 Ollama 本地模型，或本机 Magpie 网关。
+description: 给 EchoFlow AgentMates 连接模型：EchoFlow SiHub、Claude/ChatGPT/Grok 官方登录、第三方 API Key、LM Studio 与 Ollama 本地模型，或本机 Magpie 网关。
 order: 2
 ---
 
@@ -48,7 +48,7 @@ order: 2
 
 三条注意事项：
 
-- 授权全程别关掉 EchoFlow Code，回调要落回正在运行的应用。
+- 授权全程别关掉 EchoFlow AgentMates，回调要落回正在运行的应用。
 - ChatGPT、Grok、DeepSeek 的卡片上有「复制授权链接」，浏览器没自动打开就自己粘到浏览器里。
 - 挂了代理或装了拦截类扩展时，授权页和本机回调都可能被挡住。授权失败先把它们关掉再试。
 

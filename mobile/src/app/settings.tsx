@@ -56,6 +56,7 @@ import {
   type PushTestResult,
 } from '../ui/settings/deliveryModel'
 import { quietSummary } from '../ui/settings/settingsModel'
+import { PRODUCT_NAME } from '../config/productIdentity.generated'
 
 type NotificationKey = 'decisions' | 'completed' | 'errors'
 const notificationRows: { key: NotificationKey; title: string; detail?: string }[] = [
@@ -406,7 +407,7 @@ export default function Settings() {
           <ListRow
             title={
               <Text style={{ fontSize: 16, lineHeight: 21, fontWeight: '600', color: colors.ink }}>
-                EchoFlow Code
+                {PRODUCT_NAME}
               </Text>
             }
             subtitle={

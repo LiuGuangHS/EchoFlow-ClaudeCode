@@ -11,7 +11,7 @@ import { resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
 const TERMINAL_CONFIG_FILE = 'terminal-config.json'
 const MIN_TERMINAL_COLS = 20
 const MIN_TERMINAL_ROWS = 8
-const NODE_PTY_MANIFEST_FILE = '.cc-haha-node-pty-manifest.json'
+const NODE_PTY_MANIFEST_FILE = '.agentmates-node-pty-manifest.json'
 const MACOS_DOWNLOAD_XATTRS = ['com.apple.quarantine', 'com.apple.provenance']
 
 export type TerminalSpawnInput = {

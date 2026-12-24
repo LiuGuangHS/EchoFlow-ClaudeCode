@@ -16,11 +16,11 @@
   <key>CFBundleIdentifier</key>
   <string>dev.cchaha.cu-helper</string>
   <key>CFBundleExecutable</key>
-  <string>cc-haha-computer-use</string>
+  <string>agentmates-computer-use</string>
   <key>CFBundleName</key>
-  <string>cc-haha-computer-use</string>
+  <string>agentmates-computer-use</string>
   <key>CFBundleDisplayName</key>
-  <string>cc-haha-computer-use</string>
+  <string>agentmates-computer-use</string>
   <key>CFBundleIconFile</key>
   <string>icon.icns</string>
   <key>CFBundlePackageType</key>

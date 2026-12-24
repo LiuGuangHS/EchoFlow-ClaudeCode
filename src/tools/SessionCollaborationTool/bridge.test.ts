@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { callSessionBridge, isSessionBridgeAvailable } from './bridge.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
-const keys = ['CC_HAHA_DESKTOP_SERVER_URL', 'CC_HAHA_SESSION_COLLABORATION_TOKEN', 'CC_HAHA_SESSION_ID'] as const
+const keys = [legacyEnvName('DESKTOP_SERVER_URL'), legacyEnvName('SESSION_COLLABORATION_TOKEN'), legacyEnvName('SESSION_ID')] as const
 const original = Object.fromEntries(keys.map(key => [key, process.env[key]]))
 afterEach(() => { for (const key of keys) { if (original[key] === undefined) delete process.env[key]; else process.env[key] = original[key] } })
 
 function configure(url: string) {
-  process.env.CC_HAHA_DESKTOP_SERVER_URL = url
-  process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = 'fixture-token'
-  process.env.CC_HAHA_SESSION_ID = 'fixture-session'
+  process.env.ECHOFLOW_DESKTOP_SERVER_URL = url
+  process.env.ECHOFLOW_SESSION_COLLABORATION_TOKEN = 'fixture-token'
+  process.env.ECHOFLOW_SESSION_ID = 'fixture-session'
 }
 
 describe('desktop session bridge', () => {

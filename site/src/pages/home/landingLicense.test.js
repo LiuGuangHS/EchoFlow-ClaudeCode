@@ -11,8 +11,8 @@ const computerUseDocs = ['docs/internals/computer-use.md', 'docs/en/internals/co
 test('both license FAQs describe the root scope and retained third-party notices', () => {
   assert.equal(content.match(/LICENSE 与 THIRD_PARTY_LICENSES\.md/g)?.length, 1)
   assert.equal(content.match(/LICENSE and THIRD_PARTY_LICENSES\.md/g)?.length, 1)
-  assert.match(content, /仅保留 EchoFlow Code 原创内容的全部权利/)
-  assert.match(content, /reserves all rights in original EchoFlow Code work only/)
+  assert.match(content, /仅保留 EchoFlow AgentMates 原创内容的全部权利/)
+  assert.match(content, /reserves all rights in original EchoFlow AgentMates work only/)
   assert.match(content, /不授予第三方代码许可/)
   assert.match(content, /does not license third-party code/)
 })
@@ -30,8 +30,8 @@ test('license descriptions do not refer to withdrawn terms or missing license fi
     assert.match(read(path), /\]\(THIRD_PARTY_LICENSES\.md\)/, path)
   }
   for (const path of readmes) {
-    assert.match(read(path), /signed by LiuGuangHS \/ EchoFlow Code|由 LiuGuangHS \/ EchoFlow Code 签署/, path)
-    assert.match(read(path), /original EchoFlow Code work only|仅保留 EchoFlow Code 原创内容的全部权利/, path)
+    assert.match(read(path), /signed by LiuGuangHS \/ EchoFlow AgentMates|由 LiuGuangHS \/ EchoFlow AgentMates 签署/, path)
+    assert.match(read(path), /original EchoFlow AgentMates work only|仅保留 EchoFlow AgentMates 原创内容的全部权利/, path)
   }
 })
 

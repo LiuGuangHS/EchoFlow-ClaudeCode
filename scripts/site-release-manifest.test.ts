@@ -95,7 +95,7 @@ describe('site release manifest', () => {
     expect(JSON.parse(readFileSync(missing.manifestPath, 'utf8')).summary).toBeUndefined()
 
     const outDir = tempDir()
-    const releaseNotesDir = writeReleaseNotes(outDir, 'v0.7.2', '# EchoFlow Code v0.7.3\n\n错误版本摘要。\n')
+    const releaseNotesDir = writeReleaseNotes(outDir, 'v0.7.2', '# EchoFlow AgentMates v0.7.3\n\n错误版本摘要。\n')
     const mismatched = await generateSiteReleaseManifest({
       release: 'latest',
       outDir,
@@ -107,7 +107,7 @@ describe('site release manifest', () => {
   })
   test('mirrors channel files byte-for-byte and writes the download manifest from the release inventory', async () => {
     const outDir = tempDir()
-    const releaseNotesDir = writeReleaseNotes(outDir, 'v0.7.2', '# EchoFlow Code v0.7.2\n\n**版本摘要**：下载体验优化。\n')
+    const releaseNotesDir = writeReleaseNotes(outDir, 'v0.7.2', '# EchoFlow AgentMates v0.7.2\n\n**版本摘要**：下载体验优化。\n')
     const api = fixtureApi()
 
     const result = await generateSiteReleaseManifest({

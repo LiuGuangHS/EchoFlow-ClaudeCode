@@ -18,6 +18,7 @@ const sessionsApi = vi.hoisted(() => ({
 }))
 
 vi.mock('../api/review', () => ({ reviewApi }))
+
 vi.mock('../api/sessions', () => ({ sessionsApi }))
 
 import {
@@ -25,21 +26,30 @@ import {
   useWorkspaceReviewStore,
   type WorkspaceReviewWriteOutcome,
 } from './workspaceReviewStore'
+
 import type {
   ReviewDiffResult,
   ReviewFile,
   ReviewStatusResult,
   ReviewWriteResult,
 } from '../api/review'
+
 import type { WorkspaceReviewSource } from '../lib/workspace/types'
+
 import { translate } from '../i18n'
 
 const SESSION = 'session-a'
+
 const OTHER = 'session-b'
+
 const UNSTAGED: WorkspaceReviewSource = { kind: 'unstaged' }
+
 const STAGED: WorkspaceReviewSource = { kind: 'staged' }
+
 const TURN: WorkspaceReviewSource = { kind: 'turn', turnKey: 't1' }
+
 const BRANCH: WorkspaceReviewSource = { kind: 'branch', baseRef: 'main' }
+
 const COMMIT: WorkspaceReviewSource = { kind: 'commit', commit: 'abc1234' }
 
 function workspaceStatus(changedFiles: Array<Record<string, unknown>> = []) {
@@ -103,7 +113,6 @@ function writeResult(overrides: Partial<ReviewWriteResult> = {}): ReviewWriteRes
   return { state: 'ok', snapshot: 'snap-2', results: [], ...overrides }
 }
 
-/** A promise the test resolves by hand, to order two in-flight requests. */
 function deferred<T>() {
   let resolve!: (value: T) => void
   const promise = new Promise<T>((r) => { resolve = r })
@@ -453,11 +462,11 @@ describe('writes', () => {
   it('remembers where a discard backed the content up', async () => {
     reviewApi.getStatus.mockResolvedValueOnce(status('snap-1'))
     await store().load(SESSION, UNSTAGED)
-    reviewApi.revert.mockResolvedValueOnce(writeResult({ backupDir: '/tmp/cc-haha-backup-1' }))
+    reviewApi.revert.mockResolvedValueOnce(writeResult({ backupDir: '/tmp/agentmates-backup-1' }))
 
     await store().revert(SESSION, UNSTAGED, ['src/a.ts'])
 
-    expect(entry().lastBackupDir).toBe('/tmp/cc-haha-backup-1')
+    expect(entry().lastBackupDir).toBe('/tmp/agentmates-backup-1')
   })
 })
 
@@ -559,7 +568,7 @@ describe('revert planning', () => {
   it('remembers which paths a revert deleted rather than restored', async () => {
     await loadMixed()
     reviewApi.revert.mockResolvedValueOnce(writeResult({
-      backupDir: '/tmp/cc-haha-backup-1',
+      backupDir: '/tmp/agentmates-backup-1',
       revertedPaths: [TRACKED],
       deletedPaths: [NEW_FILE],
       results: [
@@ -572,7 +581,7 @@ describe('revert planning', () => {
 
     expect(outcome.state).toBe('ok')
     expect(entry().lastDeletedPaths).toEqual([NEW_FILE])
-    expect(entry().lastBackupDir).toBe('/tmp/cc-haha-backup-1')
+    expect(entry().lastBackupDir).toBe('/tmp/agentmates-backup-1')
   })
 
   it('clears the deleted list when the next write deletes nothing', async () => {
@@ -727,7 +736,6 @@ describe('turn review labels', () => {
   })
 })
 
-
 describe('frozen turn identity and stale generations', () => {
   it('keeps a partial frozen checkpoint visibly unavailable even when it contains a successful file', async () => {
     const checkpoint = workspaceStatus([{ path: 'src/a.ts' }]).checkpoints[0]!
@@ -816,7 +824,6 @@ describe('frozen turn identity and stale generations', () => {
     expect(store().byKey).toEqual({})
   })
 })
-
 
 it('invalidates persisted viewed marks when the server snapshot changes', async () => {
   store().restoreViewed(SESSION, UNSTAGED, ['src/a.ts'], 'old-snapshot')

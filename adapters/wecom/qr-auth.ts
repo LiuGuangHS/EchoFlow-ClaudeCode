@@ -12,6 +12,7 @@
  */
 
 import * as crypto from 'node:crypto'
+import { LEGACY_IM_OAUTH_SOURCES } from '../../src/shared/brandCompatibility.js'
 
 const GENERATE_URL = 'https://work.weixin.qq.com/ai/qc/generate'
 const POLL_URL = 'https://work.weixin.qq.com/ai/qc/query_result'
@@ -20,7 +21,7 @@ const REQUEST_TIMEOUT_MS = 10_000
 const QR_TTL_MS = 5 * 60_000
 export const WECOM_POLL_INTERVAL_MS = 3_000
 
-const DEFAULT_SOURCE = 'claude-code-haha'
+const DEFAULT_SOURCE = LEGACY_IM_OAUTH_SOURCES.default
 
 type WecomLoginSession = {
   sessionKey: string

@@ -27,6 +27,7 @@ import {
   type LocalIndexIoMetrics,
   type SourceFingerprint,
 } from '../../server/services/localIndex/sourceFingerprint.js'
+import { currentEnvName, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 const TRACE_PREVIEW_CHARS = 240_000
 export const TRACE_STREAM_CAPTURE_BYTES = 1024 * 1024
@@ -335,15 +336,15 @@ const traceCaptureDiagnostics = {
 }
 
 export function shouldCaptureApiTrace(): boolean {
-  if (isEnvDefinedFalsy(process.env.CC_HAHA_TRACE_API_CALLS)) return false
-  if (isEnvTruthy(process.env.CC_HAHA_TRACE_API_CALLS)) return true
+  if (isEnvDefinedFalsy(readLegacyProductEnv('TRACE_API_CALLS'))) return false
+  if (isEnvTruthy(readLegacyProductEnv('TRACE_API_CALLS'))) return true
   return readTraceCaptureSettingsSync().enabled &&
     process.env.CLAUDE_CODE_ENTRYPOINT === 'claude-desktop'
 }
 
 export function isTraceCaptureEnabled(): boolean {
-  if (isEnvDefinedFalsy(process.env.CC_HAHA_TRACE_API_CALLS)) return false
-  if (isEnvTruthy(process.env.CC_HAHA_TRACE_API_CALLS)) return true
+  if (isEnvDefinedFalsy(readLegacyProductEnv('TRACE_API_CALLS'))) return false
+  if (isEnvTruthy(readLegacyProductEnv('TRACE_API_CALLS'))) return true
   return readTraceCaptureSettingsSync().enabled
 }
 
@@ -353,13 +354,13 @@ export function getTraceStorageDir(): string {
 
 function currentTraceScopeContext(): TraceScopeContext {
   const scope = getClaudeConfigHomeDir()
-  const configuredDir = process.env.CC_HAHA_TRACE_DIR?.trim()
+  const configuredDir = readLegacyProductEnv('TRACE_DIR')?.trim()
   if (configuredDir && (!isAbsolute(configuredDir) || configuredDir.includes('\0'))) {
-    throw traceResourceError('TRACE_INVALID_STORAGE_DIR', 'CC_HAHA_TRACE_DIR must be an absolute directory path')
+    throw traceResourceError('TRACE_INVALID_STORAGE_DIR', 'ECHOFLOW_TRACE_DIR must be an absolute directory path')
   }
   let storageDir: string
   try {
-    storageDir = resolveManagedStoragePath(configuredDir || join(getEchoFlowInternalDir(scope), 'traces'), 'CC_HAHA_TRACE_DIR')
+    storageDir = resolveManagedStoragePath(configuredDir || join(getEchoFlowInternalDir(scope), 'traces'), currentEnvName('TRACE_DIR'))
   } catch (error) {
     throw traceResourceError('TRACE_INVALID_STORAGE_DIR', error instanceof Error ? error.message : String(error))
   }

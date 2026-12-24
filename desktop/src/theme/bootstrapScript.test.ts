@@ -73,10 +73,10 @@ function seedStorage(stored: {
   darkTheme?: string
 }) {
   window.localStorage.clear()
-  if (stored.theme !== undefined) window.localStorage.setItem('echoflow-code-theme', stored.theme)
-  if (stored.follow !== undefined) window.localStorage.setItem('echoflow-code-follow-system-theme', stored.follow)
-  if (stored.lightTheme !== undefined) window.localStorage.setItem('echoflow-code-light-theme', stored.lightTheme)
-  if (stored.darkTheme !== undefined) window.localStorage.setItem('echoflow-code-dark-theme', stored.darkTheme)
+  if (stored.theme !== undefined) window.localStorage.setItem('agentmates-theme', stored.theme)
+  if (stored.follow !== undefined) window.localStorage.setItem('agentmates-follow-system-theme', stored.follow)
+  if (stored.lightTheme !== undefined) window.localStorage.setItem('agentmates-light-theme', stored.lightTheme)
+  if (stored.darkTheme !== undefined) window.localStorage.setItem('agentmates-dark-theme', stored.darkTheme)
 }
 
 /** What the app bundle would land on for the same stored state. */
@@ -225,7 +225,7 @@ describe('index.html pre-hydration theme script', () => {
     ['pending incompatible mirrors', true, ['ink-blue', 'paper', 'dark', '0'], 'celadon'],
   ] as const)('uses explicit %s expectations before paint and hydration', (_name, pending, mirrors, expected) => {
     seedStorage({ theme: mirrors[0], lightTheme: mirrors[1], darkTheme: mirrors[2], follow: mirrors[3] })
-    localStorage.setItem('echoflow-code-theme-preferences', JSON.stringify({ version: 1, theme: 'celadon', lightTheme: 'celadon', darkTheme: 'ink-blue', followSystem: false, mirrorSync: { baseline: ['paper', 'paper', 'dark', '0'], pending } }))
+    localStorage.setItem('agentmates-theme-preferences', JSON.stringify({ version: 1, theme: 'celadon', lightTheme: 'celadon', darkTheme: 'ink-blue', followSystem: false, mirrorSync: { baseline: ['paper', 'paper', 'dark', '0'], pending } }))
     stubMatchMedia(true)
     expect(runBootstrapScript().theme).toBe(expected)
     expect(resolveViaAppBundle('dark')).toBe(expected)
@@ -235,7 +235,7 @@ describe('index.html pre-hydration theme script', () => {
     const baseline = ['paper', 'paper', 'dark', '0']
     seedStorage({ theme: 'paper', lightTheme: 'paper', darkTheme: 'dark', follow: '0' })
     for (const followSystem of [false, true]) {
-      localStorage.setItem('echoflow-code-theme-preferences', JSON.stringify({ version: 1, theme, lightTheme: 'celadon', darkTheme: 'ink-blue', followSystem, mirrorSync: { baseline, pending: false } }))
+      localStorage.setItem('agentmates-theme-preferences', JSON.stringify({ version: 1, theme, lightTheme: 'celadon', darkTheme: 'ink-blue', followSystem, mirrorSync: { baseline, pending: false } }))
       for (const darkOS of [false, true]) {
         stubMatchMedia(darkOS)
         const expected = followSystem ? darkOS ? 'ink-blue' : 'celadon' : theme
@@ -247,13 +247,13 @@ describe('index.html pre-hydration theme script', () => {
 
   it.each(['future', 'corrupt', 'record-read', 'mirror-read', 'invalid-sync'])('is display-only and preserves bytes for %s', (kind) => {
     seedStorage({ theme: 'paper', lightTheme: 'paper', darkTheme: 'dark', follow: '0' })
-    const key = 'echoflow-code-theme-preferences'
+    const key = 'agentmates-theme-preferences'
     const raw = kind === 'future' ? '{"version":7}' : kind === 'corrupt' ? '{broken' : JSON.stringify({ version: 1, theme: 'celadon', lightTheme: 'celadon', darkTheme: 'ink-blue', followSystem: false, mirrorSync: kind === 'invalid-sync' ? {} : { baseline: ['paper', 'paper', 'dark', '0'], pending: false } })
     localStorage.setItem(key, raw)
     const before = { ...localStorage }
     const read = Storage.prototype.getItem
     const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, name: string) {
-      if ((kind === 'record-read' && name === key) || (kind === 'mirror-read' && name === 'echoflow-code-dark-theme')) throw new Error('fixture read failure')
+      if ((kind === 'record-read' && name === key) || (kind === 'mirror-read' && name === 'agentmates-dark-theme')) throw new Error('fixture read failure')
       return read.call(this, name)
     })
     try {

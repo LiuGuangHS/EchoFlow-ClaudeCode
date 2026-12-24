@@ -1,5 +1,5 @@
 import XCTest
-@testable import cc_haha_computer_use
+@testable import agentmates_computer_use
 
 final class ResolvedTargetAuthorizationTests: XCTestCase {
     private let terminalIdentity = AXTreeProcessIdentity(
@@ -142,14 +142,14 @@ final class ResolvedTargetAuthorizationTests: XCTestCase {
         let installed = AppTargetCandidate(
             pid: 100,
             bundleIdentifier: "com.claude-code-haha.desktop",
-            bundleURL: URL(fileURLWithPath: "/Applications/Claude Code Haha.app"),
+            bundleURL: URL(fileURLWithPath: "/Applications/EchoFlow AgentMates.app"),
             localizedName: "Claude Code Haha",
             executableName: "Claude Code Haha"
         )
         let worktree = AppTargetCandidate(
             pid: 200,
             bundleIdentifier: installed.bundleIdentifier,
-            bundleURL: URL(fileURLWithPath: "/Users/test/worktree/desktop/build-artifacts/macos-arm64/Claude Code Haha.app"),
+            bundleURL: URL(fileURLWithPath: "/Users/test/worktree/desktop/build-artifacts/macos-arm64/EchoFlow AgentMates.app"),
             localizedName: installed.localizedName,
             executableName: installed.executableName
         )
@@ -159,7 +159,7 @@ final class ResolvedTargetAuthorizationTests: XCTestCase {
         )
         let identity = AXTreeProcessIdentity(
             bundleID: worktree.bundleIdentifier,
-            executablePath: worktree.bundleURL!.appendingPathComponent("Contents/MacOS/Claude Code Haha").path,
+            executablePath: worktree.bundleURL!.appendingPathComponent("Contents/MacOS/EchoFlow AgentMates").path,
             launchTime: 300
         )
 

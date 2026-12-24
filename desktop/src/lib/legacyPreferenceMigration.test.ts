@@ -1,8 +1,10 @@
 import { beforeEach, expect, test, vi } from 'vitest'
-import { copyLegacyPreference, DESKTOP_PERSISTENCE_VERSION_KEY, LegacyCopyBlockedError } from './legacyPreferenceMigration'
+import { copyLegacyPreference, DESKTOP_PERSISTENCE_VERSION_KEY, LegacyCopyBlockedError, readDesktopPersistenceVersion } from './legacyPreferenceMigration'
+import { CURRENT_DESKTOP_PERSISTENCE } from '../../../src/shared/brandCompatibility'
+import { LEGACY_PERSISTENCE_VERSION_KEYS } from '../../../src/shared/brandCompatibility'
 
-const target = 'cc-haha-locale'
-const marker = `cc-haha.persistence.legacyCopied.${target}`
+const target = 'agentmates-locale'
+const marker = `${CURRENT_DESKTOP_PERSISTENCE.legacyCopiedPrefix}${target}`
 const legacy = () => 'zh'
 
 beforeEach(() => localStorage.clear())
@@ -78,4 +80,20 @@ test('an unreadable schema causes exactly one read and no marker or data writes'
   expect(getItem.mock.calls).toEqual([[DESKTOP_PERSISTENCE_VERSION_KEY]])
   expect(setItem).not.toHaveBeenCalled()
   expect(read).not.toHaveBeenCalled()
+})
+
+test('legacy global schema keys gate eager copies when the current key is absent', () => {
+  const legacyVersionKey = LEGACY_PERSISTENCE_VERSION_KEYS[0]
+  localStorage.setItem(legacyVersionKey, ' 10\n')
+  localStorage.setItem('echoflow-code-locale', 'zh')
+  const before = { ...localStorage }
+  expect(readDesktopPersistenceVersion(localStorage)).toBe(' 10\n')
+  const read = vi.fn(legacy)
+  expect(copyLegacyPreference(localStorage, target, read)).toBe(false)
+  expect(read).not.toHaveBeenCalled()
+  expect({ ...localStorage }).toEqual(before)
+
+  localStorage.setItem(legacyVersionKey, '8')
+  expect(copyLegacyPreference(localStorage, target, read)).toBe(true)
+  expect(localStorage.getItem(target)).toBe('zh')
 })

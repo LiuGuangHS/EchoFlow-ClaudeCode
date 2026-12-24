@@ -46,7 +46,7 @@ export default class ErrorBoundary extends Component {
           </Button>
           <ButtonLink
             variant="soft"
-            href="https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/issues"
+            href="https://github.com/LiuGuangHS/EchoFlow-AgentMates/issues"
             rel="noreferrer"
             target="_blank"
           >

@@ -2,14 +2,11 @@ import { cx } from '@/lib/cx'
 import { publicAssetPath } from '@/lib/publicAsset'
 
 /**
- * The EchoFlow Code brand mark.
+ * The EchoFlow AgentMates brand mark.
  *
  * This is the self-owned app icon shipped in public/app-icon.svg, the blue
- * cloud with the `</>` glyph — not the upstream "cc-haha" double-C. The old
- * component rebuilt that upstream mark from inline `<path>` geometry, so
- * restoring the binary icon assets could not change what the app actually
- * showed. Pointing at the source SVG is what makes the in-app brand match the
- * packaged icon.
+ * cloud mark, rendered directly from the canonical SVG asset so the in-app
+ * brand always matches the packaged icon.
  *
  * The mark has its own colours on a transparent ground, so it reads on every
  * palette without theme-specific code. `object-contain` keeps the square mark

@@ -38,6 +38,7 @@ import { hahaOAuthService } from '../services/hahaOAuthService.js'
 import { resetTerminalShellEnvironmentCacheForTests } from '../../utils/terminalShellEnvironment.js'
 import * as openAIModelCatalog from '../../services/openaiAuth/modelCatalog.js'
 import * as titleService from '../services/titleService.js'
+import { readEnvWithLegacy } from '../../shared/brandCompatibility.js'
 
 async function rmWithRetry(targetPath: string): Promise<void> {
   const attempts = process.platform === 'win32' ? 5 : 1
@@ -3405,7 +3406,7 @@ describe('WebSocket Chat Integration', () => {
   })
 
   it('should keep a long desktop session alive in a /tmp project across engineering turns', async () => {
-    const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-issue247-project-'))
+    const projectDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentmates-issue247-project-'))
     let sessionId: string | undefined
 
     try {
@@ -4494,7 +4495,7 @@ describe('WebSocket Chat Integration', () => {
       startCalls.push({
         providerId: options?.providerId,
         model: options?.model,
-        imageProviderKind: env.CC_HAHA_IMAGE_PROVIDER_KIND,
+        imageProviderKind: readEnvWithLegacy(env, 'IMAGE_PROVIDER_KIND'),
       })
       return originalStartSession(sid, workDir, sdkUrl, options)
     }) as typeof conversationService.startSession

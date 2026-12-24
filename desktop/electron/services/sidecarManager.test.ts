@@ -119,7 +119,7 @@ describe('Electron sidecar manager', () => {
     }
   })
   it('places the Electron host log in the active server diagnostics directory', () => {
-    const portableDir = path.join(tmpdir(), 'cc-haha-portable-diagnostics')
+    const portableDir = path.join(tmpdir(), 'agentmates-portable-diagnostics')
 
     expect(electronHostDiagnosticsFile(
       { CLAUDE_CONFIG_DIR: portableDir },
@@ -178,13 +178,13 @@ describe('Electron sidecar manager', () => {
       env: {},
     })
 
-    expect(plan.command).toContain(path.join(desktopRoot, 'src-tauri', 'binaries', 'claude-sidecar-'))
+    expect(plan.command).toContain(path.join(desktopRoot, 'src-tauri', 'binaries', 'agentmates-sidecar-'))
     expect(plan.args).toContain(appRoot)
     expect(plan.env.CLAUDE_H5_DIST_DIR).toBe(h5DistDir)
   })
 
   it('passes the packaged ripgrep path to the server and its CLI children', () => {
-    const desktopRoot = mkdtempSync(path.join(tmpdir(), 'cc-haha-ripgrep-plan-'))
+    const desktopRoot = mkdtempSync(path.join(tmpdir(), 'agentmates-ripgrep-plan-'))
     try {
       const bundledRipgrep = resolveBundledRipgrepExecutable(desktopRoot)
       mkdirSync(path.dirname(bundledRipgrep), { recursive: true })
@@ -218,7 +218,7 @@ describe('Electron sidecar manager', () => {
   })
 
   it('preserves an explicit ripgrep override', () => {
-    const customDir = mkdtempSync(path.join(tmpdir(), 'cc-haha-custom-ripgrep-'))
+    const customDir = mkdtempSync(path.join(tmpdir(), 'agentmates-custom-ripgrep-'))
     try {
       const customRipgrep = path.join(customDir, 'rg')
       writeFileSync(customRipgrep, 'fixture')
@@ -237,7 +237,7 @@ describe('Electron sidecar manager', () => {
   })
 
   it('passes portable config and adapter server URL through the sidecar env', () => {
-    const configDir = mkdtempSync(path.join(tmpdir(), 'cc-haha-config-'))
+    const configDir = mkdtempSync(path.join(tmpdir(), 'agentmates-config-'))
     try {
       const env = buildSidecarEnv({ CLAUDE_CONFIG_DIR: configDir }, '/app/dist')
       expect(env.CLAUDE_CONFIG_DIR).toBe(configDir)
@@ -377,7 +377,7 @@ describe('Electron sidecar manager', () => {
   })
 
   it('appends only a bounded sanitized Electron host-log tail', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-host-'))
+    const dir = mkdtempSync(path.join(tmpdir(), 'agentmates-electron-host-'))
     const logPath = path.join(dir, 'electron-host.log')
     const homeDir = path.join(dir, 'private-home')
     try {
@@ -417,7 +417,7 @@ describe('Electron sidecar manager', () => {
   })
 
   it('redacts JSON and escaped multiline adapter credentials before writing the host log', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'cc-haha-feishu-host-'))
+    const dir = mkdtempSync(path.join(tmpdir(), 'agentmates-feishu-host-'))
     const logPath = path.join(dir, 'electron-host.log')
     const credentials = {
       app_id: 'fixture-app-id', AppSecret: 'fixture-app-secret',
@@ -442,7 +442,7 @@ describe('Electron sidecar manager', () => {
 
   it('creates the Electron diagnostics directory with private permissions', () => {
     if (process.platform === 'win32') return
-    const dir = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-host-mode-'))
+    const dir = mkdtempSync(path.join(tmpdir(), 'agentmates-electron-host-mode-'))
     const diagnosticsDir = path.join(dir, 'echoflow-code', 'diagnostics')
     const logPath = path.join(diagnosticsDir, 'electron-host.log')
     try {
@@ -457,7 +457,7 @@ describe('Electron sidecar manager', () => {
 
   it('rejects a symlinked Electron diagnostics directory without changing its target', () => {
     if (process.platform === 'win32') return
-    const dir = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-host-symlink-dir-'))
+    const dir = mkdtempSync(path.join(tmpdir(), 'agentmates-electron-host-symlink-dir-'))
     const diagnosticsDir = path.join(dir, 'echoflow-code', 'diagnostics')
     const unrelatedDir = path.join(dir, 'unrelated')
     const unrelatedLog = path.join(unrelatedDir, 'electron-host.log')
@@ -482,7 +482,7 @@ describe('Electron sidecar manager', () => {
 
   it('rejects an ancestor symlink before creating Electron diagnostics outside the config root', () => {
     if (process.platform === 'win32') return
-    const dir = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-host-symlink-parent-'))
+    const dir = mkdtempSync(path.join(tmpdir(), 'agentmates-electron-host-symlink-parent-'))
     const configDir = path.join(dir, 'config')
     const unrelatedDir = path.join(dir, 'unrelated')
     const diagnosticsDir = path.join(configDir, 'echoflow-code', 'diagnostics')
@@ -506,7 +506,7 @@ describe('Electron sidecar manager', () => {
 
   it('rejects a symlinked Electron diagnostics file without copying its target', () => {
     if (process.platform === 'win32') return
-    const dir = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-host-symlink-file-'))
+    const dir = mkdtempSync(path.join(tmpdir(), 'agentmates-electron-host-symlink-file-'))
     const diagnosticsDir = path.join(dir, 'echoflow-code', 'diagnostics')
     const logPath = path.join(diagnosticsDir, 'electron-host.log')
     const unrelatedLog = path.join(dir, 'unrelated.log')
@@ -530,7 +530,7 @@ describe('Electron sidecar manager', () => {
   })
 
   it('bounds and re-sanitizes an oversized pre-existing host diagnostics file', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-host-existing-'))
+    const dir = mkdtempSync(path.join(tmpdir(), 'agentmates-electron-host-existing-'))
     const logPath = path.join(dir, 'electron-host.log')
     const homeDir = path.join(dir, 'private-home')
     try {
@@ -555,7 +555,7 @@ describe('Electron sidecar manager', () => {
   })
 
   it('does not crash Electron when the host diagnostics destination cannot be written', () => {
-    const dir = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-host-failure-'))
+    const dir = mkdtempSync(path.join(tmpdir(), 'agentmates-electron-host-failure-'))
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     try {
       expect(() => appendHostDiagnostic(dir, 'sidecar failed')).not.toThrow()
@@ -674,7 +674,7 @@ describe('Electron sidecar manager', () => {
     const spawnFn = vi.fn(() => spawned)
     const existsSyncFn = vi.fn(() => true)
     const plan = {
-      command: '/app/desktop/src-tauri/binaries/claude-sidecar-x86_64-pc-windows-msvc.exe',
+      command: '/app/desktop/src-tauri/binaries/agentmates-sidecar-x86_64-pc-windows-msvc.exe',
       args: ['server', '--port', '49321'],
       env: { CLAUDE_H5_AUTO_PUBLIC_URL: '1' },
     }
@@ -690,7 +690,7 @@ describe('Electron sidecar manager', () => {
 
   it.each(['EFTYPE', 'UNKNOWN'])('explains a sidecar that exists but cannot be executed after a broken install (%s)', code => {
     const plan = {
-      command: 'C:\\Program Files\\EchoFlow Code\\resources\\claude-sidecar-x86_64-pc-windows-msvc.exe',
+      command: 'C:\\Program Files\\EchoFlow Code\\resources\\agentmates-sidecar-x86_64-pc-windows-msvc.exe',
       args: ['server', '--port', '49321'],
       env: {},
     }
@@ -707,13 +707,13 @@ describe('Electron sidecar manager', () => {
     expect(thrown).toBeInstanceOf(Error)
     expect((thrown as Error).message).toContain(`Electron sidecar could not be executed (${code})`)
     expect((thrown as Error).message).toContain(plan.command)
-    expect((thrown as Error).message).toContain('Reinstall EchoFlow Code with the full installer')
+    expect((thrown as Error).message).toContain('Reinstall EchoFlow AgentMates with the full installer')
     expect((thrown as Error).cause).toBe(badExe)
     expect(formatStartupError((thrown as Error).message, [])).not.toContain('timeout')
   })
 
   it('rethrows unrelated sidecar spawn failures unchanged', () => {
-    const plan = { command: '/app/claude-sidecar', args: ['server'], env: {} }
+    const plan = { command: '/app/agentmates-sidecar', args: ['server'], env: {} }
     const failure = Object.assign(new Error('spawn ENOMEM'), { code: 'ENOMEM' })
 
     expect(() => spawnSidecar(plan, {
@@ -910,7 +910,7 @@ describe('adapter flag parity across the launch path', () => {
     source.includes(`'${flag}'`) || source.includes(`"${flag}"`)
 
   it.each([
-    ['the sidecar launcher table', 'desktop/sidecars/claude-sidecar.ts'],
+    ['the sidecar launcher table', 'desktop/sidecars/agentmates-sidecar.ts'],
     ['the Tauri shell spawn list', 'desktop/src-tauri/src/lib.rs'],
   ])('lists every adapter flag in %s', (_label, relativePath) => {
     const source = readFileSync(path.join(repoRoot, relativePath), 'utf8')
@@ -937,9 +937,9 @@ describe('orphan sidecar cleanup', () => {
     ]
     expect(command.toLowerCase()).toContain('powershell.exe')
     expect(args.join(' ')).toContain('Win32_Process')
-    expect(args.join(' ')).not.toContain('claude-sidecar')
+    expect(args.join(' ')).not.toContain('agentmates-sidecar')
     expect(options.env.ECHOFLOW_ORPHAN_SIDECAR_EXE).toBe(
-      'C:\\Apps\\O\'Brien “Echo”\\src-tauri\\binaries\\claude-sidecar-x86_64-pc-windows-msvc.exe',
+      'C:\\Apps\\O\'Brien “Echo”\\src-tauri\\binaries\\agentmates-sidecar-x86_64-pc-windows-msvc.exe',
     )
     expect(options.timeout).toBeGreaterThan(0)
   })

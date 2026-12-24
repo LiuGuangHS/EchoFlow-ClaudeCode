@@ -16,12 +16,13 @@ import { spawnTeammate } from '../shared/spawnMultiAgent.js'
 import { TeamPlanTool } from './TeamPlanTool.js'
 import { getPrompt } from '../TeamCreateTool/prompt.js'
 import { captureLegacyPlanTasks, resolveProposedTeamPlan, snapshotTeamAgents, teamPlanToolResult } from './context.js'
+import { deleteEnvWithLegacy, legacyEnvName } from '../../shared/brandCompatibility.js'
 
 let directory: string
 let context: ToolUseContext
 let saved: Record<string, string | undefined>
 const keys = [
-  'HOME', 'CLAUDE_CONFIG_DIR', 'CC_HAHA_TEAM_REVIEW_REQUIRED', 'CC_HAHA_TEAM_LEADER_RUNTIME', 'CLAUDE_CODE_SUBAGENT_MODEL',
+  'HOME', 'CLAUDE_CONFIG_DIR', legacyEnvName('TEAM_REVIEW_REQUIRED'), legacyEnvName('TEAM_LEADER_RUNTIME'), 'CLAUDE_CODE_SUBAGENT_MODEL',
   'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
   'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL',
   'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY', 'CLAUDE_CODE_USE_AZURE_OPENAI',
@@ -32,8 +33,8 @@ beforeEach(async () => {
   saved = Object.fromEntries(keys.map(key => [key, process.env[key]]))
   process.env.HOME = directory
   process.env.CLAUDE_CONFIG_DIR = directory
-  process.env.CC_HAHA_TEAM_REVIEW_REQUIRED = '1'
-  process.env.CC_HAHA_TEAM_LEADER_RUNTIME = JSON.stringify({ providerId: 'fake-provider', modelId: 'fake-model' })
+  process.env.ECHOFLOW_TEAM_REVIEW_REQUIRED = '1'
+  process.env.ECHOFLOW_TEAM_LEADER_RUNTIME = JSON.stringify({ providerId: 'fake-provider', modelId: 'fake-model' })
   delete process.env.CLAUDE_CODE_SUBAGENT_MODEL
   let state = { mainLoopModel: 'fake-model', inbox: { messages: [] } } as ReturnType<ToolUseContext['getAppState']>
   context = {
@@ -188,7 +189,7 @@ describe('whole-team planning tools', () => {
       // A Claude Official lead: its tier suggestions are concrete choices, not
       // something normalized away, yet the user's pin still wins.
       for (const key of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL', 'ANTHROPIC_DEFAULT_SONNET_MODEL', 'ANTHROPIC_DEFAULT_HAIKU_MODEL']) delete process.env[key]
-      process.env.CC_HAHA_TEAM_LEADER_RUNTIME = JSON.stringify({ providerId: 'claude-official', modelId: 'claude-opus-4-7' })
+      process.env.ECHOFLOW_TEAM_LEADER_RUNTIME = JSON.stringify({ providerId: 'claude-official', modelId: 'claude-opus-4-7' })
       context.options.mainLoopModel = 'claude-opus-4-7'
 
       const member = resolveProposedTeamPlan(proposal('sonnet', 'claude-official', 'pinned-reviewer'), context).members[0]!
@@ -248,7 +249,7 @@ describe('whole-team planning tools', () => {
     const result = teamPlanToolResult({ teamName: 'review-team', state: 'running', members: [], tasks: [] } as never)
     expect(result.message).toContain('running')
     expect(result.message).not.toContain('No teammate has started')
-    delete process.env.CC_HAHA_TEAM_REVIEW_REQUIRED
+    deleteEnvWithLegacy(process.env, 'TEAM_REVIEW_REQUIRED')
     expect(getPrompt()).not.toContain('Human review before execution')
   })
 
@@ -302,7 +303,7 @@ describe('whole-team planning tools', () => {
 
   test('a persisted desktop draft cannot fall through to an execution backend if the environment flag is absent', async () => {
     await TeamCreateTool.call({ team_name: 'review-team' }, context)
-    delete process.env.CC_HAHA_TEAM_REVIEW_REQUIRED
+    deleteEnvWithLegacy(process.env, 'TEAM_REVIEW_REQUIRED')
     const staged = await spawnTeammate({ name: 'worker', team_name: 'review-team', prompt: 'Work' }, context)
     expect(staged.data.staged).toBe(true)
     expect((await readTeamFileAsync('review-team'))?.members).toHaveLength(1)

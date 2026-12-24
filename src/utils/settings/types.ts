@@ -1,17 +1,24 @@
 import { feature } from 'bun:bundle'
+
 import { z } from 'zod/v4'
+
 import { SandboxSettingsSchema } from '../../entrypoints/sandboxTypes.js'
+
 import { isEnvTruthy } from '../envUtils.js'
+
 import { lazySchema } from '../lazySchema.js'
+
 import {
   EXTERNAL_PERMISSION_MODES,
   PERMISSION_MODES,
 } from '../permissions/PermissionMode.js'
+
 import { MarketplaceSourceSchema } from '../plugins/schemas.js'
+
 import { CLAUDE_CODE_SETTINGS_SCHEMA_URL } from './constants.js'
+
 import { PermissionRuleSchema } from './permissionValidation.js'
 
-// Re-export hook schemas and types from centralized location for backward compatibility
 export {
   type AgentHook,
   type BashCommandHook,
@@ -25,20 +32,14 @@ export {
   type PromptHook,
 } from '../../schemas/hooks.js'
 
-// Also import for use within this file
 import { type HookCommand, HooksSchema } from '../../schemas/hooks.js'
+
 import { count } from '../array.js'
 
-/**
- * Schema for environment variables
- */
 export const EnvironmentVariablesSchema = lazySchema(() =>
   z.record(z.string(), z.coerce.string()),
 )
 
-/**
- * Schema for permissions section
- */
 export const PermissionsSchema = lazySchema(() =>
   z
     .object({
@@ -84,10 +85,6 @@ export const PermissionsSchema = lazySchema(() =>
     .passthrough(),
 )
 
-/**
- * Schema for extra marketplaces defined in repository settings
- * Same as KnownMarketplace but without lastUpdated (which is managed automatically)
- */
 export const ExtraKnownMarketplaceSchema = lazySchema(() =>
   z.object({
     source: MarketplaceSourceSchema().describe(
@@ -108,10 +105,6 @@ export const ExtraKnownMarketplaceSchema = lazySchema(() =>
   }),
 )
 
-/**
- * Schema for allowed MCP server entry in enterprise allowlist.
- * Supports matching by serverName, serverCommand, or serverUrl (mutually exclusive).
- */
 export const AllowedMcpServerEntrySchema = lazySchema(() =>
   z
     .object({
@@ -157,10 +150,6 @@ export const AllowedMcpServerEntrySchema = lazySchema(() =>
     ),
 )
 
-/**
- * Schema for denied MCP server entry in enterprise denylist.
- * Supports matching by serverName, serverCommand, or serverUrl (mutually exclusive).
- */
 export const DeniedMcpServerEntrySchema = lazySchema(() =>
   z
     .object({
@@ -206,45 +195,6 @@ export const DeniedMcpServerEntrySchema = lazySchema(() =>
     ),
 )
 
-/**
- * Unified schema for settings files
- *
- * ⚠️ BACKWARD COMPATIBILITY NOTICE ⚠️
- *
- * This schema defines the structure of user settings files (.claude/settings.json).
- * We support backward-compatible changes! Here's how:
- *
- * ✅ ALLOWED CHANGES:
- * - Adding new optional fields (always use .optional())
- * - Adding new enum values (keeping existing ones)
- * - Adding new properties to objects
- * - Making validation more permissive
- * - Using union types for gradual migration (e.g., z.union([oldType, newType]))
- *
- * ❌ BREAKING CHANGES TO AVOID:
- * - Removing fields (mark as deprecated instead)
- * - Removing enum values
- * - Making optional fields required
- * - Making types more restrictive
- * - Renaming fields without keeping the old name
- *
- * TO ENSURE BACKWARD COMPATIBILITY:
- * 1. Run: npm run test:file -- test/utils/settings/backward-compatibility.test.ts
- * 2. If tests fail, you've introduced a breaking change
- * 3. When adding new fields, add a test to BACKWARD_COMPATIBILITY_CONFIGS
- *
- * The settings system handles backward compatibility automatically:
- * - When updating settings, invalid fields are preserved in the file (see settings.ts lines 233-249)
- * - Type coercion via z.coerce (e.g., env vars convert numbers to strings)
- * - .passthrough() preserves unknown fields in permissions object
- * - Invalid settings are simply not used, but remain in the file to be fixed by the user
- */
-
-/**
- * Surfaces lockable by `strictPluginOnlyCustomization`. Exported so the
- * schema preprocess (below) and the runtime helper (pluginOnlyPolicy.ts)
- * share one source of truth.
- */
 export const CUSTOMIZATION_SURFACES = [
   'skills',
   'agents',
@@ -477,7 +427,7 @@ export const SettingsSchema = lazySchema(() =>
       agentTeamsEnabled: z
         .boolean()
         .optional()
-        .describe('Enable Agent Teams for new cc-haha managed sessions. Overrides the legacy team environment setting.'),
+        .describe('Enable Agent Teams for new AgentMates managed sessions. Overrides the legacy team environment setting.'),
       workflowKeywordTriggerEnabled: z
         .boolean()
         .optional()
@@ -826,7 +776,7 @@ export const SettingsSchema = lazySchema(() =>
               // Any non-empty string, matching the Markdown `model` frontmatter
               // parser — third-party model IDs are not aliases.
               model: z.string().trim().min(1).optional().catch(undefined),
-              // Saved cc-haha provider id that serves `model` for this agent.
+              // Saved AgentMates provider id that serves `model` for this agent.
               provider: z.string().trim().min(1).optional().catch(undefined),
               // Agent-level effort takes the full level set, unlike the
               // session-level `effortLevel` above. Levels are inlined rather
@@ -1199,10 +1149,6 @@ export const SettingsSchema = lazySchema(() =>
     .passthrough(),
 )
 
-/**
- * Internal type for plugin hooks - includes plugin context for execution.
- * Not a Zod schema since it's not user-facing (plugins provide native hooks).
- */
 export type PluginHookMatcher = {
   matcher?: string
   hooks: HookCommand[]
@@ -1211,10 +1157,6 @@ export type PluginHookMatcher = {
   pluginId: string // format: "pluginName@marketplaceName"
 }
 
-/**
- * Internal type for skill hooks - includes skill context for execution.
- * Not a Zod schema since it's not user-facing (skills provide native hooks).
- */
 export type SkillHookMatcher = {
   matcher?: string
   hooks: HookCommand[]
@@ -1225,49 +1167,36 @@ export type SkillHookMatcher = {
 export type AllowedMcpServerEntry = z.infer<
   ReturnType<typeof AllowedMcpServerEntrySchema>
 >
+
 export type DeniedMcpServerEntry = z.infer<
   ReturnType<typeof DeniedMcpServerEntrySchema>
 >
+
 export type SettingsJson = z.infer<ReturnType<typeof SettingsSchema>>
 
-/**
- * Type guard for MCP server entry with serverName
- */
 export function isMcpServerNameEntry(
   entry: AllowedMcpServerEntry | DeniedMcpServerEntry,
 ): entry is { serverName: string } {
   return 'serverName' in entry && entry.serverName !== undefined
 }
 
-/**
- * Type guard for MCP server entry with serverCommand
- */
 export function isMcpServerCommandEntry(
   entry: AllowedMcpServerEntry | DeniedMcpServerEntry,
 ): entry is { serverCommand: string[] } {
   return 'serverCommand' in entry && entry.serverCommand !== undefined
 }
 
-/**
- * Type guard for MCP server entry with serverUrl
- */
 export function isMcpServerUrlEntry(
   entry: AllowedMcpServerEntry | DeniedMcpServerEntry,
 ): entry is { serverUrl: string } {
   return 'serverUrl' in entry && entry.serverUrl !== undefined
 }
 
-/**
- * User configuration values for MCPB MCP servers
- */
 export type UserConfigValues = Record<
   string,
   string | number | boolean | string[]
 >
 
-/**
- * Plugin configuration stored in settings.json
- */
 export type PluginConfig = {
   mcpServers?: {
     [serverName: string]: UserConfigValues

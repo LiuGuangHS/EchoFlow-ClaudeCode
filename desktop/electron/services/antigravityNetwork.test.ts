@@ -19,9 +19,9 @@ it('keeps explicit per-protocol proxies ahead of implicit system resolution', ()
 })
 
 it('rejects an invalid or failed desktop bridge instead of sending requests directly', () => {
-  expect(() => antigravityCommandEnv({ CC_HAHA_SYSTEM_PROXY_ERROR: 'failed' })).toThrow()
+  expect(() => antigravityCommandEnv({ ECHOFLOW_SYSTEM_PROXY_ERROR: 'failed' })).toThrow()
   for (const bridge of ['http://proxy.invalid:81', 'http://127.0.0.1:80/path', 'http://test@127.0.0.1:8123']) {
-    expect(() => antigravityCommandEnv({ CC_HAHA_SYSTEM_PROXY_URL: bridge })).toThrow()
+    expect(() => antigravityCommandEnv({ ECHOFLOW_SYSTEM_PROXY_URL: bridge })).toThrow()
   }
 })
 

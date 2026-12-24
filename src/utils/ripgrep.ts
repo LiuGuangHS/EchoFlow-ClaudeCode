@@ -14,6 +14,7 @@ import { findExecutable } from './findExecutable.js'
 import { logError } from './log.js'
 import { getPlatform } from './platform.js'
 import { countCharInString } from './stringUtils.js'
+import { readLegacyProductEnv } from '../shared/brandCompatibility.js'
 
 const __filename = fileURLToPath(import.meta.url)
 // we use node:path.join instead of node:url.resolve because the former doesn't encode spaces
@@ -31,7 +32,7 @@ type RipgrepConfig = {
   argv0?: string
 }
 
-export const CC_HAHA_RIPGREP_PATH_ENV = 'CC_HAHA_RIPGREP_PATH'
+export const RIPGREP_PATH_ENV = 'ECHOFLOW_RIPGREP_PATH'
 
 function isBunVirtualPath(candidatePath: string): boolean {
   const normalized = candidatePath.replace(/\\/g, '/')
@@ -147,7 +148,7 @@ export function getBundledRipgrepPath({
 }
 
 function packagedRipgrepConfig(): RipgrepConfig | null {
-  const explicitPath = process.env[CC_HAHA_RIPGREP_PATH_ENV]?.trim()
+  const explicitPath = readLegacyProductEnv('RIPGREP_PATH')?.trim()
   if (explicitPath && isUsableBuiltinRipgrepPath(explicitPath)) {
     return { mode: 'builtin', command: explicitPath, args: ['--no-config'] }
   }

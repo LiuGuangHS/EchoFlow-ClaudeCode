@@ -3,6 +3,7 @@ import { Text } from '../Text'
 import { Mono, Spinner, useColors } from '../kit'
 import { Logo } from '../Logo'
 import { dark } from '../palette'
+import { PRODUCT_NAME } from '../../config/productIdentity.generated'
 
 /**
  * 通知引导页里的锁屏示意：纯装饰，读屏忽略。
@@ -58,7 +59,7 @@ export function LockPreview({ hostName }: { hostName: string }) {
             <Logo size={17} label="" />
           </View>
           <Text style={{ flex: 1, color: dark.ink, fontSize: 13, fontWeight: '600' }}>
-            EchoFlow Code
+            {PRODUCT_NAME}
           </Text>
           <Text style={{ color: dark.ink3, fontSize: 12 }}>现在</Text>
         </View>

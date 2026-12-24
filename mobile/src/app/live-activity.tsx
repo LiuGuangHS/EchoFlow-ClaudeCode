@@ -20,6 +20,7 @@ import { Text } from '../ui/Text'
 import { errorText } from '../ui/theme'
 import { Redirect } from 'expo-router'
 import { isH5 } from '../state/h5'
+import { PRODUCT_NAME } from '../config/productIdentity.generated'
 
 const MODES: { value: LiveActivityMode; title: string; detail: string }[] = [
   {
@@ -140,7 +141,7 @@ function LiveActivitySettings() {
         </Group>
         <InlineError text={error} style={{ marginTop: 12 }} />
 
-        <Footnote>想完全关掉实时活动，去系统设置 › EchoFlow Code › 实时活动。</Footnote>
+        <Footnote>{`想完全关掉实时活动，去系统设置 › ${PRODUCT_NAME} › 实时活动。`}</Footnote>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="打开系统设置"

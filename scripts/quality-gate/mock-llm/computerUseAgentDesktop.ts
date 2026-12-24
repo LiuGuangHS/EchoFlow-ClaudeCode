@@ -115,7 +115,7 @@ export async function runComputerUseAgentDesktopScenario(rootDir: string, artifa
     '--permission-mode', 'bypassPermissions', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
   ], {
     cwd: workDir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
-    env: { ...sandbox.env, CALLER_DIR: workDir, CC_HAHA_SKIP_DOTENV: '1', CLAUDE_APP_ROOT: appRoot,
+    env: { ...sandbox.env, CALLER_DIR: workDir, ECHOFLOW_SKIP_DOTENV: '1', CLAUDE_APP_ROOT: appRoot,
       ANTHROPIC_BASE_URL: upstream.url, ANTHROPIC_API_KEY: 'mock-api-key',
       MOCK_AGENT_DESKTOP_PLATFORM: platform, MOCK_AGENT_DESKTOP_LOG: log,
       MOCK_AGENT_DESKTOP_CWD: workDir,

@@ -14,6 +14,7 @@ import { PROVIDER_TOOL_SEARCH_OPT_IN_SCHEMA_VERSION } from '../types/provider.js
 import { get3PModelCapabilityOverride } from '../../utils/model/modelSupportOverrides.js'
 import { runWithAgentProviderRoute } from '../../utils/model/providerEnvScope.js'
 import { getContextWindowForModel, getModelMaxOutputTokens } from '../../utils/context.js'
+import { readEnvWithLegacy } from '../../shared/brandCompatibility.js'
 
 let tmpDir: string
 let originalConfigDir: string | undefined
@@ -104,32 +105,32 @@ describe('providerRuntimeEnv', () => {
 
     const env = mergeActiveProviderManagedEnv(
       {
-        CC_HAHA_OPENAI_OAUTH_PROVIDER: '1',
+        ECHOFLOW_OPENAI_OAUTH_PROVIDER: '1',
         OPENAI_CODEX_OAUTH_FILE: path.join(tmpDir, 'stale-openai-oauth.json'),
         ANTHROPIC_MODEL: 'stale-openai-model',
-        CC_HAHA_IMAGE_PROTOCOL: 'gemini_native',
+        ECHOFLOW_IMAGE_PROTOCOL: 'gemini_native',
         DISABLE_AUTOUPDATER: '1',
       },
       tmpDir,
     )
 
     expect(env).toMatchObject({
-      CC_HAHA_GROK_OAUTH_PROVIDER: '1',
+      ECHOFLOW_GROK_OAUTH_PROVIDER: '1',
       GROK_OAUTH_FILE: path.join(getEchoFlowInternalDir(tmpDir), 'grok-oauth.json'),
-      CC_HAHA_IMAGE_PROVIDER_KIND: 'grok_oauth',
-      CC_HAHA_IMAGE_PROVIDER_ID: 'grok-official',
-      CC_HAHA_IMAGE_MODEL: 'grok-imagine-image-quality',
+      ECHOFLOW_IMAGE_PROVIDER_KIND: 'grok_oauth',
+      ECHOFLOW_IMAGE_PROVIDER_ID: 'grok-official',
+      ECHOFLOW_IMAGE_MODEL: 'grok-imagine-image-quality',
       ANTHROPIC_MODEL: 'grok-4.7',
       ANTHROPIC_DEFAULT_HAIKU_MODEL: 'grok-4.7',
       ANTHROPIC_DEFAULT_SONNET_MODEL: 'grok-4.7',
       ANTHROPIC_DEFAULT_OPUS_MODEL: 'grok-4.7',
       DISABLE_AUTOUPDATER: '1',
     })
-    expect(env.CC_HAHA_OPENAI_OAUTH_PROVIDER).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'OPENAI_OAUTH_PROVIDER')).toBeUndefined()
     expect(env.OPENAI_CODEX_OAUTH_FILE).toBeUndefined()
     expect(env.ANTHROPIC_API_KEY).toBeUndefined()
     expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
-    expect(env.CC_HAHA_IMAGE_PROTOCOL).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'IMAGE_PROTOCOL')).toBeUndefined()
   })
 
   test('exports DeepSeek Account as a credential-only variant of the DeepSeek API runtime', async () => {
@@ -142,16 +143,16 @@ describe('providerRuntimeEnv', () => {
     const env = mergeActiveProviderManagedEnv(
       {
         ANTHROPIC_AUTH_TOKEN: 'stale-token',
-        CC_HAHA_GROK_OAUTH_PROVIDER: '1',
+        ECHOFLOW_GROK_OAUTH_PROVIDER: '1',
         GROK_OAUTH_FILE: path.join(tmpDir, 'stale-grok-oauth.json'),
-        CC_HAHA_GROK_MODEL_CATALOG: 'stale-grok-catalog',
+        ECHOFLOW_GROK_MODEL_CATALOG: 'stale-grok-catalog',
         DISABLE_AUTOUPDATER: '1',
       },
       tmpDir,
     )
 
     expect(env).toMatchObject({
-      CC_HAHA_DEEPSEEK_OAUTH_PROVIDER: '1',
+      ECHOFLOW_DEEPSEEK_OAUTH_PROVIDER: '1',
       DEEPSEEK_OAUTH_FILE: path.join(getEchoFlowInternalDir(tmpDir), 'deepseek-oauth.json'),
       ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
       ANTHROPIC_API_KEY: 'deepseek-oauth-dummy-key',
@@ -163,9 +164,9 @@ describe('providerRuntimeEnv', () => {
       DISABLE_AUTOUPDATER: '1',
     })
     expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
-    expect(env.CC_HAHA_GROK_OAUTH_PROVIDER).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'GROK_OAUTH_PROVIDER')).toBeUndefined()
     expect(env.GROK_OAUTH_FILE).toBeUndefined()
-    expect(env.CC_HAHA_GROK_MODEL_CATALOG).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'GROK_MODEL_CATALOG')).toBeUndefined()
     expect(JSON.parse(env.CLAUDE_CODE_MODEL_CONTEXT_WINDOWS!)).toMatchObject({
       'deepseek-flash': 1000000,
     })
@@ -198,12 +199,12 @@ describe('providerRuntimeEnv', () => {
 
     const env = readActiveProviderManagedEnv(tmpDir)
     expect(env).toMatchObject({
-      CC_HAHA_IMAGE_PROVIDER_KIND: 'openai_images',
-      CC_HAHA_IMAGE_PROVIDER_ID: 'provider-images',
-      CC_HAHA_IMAGE_BASE_URL: 'https://images.example.test/v1',
-      CC_HAHA_IMAGE_API_KEY: 'image-secret',
-      CC_HAHA_IMAGE_MODEL: 'upstream-image-model',
-      CC_HAHA_IMAGE_PROTOCOL: 'openai_images',
+      ECHOFLOW_IMAGE_PROVIDER_KIND: 'openai_images',
+      ECHOFLOW_IMAGE_PROVIDER_ID: 'provider-images',
+      ECHOFLOW_IMAGE_BASE_URL: 'https://images.example.test/v1',
+      ECHOFLOW_IMAGE_API_KEY: 'image-secret',
+      ECHOFLOW_IMAGE_MODEL: 'upstream-image-model',
+      ECHOFLOW_IMAGE_PROTOCOL: 'openai_images',
     })
   })
 
@@ -218,10 +219,10 @@ describe('providerRuntimeEnv', () => {
       }],
     })
     expect(readActiveProviderManagedEnv(tmpDir)).toMatchObject({
-      CC_HAHA_IMAGE_PROVIDER_KIND: 'openai_images',
-      CC_HAHA_IMAGE_PROTOCOL: protocol,
-      CC_HAHA_IMAGE_BASE_URL: 'https://images.example.test',
-      CC_HAHA_IMAGE_API_KEY: 'fixture-key',
+      ECHOFLOW_IMAGE_PROVIDER_KIND: 'openai_images',
+      ECHOFLOW_IMAGE_PROTOCOL: protocol,
+      ECHOFLOW_IMAGE_BASE_URL: 'https://images.example.test',
+      ECHOFLOW_IMAGE_API_KEY: 'fixture-key',
     })
   })
 
@@ -245,20 +246,20 @@ describe('providerRuntimeEnv', () => {
     })
 
     const env = mergeActiveProviderManagedEnv({
-      CC_HAHA_IMAGE_PROVIDER_KIND: 'openai_images',
-      CC_HAHA_IMAGE_PROVIDER_ID: 'stale-provider',
-      CC_HAHA_IMAGE_BASE_URL: 'https://stale.example.test/v1',
-      CC_HAHA_IMAGE_API_KEY: 'stale-secret',
-      CC_HAHA_IMAGE_MODEL: 'stale-model',
-      CC_HAHA_IMAGE_PROTOCOL: 'gemini_native',
+      ECHOFLOW_IMAGE_PROVIDER_KIND: 'openai_images',
+      ECHOFLOW_IMAGE_PROVIDER_ID: 'stale-provider',
+      ECHOFLOW_IMAGE_BASE_URL: 'https://stale.example.test/v1',
+      ECHOFLOW_IMAGE_API_KEY: 'stale-secret',
+      ECHOFLOW_IMAGE_MODEL: 'stale-model',
+      ECHOFLOW_IMAGE_PROTOCOL: 'gemini_native',
     }, tmpDir)
 
-    expect(env.CC_HAHA_IMAGE_PROVIDER_KIND).toBeUndefined()
-    expect(env.CC_HAHA_IMAGE_PROVIDER_ID).toBeUndefined()
-    expect(env.CC_HAHA_IMAGE_BASE_URL).toBeUndefined()
-    expect(env.CC_HAHA_IMAGE_API_KEY).toBeUndefined()
-    expect(env.CC_HAHA_IMAGE_MODEL).toBeUndefined()
-    expect(env.CC_HAHA_IMAGE_PROTOCOL).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'IMAGE_PROVIDER_KIND')).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'IMAGE_PROVIDER_ID')).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'IMAGE_BASE_URL')).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'IMAGE_API_KEY')).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'IMAGE_MODEL')).toBeUndefined()
+    expect(readEnvWithLegacy(env, 'IMAGE_PROTOCOL')).toBeUndefined()
   })
 
   test('keeps Claude Code effort capabilities for an unlisted custom model', async () => {

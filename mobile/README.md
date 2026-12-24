@@ -1,4 +1,4 @@
-# EchoFlow Code 移动端
+# EchoFlow AgentMates 移动端
 
 本目录是 iOS、Android 与 H5 共用的 Expo 应用；手机负责提醒、决定、派发任务和查看结果，执行与配置保留在电脑上。
 

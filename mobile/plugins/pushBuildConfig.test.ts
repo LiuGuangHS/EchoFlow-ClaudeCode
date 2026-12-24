@@ -15,7 +15,7 @@ const config = {
   android: { package: 'com.echoflow.code.mobile', permissions: ['CAMERA'] },
 }
 function fixture(value: unknown) {
-  const directory = mkdtempSync(join(tmpdir(), 'cc-haha-fcm-config-'))
+  const directory = mkdtempSync(join(tmpdir(), 'agentmates-fcm-config-'))
   directories.push(directory)
   const file = join(directory, 'google-services.json')
   writeFileSync(file, JSON.stringify(value))

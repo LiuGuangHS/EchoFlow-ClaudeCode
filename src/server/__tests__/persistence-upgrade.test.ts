@@ -13,6 +13,7 @@ import {
   ensurePersistentStorageUpgraded,
   resetPersistentStorageMigrationsForTests,
 } from '../services/persistentStorageMigrations.js'
+import { readEnvWithLegacy } from '../../shared/brandCompatibility.js'
 
 let tempDir: string
 let sandboxDir: string
@@ -30,7 +31,7 @@ async function listFiles(dir: string) {
 
 describe('persistent storage upgrade migrations', () => {
   beforeEach(async () => {
-    sandboxDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-persistence-'))
+    sandboxDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentmates-persistence-'))
     tempDir = path.join(sandboxDir, 'current')
     await fs.mkdir(tempDir)
     originalHome = process.env.HOME
@@ -183,7 +184,7 @@ describe('persistent storage upgrade migrations', () => {
     expect(rewritten.providers[0].imageGeneration.futureImage).toEqual({ keep: true })
     await service.activateProvider('future')
     const env = readActiveProviderManagedEnv(tempDir)
-    expect(env.CC_HAHA_IMAGE_PROTOCOL).toBe('future_protocol')
+    expect(readEnvWithLegacy(env, 'IMAGE_PROTOCOL')).toBe('future_protocol')
     expect(getImageGenerationRuntimeConfig(env)).toBeNull()
   })
 
@@ -362,10 +363,10 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('migrates legacy providers index and writes a backup before changing it', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(internalDir, 'providers.json'),
       JSON.stringify({
         activeProviderId: 'provider-1',
         rootFutureField: { keep: true },
@@ -387,7 +388,7 @@ describe('persistent storage upgrade migrations', () => {
     expect(report.failures).toEqual([])
     expect(report.migratedEntries).toContain('echoflow-code/providers.json')
 
-    const migrated = JSON.parse(await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8')) as {
+    const migrated = JSON.parse(await fs.readFile(path.join(internalDir, 'providers.json'), 'utf-8')) as {
       schemaVersion?: number
       activeId?: string | null
       activeProviderId?: string
@@ -402,7 +403,7 @@ describe('persistent storage upgrade migrations', () => {
     expect(migrated.rootFutureField).toEqual({ keep: true })
     expect(migrated.providers?.[0]?.extraFutureField).toBe('keep-me')
 
-    const backups = (await listFiles(ccHahaDir)).filter((file) => file.startsWith('providers.json.bak-before-migration-'))
+    const backups = (await listFiles(internalDir)).filter((file) => file.startsWith('providers.json.bak-before-migration-'))
     expect(backups.length).toBe(1)
 
     const service = new ProviderService()
@@ -411,7 +412,7 @@ describe('persistent storage upgrade migrations', () => {
     expect(activeId).toBe('provider-1')
 
     await service.updateProvider('provider-1', { name: 'Renamed Provider' })
-    const rewritten = JSON.parse(await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8')) as {
+    const rewritten = JSON.parse(await fs.readFile(path.join(internalDir, 'providers.json'), 'utf-8')) as {
       rootFutureField?: unknown
       providers?: Array<Record<string, unknown>>
     }
@@ -420,10 +421,10 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('keeps DeepSeek Account active and its model mapping across a provider index upgrade', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(internalDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: 4,
         activeId: 'deepseek-account',
@@ -445,7 +446,7 @@ describe('persistent storage upgrade migrations', () => {
 
     expect(report.failures).toEqual([])
     const migrated = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(internalDir, 'providers.json'), 'utf-8'),
     ) as {
       activeId: string | null
       officialProviderModels: Record<string, { main: string }>
@@ -457,8 +458,8 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('points a saved DeepSeek Account mapping at the flash model the account lists', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
     const savedMapping = {
       main: 'deepseek-v4-pro[1m]',
       haiku: 'deepseek-v4-flash',
@@ -467,7 +468,7 @@ describe('persistent storage upgrade migrations', () => {
       futureSlot: 'keep-me',
     }
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(internalDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: 7,
         activeId: 'deepseek-account',
@@ -491,7 +492,7 @@ describe('persistent storage upgrade migrations', () => {
     expect(report.failures).toEqual([])
     expect(report.migratedEntries).toContain('echoflow-code/providers.json')
     const migrated = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(internalDir, 'providers.json'), 'utf-8'),
     ) as {
       schemaVersion: number
       officialProviderModels: Record<string, Record<string, string>>
@@ -505,16 +506,16 @@ describe('persistent storage upgrade migrations', () => {
       futureSlot: 'keep-me',
     })
     expect(migrated.officialProviderModels['openai-official']?.haiku).toBe('deepseek-v4-flash')
-    const backups = (await fs.readdir(ccHahaDir)).filter((name) =>
+    const backups = (await fs.readdir(internalDir)).filter((name) =>
       name.startsWith('providers.json.bak-before-migration-'))
     expect(backups).toHaveLength(1)
-    expect(JSON.parse(await fs.readFile(path.join(ccHahaDir, backups[0]!), 'utf-8'))
+    expect(JSON.parse(await fs.readFile(path.join(internalDir, backups[0]!), 'utf-8'))
       .officialProviderModels['deepseek-account']).toEqual(savedMapping)
   })
 
   test('leaves a DeepSeek Account mapping saved under the current schema as the user chose it', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
     const current = {
       schemaVersion: CURRENT_PROVIDER_INDEX_SCHEMA_VERSION,
       activeId: 'deepseek-account',
@@ -529,19 +530,19 @@ describe('persistent storage upgrade migrations', () => {
         },
       },
     }
-    await fs.writeFile(path.join(ccHahaDir, 'providers.json'), JSON.stringify(current, null, 2), 'utf-8')
+    await fs.writeFile(path.join(internalDir, 'providers.json'), JSON.stringify(current, null, 2), 'utf-8')
 
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.migratedEntries).not.toContain('echoflow-code/providers.json')
-    expect(JSON.parse(await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'))).toEqual(current)
+    expect(JSON.parse(await fs.readFile(path.join(internalDir, 'providers.json'), 'utf-8'))).toEqual(current)
   })
 
   test('upgrades a version 2 provider fixture without inventing image credentials', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(internalDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: 2,
         activeId: 'provider-v2',
@@ -569,7 +570,7 @@ describe('persistent storage upgrade migrations', () => {
 
     expect(report.failures).toEqual([])
     const migrated = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(internalDir, 'providers.json'), 'utf-8'),
     ) as { schemaVersion: number; providers: Array<Record<string, unknown>> }
     expect(migrated.schemaVersion).toBe(CURRENT_PROVIDER_INDEX_SCHEMA_VERSION)
     expect(migrated.providers[0]?.imageGeneration).toBeUndefined()
@@ -577,10 +578,10 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('turns legacy default Tool Search on into a safe opt-out during upgrade', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(internalDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: 3,
         activeId: 'provider-v3',
@@ -610,7 +611,7 @@ describe('persistent storage upgrade migrations', () => {
     expect(report.failures).toEqual([])
     expect(report.migratedEntries).toContain('echoflow-code/providers.json')
     const migrated = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(internalDir, 'providers.json'), 'utf-8'),
     ) as { schemaVersion: number; providers: Array<Record<string, unknown>> }
     expect(migrated.schemaVersion).toBe(CURRENT_PROVIDER_INDEX_SCHEMA_VERSION)
     expect(migrated.providers[0]?.toolSearchEnabled).toBe(false)
@@ -618,10 +619,10 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('preserves Tool Search after explicit opt-in on the current provider schema', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(internalDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: CURRENT_PROVIDER_INDEX_SCHEMA_VERSION,
         activeId: 'provider-current',
@@ -651,7 +652,7 @@ describe('persistent storage upgrade migrations', () => {
     expect(report.failures).toEqual([])
     expect(report.migratedEntries).not.toContain('echoflow-code/providers.json')
     const current = JSON.parse(
-      await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8'),
+      await fs.readFile(path.join(internalDir, 'providers.json'), 'utf-8'),
     ) as { providers: Array<Record<string, unknown>> }
     expect(current.providers[0]?.toolSearchEnabled).toBe(true)
   })
@@ -702,8 +703,8 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('does not overwrite current cc-haha provider storage with a legacy root config', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
     await fs.writeFile(
       path.join(tempDir, 'providers.json'),
       JSON.stringify({
@@ -721,7 +722,7 @@ describe('persistent storage upgrade migrations', () => {
       'utf-8',
     )
     await fs.writeFile(
-      path.join(ccHahaDir, 'providers.json'),
+      path.join(internalDir, 'providers.json'),
       JSON.stringify({
         schemaVersion: CURRENT_PROVIDER_INDEX_SCHEMA_VERSION,
         activeId: null,
@@ -734,7 +735,7 @@ describe('persistent storage upgrade migrations', () => {
 
     expect(report.failures).toEqual([])
     expect(report.migratedEntries).not.toContain('providers.json -> echoflow-code/providers.json')
-    const current = JSON.parse(await fs.readFile(path.join(ccHahaDir, 'providers.json'), 'utf-8')) as {
+    const current = JSON.parse(await fs.readFile(path.join(internalDir, 'providers.json'), 'utf-8')) as {
       activeId?: string | null
       providerOrder?: string[]
       providers?: unknown[]
@@ -763,24 +764,24 @@ describe('persistent storage upgrade migrations', () => {
   })
 
   test('quarantines malformed managed settings instead of blocking startup', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
-    await fs.writeFile(path.join(ccHahaDir, 'settings.json'), '{"env":', 'utf-8')
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
+    await fs.writeFile(path.join(internalDir, 'settings.json'), '{"env":', 'utf-8')
 
     const report = await ensurePersistentStorageUpgraded()
 
     expect(report.failures).toEqual([])
     expect(report.migratedEntries).toContain('echoflow-code/settings.json')
-    expect(JSON.parse(await fs.readFile(path.join(ccHahaDir, 'settings.json'), 'utf-8'))).toEqual({})
-    const quarantined = (await listFiles(ccHahaDir)).filter((file) => file.startsWith('settings.json.invalid-'))
+    expect(JSON.parse(await fs.readFile(path.join(internalDir, 'settings.json'), 'utf-8'))).toEqual({})
+    const quarantined = (await listFiles(internalDir)).filter((file) => file.startsWith('settings.json.invalid-'))
     expect(quarantined.length).toBe(1)
   })
 
   test('upgrades existing DeepSeek managed env to follow global thinking settings', async () => {
-    const ccHahaDir = path.join(tempDir, 'echoflow-code')
-    await fs.mkdir(ccHahaDir, { recursive: true })
+    const internalDir = path.join(tempDir, 'echoflow-code')
+    await fs.mkdir(internalDir, { recursive: true })
     await fs.writeFile(
-      path.join(ccHahaDir, 'settings.json'),
+      path.join(internalDir, 'settings.json'),
       JSON.stringify({
         env: {
           ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic',
@@ -789,7 +790,7 @@ describe('persistent storage upgrade migrations', () => {
           ANTHROPIC_DEFAULT_HAIKU_MODEL: 'deepseek-v4-flash',
           ANTHROPIC_DEFAULT_SONNET_MODEL: 'deepseek-v4-pro',
           ANTHROPIC_DEFAULT_OPUS_MODEL: 'deepseek-v4-pro',
-          CC_HAHA_SEND_DISABLED_THINKING: '1',
+          ECHOFLOW_SEND_DISABLED_THINKING: '1',
           USER_CUSTOM_ENV: 'keep-me',
         },
       }, null, 2),
@@ -801,10 +802,10 @@ describe('persistent storage upgrade migrations', () => {
     expect(report.failures).toEqual([])
     expect(report.migratedEntries).toContain('echoflow-code/settings.json')
 
-    const migrated = JSON.parse(await fs.readFile(path.join(ccHahaDir, 'settings.json'), 'utf-8')) as {
+    const migrated = JSON.parse(await fs.readFile(path.join(internalDir, 'settings.json'), 'utf-8')) as {
       env?: Record<string, string>
     }
-    expect(migrated.env?.CC_HAHA_SEND_DISABLED_THINKING).toBeUndefined()
+    expect(migrated.env?.ECHOFLOW_SEND_DISABLED_THINKING).toBeUndefined()
     expect(migrated.env?.ANTHROPIC_DEFAULT_HAIKU_MODEL_SUPPORTED_CAPABILITIES).toBe(
       'thinking,effort,adaptive_thinking,xhigh_effort,max_effort',
     )
@@ -816,7 +817,7 @@ describe('persistent storage upgrade migrations', () => {
     )
     expect(migrated.env?.USER_CUSTOM_ENV).toBe('keep-me')
 
-    const backups = (await listFiles(ccHahaDir)).filter((file) => file.startsWith('settings.json.bak-before-migration-'))
+    const backups = (await listFiles(internalDir)).filter((file) => file.startsWith('settings.json.bak-before-migration-'))
     expect(backups.length).toBe(1)
   })
   test('upgrades v4 providers to automatic defaults with a backup and preserves unknown fields', async () => {

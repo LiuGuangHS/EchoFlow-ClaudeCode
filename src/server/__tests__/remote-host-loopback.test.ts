@@ -12,14 +12,15 @@ import { BrowserUseService } from '../services/browserUseService.js'
 import type { BrowserSessions } from '../services/browserSessions.js'
 import { remoteHostIdentity } from '../services/remoteHostDiagnostics.js'
 import type { WebSocketData } from '../ws/handler.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 // The project also loads lib.dom, whose constructor lacks Bun's native header option.
 const BunSocket = WebSocket as typeof WebSocket & { new(url: string, options: Bun.WebSocketOptions): WebSocket }
 
 test('two approved loopback hosts isolate same-name sockets, verify the original delivery and revoke the original device', async () => {
   const sandbox = createQualityGateSandbox({ label: 'remote-host', source: createOfflineTestEnvironment({}, process.env) })
-  const previous = process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-  process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'local-fixture'
+  const previous = readLegacyProductEnv('LOCAL_ACCESS_TOKEN')
+  process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = 'local-fixture'
   const cleanups: Array<() => void> = []
   let now = Date.now()
   function server(name: string) {
@@ -201,8 +202,8 @@ test('two approved loopback hosts isolate same-name sockets, verify the original
     expect((await select('local')).connection.activeId).toBe('local')
   } finally {
     for (const cleanup of cleanups.reverse()) cleanup()
-    if (previous === undefined) delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-    else process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = previous
+    if (previous === undefined) deleteEnvWithLegacy(process.env, 'LOCAL_ACCESS_TOKEN')
+    else process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = previous
     const mutations = sandbox.detectUserStateMutations()
     sandbox.cleanup()
     expect(mutations).toEqual([])

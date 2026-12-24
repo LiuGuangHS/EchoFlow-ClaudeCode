@@ -27,6 +27,7 @@ export const BRAND_FILES = [
 export const BRAND_MARKERS = [
   'Claude Code Haha',
   'Claude-Code-Haha-',
+  'EchoFlow Code',
 ]
 
 /**
@@ -70,8 +71,8 @@ export function auditReleaseSurface(input: ReleaseAuditInput): string[] {
   if (!input.releaseNoteFiles.includes(expectedNote)) {
     errors.push(`missing release note: ${expectedNote}`)
   }
-  if (!input.releaseNote.split(/\r?\n/).includes(`# EchoFlow Code v${input.version}`)) {
-    errors.push(`release note title does not match EchoFlow v${input.version}`)
+  if (!input.releaseNote.split(/\r?\n/).includes(`# EchoFlow AgentMates v${input.version}`)) {
+    errors.push(`release note title does not match EchoFlow AgentMates v${input.version}`)
   }
 
   for (const marker of BRAND_MARKERS) {

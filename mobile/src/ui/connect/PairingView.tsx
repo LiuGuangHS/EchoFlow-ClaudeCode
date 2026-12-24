@@ -4,6 +4,7 @@ import { Button, Icon, InlineError, Mono, Spinner, useColors } from '../kit'
 import { Text } from '../Text'
 import { PulseRing } from './motion'
 import { simulatedPhoneChrome } from '../webChrome'
+import { PRODUCT_NAME } from '../../config/productIdentity.generated'
 
 export type PairingState =
   | { badge: string; phase: 'waiting' | 'saving' }
@@ -59,7 +60,7 @@ export function PairingView({
             <InlineError text={state.error} style={{ alignSelf: 'stretch' }} />
           ) : (
             <Text style={{ fontSize: 15, lineHeight: 23, color: colors.ink2, textAlign: 'center' }}>
-              电脑上的 EchoFlow Code 会弹出确认。核对是这台手机，再点批准。
+              {`电脑上的 ${PRODUCT_NAME} 会弹出确认。核对是这台手机，再点批准。`}
             </Text>
           )}
           <View

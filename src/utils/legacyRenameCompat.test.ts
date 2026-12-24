@@ -4,13 +4,14 @@ import { shouldForceOpenAICodexProvider } from '../services/api/client.js'
 import { isOpenAIResponsesModel } from '../services/openaiAuth/models.js'
 import { parseOpenAIReasoningEnvelope } from './openAIReasoningEnvelope.js'
 import { shouldSendExplicitDisabledThinking } from './thinking.js'
+import { deleteEnvWithLegacy, legacyEnvName } from '../shared/brandCompatibility.js'
 
 const env = process.env
 const envKeys = [
   'ECHOFLOW_SEND_DISABLED_THINKING',
-  'CC_HAHA_SEND_DISABLED_THINKING',
+  legacyEnvName('SEND_DISABLED_THINKING'),
   'ECHOFLOW_OPENAI_OAUTH_PROVIDER',
-  'CC_HAHA_OPENAI_OAUTH_PROVIDER',
+  legacyEnvName('OPENAI_OAUTH_PROVIDER'),
 ] as const
 const savedEnv = Object.fromEntries(envKeys.map(key => [key, env[key]]))
 
@@ -23,38 +24,39 @@ afterEach(() => {
 
 describe('EchoFlow and integrated runtime identifier compatibility', () => {
   test('accepts both disabled-thinking switches with EchoFlow precedence', () => {
-    delete env.CC_HAHA_SEND_DISABLED_THINKING
+    deleteEnvWithLegacy(env, 'SEND_DISABLED_THINKING')
     env.ECHOFLOW_SEND_DISABLED_THINKING = '1'
     expect(shouldSendExplicitDisabledThinking()).toBe(true)
 
     delete env.ECHOFLOW_SEND_DISABLED_THINKING
-    env.CC_HAHA_SEND_DISABLED_THINKING = '1'
+    env[legacyEnvName('SEND_DISABLED_THINKING')] = '1'
     expect(shouldSendExplicitDisabledThinking()).toBe(true)
 
     for (const value of ['0', '']) {
       env.ECHOFLOW_SEND_DISABLED_THINKING = value
+      env[legacyEnvName('SEND_DISABLED_THINKING')] = '1'
       expect(shouldSendExplicitDisabledThinking()).toBe(false)
     }
   })
 
   test('accepts both OpenAI OAuth provider switches with EchoFlow precedence', () => {
     expect(shouldForceOpenAICodexProvider({ ECHOFLOW_OPENAI_OAUTH_PROVIDER: '1' })).toBe(true)
-    expect(shouldForceOpenAICodexProvider({ CC_HAHA_OPENAI_OAUTH_PROVIDER: '1' })).toBe(true)
+    expect(shouldForceOpenAICodexProvider({ [legacyEnvName('OPENAI_OAUTH_PROVIDER')]: '1' })).toBe(true)
     expect(shouldForceOpenAICodexProvider({})).toBe(false)
     for (const value of ['0', '']) {
       expect(shouldForceOpenAICodexProvider({
         ECHOFLOW_OPENAI_OAUTH_PROVIDER: value,
-        CC_HAHA_OPENAI_OAUTH_PROVIDER: '1',
+        [legacyEnvName('OPENAI_OAUTH_PROVIDER')]: '1',
       })).toBe(false)
     }
   })
 
   test('uses the same OAuth switch precedence for model capabilities', () => {
-    delete env.CC_HAHA_OPENAI_OAUTH_PROVIDER
+    deleteEnvWithLegacy(env, 'OPENAI_OAUTH_PROVIDER')
     env.ECHOFLOW_OPENAI_OAUTH_PROVIDER = '1'
     expect(isOpenAIResponsesModel('new-model-id')).toBe(true)
     delete env.ECHOFLOW_OPENAI_OAUTH_PROVIDER
-    env.CC_HAHA_OPENAI_OAUTH_PROVIDER = '1'
+    env[legacyEnvName('OPENAI_OAUTH_PROVIDER')] = '1'
     expect(isOpenAIResponsesModel('new-model-id')).toBe(true)
     env.ECHOFLOW_OPENAI_OAUTH_PROVIDER = '0'
     expect(isOpenAIResponsesModel('new-model-id')).toBe(false)

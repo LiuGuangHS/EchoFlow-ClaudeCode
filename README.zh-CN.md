@@ -1,30 +1,30 @@
-# EchoFlow Code
+# EchoFlow AgentMates
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-horizontal-dark.svg">
-    <img src="docs/images/logo-horizontal.svg" alt="EchoFlow Code" width="480">
+    <img src="docs/images/logo-horizontal.svg" alt="EchoFlow AgentMates" width="480">
   </picture>
 </p>
 
 <div align="center">
 
-[![GitHub Stars](https://img.shields.io/github/stars/LiuGuangHS/EchoFlow-ClaudeCode?style=social)](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/stargazers)
-[![GitHub Forks](https://img.shields.io/github/forks/LiuGuangHS/EchoFlow-ClaudeCode?style=social)](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/network/members)
-[![GitHub Issues](https://img.shields.io/github/issues/LiuGuangHS/EchoFlow-ClaudeCode)](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/issues)
-[![GitHub Pull Requests](https://img.shields.io/github/issues-pr/LiuGuangHS/EchoFlow-ClaudeCode)](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/pulls)
+[![GitHub Stars](https://img.shields.io/github/stars/LiuGuangHS/EchoFlow-AgentMates?style=social)](https://github.com/LiuGuangHS/EchoFlow-AgentMates/stargazers)
+[![GitHub Forks](https://img.shields.io/github/forks/LiuGuangHS/EchoFlow-AgentMates?style=social)](https://github.com/LiuGuangHS/EchoFlow-AgentMates/network/members)
+[![GitHub Issues](https://img.shields.io/github/issues/LiuGuangHS/EchoFlow-AgentMates)](https://github.com/LiuGuangHS/EchoFlow-AgentMates/issues)
+[![GitHub Pull Requests](https://img.shields.io/github/issues-pr/LiuGuangHS/EchoFlow-AgentMates)](https://github.com/LiuGuangHS/EchoFlow-AgentMates/pulls)
 [![License](https://img.shields.io/badge/License-Proprietary-orange)](LICENSE)
 [![English](https://img.shields.io/badge/English-Available-green)](README.md)
-[![Docs](https://img.shields.io/badge/文档站点-Visit-FF7A00)](https://code.echoflow.cn)
+[![Docs](https://img.shields.io/badge/文档站点-Visit-FF7A00)](https://agentmates.echoflow.cn)
 
 [English](README.md) · **简体中文**
 
 </div>
 
-EchoFlow Code 是一个**本地优先的 Claude Code 与模型服务商桌面工作台**：运行编程会话、逐项审阅 Diff、编排 Agent Teams 与 Dynamic Workflow，并掌控每一次工具调用和模型连接。
+EchoFlow AgentMates 是一个**本地优先的 Claude Code 与模型服务商桌面工作台**：运行编程会话、逐项审阅 Diff、编排 Agent Teams 与 Dynamic Workflow，并掌控每一次工具调用和模型连接。
 
 <p align="center">
-  <a href="https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest"><strong>下载桌面端</strong></a> · <a href="docs/start/first-session.md"><strong>5 分钟跑通</strong></a> · <a href="https://code.echoflow.cn">查看文档</a> · <a href="https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/discussions">反馈与讨论</a>
+  <a href="https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest"><strong>下载桌面端</strong></a> · <a href="docs/start/first-session.md"><strong>5 分钟跑通</strong></a> · <a href="https://agentmates.echoflow.cn">查看文档</a> · <a href="https://github.com/LiuGuangHS/EchoFlow-AgentMates/discussions">反馈与讨论</a>
 </p>
 
 | 每次改动可审阅 | 复杂任务可编排 | 环境由你掌控 |
@@ -34,7 +34,7 @@ EchoFlow Code 是一个**本地优先的 Claude Code 与模型服务商桌面工
 ## 桌面端预览
 
 <p align="center">
-  <a href="https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases"><img src="https://img.shields.io/badge/下载桌面端-macOS_%7C_Windows_%7C_Linux-FF7A00?style=for-the-badge" alt="下载桌面端"></a>
+  <a href="https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases"><img src="https://img.shields.io/badge/下载桌面端-macOS_%7C_Windows_%7C_Linux-FF7A00?style=for-the-badge" alt="下载桌面端"></a>
   <a href="docs/start/install.md"><img src="https://img.shields.io/badge/安装指南-Guide-gray?style=for-the-badge" alt="安装指南"></a>
 </p>
 
@@ -53,7 +53,7 @@ EchoFlow Code 是一个**本地优先的 Claude Code 与模型服务商桌面工
 
 ## 安装桌面端
 
-1. 前往 [Releases](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases) 下载 macOS、Windows 或 Linux 安装包。
+1. 前往 [Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases) 下载 macOS、Windows 或 Linux 安装包。
 2. 首次启动后，在桌面端设置里配置模型服务商、API Key 和默认模型。
 3. 正式 macOS Release 需要经过签名和公证；draft 或 unsigned 临时包可能需要手动放行。Windows 未签名安装包可能出现 SmartScreen 提示，点“更多信息”后选择“仍要运行”。详见[安装指南](docs/start/install.md)。
 
@@ -69,7 +69,7 @@ cp .env.example .env
 
 ## EchoFlow 的特别强化
 
-EchoFlow Code 的目标不是再包一层聊天框，而是把 Coding Agent 变成看得见、审得了、能恢复的工作台。
+EchoFlow AgentMates 的目标不是再包一层聊天框，而是把 Coding Agent 变成看得见、审得了、能恢复的工作台。
 
 - **多 Agent 协作可视化**：Agent Teams 工作台集中展示成员、共享任务、通信流、依赖泳道和已完成会话历史；Dynamic Workflow 可并发或流水线编排，并显示阶段进度、中断与恢复。
 - **每一步都可审阅**：权限请求、工具调用、工作区 Diff、内置浏览器预览、模型 Trace、诊断和撤销路径都在界面中，不把 Agent 执行藏在一条回复后面。
@@ -96,7 +96,7 @@ EchoFlow Code 的目标不是再包一层聊天框，而是把 Coding Agent 变�
 - **模型请求追踪**：本地记录每轮模型请求的状态与耗时，可搜索筛选，快速定位卡死或失败调用。
 - **Computer Use**：macOS / Windows / Linux 原生桌面控制，无需 Python；一次确认授权所有受支持应用。macOS 保留原生引擎，Windows / Linux 复用 agent-desktop。支持的后台语义操作不移动真实鼠标；物理输入仍受前台和系统限制。
 - **桌面宠物**：搭搭、弧弧、补补、回回随任务状态换动作，也能自己做一只（默认关闭）。
-- **手机 App 与 H5**：Android / iPhone App 或手机浏览器扫码接入，可审批工具调用、回答提问、派新任务、查看改动或停止工作；任务始终在电脑运行，锁屏不打断。EchoFlow 手机安装包状态以 [Releases](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest) 为准，上游 APK 和 TestFlight 群组不是 EchoFlow 分发渠道。上游手机实现要求桌面端 v0.7.6 或更新版本，不代表 EchoFlow 的版本承诺。
+- **手机 App 与 H5**：Android / iPhone App 或手机浏览器扫码接入，可审批工具调用、回答提问、派新任务、查看改动或停止工作；任务始终在电脑运行，锁屏不打断。EchoFlow 手机安装包状态以 [Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest) 为准，上游 APK 和 TestFlight 群组不是 EchoFlow 分发渠道。上游手机实现要求桌面端 v0.7.6 或更新版本，不代表 EchoFlow 的版本承诺。
 - **IM 接入**：通过 Telegram / 飞书 / 微信 / 钉钉 / WhatsApp / 企业微信 / QQ / Slack 远程对话、切换项目和审批权限。
 - **定时任务与用量统计**：创建计划任务在独立会话执行，并查看本机 Token 使用趋势。
 
@@ -104,7 +104,7 @@ EchoFlow Code 的目标不是再包一层聊天框，而是把 Coding Agent 变�
 
 ## 更多文档
 
-完整文档站：<https://code.echoflow.cn>
+完整文档站：<https://agentmates.echoflow.cn>
 
 | 分区 | 文档 |
 |------|------|
@@ -115,7 +115,7 @@ EchoFlow Code 的目标不是再包一层聊天框，而是把 Coding Agent 变�
 
 ## 反馈与讨论
 
-使用问题、功能想法和实践交流请到 [Discussions](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/discussions)；可复现的产品问题请提交 [Issues](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/issues)。分享日志前先看 [SUPPORT.md](SUPPORT.md)，安全漏洞请遵循 [SECURITY.md](SECURITY.md)。
+使用问题、功能想法和实践交流请到 [Discussions](https://github.com/LiuGuangHS/EchoFlow-AgentMates/discussions)；可复现的产品问题请提交 [Issues](https://github.com/LiuGuangHS/EchoFlow-AgentMates/issues)。分享日志前先看 [SUPPORT.md](SUPPORT.md)，安全漏洞请遵循 [SECURITY.md](SECURITY.md)。
 
 ## 技术栈
 
@@ -135,11 +135,10 @@ EchoFlow Code 的目标不是再包一层聊天框，而是把 Coding Agent 变�
 - [React](https://github.com/facebook/react)：前端工程与组件化 UI 生态。
 - [Electron](https://github.com/electron/electron)：跨端桌面应用能力与工程实践。
 - [cc-switch](https://github.com/farion1231/cc-switch)：模型供应商配置能力参考。
-- [cc-haha](https://github.com/NanmiCoder/cc-haha)（NanmiCoder）：上游来源，保留其署名和适用许可。
 - [agent-desktop](https://github.com/vercel-labs/agent-desktop)（Vercel Labs）：Windows / Linux Computer Use 直接复用其原生实现，固定版本 **1.0.2**、commit `9eb9b296192fcb70bda25e918cd6dd66abfa3d0d`；保留 [Apache-2.0 许可](native/agent-desktop/LICENSE)、[来源与摘要](native/agent-desktop/UPSTREAM.json)及[本地改动说明](native/agent-desktop/PATCHES.md)。
 
 ## 许可说明
 
-根目录的 [LICENSE](LICENSE) 仅保留 EchoFlow Code 原创内容的全部权利；该原创内容的授权须另行取得由 LiuGuangHS / EchoFlow Code 签署的书面协议。它不授予第三方代码的许可，也不是完整的最终用户许可协议。
+根目录的 [LICENSE](LICENSE) 仅保留 EchoFlow AgentMates 原创内容的全部权利；该原创内容的授权须另行取得由 LiuGuangHS / EchoFlow AgentMates 签署的书面协议。它不授予第三方代码的许可，也不是完整的最终用户许可协议。
 
 复用的 agent-desktop 代码保留 Apache-2.0 许可。其他第三方代码和依赖保留各自适用的许可与声明，见[第三方许可](THIRD_PARTY_LICENSES.md)及源码附带的声明。

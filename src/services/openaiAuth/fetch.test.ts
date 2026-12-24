@@ -11,6 +11,7 @@ import { OPENAI_CODEX_REASONING_EFFORT_ENV_KEY } from './models.js'
 import { clearOpenAIOAuthTokenCache } from './storage.js'
 import { encodeOpenAIReasoningEnvelope } from '../../server/proxy/transform/openaiReasoning.js'
 import { buildComputerUseTools } from '../../vendor/computer-use-mcp/tools.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 function readWireBody(init?: RequestInit): Record<string, any> {
   const body = init?.body
@@ -32,10 +33,10 @@ describe('buildOpenAICodexFetch', () => {
     originalTokenFile = process.env.OPENAI_CODEX_OAUTH_FILE
     originalConfigDir = process.env.CLAUDE_CONFIG_DIR
     process.env.CLAUDE_CONFIG_DIR = tmpDir
-    originalCompression = process.env.CC_HAHA_OPENAI_REQUEST_COMPRESSION
-    originalFastMode = process.env.CC_HAHA_OPENAI_FAST_MODE
-    delete process.env.CC_HAHA_OPENAI_FAST_MODE
-    delete process.env.CC_HAHA_OPENAI_REQUEST_COMPRESSION
+    originalCompression = readLegacyProductEnv('OPENAI_REQUEST_COMPRESSION')
+    originalFastMode = readLegacyProductEnv('OPENAI_FAST_MODE')
+    deleteEnvWithLegacy(process.env, 'OPENAI_FAST_MODE')
+    deleteEnvWithLegacy(process.env, 'OPENAI_REQUEST_COMPRESSION')
     originalReasoningEffort = process.env[OPENAI_CODEX_REASONING_EFFORT_ENV_KEY]
     delete process.env[OPENAI_CODEX_REASONING_EFFORT_ENV_KEY]
     process.env.OPENAI_CODEX_OAUTH_FILE = path.join(tmpDir, 'openai-oauth.json')
@@ -54,10 +55,10 @@ describe('buildOpenAICodexFetch', () => {
   })
 
   afterEach(async () => {
-    if (originalFastMode === undefined) delete process.env.CC_HAHA_OPENAI_FAST_MODE
-    else process.env.CC_HAHA_OPENAI_FAST_MODE = originalFastMode
-    if (originalCompression === undefined) delete process.env.CC_HAHA_OPENAI_REQUEST_COMPRESSION
-    else process.env.CC_HAHA_OPENAI_REQUEST_COMPRESSION = originalCompression
+    if (originalFastMode === undefined) deleteEnvWithLegacy(process.env, 'OPENAI_FAST_MODE')
+    else process.env.ECHOFLOW_OPENAI_FAST_MODE = originalFastMode
+    if (originalCompression === undefined) deleteEnvWithLegacy(process.env, 'OPENAI_REQUEST_COMPRESSION')
+    else process.env.ECHOFLOW_OPENAI_REQUEST_COMPRESSION = originalCompression
     if (originalTokenFile === undefined) {
       delete process.env.OPENAI_CODEX_OAUTH_FILE
     } else {
@@ -75,7 +76,7 @@ describe('buildOpenAICodexFetch', () => {
   })
 
   test.each([true, false])('keeps the returned service tier distinct from requested priority (stream=%s)', async stream => {
-    process.env.CC_HAHA_OPENAI_FAST_MODE = '1'
+    process.env.ECHOFLOW_OPENAI_FAST_MODE = '1'
     for (const tier of ['priority', 'default', undefined]) {
       const payload = { id: 'fixture', status: 'completed', service_tier: tier, output: [], usage: { input_tokens: 1 } }
       const fetcher = buildOpenAICodexFetch(async (_input, init) => {
@@ -107,9 +108,9 @@ describe('buildOpenAICodexFetch', () => {
       body: JSON.stringify({ model: 'future-codex-model', max_tokens: 64, messages: [{ role: 'user', content: 'Hi' }] }),
     })
     await request()
-    process.env.CC_HAHA_OPENAI_FAST_MODE = '1'
+    process.env.ECHOFLOW_OPENAI_FAST_MODE = '1'
     await request()
-    process.env.CC_HAHA_OPENAI_FAST_MODE = '0'
+    process.env.ECHOFLOW_OPENAI_FAST_MODE = '0'
     await request()
     expect(bodies.map(body => body.service_tier)).toEqual([undefined, 'priority', undefined])
     expect(bodies.map(body => body.model)).toEqual(['future-codex-model', 'future-codex-model', 'future-codex-model'])
@@ -465,7 +466,7 @@ describe('buildOpenAICodexFetch', () => {
 
   test('threads routing state through the actual SDK client factory across tool continuations', async () => {
     const { getAnthropicClient } = await import('../api/client.js')
-    const overrides = { CC_HAHA_OPENAI_OAUTH_PROVIDER: '1', CC_HAHA_GROK_OAUTH_PROVIDER: '', CLAUDE_CONFIG_DIR: tmpDir, CLAUDE_CODE_SIMPLE: '1' }
+    const overrides = { ECHOFLOW_OPENAI_OAUTH_PROVIDER: '1', ECHOFLOW_GROK_OAUTH_PROVIDER: '', CLAUDE_CONFIG_DIR: tmpDir, CLAUDE_CODE_SIMPLE: '1' }
     const previous = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]))
     Object.assign(process.env, overrides)
     using state = new OpenAICodexTurnState(new AbortController().signal)
@@ -536,7 +537,7 @@ describe('buildOpenAICodexFetch', () => {
 
   test('forwards explicit agent identity through recreated SDK clients and SDK retries', async () => {
     const { getAnthropicClient } = await import('../api/client.js')
-    const overrides = { CC_HAHA_OPENAI_OAUTH_PROVIDER: '1', CC_HAHA_GROK_OAUTH_PROVIDER: '', CLAUDE_CONFIG_DIR: tmpDir, CLAUDE_CODE_SIMPLE: '1' }
+    const overrides = { ECHOFLOW_OPENAI_OAUTH_PROVIDER: '1', ECHOFLOW_GROK_OAUTH_PROVIDER: '', CLAUDE_CONFIG_DIR: tmpDir, CLAUDE_CODE_SIMPLE: '1' }
     const previous = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]))
     Object.assign(process.env, overrides)
     const sent: Array<[string | null, string | null]> = []
@@ -570,7 +571,7 @@ describe('buildOpenAICodexFetch', () => {
   })
 
   test('retains branch identity through the non-streaming fallback client factory', async () => {
-    const overrides = { CC_HAHA_OPENAI_OAUTH_PROVIDER: '1', CC_HAHA_GROK_OAUTH_PROVIDER: '', CLAUDE_CONFIG_DIR: tmpDir, CLAUDE_CODE_SIMPLE: '1' }
+    const overrides = { ECHOFLOW_OPENAI_OAUTH_PROVIDER: '1', ECHOFLOW_GROK_OAUTH_PROVIDER: '', CLAUDE_CONFIG_DIR: tmpDir, CLAUDE_CODE_SIMPLE: '1' }
     const previous = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]))
     Object.assign(process.env, overrides)
     const sent: Array<[string | null, string | null]> = []

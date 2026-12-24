@@ -1,4 +1,5 @@
 import { registerEncodedRequestBody } from '../api/requestBodyAudit.js'
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 /** Called only after conversion to the fixed Codex OAuth endpoint. No network retries. */
 export async function encodeOpenAIRequestBody(
@@ -8,7 +9,7 @@ export async function encodeOpenAIRequestBody(
 ): Promise<string | Uint8Array> {
   signal?.throwIfAborted()
   // An explicit compatibility opt-out leaves the established plain JSON path.
-  if (/^(0|false|off)$/i.test(process.env.CC_HAHA_OPENAI_REQUEST_COMPRESSION ?? '') ||
+  if (/^(0|false|off)$/i.test(readLegacyProductEnv('OPENAI_REQUEST_COMPRESSION') ?? '') ||
       headers.has('Content-Encoding') ||
       typeof Bun === 'undefined' || typeof Bun.zstdCompress !== 'function') {
     return plainBody

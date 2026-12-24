@@ -1,6 +1,7 @@
 import { open, stat } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { withHistoryReadBudget } from './boundedSessionHistory.js'
+import { LEGACY_PERSISTED_TAGS } from '../../shared/brandCompatibility.js'
 
 const MAX_RECORD_BYTES = 1024 * 1024
 const MAX_PROJECTION_BYTES = 3 * 1024 * 1024
@@ -121,7 +122,7 @@ function collectWorkflowEvidence(entry: Record<string, unknown>, state: CachedPr
   // Parse only bounded records; retain lifecycle evidence, never conversation bodies.
   // The existing service remains the structured interpreter for these candidates.
   const pending: unknown[] = [entry]
-  let relevant = entry.type === 'echoflow-code-task-notification' || entry.type === 'cc-haha-task-notification'
+  let relevant = entry.type === LEGACY_PERSISTED_TAGS.taskNotificationEntryPrevious || entry.type === LEGACY_PERSISTED_TAGS.taskNotificationEntry || entry.type === 'agentmates-task-notification'
   let nodes = 0
   while (pending.length && !relevant && nodes++ < 16_384) {
     const value = pending.pop()

@@ -22,7 +22,7 @@ const originalConfig = process.env.CLAUDE_CONFIG_DIR
 let configDir: string
 
 beforeEach(() => {
-  configDir = mkdtempSync(join(tmpdir(), 'cc-haha-lean-agent-'))
+  configDir = mkdtempSync(join(tmpdir(), 'agentmates-lean-agent-'))
   process.env.CLAUDE_CONFIG_DIR = configDir
   resetSettingsCache()
   setAgentProfile('lean')

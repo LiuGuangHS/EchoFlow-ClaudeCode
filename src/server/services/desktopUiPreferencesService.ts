@@ -9,6 +9,7 @@ import { ensurePersistentStorageUpgraded } from './persistentStorageMigrations.j
 import { normalizeVoicePreferences } from './voice/preferences.js'
 import { normalizeProjectAdditionalDirectories, resolveProjectDirectories, validateProjectAdditionalDirectories, type ProjectAdditionalDirectories, type ProjectDirectories } from './projectDirectories.js'
 import { DEFAULT_VOICE_PREFERENCES, type VoicePreferences } from './voice/types.js'
+import { LEGACY_UPSTREAM } from '../../shared/brandCompatibility.js'
 
 const CURRENT_DESKTOP_UI_PREFERENCES_SCHEMA_VERSION = 7
 const MAX_PROJECT_PREFERENCE_ENTRIES = 2_000
@@ -267,8 +268,8 @@ function normalizeProfilePreferences(value: unknown): DesktopProfilePreferences 
   const record = value as Record<string, unknown>
   // Old defaults were persisted by unrelated UI preference writes before the rebrand.
   // Match the complete pair so either user-customized identity field is preserved.
-  const isLegacyDefault = record.displayName === 'cc-haha'
-    && record.subtitle === 'github.com/NanmiCoder/cc-haha'
+  const isLegacyDefault = record.displayName === LEGACY_UPSTREAM.legacyDesktopDefaults.displayName
+    && record.subtitle === LEGACY_UPSTREAM.legacyDesktopDefaults.subtitle
   return {
     ...record,
     displayName: isLegacyDefault ? PRODUCT_NAME : normalizeProfileDisplayName(record.displayName),
@@ -454,7 +455,7 @@ export class DesktopUiPreferencesService {
     const existedBeforeRead = await this.fileExists(filePath)
     const preferences = await readRecoverableJsonFile({
       filePath,
-      label: 'cc-haha desktop UI preferences',
+      label: LEGACY_UPSTREAM.legacyDesktopLabel,
       defaultValue: defaultPreferences(),
       normalize: normalizeDesktopUiPreferences,
     })

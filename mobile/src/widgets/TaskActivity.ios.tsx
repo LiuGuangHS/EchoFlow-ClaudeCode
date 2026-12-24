@@ -22,6 +22,7 @@ import {
 } from '@expo/ui/swift-ui/modifiers'
 import { createLiveActivity, type LiveActivityEnvironment } from 'expo-widgets'
 import type { TaskActivityProps } from './activityData'
+import { CURRENT_TASK_ACTIVITY_NAME } from '../../../src/shared/brandCompatibility'
 
 /**
  * 锁屏实时活动与灵动岛（LockScreen 稿）。'widget' 函数会被序列化后在扩展里执行，
@@ -288,6 +289,6 @@ const TaskActivity = (
   }
 }
 export default createLiveActivity<TaskActivityProps>(
-  'CCHahaTaskActivity',
+  CURRENT_TASK_ACTIVITY_NAME,
   TaskActivity
 )

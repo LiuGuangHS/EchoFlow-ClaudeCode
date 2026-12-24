@@ -32,7 +32,7 @@ const MANIFEST = {
   },
 }
 
-const DIRECT_BASE = 'https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/download/v0.7.1/'
+const DIRECT_BASE = 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/download/v0.7.1/'
 
 describe('pickPlatformArch', () => {
   test('detects Windows x64', () => {

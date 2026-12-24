@@ -1,7 +1,7 @@
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { closeIndexConnection } from './database.js'
-import { getCcHahaDir, getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
+import { getInternalStorageDir, getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
 import {
   LOCAL_INDEX_BUSY_TIMEOUT_MS,
   prepareManagedDatabasePath,
@@ -44,7 +44,7 @@ type OwnedStatement = {
 }
 
 export function getTraceIndexDatabasePath(): string {
-  return join(getCcHahaDir(), 'db', 'trace-index-v1.sqlite')
+  return join(getInternalStorageDir(), 'db', 'trace-index-v1.sqlite')
 }
 
 function configureConnection(database: Database): void {

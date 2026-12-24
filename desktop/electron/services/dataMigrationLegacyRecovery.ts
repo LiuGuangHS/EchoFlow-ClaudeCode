@@ -1,14 +1,23 @@
 import { randomUUID } from 'node:crypto'
+
 import fs from 'node:fs/promises'
+
 import path from 'node:path'
+
 import type { MigrationStatus } from '../../src/lib/desktopHost/types'
+
 import type { AppModeAppLike } from './appMode'
-import { buildEchoFlowOwnershipMarker, resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
+
+import { isEchoFlowOwnershipMarker, resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
+
 import { macOsKeychainRootSuffix } from '../../../src/utils/secureStorage/macOsKeychainRootSuffix'
+
 import { assertMigrationDirectory, assertMigrationManifest, assertUnlinkedDirectoryPath, canonicalPath, isWithin, migrationDirectoryIdentity, validateMigrationManifest, type MigrationDirectoryIdentity, type VerifiedMigrationFile } from './dataMigrationFiles'
+
 import { removeMigrationCredentials, systemMigrationCredentialStore, verifyMigrationCredentials, type MigrationCredentialReceipt, type MigrationCredentialStore } from './migrationCredentials'
 
 export const MIGRATION_JOURNAL_FILE = 'data-migration-v1.json'
+
 type Journal = {
   version: 1
   status: MigrationStatus
@@ -22,7 +31,9 @@ type Journal = {
 }
 
 const stages = ['preparing', 'quiescing', 'copying', 'verifying', 'committing', 'restarting', 'completed', 'failed', 'cancelled']
+
 const absoluteDirectory = (value: unknown): value is string => typeof value === 'string' && !value.includes('\0') && path.isAbsolute(value) && path.resolve(value) === value
+
 const directoryIdentity = (value: unknown): value is MigrationDirectoryIdentity => {
   if (!value || typeof value !== 'object') return false
   const identity = value as MigrationDirectoryIdentity
@@ -34,7 +45,7 @@ function parseJournal(value: unknown): Journal {
   const parsed = value as Journal
   if (parsed.version !== 1 || !parsed.status || typeof parsed.status.id !== 'string' || !/^[a-zA-Z0-9_-]{1,80}$/.test(parsed.status.id) ||
     !stages.includes(parsed.status.stage) || !absoluteDirectory(parsed.status.sourceDir) || !absoluteDirectory(parsed.status.targetDir) ||
-    !absoluteDirectory(parsed.stagingDir) || parsed.stagingDir !== path.join(parsed.status.targetDir, `.cc-haha-migration-${parsed.status.id}`) ||
+    !absoluteDirectory(parsed.stagingDir) || parsed.stagingDir !== path.join(parsed.status.targetDir, `${LEGACY_MIGRATION_STAGING_PREFIX}${parsed.status.id}`) ||
     !Array.isArray(parsed.createdCredentials) || !Array.isArray(parsed.credentials) || (parsed.oldMode !== null && typeof parsed.oldMode !== 'string') ||
     (parsed.directories !== undefined && (!directoryIdentity(parsed.directories?.source) || !directoryIdentity(parsed.directories?.target))) ||
     (parsed.stagingIdentity !== undefined && !directoryIdentity(parsed.stagingIdentity))) throw new Error('Unsupported migration recovery record')
@@ -69,6 +80,8 @@ function assertUnambiguousLegacyCredentials(journal: Journal, receipts: Migratio
 
 import type { DataMigrationHooks } from './dataMigration'
 
+import { LEGACY_MIGRATION_STAGING_PREFIX } from '../../../src/shared/brandCompatibility'
+
 async function exists(file: string): Promise<boolean> {
   try { await fs.lstat(file); return true } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
@@ -76,9 +89,6 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-// Staging receives the source's permissions before publication, so a rollback
-// can meet read-only directories. POSIX unlink needs write access to the
-// parent; open those directories up without following any link.
 async function makeDirectoryTreeRemovable(directory: string): Promise<void> {
   const stat = await fs.lstat(directory)
   if (!stat.isDirectory()) return
@@ -106,6 +116,7 @@ export type LegacyDataMigrationReceipt = {
   journal: Journal
   journalIdentity: { dev: string; ino: string }
 }
+
 export type LegacyDataMigrationRecoveryPlan = LegacyDataMigrationReceipt & {
   /** Null means only a protected, ownership-scoped import is safe. */
   requiredRoot: string | null
@@ -121,12 +132,10 @@ async function productOwnedRoot(directory: string, shared: string): Promise<bool
   await assertUnlinkedDirectoryPath(directory)
   if (!(await fs.lstat(file)).isFile()) throw new Error('Invalid legacy product ownership marker')
   const marker = JSON.parse(await fs.readFile(file, 'utf8'))
-  const expected = buildEchoFlowOwnershipMarker()
-  if (!marker || marker.owner !== expected.owner || marker.appId !== expected.appId || marker.schemaVersion !== expected.schemaVersion) throw new Error('Invalid or future legacy product ownership marker')
+  if (!isEchoFlowOwnershipMarker(marker)) throw new Error('Invalid or future legacy product ownership marker')
   return !isWithin(real, shared) && !isWithin(shared, real)
 }
 
-/** Parse selection hints without interpreting the obsolete target manifest. */
 export async function readLegacyDataMigrationReceipt(profileDir: string): Promise<LegacyDataMigrationReceipt | null> {
   const journalPath = path.join(profileDir, MIGRATION_JOURNAL_FILE)
   if (!await exists(journalPath)) return null
@@ -140,7 +149,6 @@ export async function readLegacyDataMigrationReceipt(profileDir: string): Promis
   return { journalPath, rawJournal, journal, journalIdentity: { dev: String(before.dev), ino: String(before.ino) } }
 }
 
-/** Read-only cold discovery. A v1 receipt is evidence, never authority to claim a shared root. */
 export async function inspectLegacyDataMigrationRecovery(
   profileDir: string,
   options: { homeDir: string; platform?: NodeJS.Platform; credentialStore?: MigrationCredentialStore },
@@ -178,7 +186,7 @@ export async function inspectLegacyDataMigrationRecovery(
 }
 
 async function removeLegacyStaging(journal: Journal): Promise<void> {
-  const expected = path.join(journal.status.targetDir, `.cc-haha-migration-${journal.status.id}`)
+  const expected = path.join(journal.status.targetDir, `${LEGACY_MIGRATION_STAGING_PREFIX}${journal.status.id}`)
   if (journal.stagingDir !== expected || path.dirname(expected) !== journal.status.targetDir || expected === journal.status.targetDir) throw new Error('Invalid migration staging path')
   const stat = await fs.lstat(expected).catch(error => {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
@@ -196,7 +204,6 @@ async function removeLegacyStaging(journal: Journal): Promise<void> {
   await fs.rm(expected, { recursive: true, force: true })
 }
 
-/** Only receipt-scoped rollback resources; no pointer restoration or v1 journal writes. */
 export async function cleanupLegacyDataMigrationRecovery(
   plan: LegacyDataMigrationRecoveryPlan,
   assertQuiescent: (roots: readonly string[]) => Promise<void>,
@@ -215,7 +222,6 @@ export async function cleanupLegacyDataMigrationRecovery(
   if (usesKeychain) await removeMigrationCredentials(current.journal.createdCredentials, options.credentialStore ?? systemMigrationCredentialStore())
 }
 
-/** Compatibility for receipts written by released v1 builds. No new migration can start here. */
 export class LegacyDataMigrationRecovery {
   private journal: Journal | null = null
   private validationReceipt: string | null = null

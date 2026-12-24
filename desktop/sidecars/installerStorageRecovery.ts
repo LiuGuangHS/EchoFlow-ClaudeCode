@@ -11,6 +11,7 @@ import {
 import { createStorageMigrationHooks } from '../../src/services/storageMigrationValidation'
 import { validateRestrictedHeadlessStorage } from '../../src/services/storageStartupValidation'
 import { readLegacyDataMigrationReceipt } from '../electron/services/dataMigrationLegacyRecovery'
+import { readEnvWithLegacy } from '../../src/shared/brandCompatibility'
 
 type InstallerRecoveryRequest = { source?: string; profile: string; installDirs: string[]; env?: NodeJS.ProcessEnv }
 type InstallerRecoveryOptions = {
@@ -80,7 +81,7 @@ export async function recoverInstallerStorage(request: InstallerRecoveryRequest,
   while (!await fs.exists(profileAncestor)) profileAncestor = path.dirname(profileAncestor)
   await assertUnlinkedDirectoryPath(profileAncestor)
   const selected = env.CLAUDE_CONFIG_DIR
-  if (selected && (env.CC_HAHA_APP_PORTABLE_DIR !== '1' || await canonicalPath(selected) !== source)) throw new Error('Installer cannot replace an externally managed storage root')
+  if (selected && (readEnvWithLegacy(env, 'APP_PORTABLE_DIR') !== '1' || await canonicalPath(selected) !== source)) throw new Error('Installer cannot replace an externally managed storage root')
   // An install-contained legacy selection cannot remain the final R after uninstall.
   const file = storageLocationFile(homeDir)
   const binding = { ...targetBinding, location: { file, moveSource: source } }

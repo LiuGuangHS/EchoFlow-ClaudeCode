@@ -265,7 +265,7 @@ function mergedChannels(options: MergeUpdateMetadataOptions, releaseVersion?: st
     if (metadata.version !== version) throw new Error(`Cannot merge update metadata with different versions for ${canonicalName}: ${version} vs ${metadata.version}`)
     if (releaseVersion && canonicalName === 'latest.yml' && basename(sourcePath) !== 'latest.yml') {
       const arch = /^latest-Windows-(x64|ARM64)\.ya?ml$/.exec(basename(sourcePath))?.[1]?.toLowerCase()
-      const expected = `EchoFlow-Code-${releaseVersion}-win-${arch}.exe`
+      const expected = `EchoFlow-AgentMates-${releaseVersion}-win-${arch}.exe`
       const files = Array.isArray(metadata.files) ? metadata.files : []
       if (!arch || files.length !== 1 || files[0]?.url !== expected || metadata.path !== expected || metadata.sha512 !== files[0]?.sha512) {
         throw new Error(`Windows update metadata does not match its matrix architecture or primary checksum: ${sourcePath}`)
@@ -295,7 +295,7 @@ const channelAssets: Record<string, { required: string[], optional: string[] }> 
 async function verifyAssets(channels: ReturnType<typeof mergedChannels>, assetsDir: string, version: string) {
   if (!/^[0-9]+[.][0-9]+[.][0-9]+$/.test(version)) throw new Error('Invalid release version')
   if (!channels.some(channel => channel.name === 'latest.yml')) throw new Error('Missing Windows update channel latest.yml')
-  const prefix = `EchoFlow-Code-${version}-`
+  const prefix = `EchoFlow-AgentMates-${version}-`
   for (const { name, metadata } of channels) {
     if (metadata.version !== version) throw new Error(`Unexpected release version in ${name}`)
     const { required, optional } = channelAssets[name]!

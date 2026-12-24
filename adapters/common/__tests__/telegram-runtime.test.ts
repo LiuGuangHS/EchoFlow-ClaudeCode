@@ -7,7 +7,7 @@ test('only a private Telegram message can redeem a pairing code', async () => {
   const root = await mkdtemp(join(tmpdir(), 'telegram-pair-'))
   const env = {
     HOME: root, CLAUDE_CONFIG_DIR: root, TELEGRAM_BOT_TOKEN: '12345:fixture-token',
-    ADAPTER_SERVER_URL: 'ws://127.0.0.1:1', CC_HAHA_LOCAL_ACCESS_TOKEN: 'fixture-local-token',
+    ADAPTER_SERVER_URL: 'ws://127.0.0.1:1', ECHOFLOW_LOCAL_ACCESS_TOKEN: 'fixture-local-token',
   }
   const previousEnv = new Map(Object.keys(env).map(key => [key, process.env[key]]))
   let runtime: typeof import('../../telegram/runtime.js') | undefined

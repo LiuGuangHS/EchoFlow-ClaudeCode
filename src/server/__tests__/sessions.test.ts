@@ -39,6 +39,7 @@ import type {
   TranscriptChunk,
   TranscriptProjection,
 } from '../services/localIndex/types.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 // ============================================================================
 // Test helpers
@@ -5332,8 +5333,8 @@ describe('Sessions API', () => {
     git(workDir, 'config', 'core.fsmonitor', fsmonitorPath)
 
     const { sessionId } = await sessionService.createSession(workDir)
-    const oldTimeout = process.env.CC_HAHA_GIT_INFO_TIMEOUT_MS
-    process.env.CC_HAHA_GIT_INFO_TIMEOUT_MS = '80'
+    const oldTimeout = readLegacyProductEnv('GIT_INFO_TIMEOUT_MS')
+    process.env.ECHOFLOW_GIT_INFO_TIMEOUT_MS = '80'
 
     try {
       const startedAt = Date.now()
@@ -5356,9 +5357,9 @@ describe('Sessions API', () => {
       expect(body.changedFiles).toBe(0)
     } finally {
       if (oldTimeout === undefined) {
-        delete process.env.CC_HAHA_GIT_INFO_TIMEOUT_MS
+        deleteEnvWithLegacy(process.env, 'GIT_INFO_TIMEOUT_MS')
       } else {
-        process.env.CC_HAHA_GIT_INFO_TIMEOUT_MS = oldTimeout
+        process.env.ECHOFLOW_GIT_INFO_TIMEOUT_MS = oldTimeout
       }
     }
   })

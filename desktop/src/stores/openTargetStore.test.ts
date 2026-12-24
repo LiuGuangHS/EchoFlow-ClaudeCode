@@ -101,7 +101,7 @@ describe('openTargetStore', () => {
     expect(useOpenTargetStore.getState().editorTargetId).toBe('sublime')
     for (const editorTargetId of ['vscode', null]) {
       useOpenTargetStore.getState().setEditorTargetId(editorTargetId)
-      expect(JSON.parse(localStorage.getItem('cc-haha-open-target-preferences')!)).toEqual({
+      expect(JSON.parse(localStorage.getItem('agentmates-open-target-preferences')!)).toEqual({
         version: 1, editorTargetId, extra: { keep: true },
       })
     }

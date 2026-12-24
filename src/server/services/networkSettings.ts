@@ -1,6 +1,7 @@
 import { SettingsService } from './settingsService.js'
 import type { ProviderProxyConfig } from '../types/provider.js'
 import { getProxyFetchOptions, getProxyUrl } from '../../utils/proxy.js'
+import { currentEnvName, readEnvWithLegacy } from '../../shared/brandCompatibility.js'
 
 export type NetworkProxyMode = 'direct' | 'system' | 'manual'
 
@@ -56,8 +57,8 @@ export function resolveStreamToolInputDurationMs(
 ): number {
   return Math.max(MIN_STREAM_TOOL_INPUT_DURATION_MS, Number(apiTimeoutMs) || 0)
 }
-export const SYSTEM_PROXY_URL_ENV = 'CC_HAHA_SYSTEM_PROXY_URL'
-export const SYSTEM_PROXY_ERROR_ENV = 'CC_HAHA_SYSTEM_PROXY_ERROR'
+export const SYSTEM_PROXY_URL_ENV = currentEnvName('SYSTEM_PROXY_URL')
+export const SYSTEM_PROXY_ERROR_ENV = currentEnvName('SYSTEM_PROXY_ERROR')
 
 const DEFAULT_NETWORK_SETTINGS: NetworkSettings = {
   aiRequestTimeoutMs: DEFAULT_AI_REQUEST_TIMEOUT_MS,
@@ -147,10 +148,10 @@ export function getNetworkProxyUrl(
 ): string | null {
   if (settings.proxy.mode === 'manual') return getManualNetworkProxyUrl(settings) ?? null
   if (settings.proxy.mode === 'system') {
-    const bridgeUrl = env[SYSTEM_PROXY_URL_ENV]?.trim()
+    const bridgeUrl = readEnvWithLegacy(env, 'SYSTEM_PROXY_URL')?.trim()
     if (bridgeUrl) return bridgeUrl
 
-    const bridgeError = env[SYSTEM_PROXY_ERROR_ENV]?.trim()
+    const bridgeError = readEnvWithLegacy(env, 'SYSTEM_PROXY_ERROR')?.trim()
     if (bridgeError) {
       throw new Error(bridgeError)
     }

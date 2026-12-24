@@ -1,6 +1,7 @@
 import { ApiError, type ApiClient } from './client'
 import { parseConnectionInput } from './connection'
 import type { Host, PairClaim, PairRequest } from './types'
+import { PRODUCT_NAME } from '../config/productIdentity.generated'
 
 /**
  * 连接进度阶段：界面据此决定在表单里内联显示进度，还是切到「等电脑批准」整页。
@@ -80,7 +81,7 @@ export async function connectHost(
       '/api/public-access/pair',
       {
         secret: parsed.pairSecret,
-        name: `EchoFlow Code App · ${input.platform}`,
+        name: `${PRODUCT_NAME} App · ${input.platform}`,
         clientType: 'native',
       },
       { signal: input.signal }

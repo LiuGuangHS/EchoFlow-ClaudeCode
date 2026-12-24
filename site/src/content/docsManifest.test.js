@@ -263,7 +263,7 @@ test('internal docs never reach generated modules or static publication', async 
       ]))
       const html = await fs.readFile(path.join(distDir, route.slice(1), 'index.html'), 'utf8')
       assert.ok(html.includes(`<title>${record.title} ·`))
-      assert.ok(html.includes(`rel="canonical" href="https://code.echoflow.cn${route}"`))
+      assert.ok(html.includes(`rel="canonical" href="https://agentmates.echoflow.cn${route}"`))
     }
     const legacy = [
       ['cef-injection', 'contracts', '进程窗口与坐标是一条链', 'process-window-and-coordinates-form-one-chain'],

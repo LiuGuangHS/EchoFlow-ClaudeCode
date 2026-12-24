@@ -6,9 +6,9 @@
  * 把所有运行模式合并到同一个二进制里，runtime 只保留一份；调用方通过
  * 第一个 positional 参数选择模式：
  *
- *   claude-sidecar server   --app-root <path> --host 127.0.0.1 --port 12345
- *   claude-sidecar cli      --app-root <path> [其它 CLI 参数...]
- *   claude-sidecar adapters --app-root <path> [--feishu] [--telegram] [--wechat]
+ *   agentmates-sidecar server   --app-root <path> --host 127.0.0.1 --port 12345
+ *   agentmates-sidecar cli      --app-root <path> [其它 CLI 参数...]
+ *   agentmates-sidecar adapters --app-root <path> [--feishu] [--telegram] [--wechat]
  *                           [--dingtalk] [--whatsapp] [--wecom] [--qq] [--slack]
  *
  * 任何模式都必须先做 process.env / process.argv 设置，再 await 进入相应的
@@ -19,6 +19,7 @@
  */
 
 import { parseLauncherArgs, resolveSidecarInvocation } from './launcherRouting'
+import { readLegacyProductEnv } from '../../src/shared/brandCompatibility'
 
 if (process.argv[2] === '--browser-mcp') {
   const { runBrowserMcpStdio } = await import('../../src/tools/WebBrowserTool/browserMcpStdio')
@@ -135,7 +136,7 @@ const ADAPTERS: ReadonlyArray<{
 const rawArgs = process.argv.slice(2)
 const invocation = resolveSidecarInvocation(rawArgs)
 if (!invocation.mode) {
-  console.error('claude-sidecar: missing mode argument (expected "server", "cli" or "adapters")')
+  console.error('agentmates-sidecar: missing mode argument (expected "server", "cli" or "adapters")')
   process.exit(2)
 }
 const mode = invocation.mode
@@ -157,13 +158,13 @@ if (mode === 'adapters') {
   await import('../../preload.ts')
 
   if (mode === 'server') {
-    console.log(`[claude-sidecar] starting server mode (${process.platform}/${process.arch})`)
+    console.log(`[agentmates-sidecar] starting server mode (${process.platform}/${process.arch})`)
     const { startServer } = await import('../../src/server/index.ts')
     startServer()
   } else if (mode === 'cli') {
     await import('../../src/entrypoints/cli.tsx')
   } else {
-    console.error(`claude-sidecar: unknown mode "${mode}" (expected "server", "cli" or "adapters")`)
+    console.error(`agentmates-sidecar: unknown mode "${mode}" (expected "server", "cli" or "adapters")`)
     process.exit(2)
   }
 }
@@ -187,12 +188,12 @@ async function runAdapters(rawArgs: string[]): Promise<void> {
       enabled.add(arg)
       continue
     }
-    console.warn(`claude-sidecar adapters: ignoring unknown arg "${arg}"`)
+    console.warn(`agentmates-sidecar adapters: ignoring unknown arg "${arg}"`)
   }
 
   if (enabled.size === 0) {
     console.error(
-      `claude-sidecar adapters: must enable at least one of ${[...knownFlags].join(' / ')}`,
+      `agentmates-sidecar adapters: must enable at least one of ${[...knownFlags].join(' / ')}`,
     )
     process.exit(2)
   }
@@ -219,36 +220,36 @@ async function runAdapters(rawArgs: string[]): Promise<void> {
     try {
       if (!(await adapter.isConfigured(config))) {
         console.warn(
-          `[claude-sidecar] ${adapter.flag} requested but ${adapter.missingCredentials} in env or <storage-root>/adapters.json — skipping`,
+          `[agentmates-sidecar] ${adapter.flag} requested but ${adapter.missingCredentials} in env or <storage-root>/adapters.json — skipping`,
         )
         continue
       }
     } catch (error) {
-      console.warn(`[claude-sidecar] ${adapter.flag} skipped: ${error instanceof Error ? error.message : error}`)
+      console.warn(`[agentmates-sidecar] ${adapter.flag} skipped: ${error instanceof Error ? error.message : error}`)
       continue
     }
-    console.log(`[claude-sidecar] starting ${adapter.label} adapter`)
+    console.log(`[agentmates-sidecar] starting ${adapter.label} adapter`)
     await adapter.start()
     started += 1
   }
 
   if (started === 0) {
     await releaseProcessStorage()
-    if (process.env.CC_HAHA_MIGRATION_CONTROL === '1') {
+    if (readLegacyProductEnv('MIGRATION_CONTROL') === '1') {
       // No platform module was imported, so this process owns no adapter writes.
       // Publish that fact before exit: the host may already be requesting drain.
       process.stdout.write(JSON.stringify({ type: 'migration_adapter_inactive' }) + '\n', () => process.exit(0))
       return
     }
     console.error(
-      '[claude-sidecar] no adapter could be started — check credentials in env or <storage-root>/adapters.json',
+      '[agentmates-sidecar] no adapter could be started — check credentials in env or <storage-root>/adapters.json',
     )
     process.exit(1)
   }
 
-  if (process.env.CC_HAHA_MIGRATION_CONTROL === '1' && process.env.CC_HAHA_LOCAL_ACCESS_TOKEN) {
+  if (readLegacyProductEnv('MIGRATION_CONTROL') === '1' && readLegacyProductEnv('LOCAL_ACCESS_TOKEN')) {
     const { installAdapterMigrationControl } = await import('../../adapters/common/migration-control.js')
-    installAdapterMigrationControl({ token: process.env.CC_HAHA_LOCAL_ACCESS_TOKEN })
+    installAdapterMigrationControl({ token: readLegacyProductEnv('LOCAL_ACCESS_TOKEN') })
   }
 
   // 每个 adapter 的 WebSocket / long-polling 持有 event loop，自然保持进程存活。

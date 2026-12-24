@@ -1,33 +1,34 @@
 import '@testing-library/jest-dom'
+
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../../api/client'
+
 import { browserHost } from '../../lib/desktopHost/browserHost'
 
-// getBaseUrl backs the absolute-path src (/api/filesystem/file).
 vi.mock('../../api/client', async (original) => ({
   ...(await original<Record<string, unknown>>()),
   getBaseUrl: () => 'http://127.0.0.1:3456',
 }))
 
-// getServerBaseUrl backs the relative-path src (/preview-fs/<sessionId>/...).
 vi.mock('../../lib/desktopRuntime', () => ({
   getServerBaseUrl: () => 'http://127.0.0.1:4321',
 }))
 
-// The authenticated fallback an <img> error falls back to. It rejects by default
-// the way a server fault does, so the failure notice shows; a file the server will
-// not serve is answered with its 4xx status instead.
 const fetchServerImageBlobUrl = vi.hoisted(() => vi.fn())
+
 vi.mock('../../lib/authedImage', () => ({ fetchServerImageBlobUrl }))
 
-// Bare names glued to prose are settled against a workspace listing.
 const getWorkspaceTree = vi.hoisted(() => vi.fn())
+
 vi.mock('../../api/sessions', () => ({ sessionsApi: { getWorkspaceTree } }))
 
 import { InlineImageGallery } from './InlineImageGallery'
+
 import { resetDiskListingCacheForTests } from '../../hooks/useDiskConfirmedTargets'
+
 import { useSettingsStore } from '../../stores/settingsStore'
 
 beforeEach(() => {
@@ -337,10 +338,10 @@ describe('InlineImageGallery', () => {
     it('shows nothing for a glob quoted in the reply', () => {
       render(
         <InlineImageGallery
-          text={'并截了 8 张关键界面（`/tmp/cc-haha-ui-review/0*.png`，含权限卡片、工具完成态）。'}
+          text={'并截了 8 张关键界面（`/tmp/agentmates-ui-review/0*.png`，含权限卡片、工具完成态）。'}
           sessionId="s1"
           workDir="/w"
-          changedFiles={['/tmp/cc-haha-ui-review/design/index.html']}
+          changedFiles={['/tmp/agentmates-ui-review/design/index.html']}
         />,
       )
 
@@ -366,14 +367,14 @@ describe('InlineImageGallery', () => {
     it('still shows the concrete file named beside the pattern', () => {
       render(
         <InlineImageGallery
-          text={'截图 `/tmp/cc-haha-ui-review/0*.png`，首屏见 `/tmp/cc-haha-ui-review/01-initial.png`'}
+          text={'截图 `/tmp/agentmates-ui-review/0*.png`，首屏见 `/tmp/agentmates-ui-review/01-initial.png`'}
           sessionId="s1"
           workDir="/w"
         />,
       )
 
       expect(imgSrcs()).toEqual([
-        'http://127.0.0.1:3456/api/filesystem/file?path=' + encodeURIComponent('/tmp/cc-haha-ui-review/01-initial.png'),
+        'http://127.0.0.1:3456/api/filesystem/file?path=' + encodeURIComponent('/tmp/agentmates-ui-review/01-initial.png'),
       ])
     })
 

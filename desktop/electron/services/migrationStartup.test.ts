@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import { runInNewContext } from 'node:vm'
 import { describe, expect, it, vi } from 'vitest'
+import { readEnvWithLegacy } from '../../../src/shared/brandCompatibility'
 
 // Run the actual startup registration with isolated host/runtime dependencies.
 // No Electron process, user configuration, providers or credentials are loaded.
@@ -69,7 +70,7 @@ describe('cold migration startup admission boundary', () => {
     const f = startupFixture()
     await f.startup
     expect(f.calls).toEqual(['start', 'window', 'publicAccess'])
-    expect(f.env.CC_HAHA_MIGRATION_VALIDATION).toBeUndefined()
+    expect(readEnvWithLegacy(f.env, 'MIGRATION_VALIDATION')).toBeUndefined()
     expect(f.context.serverSidecarEnv).toMatchObject({ ECHOFLOW_SITE_NETWORK_BRIDGE_TOKEN: 'fixture' })
   })
 

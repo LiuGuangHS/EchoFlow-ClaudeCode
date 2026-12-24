@@ -95,7 +95,7 @@ describe('evaluateChangePolicy', () => {
   })
 
   test('routes the product identity manifest to policy checks', () => {
-    expect(evaluateChangePolicy(['product.json']).checks.policy).toBe(true)
+    expect(evaluateChangePolicy(['brand/product.json']).checks.policy).toBe(true)
     const { scripts } = JSON.parse(readFileSync('package.json', 'utf8'))
     expect(scripts['check:policy'].split(/\s+/)).toContain('./scripts/generate-product-identity.test.ts')
   })

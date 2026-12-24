@@ -65,7 +65,7 @@ it.each([false, true])('closes the inherited handle once on host teardown (annou
 it('keeps adapter migration on ordinary pipes and removes inherited desktop markers', () => {
   const stop = installWorkspaceBrowserSidecar(vi.fn())
   try {
-    const env = buildSidecarEnv({ [BROWSER_PROCESS_MARKER]: '1', CC_HAHA_MIGRATION_CONTROL: '1' }, 'dist')
+    const env = buildSidecarEnv({ [BROWSER_PROCESS_MARKER]: '1', ECHOFLOW_MIGRATION_CONTROL: '1' }, 'dist')
     expect(env[BROWSER_PROCESS_MARKER]).toBeUndefined()
     const spawnFn = vi.fn(() => new Peer())
     spawnSidecar({ command: 'fixture', args: ['adapters'], env }, {

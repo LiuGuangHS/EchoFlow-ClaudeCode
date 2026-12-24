@@ -70,7 +70,7 @@ export function configureEchoFlowUserData(
     : platform === 'darwin'
       ? [path.join(homeDir, 'Library', 'Application Support')]
       : [env.XDG_CONFIG_HOME || path.join(homeDir, '.config')]
-  const names = [PRODUCT_IDENTITY.name, PRODUCT_IDENTITY.slug, PRODUCT_IDENTITY.legacyDesktopPackageName]
+  const names = [PRODUCT_IDENTITY.name, PRODUCT_IDENTITY.storageName, ...PRODUCT_IDENTITY.legacyDesktopNames, ...PRODUCT_IDENTITY.legacyDesktopPackageNames]
   const candidates = new Set([current, published, ...profileRoots.flatMap(root => names.map(name => path.join(root, name)))])
   const canonicalPaths = new Set<string>()
   const identities = new Set<string>()

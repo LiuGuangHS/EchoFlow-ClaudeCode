@@ -102,11 +102,16 @@ for (const [relative, size, background] of rasterAssets) {
 const logoData = 'data:image/svg+xml;base64,' + source.toString('base64')
 for (const relative of ['docs/images/logo-horizontal.svg', 'docs/images/logo-horizontal-dark.svg']) {
   assert.ok((await readFile(path.join(root, relative), 'utf8')).includes(logoData), relative + ' does not embed the canonical SVG mark')
+  const wordmarkSvg = await readFile(path.join(root, relative), 'utf8')
+  assert.ok(wordmarkSvg.includes('>EchoFlow</text>') && wordmarkSvg.includes('>AgentMates</text>'), relative + ' does not use the canonical product wordmark')
   const rendered = await sharp(path.join(root, relative)).ensureAlpha().raw().toBuffer()
   const pngPath = relative.replace(/\.svg$/, '.png')
   const actual = await sharp(path.join(root, pngPath)).ensureAlpha().raw().toBuffer()
   assert.deepEqual(actual, rendered, pngPath + ' differs from its SVG wordmark')
 }
+
+const bannerSvg = await readFile(path.join(root, 'docs', 'public', 'images', 'banner.svg'), 'utf8')
+assert.ok(bannerSvg.includes('>EchoFlow AgentMates</text>'), 'banner.svg does not use the canonical product name')
 
 const windowsIcon = await readFile(path.join(root, 'desktop/src-tauri/icons/icon.ico'))
 assert.equal(windowsIcon.readUInt16LE(0), 0, 'The Windows icon has an invalid reserved field')

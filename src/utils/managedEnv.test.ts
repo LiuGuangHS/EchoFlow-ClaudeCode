@@ -4,31 +4,33 @@ import * as os from 'os'
 import * as path from 'path'
 
 import { applyConfigEnvironmentVariables, applySafeConfigEnvironmentVariables } from './managedEnv.js'
+import { deleteEnvWithLegacy, envNamesWithLegacy, readLegacyProductEnv } from '../shared/brandCompatibility.js'
 
 let tmpDir: string
 const originalEnv = {
-  CC_HAHA_AGENT_TEAMS_ENABLED: process.env.CC_HAHA_AGENT_TEAMS_ENABLED,
-  CC_HAHA_AGENT_TEAMS_DEFAULT: process.env.CC_HAHA_AGENT_TEAMS_DEFAULT,
+  ECHOFLOW_AGENT_TEAMS_ENABLED: readLegacyProductEnv('AGENT_TEAMS_ENABLED'),
+  ECHOFLOW_AGENT_TEAMS_DEFAULT: readLegacyProductEnv('AGENT_TEAMS_DEFAULT'),
   CLAUDE_CODE_ENTRYPOINT: process.env.CLAUDE_CODE_ENTRYPOINT,
   CLAUDE_CONFIG_DIR: process.env.CLAUDE_CONFIG_DIR,
   CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST,
-  CC_HAHA_LOCAL_ACCESS_TOKEN: process.env.CC_HAHA_LOCAL_ACCESS_TOKEN,
+  ECHOFLOW_LOCAL_ACCESS_TOKEN: readLegacyProductEnv('LOCAL_ACCESS_TOKEN'),
   ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
   ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
   ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
   ANTHROPIC_MODEL: process.env.ANTHROPIC_MODEL,
-  CC_HAHA_IMAGE_PROVIDER_KIND: process.env.CC_HAHA_IMAGE_PROVIDER_KIND,
-  CC_HAHA_IMAGE_PROVIDER_ID: process.env.CC_HAHA_IMAGE_PROVIDER_ID,
-  CC_HAHA_IMAGE_MODEL: process.env.CC_HAHA_IMAGE_MODEL,
-  CC_HAHA_IMAGE_PROTOCOL: process.env.CC_HAHA_IMAGE_PROTOCOL,
+  ECHOFLOW_IMAGE_PROVIDER_KIND: readLegacyProductEnv('IMAGE_PROVIDER_KIND'),
+  ECHOFLOW_IMAGE_PROVIDER_ID: readLegacyProductEnv('IMAGE_PROVIDER_ID'),
+  ECHOFLOW_IMAGE_MODEL: readLegacyProductEnv('IMAGE_MODEL'),
+  ECHOFLOW_IMAGE_PROTOCOL: readLegacyProductEnv('IMAGE_PROTOCOL'),
   CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: process.env.CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS,
 }
 
 function restoreEnv(key: keyof typeof originalEnv): void {
   const value = originalEnv[key]
-  if (value === undefined) {
-    delete process.env[key]
-  } else {
+  const legacyMatch = /^ECHOFLOW_(.+)$/.exec(key)
+  const keys = legacyMatch ? envNamesWithLegacy(legacyMatch[1]!) : [key]
+  for (const envKey of keys) delete process.env[envKey]
+  if (value !== undefined) {
     process.env[key] = value
   }
 }
@@ -43,18 +45,18 @@ describe('managedEnv', () => {
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'managed-env-'))
     process.env.CLAUDE_CONFIG_DIR = tmpDir
     delete process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST
-    delete process.env.CC_HAHA_AGENT_TEAMS_ENABLED
-    delete process.env.CC_HAHA_AGENT_TEAMS_DEFAULT
+    deleteEnvWithLegacy(process.env, 'AGENT_TEAMS_ENABLED')
+    deleteEnvWithLegacy(process.env, 'AGENT_TEAMS_DEFAULT')
     process.env.CLAUDE_CODE_ENTRYPOINT = 'sdk-cli'
-    delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
+    deleteEnvWithLegacy(process.env, 'LOCAL_ACCESS_TOKEN')
     delete process.env.ANTHROPIC_BASE_URL
     delete process.env.ANTHROPIC_API_KEY
     delete process.env.ANTHROPIC_AUTH_TOKEN
     delete process.env.ANTHROPIC_MODEL
-    delete process.env.CC_HAHA_IMAGE_PROVIDER_KIND
-    delete process.env.CC_HAHA_IMAGE_PROVIDER_ID
-    delete process.env.CC_HAHA_IMAGE_MODEL
-    delete process.env.CC_HAHA_IMAGE_PROTOCOL
+    deleteEnvWithLegacy(process.env, 'IMAGE_PROVIDER_KIND')
+    deleteEnvWithLegacy(process.env, 'IMAGE_PROVIDER_ID')
+    deleteEnvWithLegacy(process.env, 'IMAGE_MODEL')
+    deleteEnvWithLegacy(process.env, 'IMAGE_PROTOCOL')
     delete process.env.CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS
   })
 
@@ -65,39 +67,39 @@ describe('managedEnv', () => {
     await fs.rm(tmpDir, { recursive: true, force: true })
     restoreEnv('CLAUDE_CONFIG_DIR')
     restoreEnv('CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST')
-    restoreEnv('CC_HAHA_LOCAL_ACCESS_TOKEN')
-    restoreEnv('CC_HAHA_AGENT_TEAMS_ENABLED')
-    restoreEnv('CC_HAHA_AGENT_TEAMS_DEFAULT')
+    restoreEnv('ECHOFLOW_LOCAL_ACCESS_TOKEN')
+    restoreEnv('ECHOFLOW_AGENT_TEAMS_ENABLED')
+    restoreEnv('ECHOFLOW_AGENT_TEAMS_DEFAULT')
     restoreEnv('CLAUDE_CODE_ENTRYPOINT')
     restoreEnv('ANTHROPIC_BASE_URL')
     restoreEnv('ANTHROPIC_API_KEY')
     restoreEnv('ANTHROPIC_AUTH_TOKEN')
     restoreEnv('ANTHROPIC_MODEL')
-    restoreEnv('CC_HAHA_IMAGE_PROVIDER_KIND')
-    restoreEnv('CC_HAHA_IMAGE_PROVIDER_ID')
-    restoreEnv('CC_HAHA_IMAGE_MODEL')
-    restoreEnv('CC_HAHA_IMAGE_PROTOCOL')
+    restoreEnv('ECHOFLOW_IMAGE_PROVIDER_KIND')
+    restoreEnv('ECHOFLOW_IMAGE_PROVIDER_ID')
+    restoreEnv('ECHOFLOW_IMAGE_MODEL')
+    restoreEnv('ECHOFLOW_IMAGE_PROTOCOL')
     restoreEnv('CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS')
   })
 
   test.each(['0', '1', undefined])('protects the General team preference %j through settings application', async (enabled) => {
     await writeJson(path.join(tmpDir, 'echoflow-code', 'settings.json'), {
       env: {
-        CC_HAHA_AGENT_TEAMS_ENABLED: enabled === '1' ? '0' : '1',
-        CC_HAHA_AGENT_TEAMS_DEFAULT: '0',
+        ECHOFLOW_AGENT_TEAMS_ENABLED: enabled === '1' ? '0' : '1',
+        ECHOFLOW_AGENT_TEAMS_DEFAULT: '0',
       },
     })
-    if (enabled !== undefined) process.env.CC_HAHA_AGENT_TEAMS_ENABLED = enabled
-    process.env.CC_HAHA_AGENT_TEAMS_DEFAULT = '1'
+    if (enabled !== undefined) process.env.ECHOFLOW_AGENT_TEAMS_ENABLED = enabled
+    process.env.ECHOFLOW_AGENT_TEAMS_DEFAULT = '1'
 
     // OAuth and cron sessions can use sdk-cli without host-owned provider routing.
     // Both the pre-trust and post-trust settings paths must preserve the choice.
     applySafeConfigEnvironmentVariables()
-    expect(process.env.CC_HAHA_AGENT_TEAMS_ENABLED).toBe(enabled)
-    expect(process.env.CC_HAHA_AGENT_TEAMS_DEFAULT).toBe('1')
+    expect(readLegacyProductEnv('AGENT_TEAMS_ENABLED')).toBe(enabled)
+    expect(readLegacyProductEnv('AGENT_TEAMS_DEFAULT')).toBe('1')
     applyConfigEnvironmentVariables()
-    expect(process.env.CC_HAHA_AGENT_TEAMS_ENABLED).toBe(enabled)
-    expect(process.env.CC_HAHA_AGENT_TEAMS_DEFAULT).toBe('1')
+    expect(readLegacyProductEnv('AGENT_TEAMS_ENABLED')).toBe(enabled)
+    expect(readLegacyProductEnv('AGENT_TEAMS_DEFAULT')).toBe('1')
   })
 
   test('starts a standalone provider proxy for CLI-only OpenAI-compatible providers', async () => {
@@ -137,32 +139,32 @@ describe('managedEnv', () => {
     await writeJson(path.join(tmpDir, 'echoflow-code', 'settings.json'), {
       env: {
         CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST: '0',
-        CC_HAHA_LOCAL_ACCESS_TOKEN: 'stale-settings-token',
-        CC_HAHA_IMAGE_PROVIDER_KIND: 'openai_oauth',
-        CC_HAHA_IMAGE_PROVIDER_ID: 'openai-official',
-        CC_HAHA_IMAGE_MODEL: 'gpt-image-2',
-        CC_HAHA_IMAGE_PROTOCOL: 'gemini_native',
+        ECHOFLOW_LOCAL_ACCESS_TOKEN: 'stale-settings-token',
+        ECHOFLOW_IMAGE_PROVIDER_KIND: 'openai_oauth',
+        ECHOFLOW_IMAGE_PROVIDER_ID: 'openai-official',
+        ECHOFLOW_IMAGE_MODEL: 'gpt-image-2',
+        ECHOFLOW_IMAGE_PROTOCOL: 'gemini_native',
         CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS: '32000',
       },
     })
     process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST = '1'
-    process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'desktop-local-secret'
-    process.env.CC_HAHA_IMAGE_PROVIDER_KIND = 'grok_oauth'
-    process.env.CC_HAHA_IMAGE_PROVIDER_ID = 'grok-official'
-    process.env.CC_HAHA_IMAGE_MODEL = 'grok-imagine-image-quality'
-    process.env.CC_HAHA_IMAGE_PROTOCOL = 'xai_images'
+    process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = 'desktop-local-secret'
+    process.env.ECHOFLOW_IMAGE_PROVIDER_KIND = 'grok_oauth'
+    process.env.ECHOFLOW_IMAGE_PROVIDER_ID = 'grok-official'
+    process.env.ECHOFLOW_IMAGE_MODEL = 'grok-imagine-image-quality'
+    process.env.ECHOFLOW_IMAGE_PROTOCOL = 'xai_images'
     process.env.CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS = '96000'
 
     applySafeConfigEnvironmentVariables()
 
     expect(process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST).toBe('1')
-    expect(process.env.CC_HAHA_LOCAL_ACCESS_TOKEN).toBe('desktop-local-secret')
-    expect(process.env.CC_HAHA_IMAGE_PROVIDER_KIND).toBe('grok_oauth')
-    expect(process.env.CC_HAHA_IMAGE_PROVIDER_ID).toBe('grok-official')
-    expect(process.env.CC_HAHA_IMAGE_MODEL).toBe('grok-imagine-image-quality')
-    expect(process.env.CC_HAHA_IMAGE_PROTOCOL).toBe('xai_images')
+    expect(readLegacyProductEnv('LOCAL_ACCESS_TOKEN')).toBe('desktop-local-secret')
+    expect(readLegacyProductEnv('IMAGE_PROVIDER_KIND')).toBe('grok_oauth')
+    expect(readLegacyProductEnv('IMAGE_PROVIDER_ID')).toBe('grok-official')
+    expect(readLegacyProductEnv('IMAGE_MODEL')).toBe('grok-imagine-image-quality')
+    expect(readLegacyProductEnv('IMAGE_PROTOCOL')).toBe('xai_images')
     expect(process.env.CLAUDE_CODE_PROVIDER_MAX_OUTPUT_TOKENS).toBe('96000')
     applyConfigEnvironmentVariables()
-    expect(process.env.CC_HAHA_IMAGE_PROTOCOL).toBe('xai_images')
+    expect(readLegacyProductEnv('IMAGE_PROTOCOL')).toBe('xai_images')
   })
 })

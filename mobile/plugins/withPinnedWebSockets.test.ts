@@ -104,7 +104,7 @@ describe('pinned native WebSockets config plugin', () => {
     ).toThrow('modified or moved')
     expect(() =>
       pinWebSockets(
-        output.replace('    // cc-haha: pinned WebSocket origin (end)', ''),
+        output.replace('    // agentmates: pinned WebSocket origin (end)', ''),
         'kt'
       )
     ).toThrow('modified or moved')

@@ -133,8 +133,8 @@ describe('Finding Magpie', () => {
     await fetchMagpieModels('http://127.0.0.1:4100', { fetchImpl, now: 1_000 })
     await fetchMagpieModels('http://127.0.0.1:4100', { fetchImpl, now: 2_000 })
     expect(seen).toEqual([`Bearer ${MAGPIE_CLIENT_KEY}`])
-    // `magpie-cc-haha`, never the bare `magpie` Claude Code is given.
-    expect(MAGPIE_CLIENT_KEY).toBe('magpie-cc-haha')
+    // `magpie-agentmates`, never the bare `magpie` Claude Code is given.
+    expect(MAGPIE_CLIENT_KEY).toBe('magpie-agentmates')
 
     await fetchMagpieModels('http://127.0.0.1:4100', { fetchImpl, now: 2_000, force: true })
     expect(seen).toHaveLength(2)

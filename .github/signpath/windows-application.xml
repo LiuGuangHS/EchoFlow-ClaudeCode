@@ -1,9 +1,9 @@
 <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
   <zip-file>
-    <pe-file path="EchoFlow Code.exe">
+    <pe-file path="EchoFlow AgentMates.exe">
       <authenticode-sign/>
     </pe-file>
-    <pe-file path="claude-sidecar-*.exe">
+    <pe-file path="agentmates-sidecar-*.exe">
       <authenticode-sign/>
     </pe-file>
     <pe-file path="agent-desktop.exe">

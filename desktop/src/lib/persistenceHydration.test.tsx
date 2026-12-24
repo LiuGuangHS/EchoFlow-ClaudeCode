@@ -1,5 +1,6 @@
 import React from 'react'
 import ReactDOM, { type Root } from 'react-dom/client'
+import { DESKTOP_PERSISTENCE_VERSION_KEY } from './legacyPreferenceMigration'
 import { act, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -46,16 +47,16 @@ afterEach(async () => {
   await act(async () => root?.unmount())
   document.body.innerHTML = ''
   localStorage.clear()
-  delete window.__CC_HAHA_BOOTSTRAPPED__
-  delete window.__CC_HAHA_SHOW_STARTUP_ERROR__
+  delete window.__AGENTMATES_BOOTSTRAPPED__
+  delete window.__AGENTMATES_SHOW_STARTUP_ERROR__
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
 it('shows the migrated editor on the first render even when its store was imported before main', async () => {
   localStorage.clear()
-  localStorage.setItem('cc-haha.persistence.schemaVersion', '9')
-  localStorage.setItem('echoflow-code-open-target-preferences', '{"version":1,"editorTargetId":"sublime"}')
+  localStorage.setItem(DESKTOP_PERSISTENCE_VERSION_KEY, '9')
+  localStorage.setItem('agentmates-open-target-preferences', '{"version":1,"editorTargetId":"sublime"}')
   const fetch = vi.fn().mockRejectedValue(new Error('network is forbidden'))
   vi.stubGlobal('fetch', fetch)
 

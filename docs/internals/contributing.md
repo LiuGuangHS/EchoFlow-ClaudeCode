@@ -9,7 +9,7 @@ order: 14
 
 这份文档说明本地安装、开发与模块验证，以及 GitHub Actions 上的 PR 和全量门禁。目标是让维护者和贡献者用对应候选的证据回答：这次改动有没有破坏核心 Coding Agent 工作流。
 
-日常工作、授权、安全和验证基本规则统一见[根 AGENTS.md](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/AGENTS.md)，桌面设计见 [DESIGN.md](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/DESIGN.md)。产品能力、执行绑定、持久化和外部输入的长期约束见[执行、数据与信任边界](./execution-boundaries.md)。本页维护检查流程和测试设计；任务进度、审计清单及临时验证记录不作为已实现架构发布。
+日常工作、授权、安全和验证基本规则统一见[根 AGENTS.md](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/AGENTS.md)，桌面设计见 [DESIGN.md](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/DESIGN.md)。产品能力、执行绑定、持久化和外部输入的长期约束见[执行、数据与信任边界](./execution-boundaries.md)。本页维护检查流程和测试设计；任务进度、审计清单及临时验证记录不作为已实现架构发布。
 
 ## 环境准备
 
@@ -19,7 +19,7 @@ order: 14
 
 根目录运行 `bun install`；涉及 `desktop/` 时在该目录安装依赖。涉及 `adapters/` 或运行 `check:adapters` / `check:native` 时，也在 `adapters/` 安装依赖。CI 的必需 PR job 使用匹配的 Bun 和 `bun install --frozen-lockfile`，不更新锁文件。
 
-选中 harness 检查时，还需 Node `>= 24.9.0`，并单独用 `npm --prefix harness ci` 按独立锁文件准备依赖（可能联网）。准备后运行 `npm --prefix harness test`（现有 Bun 调度不改变 Node 运行时）及独立的 `bun run audit:harness`；必需 audit 失败必须传播。`bun run check:harness` 包含安装与 suite，不含 audit。详见 [harness 工具链说明](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/harness/README.md#工具链)。
+选中 harness 检查时，还需 Node `>= 24.9.0`，并单独用 `npm --prefix harness ci` 按独立锁文件准备依赖（可能联网）。准备后运行 `npm --prefix harness test`（现有 Bun 调度不改变 Node 运行时）及独立的 `bun run audit:harness`；必需 audit 失败必须传播。`bun run check:harness` 包含安装与 suite，不含 audit。详见 [harness 工具链说明](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/harness/README.md#工具链)。
 
 首次运行桌面开发版或 `check:native` 前，在 `desktop/` 运行一次 `bun run prepare:cloudflared`。它下载固定版本的官方连接程序、校验 SHA-256，并放入被 Git 忽略的本机缓存；普通用户的安装包已包含该程序。原生检查只验证和使用已有缓存，不会下载；跨平台构建可传 `--target-triple` 选择目标平台。
 
@@ -29,7 +29,7 @@ order: 14
 HTTPS_PROXY=http://127.0.0.1:7890 bun run prepare:cloudflared
 ```
 
-请将示例地址改为自己的 HTTP 代理地址。如果当前网络无法下载，可以从报错中的官方地址下载对应版本和平台的文件，再用 `CC_HAHA_CLOUDFLARED_ARCHIVE=/绝对路径/下载文件 bun run prepare:cloudflared` 导入。离线导入仍会校验固定的 SHA-256，不接受其他版本或未校验的可执行文件。
+请将示例地址改为自己的 HTTP 代理地址。如果当前网络无法下载，可以从报错中的官方地址下载对应版本和平台的文件，再用 `ECHOFLOW_CLOUDFLARED_ARCHIVE=/绝对路径/下载文件 bun run prepare:cloudflared` 导入。离线导入仍会校验固定的 SHA-256，不接受其他版本或未校验的可执行文件。
 
 不要提交本地运行产物，例如 `artifacts/quality-runs/`、`node_modules/`、`desktop/node_modules/`。
 
@@ -46,14 +46,14 @@ HTTPS_PROXY=http://127.0.0.1:7890 bun run prepare:cloudflared
 
 ## AI Coding Agent 修复循环
 
-日常诊断、协作及授权以[根规则](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/AGENTS.md)为准；以下是从改动到交付的统一流程。沿真实调用链核对预期、实际结果和日志，区分观察、推测与未知，不从命名推断缺陷；保留校验与错误处理，现有契约不能满足目标时才重设计。
+日常诊断、协作及授权以[根规则](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/AGENTS.md)为准；以下是从改动到交付的统一流程。沿真实调用链核对预期、实际结果和日志，区分观察、推测与未知，不从命名推断缺陷；保留校验与错误处理，现有契约不能满足目标时才重设计。
 
 ### PR 提交流程
 
 1. 核对已有明确授权是否覆盖将要进行的分支、提交、推送、PR 或合并操作；同范围不重复确认，未覆盖的操作先取得授权。获授权时使用 `fix/session-reconnect` 等普通产品分支。
 2. 声明变更面（`desktop`、`mobile`、`server`、`adapter`、`native`、`docs`、`provider/runtime`、`agent-loop` 或 `release`），按[功能质量契约](#功能质量契约)补回归并完成最小修复。
 3. WSL 本地运行覆盖改动的定向测试。还有跨模块行为需要验证时，再按[影响面检查](#普通-pr-的影响面检查)选取相应检查。需要 live 或发布证据时，再满足[Baseline](#真实模型-baseline)或[Release](#release-门禁)的专用前提。
-4. 按[证据与失败诊断](#证据与失败诊断)记录候选、命令、summary、报告路径和缺口；用 [PR 模板](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/.github/pull_request_template.md)交付用户影响、变更文件、所补测试、coverage/E2E/live 报告或 blocker、剩余风险，再执行已获授权的提交、推送和 PR 操作。
+4. 按[证据与失败诊断](#证据与失败诊断)记录候选、命令、summary、报告路径和缺口；用 [PR 模板](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/.github/pull_request_template.md)交付用户影响、变更文件、所补测试、coverage/E2E/live 报告或 blocker、剩余风险，再执行已获授权的提交、推送和 PR 操作。
 5. 收集候选对应的 PR Actions 结果。PR-ready/push-ready 须区分「本地模块验证完成，可提交/推送供 CI 验证」与「候选 PR Actions 门禁已通过」；前者不证明可合并，也不授予操作权限。
 
 PR 门禁通过须有候选完整 SHA 对应的 Actions run 链接、最终 `pr-quality-gate` 和所选 job 结果，并记录实际测试的 checkout/merge SHA 与 PR head/base 的对应关系。未提交工作区、后续修改或其他 SHA 不能复用旧 CI 绿灯；尚无对应运行时标为 `not run` / pending。full validation 必须注明范围及 Actions 证据；nightly 只证明该 SHA 的确定性全量，不替代 PR 门禁或 release 的 live、各平台产物、安装/升级及发布验收。
@@ -70,7 +70,7 @@ bun run check:impact
 
 ### 按改动范围补充测试
 
-运行 impact 输出的模块命令，不逐个运行所有 lane。完整命令以[根 package.json](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/package.json)的 `scripts` 为准，组合与选择见 [modes.ts](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/scripts/quality-gate/modes.ts)；涉及持久化升级须运行 `bun run check:persistence-upgrade`，Electron/sidecar/打包须按 impact 跑 `check:native`，不能用 renderer 检查替代。移动端 `check:mobile` 包含类型、lint、测试及离线 H5 导出，H5/mock 不能替代原生设备证据。
+运行 impact 输出的模块命令，不逐个运行所有 lane。完整命令以[根 package.json](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/package.json)的 `scripts` 为准，组合与选择见 [modes.ts](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/scripts/quality-gate/modes.ts)；涉及持久化升级须运行 `bun run check:persistence-upgrade`，Electron/sidecar/打包须按 impact 跑 `check:native`，不能用 renderer 检查替代。移动端 `check:mobile` 包含类型、lint、测试及离线 H5 导出，H5/mock 不能替代原生设备证据。
 
 ### 本机 Push 前提醒
 
@@ -194,7 +194,7 @@ Dirty fallback 仍只在存在未暂存 tracked 改动时触发；staged-only �
 
 ## 维护 Agent 指导
 
-第一方规则从[根 AGENTS.md](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/AGENTS.md)按领域链接；个人偏好放用户级指导，不覆盖仓库约束。共享指导适配不同模型，能力升级后核对重复流程和宽泛停止条件，但不跳过安全/CI 契约。领域规则、实现和示例只维护最近的一处权威来源；复杂操作用 skill，描述仅说明适用任务和必要区分，多工作流用短路由，细节放正文/引用，不堆触发关键词。
+第一方规则从[根 AGENTS.md](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/AGENTS.md)按领域链接；个人偏好放用户级指导，不覆盖仓库约束。共享指导适配不同模型，能力升级后核对重复流程和宽泛停止条件，但不跳过安全/CI 契约。领域规则、实现和示例只维护最近的一处权威来源；复杂操作用 skill，描述仅说明适用任务和必要区分，多工作流用短路由，细节放正文/引用，不堆触发关键词。
 
 模块 README 说明职责/非职责、入口、依赖、数据归属和开发验证命令，链接设计而不复制总仓规则或保存任务日志；触达时核对实现并修范围内缺口，不批量重写无关模块。模型默认值、工具格式、压缩行为等实现说明先核对源码。
 
@@ -299,7 +299,7 @@ Release workflow 先在各平台 matrix 里生成 `latest*.yml`，把同名 meta
 
 ### 产物命名
 
-文件名以 `desktop/package.json` 的 `build.artifactName` 和 release workflow 的逐平台资产清单为准，前缀为 `EchoFlow-Code-<版本>`。macOS 使用 `-mac-arm64` / `-mac-x64` 加 `.dmg` 或自动更新用的 `.zip`；Windows 使用 `-win-x64.exe` / `-win-arm64.exe`。Linux x64 按格式分别使用 `-linux-x86_64.AppImage`、`-linux-amd64.deb`、`-linux-x86_64.rpm`；Linux ARM64 分别使用 `-linux-arm64.AppImage`、`-linux-arm64.deb`、`-linux-aarch64.rpm`。不要假定 electron-builder 的 `${arch}` 在不同 Linux 格式中拼写相同。
+文件名以 `desktop/package.json` 的 `build.artifactName` 和 release workflow 的逐平台资产清单为准，前缀为 `EchoFlow-AgentMates-<版本>`。macOS 使用 `-mac-arm64` / `-mac-x64` 加 `.dmg` 或自动更新用的 `.zip`；Windows 使用 `-win-x64.exe` / `-win-arm64.exe`。Linux x64 按格式分别使用 `-linux-x86_64.AppImage`、`-linux-amd64.deb`、`-linux-x86_64.rpm`；Linux ARM64 分别使用 `-linux-arm64.AppImage`、`-linux-arm64.deb`、`-linux-aarch64.rpm`。不要假定 electron-builder 的 `${arch}` 在不同 Linux 格式中拼写相同。
 
 改名时有三条硬约束，`scripts/pr/release-workflow.test.ts` 会按 electron-updater 的挑包逻辑逐一验证：
 
@@ -331,7 +331,7 @@ Windows 签名走 SignPath，审批通过前默认关闭：tag 推送、手动�
 - 设为 `true`：要求 `SIGNPATH_*` 变量和 `SIGNPATH_API_TOKEN` 齐全，非草稿发布缺配置时拒绝发布。
 - 手动运行 `Release Desktop` 时，`windows_signing` 输入可以临时改写：`auto` 跟随变量，`unsigned` 本次不签，`signed` 本次一定签（配置不全直接失败），用来在打开变量前先拿草稿试签。
 
-打开签名前，先把 SignPath 后台的 installer artifact configuration 改成和 `.github/signpath/windows-installer.xml` 一致（匹配 `EchoFlow-Code-*-win-*.exe`），再用草稿试签一次。只要还可能发布未签名的 Windows 包，就不要在 `desktop/package.json` 里加 `publisherName` 或 `verifyUpdateCodeSignature`：加了之后，用该配置构建的客户端会拒收之后所有未签名的更新，而且无法自愈。
+打开签名前，先把 SignPath 后台的 installer artifact configuration 改成和 `.github/signpath/windows-installer.xml` 一致（匹配 `EchoFlow-AgentMates-*-win-*.exe`），再用草稿试签一次。只要还可能发布未签名的 Windows 包，就不要在 `desktop/package.json` 里加 `publisherName` 或 `verifyUpdateCodeSignature`：加了之后，用该配置构建的客户端会拒收之后所有未签名的更新，而且无法自愈。
 
 application artifact configuration 也须与 `.github/signpath/windows-application.xml` 同步：除主程序与 sidecar，还包含从源码构建的 `agent-desktop.exe`。签名开启时，工作流会送签、恢复并验证这三个可执行文件后再制作安装包。添加原生运行组件后，应先同步 SignPath 后台配置并进行草稿试签；仅签安装包不会给内部的运行组件补签。
 

@@ -81,8 +81,8 @@ describe('DesktopUiPreferencesService', () => {
     expect(result.preferences).toEqual({
       schemaVersion: 7,
       profile: {
-        displayName: 'EchoFlow Code',
-        subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+        displayName: 'EchoFlow AgentMates',
+        subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates',
         avatarFile: null,
         avatarUpdatedAt: null,
       },
@@ -161,9 +161,9 @@ describe('DesktopUiPreferencesService', () => {
   })
 
   test.each([
-    [{ subtitle: 'operator.example' }, { displayName: 'EchoFlow Code', subtitle: 'operator.example' }],
-    [{ displayName: 'Local Operator' }, { displayName: 'Local Operator', subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode' }],
-    [{ displayName: '   ', subtitle: 42 }, { displayName: 'EchoFlow Code', subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode' }],
+    [{ subtitle: 'operator.example' }, { displayName: 'EchoFlow AgentMates', subtitle: 'operator.example' }],
+    [{ displayName: 'Local Operator' }, { displayName: 'Local Operator', subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates' }],
+    [{ displayName: '   ', subtitle: 42 }, { displayName: 'EchoFlow AgentMates', subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates' }],
   ])('fills only missing or invalid profile fields: %j', async (profile, expected) => {
     await fs.mkdir(path.join(tmpDir, 'echoflow-code'), { recursive: true })
     await fs.writeFile(path.join(tmpDir, 'echoflow-code', 'desktop-ui.json'), JSON.stringify({ schemaVersion: 4, profile }))
@@ -267,8 +267,8 @@ describe('DesktopUiPreferencesService', () => {
       schemaVersion: 7,
       futureField: { keep: true },
       profile: {
-        displayName: 'EchoFlow Code',
-        subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+        displayName: 'EchoFlow AgentMates',
+        subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates',
         avatarFile: null,
         avatarUpdatedAt: null,
       },
@@ -290,8 +290,8 @@ describe('DesktopUiPreferencesService', () => {
       schemaVersion: 7,
       futureField: { keep: true },
       profile: {
-        displayName: 'EchoFlow Code',
-        subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+        displayName: 'EchoFlow AgentMates',
+        subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates',
         avatarFile: null,
         avatarUpdatedAt: null,
       },
@@ -322,7 +322,7 @@ describe('DesktopUiPreferencesService', () => {
 
     expect(result.exists).toBe(false)
     expect(result.preferences.sidebar.hiddenProjects).toEqual([])
-    expect(result.preferences.profile.displayName).toBe('EchoFlow Code')
+    expect(result.preferences.profile.displayName).toBe('EchoFlow AgentMates')
     expect(result.preferences.pet).toEqual(DEFAULT_PET_PREFERENCES)
     expect(result.preferences.projectDisplayNames).toEqual({})
     expect(files.some((name) => name.startsWith('desktop-ui.json.invalid-'))).toBe(true)
@@ -730,8 +730,8 @@ describe('desktop UI preferences API', () => {
       preferences: {
         schemaVersion: 7,
         profile: {
-          displayName: 'EchoFlow Code',
-          subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+          displayName: 'EchoFlow AgentMates',
+          subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -759,8 +759,8 @@ describe('desktop UI preferences API', () => {
       preferences: {
         schemaVersion: 7,
         profile: {
-          displayName: 'EchoFlow Code',
-          subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+          displayName: 'EchoFlow AgentMates',
+          subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -954,7 +954,7 @@ describe('desktop UI preferences API', () => {
     const response = await handleDesktopUiApi(request.req, request.url, request.segments)
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({
-      profile: { displayName: 'EchoFlow Code', subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode', avatarDataUrl: null },
+      profile: { displayName: 'EchoFlow AgentMates', subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates', avatarDataUrl: null },
     })
   })
 

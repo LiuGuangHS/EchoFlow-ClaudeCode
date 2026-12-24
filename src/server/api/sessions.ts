@@ -111,6 +111,7 @@ import { localIndexCoordinator } from '../services/localIndex/coordinator.js'
 import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
 import { isPetAccessAuthorized } from '../localAccessAuth.js'
 import { PET_SESSION_LIMIT } from '../petAccessPolicy.js'
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 const DEFAULT_GIT_INFO_COMMAND_TIMEOUT_MS = 3_000
 
@@ -1833,7 +1834,7 @@ export function sameResolvedPath(
 }
 
 function getGitInfoCommandTimeoutMs(): number {
-  const raw = process.env.CC_HAHA_GIT_INFO_TIMEOUT_MS
+  const raw = readLegacyProductEnv('GIT_INFO_TIMEOUT_MS')
   if (!raw) return DEFAULT_GIT_INFO_COMMAND_TIMEOUT_MS
   const parsed = Number(raw)
   return Number.isFinite(parsed) && parsed > 0

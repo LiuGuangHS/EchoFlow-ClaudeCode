@@ -171,7 +171,7 @@ describe('Electron updater service', () => {
 
   it('skips electron-updater when packaged update config is absent', async () => {
     const localUpdater = fakeUpdater()
-    const tempDir = mkdtempSync(join(tmpdir(), 'cc-haha-updater-'))
+    const tempDir = mkdtempSync(join(tmpdir(), 'agentmates-updater-'))
     try {
       const service = new ElectronUpdaterService(localUpdater, undefined, {
         updateConfigPath: join(tempDir, 'app-update.yml'),
@@ -631,7 +631,7 @@ describe('Electron updater service', () => {
 
     const env: NodeJS.ProcessEnv = {
       CLAUDE_CONFIG_DIR: 'E:\\cc-haha-data',
-      CC_HAHA_APP_PORTABLE_DIR: '1',
+      ECHOFLOW_APP_PORTABLE_DIR: '1',
       WEBVIEW2_USER_DATA_FOLDER: 'E:\\cc-haha-data\\EBWebView',
       APPDATA: 'C:\\Users\\someone\\AppData\\Roaming',
     }

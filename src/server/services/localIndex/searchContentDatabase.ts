@@ -2,7 +2,7 @@ import { statSync } from 'node:fs'
 import { join } from 'node:path'
 import { Database } from 'bun:sqlite'
 import { closeIndexConnection } from './database.js'
-import { getCcHahaDir, getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
+import { getInternalStorageDir, getClaudeConfigHomeDir } from '../../../utils/envUtils.js'
 import {
   LOCAL_INDEX_BUSY_TIMEOUT_MS,
   prepareManagedDatabasePath,
@@ -70,7 +70,7 @@ const NESTED_TRANSACTION_ERROR =
   'Search content transactions cannot be nested'
 
 export function getSearchContentDatabasePath(): string {
-  return join(getCcHahaDir(), 'db', 'search-index-v1.sqlite')
+  return join(getInternalStorageDir(), 'db', 'search-index-v1.sqlite')
 }
 
 function fileSize(path: string): number {

@@ -8,6 +8,7 @@ import { adapterMigrationLifecycle } from './migration-lifecycle.js'
 
 import WebSocket from 'ws'
 import { currentInboundPowerLease } from './inbound-power-activity.js'
+import { readLegacyProductEnv } from '../../src/shared/brandCompatibility'
 
 /** Attachment reference — mirrors src/server/ws/events.ts AttachmentRef.
  *  The server will either (a) write base64 `data` to
@@ -129,7 +130,7 @@ export class WsBridge {
   constructor(
     serverUrl: string,
     platform: string,
-    localAccessToken = process.env.CC_HAHA_LOCAL_ACCESS_TOKEN,
+    localAccessToken = readLegacyProductEnv('LOCAL_ACCESS_TOKEN'),
     options: WsBridgeOptions = {},
   ) {
     this.serverUrl = serverUrl.replace(/\/$/, '')

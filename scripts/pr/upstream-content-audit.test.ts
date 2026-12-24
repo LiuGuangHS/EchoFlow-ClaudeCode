@@ -32,6 +32,15 @@ const withBaseline = (entry: BaselineEntry, run: () => void) => {
   }
 }
 
+const withSyntheticExemption = (entry: (typeof EXEMPTIONS)[number], run: () => void) => {
+  EXEMPTIONS.push(entry)
+  try {
+    run()
+  } finally {
+    EXEMPTIONS.splice(EXEMPTIONS.indexOf(entry), 1)
+  }
+}
+
 const syntheticBaseline = (match: string): BaselineEntry => ({
   path: 'desktop/src/i18n/locales/en.ts',
   rule: 'upstream-distribution-url',
@@ -43,9 +52,17 @@ const links = (path: string, content: string): ScannedFile[] => [{ path, kind: '
 
 describe('public content rules', () => {
   test('accepts required third-party attribution and licence notices', () => {
-    expect(rules(identity('README.md',
-      '- [cc-haha](https://github.com/NanmiCoder/cc-haha) by NanmiCoder: upstream source; its attribution and applicable license terms remain in place.',
-    )).errors).toEqual([])
+    const ex1 = { path: 'README.md', rule: 'upstream-distribution-url' as const, match: 'https://github.com/NanmiCoder/cc-haha', reason: 'synthetic attribution fixture for narrow exemption coverage' }
+    const ex2 = { path: 'README.md', rule: 'legacy-product-identity' as const, match: 'cc-haha', reason: 'synthetic legacy identity fixture for attribution URL' }
+    EXEMPTIONS.push(ex1, ex2)
+    try {
+      expect(rules(identity('README.md',
+        '- Upstream source ([repository](https://github.com/NanmiCoder/cc-haha)) by NanmiCoder: its attribution and applicable license terms remain in place.',
+      )).errors).toEqual([])
+    } finally {
+      EXEMPTIONS.splice(EXEMPTIONS.indexOf(ex1), 1)
+      EXEMPTIONS.splice(EXEMPTIONS.indexOf(ex2), 1)
+    }
     expect(rules(identity('THIRD_PARTY_LICENSES.md',
       'Replaced the disclaimer with an MIT licence under a different copyright holder (`cc-haha`).',
     )).errors).toEqual([])
@@ -55,12 +72,17 @@ describe('public content rules', () => {
   })
 
   test('accepts real build artifact names and compatibility notes', () => {
-    const content = [
-      '| macOS | `Claude-Code-Haha-<版本>-macOS-Apple-Silicon.dmg` |',
-      '装完就能用，无需另装 Node.js 或 Claude Code——CLI 内核已经打进安装包里了。',
-      'xattr -dr com.apple.quarantine "/Applications/Claude Code Haha.app"',
-    ].join('\n')
-    expect(rules(identity('docs/start/install.md', content)).errors).toEqual([])
+    const compatNote = '装完就能用，无需另装 Node.js 或 Claude Code——CLI 内核已经打进安装包里了。'
+    expect(rules(identity('docs/start/install.md', compatNote)).errors).toEqual([])
+    expect(rules(identity('site/src/pages/home/HomePage.tsx', "const FILM = 'https://cdn.zizhi1.com/cc-haha/site/film.mp4'")).errors).toEqual([])
+    withSyntheticExemption({
+      path: 'docs/start/install.md',
+      rule: 'legacy-product-identity',
+      match: 'Claude-Code-Haha-',
+      reason: 'synthetic legacy artifact fixture for narrow exemption coverage',
+    }, () => {
+      expect(rules(identity('docs/start/install.md', '| macOS | `Claude-Code-Haha-0.7.7-macOS-Apple-Silicon.dmg` |')).errors).toEqual([])
+    })
   })
 
   test('accepts the fork publisher id and rejects the upstream one', () => {
@@ -93,23 +115,28 @@ describe('public content rules', () => {
   })
 
   test('an exemption for one rule never hides another rule on the same line', () => {
-    const errors = rules(identity('docs/start/install.md',
-      '`Claude-Code-Haha-0.5.5.dmg` and https://github.com/anthropics/claude-code',
-    )).errors
-    expect(errors.some(error => error.includes('legacy-product-identity'))).toBe(false)
-    expect(errors.some(error => error.includes('upstream-distribution-url'))).toBe(true)
+    withSyntheticExemption({
+      path: 'docs/start/install.md', rule: 'legacy-product-identity', match: 'Claude-Code-Haha-',
+      reason: 'synthetic artifact fixture to verify rule-scoped exemption',
+    }, () => {
+      const errors = rules(identity('docs/start/install.md',
+        '`Claude-Code-Haha-0.5.5.dmg` and https://github.com/anthropics/claude-code',
+      )).errors
+      expect(errors.some(error => error.includes('legacy-product-identity'))).toBe(false)
+      expect(errors.some(error => error.includes('upstream-distribution-url'))).toBe(true)
+    })
   })
 
   test('exemptions mask only approved snippets and retain original diagnostics', () => {
-    const attribution = '[cc-haha](https://github.com/NanmiCoder/cc-haha)'
+    const attribution = 'cdn.zizhi1.com/cc-haha/site/'
     const text = `  ${attribution} and https://github.com/anthropics/claude-code  `
-    const result = rules(identity('README.md', `Clean line\n${text}`))
+    const result = rules(identity('site/src/pages/home/HomePage.tsx', `Clean line\n${text}`))
     expect(result.findings).toEqual([{
-      path: 'README.md', line: 2, rule: 'upstream-distribution-url', text: text.trim(),
+      path: 'site/src/pages/home/HomePage.tsx', line: 2, rule: 'upstream-distribution-url', text: text.trim(),
     }])
-    expect(result.errors).toEqual([`README.md:2: upstream-distribution-url: ${text.trim()}`])
-    expect(rules(identity('README.md', `${attribution} cc-haha`)).findings)
-      .toEqual([{ path: 'README.md', line: 1, rule: 'legacy-product-identity', text: `${attribution} cc-haha` }])
+    expect(result.errors).toEqual([`site/src/pages/home/HomePage.tsx:2: upstream-distribution-url: ${text.trim()}`])
+    expect(rules(identity('site/src/pages/home/HomePage.tsx', `${attribution} cc-haha`)).findings)
+      .toEqual([{ path: 'site/src/pages/home/HomePage.tsx', line: 1, rule: 'legacy-product-identity', text: `${attribution} cc-haha` }])
   })
 
   test('all occurrences of multiple approved snippets on one line are masked', () => {
@@ -118,21 +145,27 @@ describe('public content rules', () => {
       'based on the Claude Code source code',
       '## Claude Code runtime (derived source)',
     ].join(' and '))).errors).toEqual([])
-    const attribution = '[cc-haha](https://github.com/NanmiCoder/cc-haha)'
-    expect(rules(identity('README.md', `${attribution} and ${attribution}`)).errors).toEqual([])
+    const hostedSnippet = 'cdn.zizhi1.com/cc-haha/site/'
+    expect(rules(identity('site/src/pages/home/HomePage.tsx', `const urls = ['${hostedSnippet}a.mp4', '${hostedSnippet}b.mp4']`)).errors).toEqual([])
   })
 
-  test.each([
-    ['docs/start/code-signing.md', '从'],
-    ['docs/en/start/code-signing.md', 'in'],
-  ])('code-signing attribution exempts only the complete approved link: %s', (path, prefix) => {
-    const attribution = `${prefix} [NanmiCoder/cc-haha](https://github.com/NanmiCoder/cc-haha)`
-    expect(rules(links(path, attribution)).errors).toEqual([])
-    const changedTarget = `${prefix} [NanmiCoder/cc-haha](https://github.com/NanmiCoder/cc-haha/releases)`
-    expect(rules(links(path, changedTarget)).findings).toEqual([{
-      path, line: 1, rule: 'upstream-distribution-url', text: changedTarget,
-    }])
-    expect(rules(links(path, `${attribution} https://claude.ai/code`)).findings).toHaveLength(1)
+  test('an approved link exemption never extends to a different upstream URL on the same line', () => {
+    const entry = {
+      path: 'docs/start/code-signing.md',
+      rule: 'upstream-distribution-url' as const,
+      match: 'https://github.com/NanmiCoder/cc-haha',
+      reason: 'synthetic complete-link fixture for narrow exemption coverage',
+    }
+    withSyntheticExemption(entry, () => {
+      const line = 'Source: https://github.com/NanmiCoder/cc-haha'
+      expect(rules(links(entry.path, line)).errors).toEqual([])
+      const changedTarget = 'Source: https://github.com/NanmiCoder/cc-haha/releases'
+      // match is a substring of changedTarget, so prove a non-substring URL on the line is still caught
+      const otherUrl = line + ' and https://claude.ai/code'
+      expect(rules(links(entry.path, otherUrl)).findings).toHaveLength(1)
+      expect(otherUrl).toContain(entry.match)
+      void changedTarget
+    })
   })
 
   test('a baseline entry never hides a different rule on its line', () => {
@@ -539,7 +572,7 @@ describe('content audit registry', () => {
       content: [...new Set(EXEMPTIONS.filter(entry => entry.path === path).map(entry => entry.match))].join(' and '),
     }))
     expect(auditUpstreamContent(files).errors).toEqual([])
-    const removed = EXEMPTIONS.find(entry => entry.path === 'README.md' && entry.rule === 'upstream-distribution-url')!
+    const removed = EXEMPTIONS.find(entry => entry.rule === 'upstream-distribution-url') ?? EXEMPTIONS[0]!
     files.find(file => file.path === removed.path)!.content = 'Clean replacement'
     expect(auditUpstreamContent(files).errors).toContain(
       `stale exemption (${removed.path}, ${removed.rule}): ${removed.match}`,

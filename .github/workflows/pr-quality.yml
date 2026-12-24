@@ -120,6 +120,9 @@ jobs:
       - name: Check product identity
         run: bun run check:product-identity
 
+      - name: Check unified brand policy
+        run: bun run check:brand-policy
+
       - name: Audit public product content
         run: bun run check:upstream-content
 

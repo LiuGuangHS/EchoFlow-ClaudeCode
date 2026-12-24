@@ -1,5 +1,6 @@
 import { getBaseUrl } from '../api/client'
 import { filesystemImageUrl, isAbsoluteLocalPath } from './handlePreviewLink'
+import { LEGACY_INTERNAL_DIRNAMES } from '../../../src/shared/brandCompatibility'
 
 /**
  * Extensions that count as an inline image attachment.
@@ -18,7 +19,8 @@ export function isInlineImagePath(pathOrName: string | undefined): boolean {
 
 /** Host-managed ImageGen results already render through their dedicated result card. */
 export function isManagedGeneratedImagePath(filePath: string): boolean {
-  return /(?:^|\/)cc-haha\/generated-images\//.test(filePath.replaceAll('\\', '/'))
+  const normalized = filePath.replaceAll('\\', '/')
+  return /(?:^|\/)echoflow-code\/generated-images\//.test(normalized) || normalized.includes(`/${LEGACY_INTERNAL_DIRNAMES[0]}/generated-images/`)
 }
 
 /** Serves a local absolute image path through the local server. */

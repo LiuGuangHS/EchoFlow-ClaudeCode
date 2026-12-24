@@ -2,8 +2,8 @@ const { withMainApplication } = require('expo/config-plugins')
 
 const moduleImport =
   'import com.facebook.react.modules.websocket.WebSocketModule'
-const startMarker = '// cc-haha: pinned WebSocket origin (begin)'
-const endMarker = '// cc-haha: pinned WebSocket origin (end)'
+const startMarker = '// agentmates: pinned WebSocket origin (begin)'
+const endMarker = '// agentmates: pinned WebSocket origin (end)'
 const failure = (detail) =>
   new Error(
     `withPinnedWebSockets: ${detail}. Refusing to generate Android with redirectable WebSockets.`

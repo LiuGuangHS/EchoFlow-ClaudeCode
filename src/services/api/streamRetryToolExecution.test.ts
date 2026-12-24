@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
 import type { QueryParams } from '../../query.js'
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 // The first response dies after its tool call already completed in the stream.
 // The re-sent request must run that tool exactly once, through the real query
@@ -13,7 +14,7 @@ import type { QueryParams } from '../../query.js'
 const scenarios = ['chat-error-after-finish', 'anthropic-eof-after-tool', 'chat-truncated-mid-tool'] as const
 type Scenario = typeof scenarios[number]
 const resultPrefix = 'STREAM_RETRY_TOOL_RESULT:'
-const childScenario = process.env.CC_HAHA_STREAM_RETRY_TOOL_SCENARIO
+const childScenario = readLegacyProductEnv('STREAM_RETRY_TOOL_SCENARIO')
 
 // Loading the real query graph in a shared Bun test process can cache runtime
 // modules before later mock.module tests install their fixtures, so every
@@ -145,7 +146,7 @@ for (const scenario of scenarios) {
     const child = Bun.spawn([process.execPath, '--no-env-file', 'test', fileURLToPath(import.meta.url)], {
       cwd: root,
       env: createSandboxedTestEnvironment(root, {
-        CC_HAHA_STREAM_RETRY_TOOL_SCENARIO: scenario,
+        ECHOFLOW_STREAM_RETRY_TOOL_SCENARIO: scenario,
         NODE_ENV: 'production',
         CLAUDE_CODE_SIMPLE: '1',
         CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',

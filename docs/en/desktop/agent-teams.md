@@ -1,13 +1,13 @@
 ---
 title: Agent Teams workbench
 nav_title: Agent Teams
-description: The EchoFlow Code Agent Teams workbench: see team members, shared tasks, communication and dependencies in one place, with blocked tasks flagged.
+description: The EchoFlow AgentMates Agent Teams workbench: see team members, shared tasks, communication and dependencies in one place, with blocked tasks flagged.
 order: 4
 ---
 
 # Agent Teams workbench
 
-Agent Teams is EchoFlow Code's multi-agent collaboration workbench, bringing team members, shared tasks, member communication, and task dependencies into one view. Use it for work that needs distinct roles and ongoing coordination, such as research, implementation, testing, and review. See who is working or blocked by a prerequisite, then open member run history to investigate. It is more than an ordinary Subagent list.
+Agent Teams is EchoFlow AgentMates's multi-agent collaboration workbench, bringing team members, shared tasks, member communication, and task dependencies into one view. Use it for work that needs distinct roles and ongoing coordination, such as research, implementation, testing, and review. See who is working or blocked by a prerequisite, then open member run history to investigate. It is more than an ordinary Subagent list.
 
 ## When to use it
 

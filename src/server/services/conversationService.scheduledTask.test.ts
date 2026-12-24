@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ConversationService, ControlRequestOutcomeUnknownError } from './conversationService.js'
 import { resetTerminalShellEnvironmentCacheForTests } from '../../utils/terminalShellEnvironment.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 describe('scheduled turn network refresh', () => {
   let directory: string
@@ -13,9 +14,9 @@ describe('scheduled turn network refresh', () => {
   beforeEach(async () => {
     directory = await mkdtemp(join(tmpdir(), 'scheduled-network-'))
     previousConfig = process.env.CLAUDE_CONFIG_DIR
-    previousShellEnv = process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV
+    previousShellEnv = readLegacyProductEnv('DISABLE_TERMINAL_SHELL_ENV')
     process.env.CLAUDE_CONFIG_DIR = directory
-    process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV = '1'
+    process.env.ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV = '1'
     resetTerminalShellEnvironmentCacheForTests()
     await settings()
   })
@@ -23,8 +24,8 @@ describe('scheduled turn network refresh', () => {
   afterEach(async () => {
     if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
     else process.env.CLAUDE_CONFIG_DIR = previousConfig
-    if (previousShellEnv === undefined) delete process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV
-    else process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV = previousShellEnv
+    if (previousShellEnv === undefined) deleteEnvWithLegacy(process.env, 'DISABLE_TERMINAL_SHELL_ENV')
+    else process.env.ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV = previousShellEnv
     resetTerminalShellEnvironmentCacheForTests()
     await rm(directory, { recursive: true, force: true })
   })

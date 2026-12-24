@@ -22,11 +22,11 @@ describe('Windows installer recovery prerequisites', () => {
     })
     try {
       mkdirSync(assets, { recursive: true })
-      for (const [, suffix] of checks.run.matchAll(/"EchoFlow-Code-\$\{APP_VERSION\}-([^"]+)"/g)) {
-        writeFileSync(path.join(assets, `EchoFlow-Code-${version}-${suffix}`), 'asset')
+      for (const [, suffix] of checks.run.matchAll(/"EchoFlow-AgentMates-\$\{APP_VERSION\}-([^"]+)"/g)) {
+        writeFileSync(path.join(assets, `EchoFlow-AgentMates-${version}-${suffix}`), 'asset')
       }
       expect(run().status).toBe(0)
-      const blockmap = path.join(assets, `EchoFlow-Code-${version}-win-arm64.exe.blockmap`)
+      const blockmap = path.join(assets, `EchoFlow-AgentMates-${version}-win-arm64.exe.blockmap`)
       writeFileSync(blockmap, '')
       expect(run().status).toBe(1)
       writeFileSync(blockmap, 'asset')
@@ -96,11 +96,11 @@ describe('Windows installer recovery prerequisites', () => {
   test('checks both package aliases before taking the branded-profile fast path', () => {
     const hook = readFileSync('desktop/build/installer.nsh', 'utf8').replace(/\r\n/g, '\n')
     const helper = readFileSync('desktop/build/recover-legacy-install-data.ps1', 'utf8')
-    const fastPath = hook.match(/Function CcHahaCanSkipLegacyRecovery\r?\n([\s\S]*?)FunctionEnd/)?.[1] ?? ''
+    const fastPath = hook.match(/Function AgentMatesCanSkipLegacyRecovery\r?\n([\s\S]*?)FunctionEnd/)?.[1] ?? ''
     expect(hook).toContain('!include "${BUILD_RESOURCES_DIR}\\product-identity.generated.nsh"')
     for (const root of ['$R1', '$R2']) {
-      for (const name of ['ECHOFLOW_PRODUCT_SLUG', 'ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME']) {
-        expect(fastPath).toContain(`Push "${root}\\\${${name}}"\n  Push ""\n  Call CcHahaIsAbsentOrEmptyDirectory\n  Pop $R3\n  StrCmp $R3 "1" 0 cc_haha_skip_recovery_done`)
+      for (const name of ['ECHOFLOW_PRODUCT_SLUG', 'ECHOFLOW_LEGACY_SLUG_PROFILE_NAME', 'ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME']) {
+        expect(fastPath).toContain(`Push "${root}\\\${${name}}"\n  Push ""\n  Call AgentMatesIsAbsentOrEmptyDirectory\n  Pop $R3\n  StrCmp $R3 "1" 0 agentmates_skip_recovery_done`)
       }
     }
     expect(hook).toContain('-DesktopPackageName "${ECHOFLOW_PRODUCT_SLUG}" -LegacyDesktopPackageName "${ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME}"')
@@ -114,7 +114,7 @@ describe('Windows installer recovery prerequisites', () => {
     const helper = readFileSync('desktop/build/recover-legacy-install-data.ps1', 'utf8')
     expect(hook).toContain('ReadEnvStr $R2 LOCALAPPDATA')
     for (const root of ['$R1', '$R2']) {
-      expect(hook).toContain(`IfFileExists "${root}\\\${ECHOFLOW_PRODUCT_NAME}\\data-migration-v1.json" cc_haha_skip_recovery_done`)
+      expect(hook).toContain(`IfFileExists "${root}\\\${ECHOFLOW_PRODUCT_NAME}\\data-migration-v1.json" agentmates_skip_recovery_done`)
     }
     expect(hook).toContain('-LocalUserDataDir "$R2\\${ECHOFLOW_PRODUCT_NAME}"')
     expect(helper).toContain('function Resolve-UserDataDirectory')
@@ -245,10 +245,10 @@ describe('Windows installer recovery prerequisites', () => {
 
   test('allows a populated implicit-default profile only after proving mode absence and a normal directory', () => {
     const hook = readFileSync('desktop/build/installer.nsh', 'utf8')
-    const fastPath = hook.match(/Function CcHahaCanSkipLegacyRecovery\r?\n([\s\S]*?)FunctionEnd/)?.[1] ?? ''
-    expect(fastPath).toContain('cc_haha_check_profile_default:')
+    const fastPath = hook.match(/Function AgentMatesCanSkipLegacyRecovery\r?\n([\s\S]*?)FunctionEnd/)?.[1] ?? ''
+    expect(fastPath).toContain('agentmates_check_profile_default:')
     expect(fastPath).toContain('GetFileAttributesW(w "$R3\\${ECHOFLOW_PRODUCT_NAME}\\app-mode.json")')
-    expect(fastPath).toMatch(/cc_haha_profile_mode_missing:[\s\S]*StrCmp \$R1 2 0 cc_haha_skip_recovery_done[\s\S]*IntOp \$R5 \$R5 & 0x410[\s\S]*StrCmp \$R5 16 0 cc_haha_skip_recovery_done/)
+    expect(fastPath).toMatch(/agentmates_profile_mode_missing:[\s\S]*StrCmp \$R1 2 0 agentmates_skip_recovery_done[\s\S]*IntOp \$R5 \$R5 & 0x410[\s\S]*StrCmp \$R5 16 0 agentmates_skip_recovery_done/)
   })
 
   test('reports elevated installer refusal separately from profile branch coverage', () => {
@@ -328,7 +328,7 @@ function Remove-Item {
   Microsoft.PowerShell.Management\\Remove-Item -LiteralPath $LiteralPath -Recurse -Force -ErrorAction Stop
 }
 foreach ($cleanupScenario in @('transient', 'permanent')) {
-  $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('cc-haha-installer-smoke-' + [guid]::NewGuid().ToString('N'))
+  $testRoot = Join-Path ([IO.Path]::GetTempPath()) ('agentmates-installer-smoke-' + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Path $testRoot | Out-Null
   Set-Content -LiteralPath (Join-Path $testRoot 'sentinel.txt') -Value 'fixture-only'
   $attempts = 0
@@ -409,8 +409,8 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
   test('selects exactly one current Windows artifact for the requested architecture', () => {
     const smoke = readFileSync('desktop/scripts/windows-installer-smoke.ps1', 'utf8')
     const config = JSON.parse(readFileSync('desktop/package.json', 'utf8'))
-    expect(config.build.artifactName).toBe('EchoFlow-Code-${version}-${os}-${arch}.${ext}')
-    expect(smoke).toContain('"EchoFlow-Code-*-win-$Arch.exe"')
+    expect(config.build.artifactName).toBe('EchoFlow-AgentMates-${version}-${os}-${arch}.${ext}')
+    expect(smoke).toContain('"EchoFlow-AgentMates-*-win-$Arch.exe"')
     expect(smoke).toContain('if ($installers.Count -ne 1)')
     expect(smoke).not.toContain('Claude-Code-Haha-*-Windows-')
   })
@@ -446,38 +446,38 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
   test('skips PowerShell only for a proven default per-user installation', () => {
     const installerHook = readFileSync('desktop/build/installer.nsh', 'utf8')
     const fastPathStart = installerHook.indexOf(
-      'Function CcHahaCanSkipLegacyRecovery',
+      'Function AgentMatesCanSkipLegacyRecovery',
     )
     const recoveryCall = installerHook.indexOf(
-      'UAC_AsUser_Call Function CcHahaRecoverLegacy',
+      'UAC_AsUser_Call Function AgentMatesRecoverLegacy',
     )
 
     expect(fastPathStart).toBeGreaterThan(-1)
     expect(fastPathStart).toBeLessThan(recoveryCall)
     expect(installerHook).toMatch(
-      /Function CcHahaCanSkipLegacyRecovery[\s\S]*\$8 != "trusted-user"/,
+      /Function AgentMatesCanSkipLegacyRecovery[\s\S]*\$8 != "trusted-user"/,
     )
     expect(installerHook).toMatch(
-      /StrCpy \$8 "trusted-user"[\s\S]*UAC_IsAdmin[\s\S]*StrCpy \$8 "untrusted-elevated"[\s\S]*UAC_IsInnerInstance[\s\S]*StrCpy \$8 "trusted-uac-outer"[\s\S]*Call CcHahaCanSkipLegacyRecovery/,
+      /StrCpy \$8 "trusted-user"[\s\S]*UAC_IsAdmin[\s\S]*StrCpy \$8 "untrusted-elevated"[\s\S]*UAC_IsInnerInstance[\s\S]*StrCpy \$8 "trusted-uac-outer"[\s\S]*Call AgentMatesCanSkipLegacyRecovery/,
     )
     expect(installerHook).toContain(
-      '$ccHahaPerUserInstallLocation == ""',
+      '$agentMatesPerUserInstallLocation == ""',
     )
     expect(installerHook).toContain(
-      '$ccHahaPerMachineInstallLocation != ""',
+      '$agentMatesPerMachineInstallLocation != ""',
     )
     expect(installerHook).toContain(
-      '$ccHahaPerMachineUninstallString != ""',
+      '$agentMatesPerMachineUninstallString != ""',
     )
     expect(installerHook).toContain(
-      'StrCmp $ccHahaPerUserInstallLocation $INSTDIR',
+      'StrCmp $agentMatesPerUserInstallLocation $INSTDIR',
     )
     expect(installerHook).toContain('ReadEnvStr $R0 CLAUDE_CONFIG_DIR')
     expect(installerHook).toContain(
-      'IfFileExists "$ccHahaPerUserInstallLocation\\CLAUDE_CONFIG_DIR\\*.*"',
+      'IfFileExists "$agentMatesPerUserInstallLocation\\CLAUDE_CONFIG_DIR\\*.*"',
     )
-    const strictDefault = installerHook.match(/Function CcHahaIsStrictDefaultMode\r?\n([\s\S]*?)FunctionEnd/)?.[1] ?? ''
-    const fastPath = installerHook.match(/Function CcHahaCanSkipLegacyRecovery\r?\n([\s\S]*?)FunctionEnd/)?.[1] ?? ''
+    const strictDefault = installerHook.match(/Function AgentMatesIsStrictDefaultMode\r?\n([\s\S]*?)FunctionEnd/)?.[1] ?? ''
+    const fastPath = installerHook.match(/Function AgentMatesCanSkipLegacyRecovery\r?\n([\s\S]*?)FunctionEnd/)?.[1] ?? ''
     expect(strictDefault).toMatch(/FileOpen \$\w+ \$\w+ r/)
     expect(strictDefault).toContain('\'{$\\n\'')
     expect(strictDefault).toContain('\'  "mode": "default",$\\n\'')
@@ -490,11 +490,11 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
       expect(fastPath).toContain(`StrCpy $R3 ${root}`)
     }
     expect(fastPath).toContain('Push "$R3\\${ECHOFLOW_PRODUCT_NAME}\\app-mode.json"')
-    expect(fastPath.match(/Call CcHahaIsStrictDefaultMode/g)).toHaveLength(1)
-    expect(fastPath).not.toContain('IfFileExists "$R2\\${ECHOFLOW_PRODUCT_NAME}\\app-mode.json" cc_haha_skip_recovery_done')
-    expect(fastPath).toContain('Push "$R2\\${ECHOFLOW_PRODUCT_NAME}\\${ECHOFLOW_PRODUCT_SLUG}\\migrations"\n  Push "writers"\n  Call CcHahaIsAbsentOrEmptyDirectory\n  Pop $R3\n  StrCmp $R3 "1" 0 cc_haha_skip_recovery_done')
+    expect(fastPath.match(/Call AgentMatesIsStrictDefaultMode/g)).toHaveLength(1)
+    expect(fastPath).not.toContain('IfFileExists "$R2\\${ECHOFLOW_PRODUCT_NAME}\\app-mode.json" agentmates_skip_recovery_done')
+    expect(fastPath).toContain('Push "$R2\\${ECHOFLOW_PRODUCT_NAME}\\${ECHOFLOW_PRODUCT_CONFIG_DIR}\\migrations"\n  Push "writers"\n  Call AgentMatesIsAbsentOrEmptyDirectory\n  Pop $R3\n  StrCmp $R3 "1" 0 agentmates_skip_recovery_done')
     expect(installerHook).toMatch(
-      /Call CcHahaCanSkipLegacyRecovery[\s\S]*No legacy data candidates found for the registered per-user installation[\s\S]*UAC_AsUser_Call Function CcHahaRecoverLegacy/,
+      /Call AgentMatesCanSkipLegacyRecovery[\s\S]*No legacy data candidates found for the registered per-user installation[\s\S]*UAC_AsUser_Call Function AgentMatesRecoverLegacy/,
     )
   })
 
@@ -505,7 +505,7 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
     )
     if (!existsSync(compiler)) throw new Error('Native recovery regression requires the cached NSIS compiler or CC_HAHA_TEST_MAKENSIS')
     const installer = readFileSync('desktop/build/installer.nsh', 'utf8')
-    const functions = ['CcHahaIsStrictDefaultMode', 'CcHahaIsAbsentOrEmptyDirectory', 'CcHahaCanSkipLegacyRecovery']
+    const functions = ['AgentMatesIsStrictDefaultMode', 'AgentMatesIsAbsentOrEmptyDirectory', 'AgentMatesCanSkipLegacyRecovery']
       .map(name => {
         const body = installer.match(new RegExp(`Function ${name}\\r?\\n[\\s\\S]*?FunctionEnd`))?.[0]
         if (!body) throw new Error(`Missing native function ${name}`)
@@ -513,8 +513,8 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
       }).join('\n')
     const root = mkdtempSync(path.join(tmpdir(), 'echoflow-nsis-recovery-'))
     const defaultMode = '{\n  "mode": "default",\n  "portable_dir": null\n}'
-    const identity = JSON.parse(readFileSync('product.json', 'utf8'))
-    const aliasScenarios = [identity.slug, identity.legacyDesktopPackageName].flatMap(name =>
+    const identity = JSON.parse(readFileSync('brand/product.json', 'utf8'))
+    const aliasScenarios = [identity.slug, 'echoflow-code', ...identity.legacyDesktopPackageNames].flatMap(name =>
       ['empty', 'default', 'portable', 'journal', 'file', 'junction'].map(state => `alias-${name}-${state}`))
     const scenarios = [
       'default', 'empty-other', 'absent-mode', 'implicit-default', 'implicit-default-empty-other',
@@ -536,8 +536,8 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
           if (kind === 'Roaming' && scenario.startsWith('local-')) continue
           const name = `${kind}-${scenario}`
           const fixture = path.join(root, name)
-          const selected = path.join(fixture, kind, 'EchoFlow Code')
-          const other = path.join(fixture, kind === 'Local' ? 'Roaming' : 'Local', 'EchoFlow Code')
+          const selected = path.join(fixture, kind, identity.name)
+          const other = path.join(fixture, kind === 'Local' ? 'Roaming' : 'Local', identity.name)
           const install = path.join(fixture, 'install')
           mkdirSync(selected, { recursive: true })
           mkdirSync(install, { recursive: true })
@@ -576,7 +576,7 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
           if (scenario === 'other-journal') writeFileSync(path.join(other, 'data-migration-v1.json'), '{}')
           if (scenario === 'journal-directory') mkdirSync(path.join(selected, 'data-migration-v1.json'))
           if (scenario.startsWith('local-')) {
-            const directory = path.join(fixture, 'Local', identity.name, identity.slug, 'migrations')
+            const directory = path.join(fixture, 'Local', identity.name, identity.configDir, 'migrations')
             mkdirSync(directory, { recursive: true })
             const writers = path.join(directory, 'writers')
             if (scenario === 'local-linked-writers') {
@@ -601,7 +601,7 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
             writeFileSync(path.join(install, 'CLAUDE_CONFIG_DIR', 'settings.json'), 'must survive')
           }
           if (scenario.startsWith('alias-')) {
-            const name = [identity.slug, identity.legacyDesktopPackageName].find(name => scenario.startsWith(`alias-${name}-`))!
+            const name = [identity.slug, 'echoflow-code', ...identity.legacyDesktopPackageNames].find(name => scenario.startsWith(`alias-${name}-`))!
             const state = scenario.slice(`alias-${name}-`.length)
             const alias = path.join(fixture, kind, name)
             if (state === 'file') writeFileSync(alias, 'not a directory')
@@ -622,9 +622,9 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
   System::Call 'kernel32::SetEnvironmentVariable(w "CLAUDE_CONFIG_DIR", w "${scenario === 'config-env' ? install : ''}")'
   System::Call 'kernel32::SetEnvironmentVariable(w "CC_HAHA_APP_PORTABLE_DIR", w "${scenario === 'managed-env' ? '1' : ''}")'
   StrCpy $INSTDIR "${install}"
-  StrCpy $ccHahaPerUserInstallLocation "${scenario === 'different-install' ? root : install}"
-  StrCpy $ccHahaPerMachineInstallLocation "${scenario === 'machine-install' ? install : ''}"
-  StrCpy $ccHahaPerMachineUninstallString "${scenario === 'machine-uninstaller' ? 'uninstall.exe' : ''}"
+  StrCpy $agentMatesPerUserInstallLocation "${scenario === 'different-install' ? root : install}"
+  StrCpy $agentMatesPerMachineInstallLocation "${scenario === 'machine-install' ? install : ''}"
+  StrCpy $agentMatesPerMachineUninstallString "${scenario === 'machine-uninstaller' ? 'uninstall.exe' : ''}"
   StrCpy $8 "${scenario === 'elevated' ? 'untrusted-elevated' : scenario === 'inner-uac' ? 'trusted-uac-outer' : 'trusted-user'}"
   ${scenario === 'locked-mode' ? `System::Call 'kernel32::CreateFileW(w "${modeFile}", i 0x80000000, i 0, p 0, i 3, i 0, p 0) p.s'\n  Pop $lockedHandle` : ''}
   StrCpy $R0 r0
@@ -637,7 +637,7 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
   StrCpy $R7 r7
   Push stack-sentinel
   ${errorFlag ? 'SetErrors' : 'ClearErrors'}
-  Call CcHahaCanSkipLegacyRecovery
+  Call AgentMatesCanSkipLegacyRecovery
   Pop $0
   StrCpy $1 0
   IfErrors 0 +2
@@ -663,9 +663,9 @@ Name "Isolated recovery fast-path regression"
 OutFile "${executable}"
 !include "LogicLib.nsh"
 !include "${path.resolve('desktop/build/product-identity.generated.nsh')}"
-Var ccHahaPerUserInstallLocation
-Var ccHahaPerMachineInstallLocation
-Var ccHahaPerMachineUninstallString
+Var agentMatesPerUserInstallLocation
+Var agentMatesPerMachineInstallLocation
+Var agentMatesPerMachineUninstallString
 Var traceHandle
 Var lockedHandle
 ${functions}
@@ -691,7 +691,7 @@ SectionEnd
   test('launches the fresh install twice at the isolated default storage root before seeding a legacy profile', () => {
     const smoke = readFileSync('desktop/scripts/windows-installer-smoke.ps1', 'utf8')
     const launch = smoke.match(/function Invoke-InstalledApplicationSmoke \{[\s\S]*?^\}/m)?.[0] ?? ''
-    expect(launch).toMatch(/Join-Path \$(?:localAppData|env:LOCALAPPDATA) (?:'EchoFlow Code'|\$productIdentity\.name)/)
+    expect(launch).toMatch(/Join-Path \$(?:localAppData|env:LOCALAPPDATA) (?:'EchoFlow AgentMates'|\$productIdentity\.name)/)
     expect(launch).toMatch(/\$serverStateFile = Join-Path \$configDir 'desktop-server-state\.json'/)
     expect(launch).toMatch(/Remove-Item Env:CLAUDE_CONFIG_DIR[^\r\n]*[\s\S]*Start-Process -FilePath \$FilePath/)
     expect(launch).not.toMatch(/\$env:CLAUDE_CONFIG_DIR\s*=/i)
@@ -743,8 +743,8 @@ SectionEnd
       return
     }
     const env = { APPDATA: path.join(root, 'Roaming'), LOCALAPPDATA: path.join(root, 'Local') }
-    const identity = JSON.parse(readFileSync('product.json', 'utf8'))
-    const legacy = path.join(env.APPDATA, identity.legacyDesktopPackageName)
+    const identity = JSON.parse(readFileSync('brand/product.json', 'utf8'))
+    const legacy = path.join(env.APPDATA, identity.legacyDesktopPackageNames[0])
     const portable = path.join(root, 'legacy portable data')
     const modeFile = path.join(legacy, 'app-mode.json')
     const mode = JSON.stringify({ mode: 'portable', portable_dir: portable })

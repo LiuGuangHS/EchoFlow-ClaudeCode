@@ -1,5 +1,6 @@
-export const OPENAI_CODEX_STREAM_MARKER_HEADER = 'x-cc-haha-openai-codex-stream'
-export const OPENAI_CODEX_FIRST_TOKEN_TIMEOUT_ENV = 'CC_HAHA_OPENAI_OAUTH_FIRST_TOKEN_TIMEOUT_MS'
+import { currentEnvName, LEGACY_INTERNAL_HEADERS } from '../../shared/brandCompatibility.js'
+export const OPENAI_CODEX_STREAM_MARKER_HEADER = 'x-agentmates-openai-codex-stream'
+export const OPENAI_CODEX_FIRST_TOKEN_TIMEOUT_ENV = currentEnvName('OPENAI_OAUTH_FIRST_TOKEN_TIMEOUT_MS')
 
 const DEFAULT_OPENAI_CODEX_FIRST_TOKEN_TIMEOUT_MS = 300_000
 
@@ -26,7 +27,7 @@ export function canRetryOpenAICodexStreamWithBufferedContent(
 }
 
 function isOpenAICodexStream(response: Response | undefined): boolean {
-  return response?.headers.get(OPENAI_CODEX_STREAM_MARKER_HEADER) === '1'
+  return (response?.headers.get(OPENAI_CODEX_STREAM_MARKER_HEADER) ?? response?.headers.get(LEGACY_INTERNAL_HEADERS.openaiCodexStream)) === '1'
 }
 
 function parsePositiveInteger(value: string | undefined): number | null {

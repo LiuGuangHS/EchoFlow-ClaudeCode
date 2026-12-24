@@ -48,7 +48,7 @@ async function callComputerUseAction(
 }
 
 beforeAll(async () => {
-  configDir = await mkdtemp(join(tmpdir(), 'cc-haha-computer-use-api-'))
+  configDir = await mkdtemp(join(tmpdir(), 'agentmates-computer-use-api-'))
   process.env.CLAUDE_CONFIG_DIR = configDir
   computerUseApi = await import('../api/computer-use.js')
 })
@@ -511,7 +511,7 @@ describe('runPipInstallWithFallback', () => {
 
   it.skipIf(process.platform === 'win32')('runs pip through the real command runner by default', async () => {
     const { runPipInstallWithFallback } = await importComputerUseApi()
-    const dir = await mkdtemp(join(tmpdir(), 'cc-haha-cu-pip-'))
+    const dir = await mkdtemp(join(tmpdir(), 'agentmates-cu-pip-'))
     const fakePython = join(dir, 'python')
     await writeFile(fakePython, '#!/bin/sh\necho "$@"\n', { mode: 0o755 })
 

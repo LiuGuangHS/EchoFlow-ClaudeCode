@@ -13,6 +13,7 @@ import { VoiceServiceError } from './services/voice/errors.js'
 import { VoiceProviderRegistry } from './services/voice/registry.js'
 import { VOICE_LIMITS, type SpeechProvider } from './services/voice/types.js'
 import { VoiceService } from './services/voice/voiceService.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../shared/brandCompatibility.js'
 
 const cleanups: Array<() => void> = []
 afterEach(() => { while (cleanups.length) cleanups.pop()!() })
@@ -25,8 +26,8 @@ function fixture(
   sockets: Pick<ConstructorParameters<typeof PublicAccessServer>[0], 'websocket' | 'terminateDeviceStreams'> = {} as never,
 ) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'remote-access-test-'))
-  const oldToken = process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-  process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'fixture-process-credential'
+  const oldToken = readLegacyProductEnv('LOCAL_ACCESS_TOKEN')
+  process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = 'fixture-process-credential'
   let clock = 1000
   const messages: unknown[] = []
   const storePath = path.join(dir, 'devices.json')
@@ -42,8 +43,8 @@ function fixture(
   const base = `http://127.0.0.1:${service.status().port}`
   cleanups.push(() => {
     service.disable()
-    if (oldToken === undefined) delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-    else process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = oldToken
+    if (oldToken === undefined) deleteEnvWithLegacy(process.env, 'LOCAL_ACCESS_TOKEN')
+    else process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = oldToken
     rmSync(dir, { recursive: true, force: true })
   })
   const control = async (route: string, body: unknown = {}, method = 'POST', authorized = true) => service.control(new Request(`http://localhost/api/public-access/${route}`, {

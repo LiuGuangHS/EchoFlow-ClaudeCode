@@ -6,6 +6,11 @@ import { hostname } from 'node:os'
 import { canonicalPath, isWithin } from '../services/storageMigration.js'
 import { getClaudeConfigHomeDir } from '../utils/envUtils.js'
 import { assertWindowsMigrationInventory, createWindowsInventoryRunner, type WindowsInventoryRunner } from './migrationInventoryWindows.js'
+import { PRODUCT_IDENTITY } from '../utils/productIdentity.generated.js'
+import { LEGACY_INTERNAL_DIRNAMES, LEGACY_LAUNCHER_NAMES, LEGACY_SIDECAR_PREFIX } from '../shared/brandCompatibility.js'
+
+const escapePattern = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const legacyBrandSlugs = [PRODUCT_IDENTITY.shortName, ...PRODUCT_IDENTITY.legacyDesktopNames.map(name => name.toLowerCase().replaceAll(' ', '-')), ...LEGACY_INTERNAL_DIRNAMES]
 
 /** Never sweeps PID files or assumes an inaccessible process is dead. */
 export async function countExternalMigrationProcesses(
@@ -77,10 +82,13 @@ function matchesRoot(roots: readonly string[], candidate: string): boolean {
   return path.isAbsolute(name) && roots.some(root => isWithin(root, name))
 }
 // Match product executables/source entrypoints, not every Electron/Node/Python app.
+const brandProcessAlternatives = [...new Set([PRODUCT_IDENTITY.name, `${PRODUCT_IDENTITY.name} Helper`, ...PRODUCT_IDENTITY.legacyDesktopNames.filter(n => !n.startsWith('echoflow-')), ...PRODUCT_IDENTITY.legacyDesktopNames.filter(n => !n.startsWith('echoflow-')).map(n => `${n} Helper`), PRODUCT_IDENTITY.slug, ...legacyBrandSlugs, ...LEGACY_INTERNAL_DIRNAMES])].map(escapePattern).join('|')
+const brandAppAlternatives = [PRODUCT_IDENTITY.name, ...PRODUCT_IDENTITY.legacyDesktopNames, ...PRODUCT_IDENTITY.legacyDesktopNames.map(name => `${name} Helper`), `${PRODUCT_IDENTITY.name} Helper`, ...LEGACY_INTERNAL_DIRNAMES].map(escapePattern).join('|')
+const legacySidecarNames = [...LEGACY_LAUNCHER_NAMES, `${PRODUCT_IDENTITY.slug}-sidecar`, LEGACY_SIDECAR_PREFIX]
 const applicationOwnerPatterns = [
-  /(?:^|[\s\0/\\"'])(?:echoflow(?:[- ]code)?(?: helper(?: \([^)]+\))?)?|cc-haha(?:-computer-use)?|claude(?:-haha|-sidecar[^\s\0/\\"']*)?|cu-helper|agent-desktop[^\s\0/\\"']*)(?:\.exe)?(?=$|[\s\0"'])/i,
-  /(?:^|[/\\])(?:EchoFlow Code|EchoFlow Code Helper(?: \([^)]+\))?|cc-haha(?:-computer-use)?)\.app[/\\]/i,
-  /(?:^|[\s\0/\\"'])(?:src[/\\](?:entrypoints[/\\]cli\.tsx|server[/\\]index\.ts|localRecoveryCli\.ts)|desktop[/\\]electron[/\\]main\.ts|claude-sidecar\.ts|chromeNativeHost\.[jt]s|win_helper\.py|adapters[/\\](?:telegram|feishu|wechat|dingtalk|whatsapp|wecom|qq|slack)[/\\]index\.ts)(?=$|[\s\0"'])/i,
+  new RegExp(`(?:^|[\\s\\0/\\\\"'])(?:(${brandProcessAlternatives})(?:-computer-use)?(?: helper(?: \\([^)]+\\))?)?|(${legacySidecarNames.join('|')})(?:-[^\\s\\0/\\\\"']*)?|cu-helper|agent-desktop[^\\s\\0/\\\\"']*)(?:\\.exe)?(?=$|[\\s\\0"'])`, 'i'),
+  new RegExp(`(?:^|[/\\\\])(?:${brandAppAlternatives}|${LEGACY_INTERNAL_DIRNAMES[0]}-computer-use)\\.app[/\\\\]`, 'i'),
+  new RegExp(`(?:^|[\\s\\0/\\\\"'])(?:src[/\\\\](?:entrypoints[/\\\\]cli\\.tsx|server[/\\\\]index\\.ts|localRecoveryCli\\.ts)|desktop[/\\\\]electron[/\\\\]main\\.ts|${LEGACY_SIDECAR_PREFIX}\\.ts|chromeNativeHost\\.[jt]s|win_helper\\.py|adapters[/\\\\](?:telegram|feishu|wechat|dingtalk|whatsapp|wecom|qq|slack)[/\\\\]index\\.ts)(?=$|[\\s\\0"'])`, 'i'),
 ]
 function applicationOwner(command: string): boolean {
   return applicationOwnerPatterns.some(pattern => pattern.test(command))

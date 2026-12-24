@@ -72,7 +72,7 @@ describe('mobile release planning', () => {
     expect(planDelivery(input)).toMatchObject({ build: false, carry: false, previous: delivery })
   })
   test('an unchanged Android APK is carried to the new release, but never re-attached on a retry of the same tag', () => {
-    const apk = { ...delivery, platform: 'android' as const, destination: 'github-release' as const, asset: 'cc-haha-mobile-0.1.0-test.apk', sha256: fingerprint }
+    const apk = { ...delivery, platform: 'android' as const, destination: 'github-release' as const, asset: 'echoflow-code-mobile-0.1.0-test.apk', sha256: fingerprint }
     expect(planDelivery({ ...input, platform: 'android', deliveries: [apk] })).toMatchObject({ build: false, carry: true, previous: apk })
     expect(planDelivery({ ...input, platform: 'android', tag: apk.tag, commit, deliveries: [apk] }).carry).toBeFalsy()
   })
@@ -93,7 +93,7 @@ describe('mobile release planning', () => {
   })
   test('manifest reader accepts current branding and preserves historical APK names without relaxing asset validation', () => {
     const android = { ...delivery, platform: 'android', destination: 'github-release', sha256: fingerprint }
-    for (const asset of [`${PRODUCT_IDENTITY.slug}-mobile-0.1.0-test.apk`, 'cc-haha-mobile-0.1.0-test.apk']) {
+    for (const asset of [`${PRODUCT_IDENTITY.slug}-mobile-0.1.0-test.apk`, 'echoflow-code-mobile-0.1.0-test.apk']) {
       expect(parseDelivery({ ...android, asset }).asset).toBe(asset)
     }
     for (const asset of ['other-mobile-test.apk', `${PRODUCT_IDENTITY.slug}-mobile-../test.apk`, `${PRODUCT_IDENTITY.slug}-mobile-test.aab`, `${PRODUCT_IDENTITY.slug}-mobile-.apk`]) {
@@ -120,7 +120,7 @@ describe('mobile release planning', () => {
     } satisfies Delivery
     expect(parseDelivery(android)).toEqual(android)
     for (const change of [
-      { packageName: 'app.cchaha.mobile' }, { versionCode: 0 }, { versionCode: 1.1 },
+      { packageName: 'com.example.wrong-app' }, { versionCode: 0 }, { versionCode: 1.1 },
       { size: undefined }, { size: -1 }, { certificateSha256: 'unknown' },
       { downloadUrl: android.downloadUrl.replace(delivery.tag, 'v0.0.1') },
       { downloadUrl: android.downloadUrl.replace('github.com', 'other.example') },
@@ -219,13 +219,13 @@ describe('mobile delivery outcomes', () => {
     const calls: string[] = []
     await deliverBuild('android', { ...build, platform: 'ANDROID' }, {
       submit: async () => { throw new Error('must not submit Android') },
-      uploadApk: async () => { calls.push('apk'); return { asset: 'cc-haha-mobile-test.apk', sha256: fingerprint } },
+      uploadApk: async () => { calls.push('apk'); return { asset: 'echoflow-code-mobile-test.apk', sha256: fingerprint } },
       record: async item => { expect(item.sha256).toBe(fingerprint); calls.push('record') },
     })
     expect(calls).toEqual(['apk', 'record'])
   })
   test('carrying an APK forward re-uses the recorded build and refuses a file that no longer matches its checksum', async () => {
-    const apk: Delivery = { ...delivery, platform: 'android', destination: 'github-release', asset: 'cc-haha-mobile-0.1.0-test.apk', sha256: fingerprint }
+    const apk: Delivery = { ...delivery, platform: 'android', destination: 'github-release', asset: 'echoflow-code-mobile-0.1.0-test.apk', sha256: fingerprint }
     const calls: string[] = []
     const effects = (sha256: string) => ({
       download: async (previous: Delivery) => { calls.push(`download:${previous.tag}`); return { path: '/tmp/apk', sha256 } },
@@ -368,7 +368,7 @@ test('real runner dry-run never builds or mutates EAS config; draft releases fai
 })
 
 test('a desktop release without mobile changes re-attaches the verified APK and its manifest without touching EAS', () => {
-  const apkName = `cc-haha-mobile-0.1.0-${buildId}.apk`
+  const apkName = `echoflow-code-mobile-0.1.0-${buildId}.apk`
   const gh = String.raw`#!/usr/bin/env bun
 import { appendFileSync, copyFileSync, readFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -412,7 +412,7 @@ else throw new Error('unexpected gh ' + args.join(' '))
   expect(conflict.stderr.toString()).toContain('existing APK')
   expect(() => readFileSync(join(fixtureDir, 'uploads.log'))).toThrow()
   for (const [key, value] of [
-    ['apkanalyzer', 'app.cchaha.mobile 17 0.1.0'],
+    ['apkanalyzer', 'com.example.wrong-app 17 0.1.0'],
     ['apkanalyzer', `${PRODUCT_IDENTITY.mobilePackage} 17 0.1.1`],
     ['apksigner', 'Signer #1 certificate DN: CN=Android Debug'],
     ['apksigner', 'Signer #1 certificate SHA-256 digest: bad'],

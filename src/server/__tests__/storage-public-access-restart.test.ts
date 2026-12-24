@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
 const repository = resolve(import.meta.dir, '../../..')
 
@@ -37,7 +38,7 @@ const fixture = `
   const origin = 'https://storage-fixture.invalid'
   const control = (route, body) => fetch(base + '/api/public-access' + route, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { Authorization: 'Bearer ' + process.env.CC_HAHA_LOCAL_ACCESS_TOKEN },
+    headers: { Authorization: 'Bearer ' + (process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN || process.env['${legacyEnvName('LOCAL_ACCESS_TOKEN')}']) },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
   const json = async response => {
@@ -110,7 +111,7 @@ const fixture = `
 
 test('fixed-port browser authorization and transcript bytes survive migration and a real server process restart', async () => {
   const home = await mkdtemp(join(tmpdir(), 'storage-public-restart-'))
-  const env = createSandboxedTestEnvironment(home, { CC_HAHA_LOCAL_ACCESS_TOKEN: 'fixture-local-credential' })
+  const env = createSandboxedTestEnvironment(home, { ECHOFLOW_LOCAL_ACCESS_TOKEN: 'fixture-local-credential' })
   const oldRoot = join(env.XDG_CONFIG_HOME!, 'claude-code-desktop')
   try {
     for (const phase of ['pair', 'restore']) {

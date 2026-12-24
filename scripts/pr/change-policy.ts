@@ -257,7 +257,11 @@ const policyExactPaths = new Set([
   'docs/en/internals/contributing.md',
   'docs/internals/contributing.md',
   'package.json',
-  'product.json',
+  'brand/product.json',
+  'brand/README.md',
+  'scripts/pr/brand-policy-audit.ts',
+  'scripts/pr/brand-policy-allowlist.ts',
+  'scripts/pr/brand-policy-audit.test.ts',
 ])
 
 const docsExactPaths = new Set([

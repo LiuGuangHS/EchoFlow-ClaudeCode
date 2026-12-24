@@ -287,7 +287,7 @@ describe('P2P endpoint window', () => {
     const url = new URL(p2pEndpointUrl('http://127.0.0.1:3456', 'endpoint-fixture'))
     expect(url.toString()).toBe('ws://127.0.0.1:3456/api/public-access/p2p/endpoint?endpointToken=endpoint-fixture')
     expect(url.searchParams.has('localToken')).toBe(false)
-    const block = mainSource.slice(mainSource.indexOf('function getP2PTerminator()'), mainSource.indexOf('function getPublicAccessManager()'))
+    const block = mainSource.slice(mainSource.indexOf('function getP2PTerminator()'), mainSource.indexOf('function publicAccessStatus('))
     expect(block).toContain('p2pEndpointUrl(serverUrl, runtime.getP2PEndpointToken())')
     expect(block).not.toContain('getLocalAccessToken')
   })

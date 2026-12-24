@@ -47,12 +47,17 @@ vi.mock('./teamStore', () => ({
 }))
 
 import { sessionsApi } from '../api/sessions'
+
 import { useChatStore } from './chatStore'
+
 import { useSessionRuntimeStore } from './sessionRuntimeStore'
+
 import { useSessionStore } from './sessionStore'
+
 import { useTabStore } from './tabStore'
 
 const SESSION_ID = 'restored-session-1'
+
 const initialChatState = useChatStore.getState()
 
 describe('restored session prewarm', () => {
@@ -66,7 +71,7 @@ describe('restored session prewarm', () => {
   })
 
   it('does not prewarm an existing transcript after the real tab restore sequence', async () => {
-    localStorage.setItem('cc-haha-open-tabs', JSON.stringify({
+    localStorage.setItem('agentmates-open-tabs', JSON.stringify({
       openTabs: [{ sessionId: SESSION_ID, title: 'Existing transcript', type: 'session' }],
       activeTabId: SESSION_ID,
     }))

@@ -32,6 +32,7 @@ import { RemoteImHost } from './remoteHostIm'
 import { formatSidecarStartupTimeout } from '../../src/lib/sidecarStartupError'
 import { redactDiagnosticText } from '../../../src/server/services/diagnosticRedaction'
 import { getEchoFlowInternalDir, resolveStorageBinding, ECHOFLOW_INTERNAL_DIR } from '../../../src/utils/echoFlowConfigRoot'
+import { currentEnvName, readEnvWithLegacy, LEGACY_SIDECAR_PREFIX } from '../../../src/shared/brandCompatibility'
 
 export const SERVER_BIND_HOST = '0.0.0.0'
 export const SERVER_CONTROL_HOST = '127.0.0.1'
@@ -39,8 +40,8 @@ export const SERVER_STARTUP_TIMEOUT_MS = 30_000
 export const SERVER_STARTUP_LOG_LIMIT = 80
 export const HOST_DIAGNOSTICS_LINE_LIMIT = 80
 export const HOST_DIAGNOSTICS_BYTE_LIMIT = 256 * 1024
-export const ELECTRON_DIAGNOSTICS_FILE_ENV = 'CC_HAHA_ELECTRON_DIAGNOSTICS_FILE'
-export const RIPGREP_PATH_ENV = 'CC_HAHA_RIPGREP_PATH'
+export const ELECTRON_DIAGNOSTICS_FILE_ENV = currentEnvName('ELECTRON_DIAGNOSTICS_FILE')
+export const RIPGREP_PATH_ENV = currentEnvName('RIPGREP_PATH')
 const HOST_DIAGNOSTICS_LINE_BYTE_LIMIT = 4096
 // Shared with the Tauri shell (src-tauri/src/lib.rs) so both desktop builds
 // reuse the same sticky port across restarts (issue #767).
@@ -97,8 +98,8 @@ const PROXY_ENV_KEYS = [
   'ALL_PROXY',
   'all_proxy',
 ] as const
-export const SYSTEM_PROXY_BRIDGE_ENV = 'CC_HAHA_SYSTEM_PROXY_URL'
-export const SYSTEM_PROXY_ERROR_ENV = 'CC_HAHA_SYSTEM_PROXY_ERROR'
+export const SYSTEM_PROXY_BRIDGE_ENV = currentEnvName('SYSTEM_PROXY_URL')
+export const SYSTEM_PROXY_ERROR_ENV = currentEnvName('SYSTEM_PROXY_ERROR')
 const LOOPBACK_NO_PROXY_ENTRIES = ['localhost', '127.0.0.1', '::1'] as const
 
 export function resolveHostTriple(platform = process.platform, arch = process.arch): string {
@@ -112,8 +113,15 @@ export function resolveHostTriple(platform = process.platform, arch = process.ar
 }
 
 export function resolveSidecarExecutable(desktopRoot: string, triple = resolveHostTriple()): string {
-  const base = path.join(desktopRoot, 'src-tauri', 'binaries', `claude-sidecar-${triple}`)
-  return process.platform === 'win32' ? `${base}.exe` : base
+  const binaries = path.join(desktopRoot, 'src-tauri', 'binaries')
+  const extension = triple.includes('windows') || process.platform === 'win32' ? '.exe' : ''
+  const current = path.join(binaries, `agentmates-sidecar-${triple}${extension}`)
+  if (existsSync(current)) return current
+  for (const legacyPrefix of [LEGACY_SIDECAR_PREFIX]) {
+    const legacy = path.join(binaries, `${legacyPrefix}-${triple}${extension}`)
+    if (existsSync(legacy)) return legacy
+  }
+  return current
 }
 
 export function resolveBundledRipgrepExecutable(
@@ -239,6 +247,7 @@ export type OrphanSidecarCleanupDeps = {
 const ORPHAN_SIDECAR_QUERY_TIMEOUT_MS = 5_000
 const ORPHAN_SIDECAR_KILL_TIMEOUT_MS = 5_000
 export const ORPHAN_SIDECAR_EXE_ENV = 'ECHOFLOW_ORPHAN_SIDECAR_EXE'
+export const ORPHAN_SIDECAR_LEGACY_EXE_ENV = 'ECHOFLOW_ORPHAN_SIDECAR_LEGACY_EXE'
 
 function orphanSidecarPowerShell(env: NodeJS.ProcessEnv): string {
   const systemRoot = getWindowsEnv(env, 'SystemRoot') ?? getWindowsEnv(env, 'windir') ?? 'C:\\Windows'
@@ -260,14 +269,16 @@ export function listOrphanSidecarPids(
     .filter(pid => Number.isSafeInteger(pid) && pid > 0 && !exclude.has(pid))
   if (deps.listPids) return filter(deps.listPids(desktopRoot))
   if ((deps.platform ?? process.platform) !== 'win32') return []
-  const base = path.win32.join(desktopRoot, 'src-tauri', 'binaries', `claude-sidecar-${resolveHostTriple('win32', deps.arch ?? process.arch)}`)
-  const executable = `${base}.exe`
+  const binaries = path.win32.join(desktopRoot, 'src-tauri', 'binaries')
+  const triple = resolveHostTriple('win32', deps.arch ?? process.arch)
+  const executable = `${path.win32.join(binaries, `agentmates-sidecar-${triple}`)}.exe`
+  const legacyExecutable = `${path.win32.join(binaries, `${LEGACY_SIDECAR_PREFIX}-${triple}`)}.exe`
   const script = [
-    `$target = $env:${ORPHAN_SIDECAR_EXE_ENV}`,
+    `$targets = @($env:${ORPHAN_SIDECAR_EXE_ENV}, $env:${ORPHAN_SIDECAR_LEGACY_EXE_ENV})`,
     `$self = ${process.pid}`,
     '$procs = Get-CimInstance Win32_Process',
     '$alive = @{}; foreach ($p in $procs) { $alive[[int]$p.ProcessId] = $true }',
-    '$procs | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ieq $target -and (-not $alive.ContainsKey([int]$_.ParentProcessId) -or [int]$_.ParentProcessId -eq $self) } | ForEach-Object { $_.ProcessId }',
+    '$procs | Where-Object { $_.ExecutablePath -and $targets -icontains $_.ExecutablePath -and (-not $alive.ContainsKey([int]$_.ParentProcessId) -or [int]$_.ParentProcessId -eq $self) } | ForEach-Object { $_.ProcessId }',
   ].join('; ')
   try {
     const result = (deps.spawnSyncFn ?? spawnSync)(
@@ -278,7 +289,7 @@ export function listOrphanSidecarPids(
         windowsHide: true,
         timeout: ORPHAN_SIDECAR_QUERY_TIMEOUT_MS,
         stdio: ['ignore', 'pipe', 'ignore'],
-        env: { ...(deps.env ?? process.env), [ORPHAN_SIDECAR_EXE_ENV]: executable },
+        env: { ...(deps.env ?? process.env), [ORPHAN_SIDECAR_EXE_ENV]: executable, [ORPHAN_SIDECAR_LEGACY_EXE_ENV]: legacyExecutable },
       },
     )
     if (result.error || typeof result.stdout !== 'string') return []
@@ -828,7 +839,7 @@ export function createServerPlan({
   }
 }
 
-/** IM adapters the sidecar can start; mirrors `ADAPTERS` in claude-sidecar.ts. */
+/** IM adapters the sidecar can start; mirrors `ADAPTERS` in agentmates-sidecar.ts. */
 export const ADAPTER_FLAGS = [
   '--feishu',
   '--telegram',
@@ -885,7 +896,7 @@ export function spawnSidecar(plan: SidecarPlan, deps: SpawnSidecarDeps = {}): Si
     const env = withoutInheritedIpc(plan.env)
     if (host) env[BROWSER_PROCESS_MARKER] = '1'
     if (ipc) env.ECHOFLOW_AGY_IPC = '1'
-    const migration = plan.env.CC_HAHA_MIGRATION_CONTROL === '1' && plan.args[0] === 'adapters'
+    const migration = readEnvWithLegacy(plan.env, 'MIGRATION_CONTROL') === '1' && plan.args[0] === 'adapters'
     const child = (deps.spawnFn ?? spawn)(plan.command, plan.args, {
       env,
       stdio: ipc ? ['ignore', 'pipe', 'pipe', 'ipc'] : [migration ? 'pipe' : 'ignore', 'pipe', 'pipe'],
@@ -916,7 +927,7 @@ export function spawnSidecar(plan: SidecarPlan, deps: SpawnSidecarDeps = {}): Si
     const code = (error as NodeJS.ErrnoException | null)?.code
     if (typeof code !== 'string' || !UNEXECUTABLE_SIDECAR_ERROR_CODES.has(code)) throw error
     throw new Error(
-      `Electron sidecar could not be executed (${code}): ${plan.command}. The file may be damaged, incomplete, or blocked by security software. Reinstall EchoFlow Code with the full installer, and allow its install directory in your security software if this keeps happening.`,
+      `Electron sidecar could not be executed (${code}): ${plan.command}. The file may be damaged, incomplete, or blocked by security software. Reinstall EchoFlow AgentMates with the full installer, and allow its install directory in your security software if this keeps happening.`,
       { cause: error },
     )
   }

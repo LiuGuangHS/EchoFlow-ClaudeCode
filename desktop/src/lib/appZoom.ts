@@ -1,7 +1,8 @@
 import { getDesktopHost } from './desktopHost'
+import { LEGACY_STORAGE_KEY_MAP } from '../../../src/shared/brandCompatibility'
 
-export const APP_ZOOM_STORAGE_KEY = 'cc-haha-app-zoom'
-export const LEGACY_UI_ZOOM_STORAGE_KEY = 'cc-haha-ui-zoom'
+export const APP_ZOOM_STORAGE_KEY = 'agentmates-app-zoom'
+export const LEGACY_UI_ZOOM_STORAGE_KEY = LEGACY_STORAGE_KEY_MAP.uiZoom
 export const DEFAULT_APP_ZOOM = 1
 export const MIN_APP_ZOOM = 0.5
 export const MAX_APP_ZOOM = 2

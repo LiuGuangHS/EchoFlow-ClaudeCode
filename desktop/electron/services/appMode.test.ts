@@ -7,9 +7,10 @@ import {
   applyStartupPortableMode, clearAppManagedPortableEnv, determineStartupPortableDir,
   getAppMode, setAppMode, systemClaudeConfigDir, type AppModeAppLike,
 } from './appMode'
+import { legacyEnvName } from '../../../src/shared/brandCompatibility'
 
 const tempDirs: string[] = []
-const portableEnvKeys = ['CC_HAHA_APP_PORTABLE_DIR', 'ECHOFLOW_APP_PORTABLE_DIR'] as const
+const portableEnvKeys = [legacyEnvName('APP_PORTABLE_DIR'), 'ECHOFLOW_APP_PORTABLE_DIR'] as const
 function tempDir() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'echoflow-app-mode-'))
   tempDirs.push(directory)

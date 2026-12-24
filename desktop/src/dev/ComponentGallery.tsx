@@ -409,7 +409,7 @@ function SessionSurfacePreview({ kind }: { kind: 'main' | 'agent' }) {
           leading={isAgent ? <Button variant="ghost" size="xs">← Back</Button> : undefined}
           titleAddon={<Badge tone={isAgent ? 'warning' : 'success'}>{isAgent ? 'running' : 'ready'}</Badge>}
           metadata={[
-            { key: 'project', content: <span>claude-code-haha</span> },
+            { key: 'project', content: <span>agentmates</span> },
             { key: 'scope', content: <span>{isAgent ? 'commit-analysis / teams-analyst' : 'main'}</span> },
           ]}
           actions={<IconButton icon={<RefreshCw size={14} strokeWidth={1.75} />} label={`Refresh ${kind} session`} size="sm" />}
@@ -750,7 +750,7 @@ export function ComponentGallery() {
         </div>
       </Section>
 
-      <Section title="BrandSeal" note="The EchoFlow Code app icon, shared with the packaged application. Check that the blue cloud and code glyph stay clear and undistorted at every size.">
+      <Section title="BrandSeal" note="The EchoFlow AgentMates app icon, shared with the packaged application. Check that the blue cloud and code glyph stay clear and undistorted at every size.">
         <div className="flex flex-wrap items-end gap-4">
           <BrandSeal size="sm" />
           <BrandSeal size="md" />

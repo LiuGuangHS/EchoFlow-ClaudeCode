@@ -9,7 +9,7 @@ import { rebuildWindowsInstallerBlockmap, refreshWindowsUpdateMetadata } from '.
 
 const directories: string[] = []
 function tempDir() {
-  const directory = mkdtempSync(join(tmpdir(), 'cc-haha-signed-windows-metadata-'))
+  const directory = mkdtempSync(join(tmpdir(), 'agentmates-signed-windows-metadata-'))
   directories.push(directory)
   return directory
 }

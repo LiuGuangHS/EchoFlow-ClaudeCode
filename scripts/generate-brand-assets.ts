@@ -6,6 +6,10 @@ import sharp from 'sharp'
 
 const root = path.resolve(import.meta.dir, '..')
 const source = path.join(root, 'brand', 'echoflow-logo.svg')
+const product = JSON.parse(readFileSync(path.join(root, 'brand', 'product.json'), 'utf8')) as {
+  name: string
+  wordmark: { primary: string; accent: string }
+}
 const sourceSvg = readFileSync(source)
 const sourceSvgText = sourceSvg.toString('utf8')
 
@@ -81,12 +85,29 @@ async function writeMacIcon(file: string) {
 }
 
 function replaceEmbeddedMark(file: string) {
-  const original = readFileSync(file, 'utf8')
+  let original = readFileSync(file, 'utf8')
   const data = sourceSvg.toString('base64')
   const embeddedImage = /href="data:image\/(?:png|svg\+xml);base64,[^"]+"/
   if (!embeddedImage.test(original)) throw new Error('Could not find the embedded brand mark in ' + file)
-  const updated = original.replace(/href="data:image\/(?:png|svg\+xml);base64,[^"]+"/, 'href="data:image/svg+xml;base64,' + data + '"')
-  writeFileSync(file, updated)
+  original = original.replace(embeddedImage, 'href="data:image/svg+xml;base64,' + data + '"')
+  const texts = Array.from(original.matchAll(/<text\b[^>]*>[^<]*<\/text>/g)).map(match => ({ index: match.index!, raw: match[0] }))
+  if (texts.length >= 2) {
+    const primaryTag = texts[0]!.raw.replace(/font-size="[^"]+"/, 'font-size="132"').replace(/>([^<]*)<\/text>$/, `>${product.wordmark.primary}</text>`)
+    const accentTag = texts[1]!.raw.replace(/font-size="[^"]+"/, 'font-size="104"').replace(/>([^<]*)<\/text>$/, `>${product.wordmark.accent}</text>`)
+    original = original.slice(0, texts[0]!.index) + primaryTag + original.slice(texts[0]!.index + texts[0]!.raw.length)
+    original = original.replace(texts[1]!.raw, accentTag)
+    original = original.replace(/<path d="M1080 414H1502"/, '<path d="M1450 414H1810"')
+    original = original.replace(/<path d="M1538 414H1666"/, '<path d="M1846 414H1940"')
+  }
+  writeFileSync(file, original)
+}
+
+function renderBannerSvg() {
+  const file = path.join(root, 'docs', 'public', 'images', 'banner.svg')
+  let original = readFileSync(file, 'utf8')
+  original = original.replace(/<text([^>]*)>EchoFlow Code<\/text>/, `<text$1>${product.name}</text>`)
+  original = original.replace(/<text([^>]*)>github\.com\/[^<]*<\/text>/, '<text$1>github.com/LiuGuangHS/EchoFlow-AgentMates</text>')
+  writeFileSync(file, original)
 }
 
 async function generate() {
@@ -175,6 +196,7 @@ async function generate() {
   replaceEmbeddedMark(path.join(docsImages, 'logo-horizontal-dark.svg'))
   await sharp(path.join(docsImages, 'logo-horizontal.svg')).png().toFile(path.join(docsImages, 'logo-horizontal.png'))
   await sharp(path.join(docsImages, 'logo-horizontal-dark.svg')).png().toFile(path.join(docsImages, 'logo-horizontal-dark.png'))
+  renderBannerSvg()
 }
 
 generate().catch(error => {

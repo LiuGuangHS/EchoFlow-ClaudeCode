@@ -3,11 +3,11 @@ plugins {
   id 'expo-module-gradle-plugin'
 }
 
-group = 'app.cchaha'
+group = 'app.agentmates'
 version = '0.1.0'
 
 android {
-  namespace "app.cchaha.duty"
+  namespace "app.agentmates.duty"
   defaultConfig {
     versionCode 1
     versionName '0.1.0'

@@ -1,4 +1,5 @@
 import type { Storage } from '../state/storage'
+import { LEGACY_MOBILE_STORAGE_KEYS } from '../../../src/shared/brandCompatibility'
 
 /** 「＋ 带什么」里「最近用过」的一条记录；只存标识和展示文案，真正的内容每次从电脑目录里取。 */
 export type RecentKind = 'skill' | 'plugin' | 'command' | 'agent' | 'workflow'
@@ -11,7 +12,7 @@ export type RecentItem = {
   usedAt: number
 }
 export const RECENT_LIMIT = 8
-export const recentKey = 'cc-haha.mobile.recent-skills'
+export const recentKey = 'agentmates.mobile.recent-skills'
 
 const kinds: RecentKind[] = ['skill', 'plugin', 'command', 'agent', 'workflow']
 
@@ -94,11 +95,18 @@ export class RecentSkillsRepository {
     return result
   }
   load(): Promise<RecentItem[]> {
-    return this.serial(async () => parseRecent(await this.storage.getItem(recentKey)))
+    return this.serial(async () => {
+      let raw = await this.storage.getItem(recentKey)
+      if (raw === null) {
+        raw = await this.storage.getItem(LEGACY_MOBILE_STORAGE_KEYS.recentSkills)
+        if (raw !== null) await this.storage.setItem(recentKey, raw)
+      }
+      return parseRecent(raw)
+    })
   }
   record(items: Omit<RecentItem, 'usedAt'>[], now = Date.now()): Promise<RecentItem[]> {
     return this.serial(async () => {
-      const next = recordRecents(parseRecent(await this.storage.getItem(recentKey)), items, now)
+      const next = recordRecents(await this.load(), items, now)
       await this.storage.setItem(recentKey, serializeRecent(next))
       return next
     })

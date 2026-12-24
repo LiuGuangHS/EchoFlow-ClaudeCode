@@ -1,12 +1,21 @@
 import type { ReactNode } from 'react'
+
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+
 import '@testing-library/jest-dom'
+
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+
 import { useTabStore, type Tab } from '../../stores/tabStore'
+
 import { useSessionStore } from '../../stores/sessionStore'
+
 import { useChatStore } from '../../stores/chatStore'
+
 import { useActivityPanelStore } from '../../stores/activityPanelStore'
+
 import type { SessionListItem } from '../../types/session'
+
 import { LONG_PRESS_DELAY_MS } from '../../hooks/useLongPress'
 
 const mocks = vi.hoisted(() => ({
@@ -31,9 +40,6 @@ vi.mock('../../i18n', () => ({
     params ? `${key}:${JSON.stringify(params)}` : key,
 }))
 
-// The router mounts real chat pages; the shell's job is only to choose between
-// home and a page and to frame the page, so a stub that shows which it chose
-// is enough here.
 vi.mock('../layout/ContentRouter', () => ({
   ContentRouter: ({ homePage }: { homePage?: ReactNode }) => {
     const activeTabId = useTabStore((state) => state.activeTabId)
@@ -49,9 +55,11 @@ vi.mock('../../pages/EmptySession', () => ({
 }))
 
 vi.mock('../layout/UpdateChecker', () => ({ UpdateChecker: () => null }))
+
 vi.mock('../layout/Toast', () => ({ ToastContainer: () => null }))
 
 import { MobileShell } from './MobileShell'
+
 import { SHEET_DISMISS_DISTANCE_PX } from './MobileNewTaskSheet'
 
 class TestPointerEvent extends MouseEvent {
@@ -80,8 +88,11 @@ function session(id: string, title: string, minutesAgo = 5, project = '/work/cc-
 }
 
 const connectToSession = vi.fn()
+
 const disconnectSession = vi.fn()
+
 const renameSession = vi.fn(async () => undefined)
+
 const deleteSession = vi.fn(async () => undefined)
 
 function seed({
@@ -164,7 +175,7 @@ describe('MobileShell', () => {
     expect(within(sheet).getByTestId('new-task-page')).toHaveTextContent('new task in /work/media-crawler')
     // The list stays underneath, and the sheet is a level the system back leaves.
     expect(screen.getByTestId('mobile-session-list')).toBeInTheDocument()
-    expect(window.history.state).toEqual({ ccHahaMobileGuard: true })
+    expect(window.history.state).toEqual({ agentMatesMobileGuard: true })
 
     act(() => { window.history.back() })
 
@@ -204,7 +215,7 @@ describe('MobileShell', () => {
     // Closing goes through history.back(), which lands a tick later: wait it out.
     await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)) })
     expect(screen.getByTestId('mobile-new-task-sheet')).toBeInTheDocument()
-    expect(window.history.state).toEqual({ ccHahaMobileGuard: true })
+    expect(window.history.state).toEqual({ agentMatesMobileGuard: true })
 
     fireEvent.pointerDown(grabber, { clientY: 100 })
     fireEvent.pointerMove(grabber, { clientY: 100 + SHEET_DISMISS_DISTANCE_PX + 10 })
@@ -222,7 +233,7 @@ describe('MobileShell', () => {
 
     expect(screen.queryByTestId('mobile-new-task-sheet')).not.toBeInTheDocument()
     expect(screen.getByTestId('routed-page')).toHaveTextContent('page for s-started')
-    expect(window.history.state).toEqual({ ccHahaMobileGuard: true })
+    expect(window.history.state).toEqual({ agentMatesMobileGuard: true })
 
     fireEvent.click(screen.getByTestId('mobile-back'))
 
@@ -239,7 +250,7 @@ describe('MobileShell', () => {
     expect(connectToSession).toHaveBeenCalledWith('s-login')
     expect(screen.getByTestId('routed-page')).toHaveTextContent('page for s-login')
     expect(screen.getByTestId('mobile-top-bar')).toHaveTextContent('Fix login i18n')
-    expect(window.history.state).toEqual({ ccHahaMobileGuard: true })
+    expect(window.history.state).toEqual({ agentMatesMobileGuard: true })
 
     fireEvent.click(screen.getByTestId('mobile-back'))
 
@@ -269,7 +280,7 @@ describe('MobileShell', () => {
     await waitFor(() => expect(useTabStore.getState().activeTabId).toBe('s-login'))
     expect(useTabStore.getState().tabs.some((tab) => tab.type === 'subagent')).toBe(false)
     // Still above home, so the next back must be caught too.
-    await waitFor(() => expect(window.history.state).toEqual({ ccHahaMobileGuard: true }))
+    await waitFor(() => expect(window.history.state).toEqual({ agentMatesMobileGuard: true }))
   })
 
   it('sends a desktop-only tab home instead of showing a blank frame', async () => {

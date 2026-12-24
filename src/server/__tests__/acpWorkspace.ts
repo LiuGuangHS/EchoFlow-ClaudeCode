@@ -14,7 +14,7 @@ export async function startAcpWorkspace(env: Record<string, string> = {}) {
   const sandbox = createQualityGateSandbox({
     label: 'acp-workspace', seedProviders: false,
     source: createOfflineTestEnvironment({}, original), sourceConfigDir: original.CLAUDE_CONFIG_DIR,
-    envOverrides: { NODE_ENV: 'test', CC_HAHA_LOCAL_ACCESS_TOKEN: 'fixture-desktop', ECHOFLOW_AGY_EXECUTABLE: fixture },
+    envOverrides: { NODE_ENV: 'test', ECHOFLOW_LOCAL_ACCESS_TOKEN: 'fixture-desktop', ECHOFLOW_AGY_EXECUTABLE: fixture },
   })
   const restore = (values: NodeJS.ProcessEnv) => {
     for (const key of Object.keys(process.env)) delete process.env[key]

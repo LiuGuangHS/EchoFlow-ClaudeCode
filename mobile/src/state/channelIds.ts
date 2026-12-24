@@ -1,12 +1,13 @@
+import { LEGACY_NOTIFICATION_CHANNELS, CURRENT_NOTIFICATION_CHANNELS } from '../../../src/shared/brandCompatibility'
 /**
  * Android 通知渠道 id。电脑推送按事件类型选渠道：登记时带 `delivery.channels = 'split'`
  * 的新版本手机用下面三个，旧版本仍用单一的 legacy 渠道。
  */
-export const LEGACY_CHANNEL_ID = 'cc-haha'
+export const LEGACY_CHANNEL_ID = LEGACY_NOTIFICATION_CHANNELS.default
 export const CHANNEL_IDS = {
-  decisions: 'cc-haha-decisions',
-  completed: 'cc-haha-completed',
-  errors: 'cc-haha-errors',
+  decisions: CURRENT_NOTIFICATION_CHANNELS.decisions,
+  completed: CURRENT_NOTIFICATION_CHANNELS.completed,
+  errors: CURRENT_NOTIFICATION_CHANNELS.errors,
 } as const
 export type ChannelKind = keyof typeof CHANNEL_IDS
 

@@ -14,7 +14,7 @@ import { randomBytes } from 'node:crypto'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { ApiError } from '../../../middleware/errorHandler.js'
-import { getCcHahaDir } from '../../../../utils/envUtils.js'
+import { getInternalStorageDir } from '../../../../utils/envUtils.js'
 import {
   VOICE_VOCABULARY_MAX_TERMS,
   type VoiceVocabulary,
@@ -245,7 +245,7 @@ function withFileLock<T>(filePath: string, task: () => Promise<T>): Promise<T> {
 }
 
 export function defaultVoiceVocabularyPath(): string {
-  return path.join(getCcHahaDir(), VOICE_VOCABULARY_FILE_NAME)
+  return path.join(getInternalStorageDir(), VOICE_VOCABULARY_FILE_NAME)
 }
 
 export class FileVoiceVocabularyStore implements VoiceVocabularyStore {

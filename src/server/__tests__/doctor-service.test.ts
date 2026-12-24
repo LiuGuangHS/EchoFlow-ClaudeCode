@@ -77,7 +77,7 @@ describe('DoctorService', () => {
     await fs.mkdir(path.join(selectedRoot, 'echoflow-code'), { recursive: true })
     await fs.writeFile(path.join(selectedRoot, 'echoflow-code', 'settings.json'), '{}')
     const report = await new DoctorService({ configDir: selectedRoot, homeDir }).getReport()
-    const settings = report.items.find(item => item.id === 'cc-haha-settings')
+    const settings = report.items.find(item => item.id === 'managed-settings')
     expect(settings?.path).toBe('<storage-root>/echoflow-code/settings.json')
     expect(JSON.stringify(report)).not.toContain(selectedRoot)
     expect(JSON.stringify(report)).not.toContain('~/.claude')
@@ -170,7 +170,7 @@ describe('DoctorService', () => {
     const service = new DoctorService({ configDir: schemaConfigDir, homeDir })
 
     const report = await service.getReport()
-    const providers = report.items.find((item) => item.id === 'cc-haha-providers')
+    const providers = report.items.find((item) => item.id === 'managed-providers')
 
     expect(providers?.status).toBe('invalid_schema')
     expect(providers?.error).toContain('providers.0.presetId')

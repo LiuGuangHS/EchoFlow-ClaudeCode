@@ -9,6 +9,7 @@ import { dark } from '../palette'
 import { errorText } from '../theme'
 import { ScanLine } from './motion'
 import { simulatedPhoneChrome } from '../webChrome'
+import { PRODUCT_NAME } from '../../config/productIdentity.generated'
 
 /** 扫码页固定用暗色取景：相机画面之上只有白色线条与文字。 */
 const scannerBackground = '#121110'
@@ -241,7 +242,7 @@ export function Scanner({
             >
               <BrandMark size={22} />
               <Text style={{ fontSize: 16, fontWeight: '600', color: '#FFFFFF' }}>
-                EchoFlow Code
+                {PRODUCT_NAME}
               </Text>
             </View>
           ) : (
@@ -299,7 +300,7 @@ export function Scanner({
               textAlign: 'center',
             }}
           >
-            {'在电脑的 EchoFlow Code 里打开\n「设置 → 手机连接」，选择局域网或 Cloudflare 外出连接'}
+            {`在电脑的 ${PRODUCT_NAME} 里打开\n「设置 → 手机连接」，选择局域网或 Cloudflare 外出连接`}
           </Text>
           {notice ? (
             <View
@@ -351,7 +352,7 @@ export function Scanner({
               color: colors.ink3,
             }}
           >
-            只连你自己电脑上的 EchoFlow Code，用不着模型的 API Key。
+            {`只连你自己电脑上的 ${PRODUCT_NAME}，用不着模型的 API Key。`}
           </Text>
         </View>
       </ScrollView>

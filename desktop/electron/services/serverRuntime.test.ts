@@ -9,6 +9,7 @@ import type { SidecarChild, SidecarPlan } from './sidecarManager'
 import { ADAPTER_FLAGS, SYSTEM_PROXY_ERROR_ENV } from './sidecarManager'
 import { ElectronServerRuntime } from './serverRuntime'
 import type { SystemProxyBridgeLike } from './systemProxyBridge'
+import { readEnvWithLegacy } from '../../../src/shared/brandCompatibility'
 
 const sidecarMocks = {
   nextPort: 49321,
@@ -269,7 +270,7 @@ describe('ElectronServerRuntime', () => {
 
   it('keeps adapters stopped until migrated startup is validated and explicitly activated', async () => {
     const paths: string[] = []
-    const runtime = createRuntime({ env: { CC_HAHA_MIGRATION_VALIDATION: '1' }, fetch: (async input => {
+    const runtime = createRuntime({ env: { ECHOFLOW_MIGRATION_VALIDATION: '1' }, fetch: (async input => {
       paths.push(String(input))
       return Response.json(String(input).endsWith('/validate') ? { valid: true } : { activated: true })
     }) as typeof fetch })
@@ -284,7 +285,7 @@ describe('ElectronServerRuntime', () => {
   })
 
   beforeEach(() => {
-    isolatedConfigDir = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-runtime-'))
+    isolatedConfigDir = mkdtempSync(path.join(tmpdir(), 'agentmates-electron-runtime-'))
     // Exercise lifecycle, proxy and shutdown behavior with every platform configured.
     writeFileSync(path.join(isolatedConfigDir, 'adapters.json'), JSON.stringify(adapterIdentities))
     configureWhatsApp(isolatedConfigDir)
@@ -413,7 +414,7 @@ describe('ElectronServerRuntime', () => {
 
   it('carries an explicit env through createServerPlan into the server sidecar plan', async () => {
     const runtime = createRuntime({
-      env: { CC_HAHA_MIGRATION_VALIDATION: '1', ...SITE_BRIDGE_ENV },
+      env: { ECHOFLOW_MIGRATION_VALIDATION: '1', ...SITE_BRIDGE_ENV },
     })
 
     await runtime.startServer()
@@ -429,7 +430,7 @@ describe('ElectronServerRuntime', () => {
       Object.keys(SITE_BRIDGE_ENV).map(key => [key, process.env[key]]),
     )
     const runtime = createRuntime({
-      env: { CC_HAHA_MIGRATION_VALIDATION: '1' },
+      env: { ECHOFLOW_MIGRATION_VALIDATION: '1' },
       sidecarEnv: { ...SITE_BRIDGE_ENV },
     })
 
@@ -480,7 +481,7 @@ describe('ElectronServerRuntime', () => {
 
     await runtime.startServer()
 
-    expect(sidecarMocks.serverPlans[0]!.env.CC_HAHA_ELECTRON_DIAGNOSTICS_FILE)
+    expect(readEnvWithLegacy(sidecarMocks.serverPlans[0]!.env, 'ELECTRON_DIAGNOSTICS_FILE'))
       .toBe('/isolated/user-data/diagnostics/electron-host.log')
     expect(sidecarMocks.serverPlans[0]!.env.CLAUDE_CONFIG_DIR).toBe(isolatedConfigDir)
     expect(sidecarMocks.serverPlans[0]!.env.CLAUDE_CONFIG_DIR)
@@ -497,13 +498,13 @@ describe('ElectronServerRuntime', () => {
     expect(localToken.length).toBeGreaterThanOrEqual(32)
     expect(petToken.length).toBeGreaterThanOrEqual(32)
     expect(petToken).not.toBe(localToken)
-    expect(sidecarMocks.serverPlans[0]!.env.CC_HAHA_LOCAL_ACCESS_TOKEN).toBe(localToken)
-    expect(sidecarMocks.serverPlans[0]!.env.CC_HAHA_PET_ACCESS_TOKEN).toBe(petToken)
+    expect(readEnvWithLegacy(sidecarMocks.serverPlans[0]!.env, 'LOCAL_ACCESS_TOKEN')).toBe(localToken)
+    expect(readEnvWithLegacy(sidecarMocks.serverPlans[0]!.env, 'PET_ACCESS_TOKEN')).toBe(petToken)
     for (const adapter of sidecarMocks.spawnSidecar.mock.calls
       .map(([plan]) => plan)
       .filter(plan => plan.args[0] === 'adapters')) {
-      expect(adapter.env.CC_HAHA_LOCAL_ACCESS_TOKEN).toBe(localToken)
-      expect(adapter.env.CC_HAHA_PET_ACCESS_TOKEN).toBeUndefined()
+      expect(readEnvWithLegacy(adapter.env, 'LOCAL_ACCESS_TOKEN')).toBe(localToken)
+      expect(readEnvWithLegacy(adapter.env, 'PET_ACCESS_TOKEN')).toBeUndefined()
     }
   })
 
@@ -516,9 +517,9 @@ describe('ElectronServerRuntime', () => {
     expect(endpointToken.length).toBeGreaterThanOrEqual(32)
     expect(endpointToken).not.toBe(runtime.getLocalAccessToken())
     expect(endpointToken).not.toBe(runtime.getPetAccessToken())
-    expect(sidecarMocks.serverPlans[0]!.env.CC_HAHA_P2P_ENDPOINT_TOKEN).toBe(endpointToken)
+    expect(readEnvWithLegacy(sidecarMocks.serverPlans[0]!.env, 'P2P_ENDPOINT_TOKEN')).toBe(endpointToken)
     const adapters = sidecarMocks.spawnSidecar.mock.calls.map(([plan]) => plan).filter(plan => plan.args[0] === 'adapters')
-    for (const adapter of adapters) expect(adapter.env.CC_HAHA_P2P_ENDPOINT_TOKEN).toBeUndefined()
+    for (const adapter of adapters) expect(readEnvWithLegacy(adapter.env, 'P2P_ENDPOINT_TOKEN')).toBeUndefined()
     expect(createRuntime().getP2PEndpointToken()).not.toBe(endpointToken)
   })
 
@@ -541,7 +542,7 @@ describe('ElectronServerRuntime', () => {
     await runtime.startServer()
 
     const serverEnv = sidecarMocks.serverPlans[0]!.env
-    expect(serverEnv.CC_HAHA_SYSTEM_PROXY_URL).toBe('http://127.0.0.1:49123')
+    expect(readEnvWithLegacy(serverEnv, 'SYSTEM_PROXY_URL')).toBe('http://127.0.0.1:49123')
     expect(serverEnv.HTTP_PROXY).toBeUndefined()
     expect(serverEnv.HTTPS_PROXY).toBeUndefined()
     expect(serverEnv.ALL_PROXY).toBeUndefined()
@@ -586,7 +587,7 @@ describe('ElectronServerRuntime', () => {
   })
 
   it('waits for real server shutdown cleanup before the first restart attempt', async () => {
-    const root = mkdtempSync(path.join(tmpdir(), 'cc-haha-electron-restart-'))
+    const root = mkdtempSync(path.join(tmpdir(), 'agentmates-electron-restart-'))
     const activeTurn = path.join(root, 'active-turn')
     const children: ChildProcess[] = []
     const readyFiles: string[] = []
@@ -692,7 +693,7 @@ describe('ElectronServerRuntime', () => {
     expect(serverEnv.HTTP_PROXY).toBeUndefined()
     expect(serverEnv.HTTPS_PROXY).toBeUndefined()
     expect(serverEnv.ALL_PROXY).toBeUndefined()
-    expect(serverEnv.CC_HAHA_SYSTEM_PROXY_URL).toBeUndefined()
+    expect(readEnvWithLegacy(serverEnv, 'SYSTEM_PROXY_URL')).toBeUndefined()
     expect(serverEnv[SYSTEM_PROXY_ERROR_ENV]).toContain('System proxy bridge unavailable: failed via')
     expect(serverEnv[SYSTEM_PROXY_ERROR_ENV]).not.toContain('password')
     expect(serverEnv[SYSTEM_PROXY_ERROR_ENV]).not.toContain('sk-secret')

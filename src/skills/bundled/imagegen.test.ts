@@ -15,6 +15,7 @@ import {
 import { registerImagegenSkill } from './imagegen.js'
 import { buildProviderManagedEnv } from '../../server/services/providerRuntimeEnv.js'
 import { ImageGenTool, ImageEditTool } from '../../tools/ImageGenTool/ImageGenTool.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
 const ENV_KEYS = [
   IMAGE_GENERATION_PROVIDER_KIND_ENV_KEY,
@@ -92,6 +93,6 @@ describe('bundled imagegen skill', () => {
     expect(text).toContain('Preserve all relevant user-specified detail')
     expect(text).toContain('Provider and image model selection come from')
     expect(text).toContain('do not add either to the tool arguments')
-    expect(text).not.toContain('CC_HAHA_IMAGE_API_KEY')
+    expect(text).not.toContain(legacyEnvName('IMAGE_API_KEY'))
   })
 })

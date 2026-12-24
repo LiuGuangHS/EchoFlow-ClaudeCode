@@ -264,8 +264,8 @@ describe('default worker launch', () => {
   })
 
   it('detects compiled executables by their virtual module URLs', () => {
-    expect(isBundledWorkerHost('file:///$bunfs/root/claude-sidecar', false)).toBe(true)
-    expect(isBundledWorkerHost('file:///B:/~BUN/root/claude-sidecar.exe', false)).toBe(true)
+    expect(isBundledWorkerHost('file:///$bunfs/root/agentmates-sidecar', false)).toBe(true)
+    expect(isBundledWorkerHost('file:///B:/~BUN/root/agentmates-sidecar.exe', false)).toBe(true)
     expect(isBundledWorkerHost('file:///repo/src/server/services/voice/sensevoice/recognizer.ts', false)).toBe(false)
     expect(isBundledWorkerHost('file:///repo/src/x.ts', true)).toBe(true)
   })

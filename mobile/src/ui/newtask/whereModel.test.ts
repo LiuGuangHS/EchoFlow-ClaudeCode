@@ -30,15 +30,15 @@ describe('recent projects', () => {
     const rows = recentProjectRows(
       [
         { realPath: '/Users/me/porthole', projectName: 'porthole' },
-        { realPath: '/Users/me/cc-haha', projectName: 'cc-haha' },
+        { realPath: '/Users/me/agentmates', projectName: 'agentmates' },
       ],
-      '/Users/me/cc-haha'
+      '/Users/me/agentmates'
     )
     expect(rows.map((row) => [row.name, row.detail, row.selected])).toEqual([
       ['porthole', '~/porthole', false],
-      ['cc-haha', '~/cc-haha', true],
+      ['agentmates', '~/agentmates', true],
     ])
-    expect(rows[1].realPath).toBe('/Users/me/cc-haha')
+    expect(rows[1].realPath).toBe('/Users/me/agentmates')
   })
 })
 

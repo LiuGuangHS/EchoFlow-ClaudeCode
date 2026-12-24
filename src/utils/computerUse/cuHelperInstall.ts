@@ -18,13 +18,14 @@ import path from 'node:path'
 import { logForDebugging } from '../debug.js'
 import { getClaudeConfigHomeDir } from '../envUtils.js'
 import { resolveCuHelperAppBundle } from './cuHelperBridge.js'
+import { LEGACY_CU_HELPER_IDENTIFIERS } from '../../shared/brandCompatibility.js'
 
 /**
  * Standalone install of the native `cu-helper.app`.
  *
  * WHY THIS EXISTS (the real Screen Recording root cause, proven by tccd logs):
  * macOS resolves the TCC *subject* for Screen Recording to the OUTERMOST `.app`
- * on the running binary's path. When packaged, `cc-haha-computer-use.app` is
+ * on the running binary's path. When packaged, `agentmates-computer-use.app` is
  * NESTED inside the host Electron app (…/Contents/Resources/app.asar.unpacked/…),
  * so the helper's Screen Recording subject becomes the HOST bundle id — granting
  * the helper itself does nothing; only granting the host works. (Accessibility is
@@ -38,17 +39,17 @@ import { resolveCuHelperAppBundle } from './cuHelperBridge.js'
  * helper is its OWN Screen Recording subject, so the user grants the helper ONCE
  * and BOTH Screen Recording + Accessibility land on the same stable identity.
  * TCC matches the grant by the helper's certificate-based designated requirement
- * (Apple Development cert + `dev.cchaha.cu-helper`), so it survives rebuilds and
+ * (Apple Development cert + frozen helper bundle id), so it survives rebuilds and
  * path changes (a fresh path immediately reads "allowed", authReason=4).
  *
- * Dev builds (`.build/release/cc-haha-computer-use.app`) are already standalone
+ * Dev builds (`.build/release/AgentMates-computer-use.app`) are already standalone
  * (not nested), so they are used in place — no copy, no dev friction.
  */
 
-const APP_NAME = 'cc-haha-computer-use.app'
-const INNER_REL = path.join('Contents', 'MacOS', 'cc-haha-computer-use')
-const HELPER_IDENTIFIER = 'dev.cchaha.cu-helper'
-const SIDECAR_IDENTIFIER = 'com.claude-code-haha.desktop.sidecar'
+const APP_NAME = 'agentmates-computer-use.app'
+const INNER_REL = path.join('Contents', 'MacOS', 'agentmates-computer-use')
+const HELPER_IDENTIFIER = LEGACY_CU_HELPER_IDENTIFIERS.helperBundleId
+const SIDECAR_IDENTIFIER = LEGACY_CU_HELPER_IDENTIFIERS.sidecarSigningId
 const SIGNED_FINGERPRINT_FILES = [
   INNER_REL,
   path.join('Contents', 'Info.plist'),

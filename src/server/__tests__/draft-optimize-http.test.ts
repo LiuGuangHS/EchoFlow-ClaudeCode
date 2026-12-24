@@ -18,7 +18,7 @@ test('HTTP draft assist respects access, provider selection and live or stopped 
   const sandbox = createQualityGateSandbox({
     label: 'draft-http', seedProviders: false, source, sourceConfigDir: source.CLAUDE_CONFIG_DIR,
     envOverrides: {
-      NODE_ENV: 'test', CI: '1', CC_HAHA_LOCAL_ACCESS_TOKEN: 'draft-fixture', CLAUDE_CODE_SIMPLE: '1',
+      NODE_ENV: 'test', CI: '1', ECHOFLOW_LOCAL_ACCESS_TOKEN: 'draft-fixture', CLAUDE_CODE_SIMPLE: '1',
       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1',
       CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: '0', CLAUDE_CODE_MAX_RETRIES: '0',
       CLAUDE_STREAM_TRANSIENT_RETRY_MAX: '0', DISABLE_AUTOUPDATER: '1', DISABLE_TELEMETRY: '1',
@@ -49,7 +49,7 @@ test('HTTP draft assist respects access, provider selection and live or stopped 
       expect(response.headers.get('cache-control')).toBe('no-store')
     }
     const official = spyOn(runtime, 'preparePromptOptimizeCli').mockResolvedValue({
-      command: [resolve('bin/claude-haha'), '--bare'],
+      command: [resolve('bin/agentmates'), '--bare'],
       env: { ANTHROPIC_BASE_URL: mock.url, ANTHROPIC_API_KEY: 'fixture', NODE_ENV: 'production', CI: '1' },
     })
     try {

@@ -10,6 +10,7 @@ import { boundActivityText, CHAT_TERMINAL_ACTIVITY_MAX_PER_SESSION, CHAT_TERMINA
 import { wsManager } from '../api/websocket'
 import { checkUserMessageBudget, userMessageFrame } from '../lib/userMessageBudget'
 import { hasWorkflowKeyword } from '../../../src/utils/workflows/keyword'
+import { PRODUCT_NAME } from '../lib/productIdentity.generated'
 import { sessionsApi, type SessionHistoryPage } from '../api/sessions'
 import { ApiError, ApiResponseParseError } from '../api/client'
 import { subagentsApi } from '../api/subagents'
@@ -2417,7 +2418,7 @@ function buildAgentCompletionNotification(
   const lastAssistant = [...messages].reverse().find((message) => message.type === 'assistant_text')
   const suffix = preview.length > AGENT_COMPLETION_NOTIFICATION_PREVIEW_CHARS ? '...' : ''
   return {
-    title: 'EchoFlow Code 已完成回复',
+    title: `${PRODUCT_NAME} 已完成回复`,
     body: preview.slice(0, AGENT_COMPLETION_NOTIFICATION_PREVIEW_CHARS) + suffix,
     dedupeKey: `agent-completion:${sessionId}:${lastAssistant?.id ?? Date.now()}`,
   }
@@ -5844,7 +5845,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           dedupeKey: `permission:${msg.requestId}`,
           cooldownScope: 'permission-prompt',
           requestAttention: true,
-          title: 'EchoFlow Code 需要你的确认',
+          title: `${PRODUCT_NAME} 需要你的确认`,
           body: msg.displayName && msg.toolName
             ? `${msg.displayName} 请求使用 ${msg.toolName}，正在等待允许。`
             : msg.toolName
@@ -5916,7 +5917,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
           dedupeKey: `computer-use-permission:${msg.requestId}`,
           cooldownScope: 'permission-prompt',
           requestAttention: true,
-          title: 'EchoFlow Code 需要你的确认',
+          title: `${PRODUCT_NAME} 需要你的确认`,
           body: msg.request.reason || 'Computer Use 正在等待允许。',
           target: { type: 'session', sessionId },
         })

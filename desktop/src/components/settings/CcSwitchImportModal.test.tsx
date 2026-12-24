@@ -76,7 +76,7 @@ describe('CcSwitchImportModal', () => {
     renderModal()
 
     expect(providerStoreState.scanCcSwitch).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('status')).toHaveTextContent(/Reading the cc-switch configuration/i)
+    expect(screen.getByRole('status')).toHaveTextContent(/Reading the CC Switch configuration/i)
 
     resolveScan(makeScan())
 
@@ -85,7 +85,7 @@ describe('CcSwitchImportModal', () => {
   })
 
   it.each([
-    ['not-found' as const, /No cc-switch configuration was found/i],
+    ['not-found' as const, /No CC Switch configuration was found/i],
     ['unreadable' as const, /could not be read/i],
     ['sqlite-unavailable' as const, /database cannot be opened/i],
   ])('explains an unavailable config for reason=%s', async (reason, expected) => {
@@ -279,7 +279,7 @@ describe('CcSwitchImportModal', () => {
 
     renderModal()
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not read the cc-switch configuration/i)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Could not read the CC Switch configuration/i)
     expect(screen.getByRole('alert')).toHaveTextContent('server unreachable')
 
     fireEvent.click(screen.getByRole('button', { name: /Retry/i }))

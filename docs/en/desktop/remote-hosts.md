@@ -7,7 +7,7 @@ order: 10
 
 # Remote hosts
 
-**Remote hosts** lets one computer's EchoFlow Code desktop app operate EchoFlow Code on another computer. Tasks, files, and commands run on the host computer; the connecting computer displays the remote workspace and forwards your input.
+**Remote hosts** lets one computer's EchoFlow AgentMates desktop app operate EchoFlow AgentMates on another computer. Tasks, files, and commands run on the host computer; the connecting computer displays the remote workspace and forwards your input.
 
 It uses the same remote entry point as **Mobile connection** (a Cloudflare tunnel, a local restricted gateway, and per-device pairing), but it is built for another desktop app rather than a phone browser or mobile app.
 
@@ -25,9 +25,9 @@ It uses the same remote entry point as **Mobile connection** (a Cloudflare tunne
 
 ## Prerequisites and network requirements
 
-Install EchoFlow Code desktop on both computers. To make one computer reachable as the **host**, on that computer:
+Install EchoFlow AgentMates desktop on both computers. To make one computer reachable as the **host**, on that computer:
 
-1. Keep it powered on, online, and running EchoFlow Code.
+1. Keep it powered on, online, and running EchoFlow AgentMates.
 2. Open **Settings → Mobile connection → Remote access** and turn on Cloudflare until the status reads **Connection ready**.
 3. Use **Quick Tunnel** for temporary testing or a **Named Tunnel** (your own domain) for a stable address. Whether the computer stays awake during remote work depends on **Settings → General → Prevent sleep**, which is off by default.
 

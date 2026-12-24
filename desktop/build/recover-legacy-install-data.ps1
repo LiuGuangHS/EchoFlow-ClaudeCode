@@ -9,9 +9,9 @@ param(
   [string]$LegacyDesktopPackageName = '',
   [string]$RecoveryBridge = '',
   [ValidateSet('x64', 'arm64')][string]$RecoveryArchitecture = 'x64',
-  [string]$ProcessName = 'EchoFlow Code.exe',
+  [string]$ProcessName = 'EchoFlow AgentMates.exe',
   [string]$ActiveConfigDir = $env:CLAUDE_CONFIG_DIR,
-  [string]$ActiveConfigManaged = $env:CC_HAHA_APP_PORTABLE_DIR,
+  [string]$ActiveConfigManaged = $(if ($env:ECHOFLOW_APP_PORTABLE_DIR) { $env:ECHOFLOW_APP_PORTABLE_DIR } else { $env:CC_HAHA_APP_PORTABLE_DIR }),
   [ValidateSet('trusted-user', 'trusted-uac-outer', 'untrusted-elevated')]
   [string]$InstallerIdentitySafety = 'trusted-user',
   [switch]$SkipProcessCheck,
@@ -420,7 +420,7 @@ function Get-UnsafeLegacySource {
       if (Test-PathMayBeDeleted -InstallDir $installDir -Candidate $active) {
         $activeInsideInstall = $true
         if ($ActiveConfigManaged -ne '1') {
-          throw "Active CLAUDE_CONFIG_DIR is managed outside EchoFlow Code and points inside an application install directory. Move or remove that environment variable before upgrading: $active"
+          throw "Active CLAUDE_CONFIG_DIR is managed outside EchoFlow AgentMates and points inside an application install directory. Move or remove that environment variable before upgrading: $active"
         }
         if (Test-SamePath -Left $installDir -Right $active) {
           throw "The active data directory is the application install root itself: $active"
@@ -828,7 +828,7 @@ function Assert-MigrationJournalAllowsRecovery {
         -not (Test-JournalAbsoluteDirectory $status.sourceDir) -or
         -not (Test-JournalAbsoluteDirectory $status.targetDir) -or
         -not (Test-JournalAbsoluteDirectory $journal.stagingDir) -or
-        $journal.stagingDir -cne [IO.Path]::Combine($status.targetDir, ".cc-haha-migration-$($status.id)")) {
+        ($journal.stagingDir -cne [IO.Path]::Combine($status.targetDir, ".cc-haha-migration-$($status.id)") -and $journal.stagingDir -cne [IO.Path]::Combine($status.targetDir, ".agentmates-migration-$($status.id)"))) {
       throw 'Unsupported or unfinished migration recovery record'
     }
     if (Test-JournalPathsOverlap $status.sourceDir $status.targetDir) { throw 'Migration recovery directories overlap' }
@@ -1054,7 +1054,7 @@ function Assert-TestRecoveryRefused {
 }
 
 function Run-SelfTest {
-  $testRoot = Join-Path ([IO.Path]::GetTempPath()) "cc-haha-storage-recovery-$([Guid]::NewGuid().ToString('N'))"
+  $testRoot = Join-Path ([IO.Path]::GetTempPath()) "agentmates-storage-recovery-$([Guid]::NewGuid().ToString('N'))"
   New-Item -ItemType Directory -Path $testRoot | Out-Null
   # These fixtures exercise discovery/guards only; the shared transaction has separate TS tests.
   $bridgeCalls = New-Object 'System.Collections.Generic.List[object]'
@@ -1178,7 +1178,7 @@ function Run-SelfTest {
         -ProcessName $ProcessName `
         -ActiveConfigDir $managedLegacy -ActiveConfigManaged '' -SkipProcessCheck | Out-Null
     } catch {
-      $unmanagedFailed = $_.Exception.Message.Contains('managed outside EchoFlow Code')
+      $unmanagedFailed = $_.Exception.Message.Contains('managed outside EchoFlow AgentMates')
     }
     Assert-SelfTest -Condition $unmanagedFailed -Message 'unsafe external CLAUDE_CONFIG_DIR did not fail closed'
 

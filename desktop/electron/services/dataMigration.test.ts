@@ -20,6 +20,7 @@ import { discoverDesktopStorage, initializeDesktopStorage } from './desktopStora
 import { createStorageMigrationCredentialHooks } from './migrationCredentials'
 import type { DesktopMoveLaunch } from './desktopStorageMove'
 import { desktopStorageAdoptionRelaunchArgs } from './desktopStorageAdoption'
+import { legacyEnvName } from '../../../src/shared/brandCompatibility'
 
 const roots: string[] = []
 afterEach(async () => {
@@ -790,7 +791,7 @@ describe('desktop durable cold handoff', () => {
     for (const target of [f.source, path.join(f.source, 'nested')]) await expect(f.migration.prepare(target)).rejects.toThrow('overlaps')
     for (const target of [path.dirname(f.source), path.join(f.home, '.claude'), path.join(f.home, '.claude', 'nested')]) await expect(f.migration.prepare(target)).rejects.toThrow('Protected shared storage')
     await expect(f.migration.prepare(path.join(f.root, 'install/data'))).rejects.toThrow('install')
-    for (const flag of ['CC_HAHA_APP_PORTABLE_DIR', 'ECHOFLOW_APP_PORTABLE_DIR']) {
+    for (const flag of [legacyEnvName('APP_PORTABLE_DIR'), 'ECHOFLOW_APP_PORTABLE_DIR']) {
       await expect(new DataMigration(f.app, f.hooks, { CLAUDE_CONFIG_DIR: f.source, [flag]: '1' }).prepare(f.target)).rejects.toThrow('launch environment')
     }
     recordDesktopStorageLaunch(resolveStorageBinding({ env: {}, roots: [f.source] }), { roots: [f.source] }, f.env)

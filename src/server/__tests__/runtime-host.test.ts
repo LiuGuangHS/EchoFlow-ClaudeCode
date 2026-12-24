@@ -25,7 +25,7 @@ test('one service isolates two ACP sessions and retires the previous run before 
     Object.assign(process.env, env)
   }
   restore(sandbox.env)
-  process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'offline-runtime-test'
+  process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = 'offline-runtime-test'
   process.env.ECHOFLOW_AGY_EXECUTABLE = join(import.meta.dir, '../runtime/__fixtures__/fixtureAcpAgent.ts')
   const service = await import('../serverRuntime.js')
   const { observeSessionTurns } = await import('../services/sessionTurnEvents.js')

@@ -106,9 +106,9 @@ export function prepareManagedDatabasePath(options: {
   if (!scopeSnapshot.isDirectory() && !scopeSnapshot.isSymbolicLink()) {
     throw new UnsafeLocalIndexPathError()
   }
-  const ccHahaDir = getEchoFlowInternalDir(lexicalScope)
-  const databaseDir = join(ccHahaDir, 'db')
-  ensureRealManagedDirectory(ccHahaDir, trustRoot)
+  const internalDir = getEchoFlowInternalDir(lexicalScope)
+  const databaseDir = join(internalDir, 'db')
+  ensureRealManagedDirectory(internalDir, trustRoot)
   ensureRealManagedDirectory(databaseDir, trustRoot)
   assertDatabaseFamilySafe(databasePath)
 }

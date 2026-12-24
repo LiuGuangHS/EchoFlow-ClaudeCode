@@ -1,6 +1,7 @@
 import { isOpenAIReasoningModel } from '../../shared/modelReasoning.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { readProviderEnv } from '../../utils/model/providerEnvScope.js'
+import { legacyEnvName, readEnvWithLegacy } from '../../shared/brandCompatibility.js'
 
 export const OPENAI_DEFAULT_MAIN_MODEL = 'gpt-6-sol'
 export const OPENAI_DEFAULT_SONNET_MODEL = 'gpt-6-sol'
@@ -53,7 +54,7 @@ export const OPENAI_REASONING_EFFORTS = [
 export type OpenAIReasoningEffort = (typeof OPENAI_REASONING_EFFORTS)[number]
 
 export const OPENAI_CODEX_REASONING_EFFORT_ENV_KEY =
-  'CC_HAHA_OPENAI_REASONING_EFFORT'
+  'ECHOFLOW_OPENAI_REASONING_EFFORT'
 
 const GPT_5_6_REASONING_EFFORTS: OpenAIReasoningEffort[] = [
   'low',
@@ -231,15 +232,14 @@ export function resolveOpenAIReasoningEffortWithPriority(
 export function shouldForceOpenAICodexProvider(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  return isEnvTruthy(env.ECHOFLOW_OPENAI_OAUTH_PROVIDER ?? env.CC_HAHA_OPENAI_OAUTH_PROVIDER)
+  return isEnvTruthy(env.ECHOFLOW_OPENAI_OAUTH_PROVIDER ?? readEnvWithLegacy(env, 'OPENAI_OAUTH_PROVIDER'))
 }
 
 export function isOpenAIResponsesModel(model: string): boolean {
   // The official runtime selects the transport even for newly published IDs
   // and Claude tier aliases, so capability checks must follow that same route.
   return shouldForceOpenAICodexProvider({
-    ECHOFLOW_OPENAI_OAUTH_PROVIDER: readProviderEnv('ECHOFLOW_OPENAI_OAUTH_PROVIDER'),
-    CC_HAHA_OPENAI_OAUTH_PROVIDER: readProviderEnv('CC_HAHA_OPENAI_OAUTH_PROVIDER'),
+    ECHOFLOW_OPENAI_OAUTH_PROVIDER: readProviderEnv('ECHOFLOW_OPENAI_OAUTH_PROVIDER') ?? readProviderEnv(legacyEnvName('OPENAI_OAUTH_PROVIDER')),
   }) || isOpenAIReasoningModel(model)
 }
 

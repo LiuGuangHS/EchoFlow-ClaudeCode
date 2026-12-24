@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
-import { PRODUCT_NAME, PRODUCT_APP_ID, PRODUCT_CONFIG_DIR } from './productIdentity.generated'
+import { PRODUCT_IDENTITY, PRODUCT_NAME, PRODUCT_APP_ID, PRODUCT_CONFIG_DIR } from './productIdentity.generated'
 
 export const ECHOFLOW_APP_NAME = PRODUCT_NAME
 export const ECHOFLOW_APP_ID = PRODUCT_APP_ID
@@ -21,9 +21,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 export type EchoFlowOwnershipMarker = {
-  owner: typeof ECHOFLOW_APP_NAME
+  owner: string
   appId: typeof ECHOFLOW_APP_ID
   schemaVersion: 1
+}
+
+export const LEGACY_OWNERSHIP_NAMES: readonly string[] = [PRODUCT_IDENTITY.storageName, ...PRODUCT_IDENTITY.legacyDesktopNames]
+
+export function isEchoFlowOwnershipMarker(value: unknown): value is EchoFlowOwnershipMarker {
+  return isRecord(value)
+    && typeof value.owner === 'string'
+    && (value.owner === PRODUCT_NAME || LEGACY_OWNERSHIP_NAMES.includes(value.owner))
+    && value.appId === PRODUCT_APP_ID
+    && value.schemaVersion === 1
 }
 
 export function getDefaultEchoFlowConfigDir(options: ResolveOptions = {}): string {
@@ -107,7 +117,7 @@ export async function ensureEchoFlowConfigRoot(configDir = getEchoFlowConfigDir(
   try {
     const raw = await fs.readFile(markerPath, 'utf-8')
     const parsed = JSON.parse(raw) as unknown
-    if (!isRecord(parsed) || parsed.owner !== marker.owner || parsed.appId !== marker.appId || parsed.schemaVersion !== 1) {
+    if (!isEchoFlowOwnershipMarker(parsed)) {
       throw new Error('Storage ownership marker is foreign, invalid, or from a future version')
     }
     const existing = parsed

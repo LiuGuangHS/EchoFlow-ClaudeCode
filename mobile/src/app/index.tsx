@@ -38,6 +38,7 @@ import {
 import { useBackgroundCounts } from '../ui/home/useBackgroundCounts'
 import { useHomeGit } from '../ui/home/useHomeGit'
 import { GitSheet } from '../ui/chat/ChatDetails'
+import { PRODUCT_NAME } from '../config/productIdentity.generated'
 
 const projectPage = 6
 const offlineRecent = 5
@@ -160,7 +161,7 @@ export default function Home() {
               accessibilityRole="header"
               style={{ fontSize: 20, lineHeight: 24, fontWeight: '700', letterSpacing: -0.2, color: colors.ink }}
             >
-              EchoFlow Code
+              {PRODUCT_NAME}
             </Text>
           </View>
           <FloatButton

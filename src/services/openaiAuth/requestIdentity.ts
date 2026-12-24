@@ -1,4 +1,5 @@
 import { createHash } from 'crypto'
+import { LEGACY_PERSISTED_TAGS } from '../../shared/brandCompatibility.js'
 
 // UUID URL namespace, used only for legacy non-UUID session identifiers.
 const URL_NAMESPACE = '6ba7b811-9dad-11d1-80b4-00c04fd430c8'
@@ -17,7 +18,7 @@ export function resolveOpenAIRequestIdentity(
   // same local agent ID in another conversation cannot alias this thread.
   const uuidRoot = UUID_PATTERN.test(sessionId)
   const namespace = uuidRoot ? sessionId : URL_NAMESPACE
-  const name = uuidRoot ? agentId : JSON.stringify(['cc-haha', sessionId, agentId])
+  const name = uuidRoot ? agentId : JSON.stringify([LEGACY_PERSISTED_TAGS.threadIdNamespace, sessionId, agentId])
   const bytes = createHash('sha1')
     .update(Buffer.from(namespace.replaceAll('-', ''), 'hex'))
     .update(name, 'utf8')

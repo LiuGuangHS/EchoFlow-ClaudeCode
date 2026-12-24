@@ -3,14 +3,15 @@ import { promises as fs } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { clearTraceCaptureStateForTests, traceCaptureService } from './traceCapture.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 for (const mode of ['on', 'off', 'shadow']) {
   test(`trace overview streams locator shells with index ${mode}`, async () => {
     const previousConfig = process.env.CLAUDE_CONFIG_DIR
-    const previousMode = process.env.CC_HAHA_LOCAL_INDEX
+    const previousMode = readLegacyProductEnv('LOCAL_INDEX')
     const scope = await fs.mkdtemp(join(tmpdir(), 'trace-bounded-'))
     process.env.CLAUDE_CONFIG_DIR = scope
-    process.env.CC_HAHA_LOCAL_INDEX = mode
+    process.env.ECHOFLOW_LOCAL_INDEX = mode
     clearTraceCaptureStateForTests()
     const dir = join(scope, 'echoflow-code', 'traces')
     const filePath = join(dir, 'fixture.jsonl')
@@ -76,8 +77,8 @@ for (const mode of ['on', 'off', 'shadow']) {
       clearTraceCaptureStateForTests()
       if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
       else process.env.CLAUDE_CONFIG_DIR = previousConfig
-      if (previousMode === undefined) delete process.env.CC_HAHA_LOCAL_INDEX
-      else process.env.CC_HAHA_LOCAL_INDEX = previousMode
+      if (previousMode === undefined) deleteEnvWithLegacy(process.env, 'LOCAL_INDEX')
+      else process.env.ECHOFLOW_LOCAL_INDEX = previousMode
       await fs.rm(scope, { recursive: true, force: true })
     }
   })

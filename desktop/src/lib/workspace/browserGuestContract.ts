@@ -1,4 +1,6 @@
 import type { BrowserOwner } from '../../../../src/server/services/browserPage'
+import { LEGACY_SESSION_PARTITIONS } from '../../../../src/shared/brandCompatibility'
+export const INTERMEDIATE_WORKSPACE_BROWSER_PARTITION = LEGACY_SESSION_PARTITIONS.workspaceBrowserIntermediate
 
 export type WorkspaceBrowserGuestIdentity = {
   tabId: string
@@ -41,8 +43,8 @@ export type WorkspaceBrowserAutomationReply =
  * restore identity* — which page to reopen after a restart — and must never be
  * turned into a partition name, or every tab would get its own cookie jar.
  */
-export const WORKSPACE_BROWSER_PARTITION = 'persist:cc-haha-browser-app'
-export const LEGACY_WORKSPACE_BROWSER_PARTITION = 'persist:echoflow-code-browser-app'
+export const WORKSPACE_BROWSER_PARTITION = 'persist:agentmates-browser-app'
+export const LEGACY_WORKSPACE_BROWSER_PARTITION = LEGACY_SESSION_PARTITIONS.workspaceBrowser
 
 /**
  * A `<webview>` creates no guest until it has a `src`. The renderer always

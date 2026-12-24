@@ -30,7 +30,7 @@ test('WeCom restores the bound session and delivers its final reply when the inb
     } },
   })
   const env = createSandboxedTestEnvironment(root, {
-    CLAUDE_CONFIG_DIR: root, ADAPTER_SERVER_URL: `ws://127.0.0.1:${server.port}`, CC_HAHA_LOCAL_ACCESS_TOKEN: '',
+    CLAUDE_CONFIG_DIR: root, ADAPTER_SERVER_URL: `ws://127.0.0.1:${server.port}`, ECHOFLOW_LOCAL_ACCESS_TOKEN: '',
     WECOM_BOT_ID: 'fixture-bot', WECOM_BOT_SECRET: 'fixture-secret', ADAPTER_ALLOWED_PROJECT_ROOTS: root,
   })
   const saved = new Map(Object.keys(env).map(key => [key, process.env[key]]))

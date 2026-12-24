@@ -7,6 +7,7 @@ import {
   mergeTerminalShellEnvironment,
   resetTerminalShellEnvironmentCacheForTests,
 } from './terminalShellEnvironment.js'
+import { readEnvWithLegacy } from '../shared/brandCompatibility.js'
 
 let tmpDir: string
 
@@ -77,7 +78,7 @@ describe('terminal shell environment', () => {
     const merged = mergeTerminalShellEnvironment(
       {
         PATH: basePath,
-        CC_HAHA_DESKTOP_SERVER_URL: 'http://127.0.0.1:3456',
+        ECHOFLOW_DESKTOP_SERVER_URL: 'http://127.0.0.1:3456',
         TOOL_HOME: '/base/tool',
       },
       {
@@ -90,7 +91,7 @@ describe('terminal shell environment', () => {
     expect(merged.PATH).toBe(['/opt/homebrew/bin', '/usr/bin', '/bin'].join(path.delimiter))
     expect(merged.NVM_DIR).toBe('/Users/test/.nvm')
     expect(merged.TOOL_HOME).toBe('/base/tool')
-    expect(merged.CC_HAHA_DESKTOP_SERVER_URL).toBe('http://127.0.0.1:3456')
+    expect(readEnvWithLegacy(merged, 'DESKTOP_SERVER_URL')).toBe('http://127.0.0.1:3456')
   })
 
   it('can be disabled for deterministic tests and controlled environments', async () => {
@@ -98,7 +99,7 @@ describe('terminal shell environment', () => {
       HOME: tmpDir,
       SHELL: path.join(tmpDir, 'zsh'),
       PATH: '/usr/bin:/bin',
-      CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1',
+      ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV: '1',
     })
 
     expect(env).toBeNull()

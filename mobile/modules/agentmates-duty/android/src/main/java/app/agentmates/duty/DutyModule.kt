@@ -1,4 +1,4 @@
-package app.cchaha.duty
+package app.agentmates.duty
 
 import android.content.Context
 import android.content.Intent
@@ -16,7 +16,7 @@ class DutyModule : Module() {
     get() = appContext.reactContext?.applicationContext ?: throw Exceptions.ReactContextLost()
 
   override fun definition() = ModuleDefinition {
-    Name("CCHahaDuty")
+    Name("AgentMatesDuty")
 
     Function("setHost") { json: String ->
       val host = DutyStore.host(JSONObject(json)) ?: throw IllegalArgumentException("Invalid duty host")

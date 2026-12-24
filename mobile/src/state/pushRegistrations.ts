@@ -1,5 +1,6 @@
 import { ApiError, type ApiClient } from '../core/client'
 import type { Storage } from './storage'
+import { LEGACY_MOBILE_STORAGE_KEYS } from '../../../src/shared/brandCompatibility'
 
 type PushClient = Pick<ApiClient, 'host' | 'request'>
 export type PushRegistrationInput = {
@@ -54,7 +55,7 @@ export function buildDelivery(
     showCommand: options.liveActivityShowCommand,
   }
 }
-export const pushProofKey = (hostId: string) => `cc-haha.push.${hostId}`
+export const pushProofKey = (hostId: string) => `agentmates.push.${hostId}`
 
 /** This record belongs in SecureStore, never the public host metadata or AsyncStorage. */
 export function migratePushProofs(raw: string | null): PushRegistrationProofs {
@@ -109,7 +110,14 @@ export class PushRegistrationCoordinator {
       const deviceToken =
         input.kind === 'liveActivity' ? input.deviceToken : input.token
       if (!deviceToken) throw new Error('锁屏活动缺少设备通知凭据')
-      const raw = await this.secrets.getItem(pushProofKey(hostId))
+      let raw = await this.secrets.getItem(pushProofKey(hostId))
+      if (raw === null) {
+        const legacy = await this.secrets.getItem(LEGACY_MOBILE_STORAGE_KEYS.pushProof(hostId))
+        if (legacy !== null) {
+          await this.secrets.setItem(pushProofKey(hostId), legacy)
+          raw = legacy
+        }
+      }
       const previous = migratePushProofs(raw)
       check()
       const next = JSON.stringify({
@@ -165,6 +173,7 @@ export class PushRegistrationCoordinator {
     return this.serial(client.host.id, async () => {
       await this.revokeAll(client)
       await this.secrets.removeItem(pushProofKey(client.host.id))
+      await this.secrets.removeItem(LEGACY_MOBILE_STORAGE_KEYS.pushProof(client.host.id))
     })
   }
 

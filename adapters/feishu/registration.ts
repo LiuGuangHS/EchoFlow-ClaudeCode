@@ -19,6 +19,7 @@
 
 import * as crypto from 'node:crypto'
 import { gzipSync } from 'node:zlib'
+import { LEGACY_IM_OAUTH_SOURCES } from '../../src/shared/brandCompatibility.js'
 
 const FEISHU_ACCOUNTS_DOMAIN = 'accounts.feishu.cn'
 const LARK_ACCOUNTS_DOMAIN = 'accounts.larksuite.com'
@@ -213,7 +214,7 @@ export async function beginFeishuRegistration(
 
   const verificationUrl = assertFeishuVerificationUrl(begun.verification_uri_complete)
   verificationUrl.searchParams.set('from', 'sdk')
-  verificationUrl.searchParams.set('source', options.source || 'claude-code-haha')
+  verificationUrl.searchParams.set('source', options.source || LEGACY_IM_OAUTH_SOURCES.default)
   verificationUrl.searchParams.set('tp', 'sdk')
   // Only ever create a new app: binding an existing one would let this flow
   // overwrite the callback configuration of a bot the user already runs.

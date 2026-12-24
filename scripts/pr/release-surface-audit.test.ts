@@ -8,7 +8,7 @@ import { BRAND_FILES, auditReleaseSurface, runReleaseAudit } from './release-sur
 
 const valid = {
   version: '0.5.6',
-  releaseNote: '# EchoFlow Code v0.5.6\n\nRelease content.',
+  releaseNote: '# EchoFlow AgentMates v0.5.6\n\nRelease content.',
   releaseNoteFiles: ['release-notes/v0.5.6.md'],
   unresolvedFiles: [],
 }
@@ -25,7 +25,7 @@ describe('release surface audit', () => {
     mkdirSync(join(root, 'desktop'))
     writeFileSync(join(root, 'desktop/package.json'), JSON.stringify({ version: '0.5.6' }))
     writeFileSync(join(releaseDir, 'v0.5.5.md'), '# Claude Code Haha v0.5.5\n')
-    writeFileSync(join(releaseDir, 'v0.5.6.md'), '# EchoFlow Code v0.5.6\n')
+    writeFileSync(join(releaseDir, 'v0.5.6.md'), '# EchoFlow AgentMates v0.5.6\n')
 
     try {
       execFileSync('git', ['init', '--quiet'], { cwd: root })
@@ -38,14 +38,14 @@ describe('release surface audit', () => {
   test('rejects a legacy product name in the current release note', () => {
     expect(auditReleaseSurface({
       ...valid,
-      releaseNote: '# EchoFlow Code v0.5.6\nClaude Code Haha',
+      releaseNote: '# EchoFlow AgentMates v0.5.6\nClaude Code Haha',
     })).toContain('legacy product name remains in release note: Claude Code Haha')
   })
 
   test('rejects legacy artifact branding in the current release note', () => {
     expect(auditReleaseSurface({
       ...valid,
-      releaseNote: '# EchoFlow Code v0.5.6\nClaude-Code-Haha-0.5.6',
+      releaseNote: '# EchoFlow AgentMates v0.5.6\nClaude-Code-Haha-0.5.6',
     })).toEqual(['legacy product name remains in release note: Claude-Code-Haha-'])
   })
 })
@@ -54,7 +54,7 @@ describe('release note validation', () => {
   test('accepts prior release note paths without reading their contents', () => {
     expect(auditReleaseSurface({
       version: '0.7.4',
-      releaseNote: '# EchoFlow Code v0.7.4\n',
+      releaseNote: '# EchoFlow AgentMates v0.7.4\n',
       releaseNoteFiles: ['release-notes/v0.5.6.md', 'release-notes/v0.7.1.md', 'release-notes/v0.7.4.md'],
       unresolvedFiles: [],
     })).toEqual([])
@@ -63,13 +63,13 @@ describe('release note validation', () => {
   test.each(['0.5.60', '0.5.6-rc.1', '0.5.6+build'])('rejects a different version sharing the target version prefix: %s', version => {
     expect(auditReleaseSurface({
       ...valid,
-      releaseNote: `# EchoFlow Code v${version}\n`,
-    })).toEqual(['release note title does not match EchoFlow v0.5.6'])
+      releaseNote: `# EchoFlow AgentMates v${version}\n`,
+    })).toEqual(['release note title does not match EchoFlow AgentMates v0.5.6'])
   })
 
   test('accepts an exact title with CRLF or no trailing newline', () => {
     for (const ending of ['\r\n', '']) {
-      expect(auditReleaseSurface({ ...valid, releaseNote: `# EchoFlow Code v0.5.6${ending}` })).toEqual([])
+      expect(auditReleaseSurface({ ...valid, releaseNote: `# EchoFlow AgentMates v0.5.6${ending}` })).toEqual([])
     }
   })
 
@@ -83,7 +83,7 @@ describe('release note validation', () => {
         if (withDirectory) mkdirSync(join(root, 'release-notes'))
         expect(runReleaseAudit(root)).toEqual([
           'missing release note: release-notes/v0.5.6.md',
-          'release note title does not match EchoFlow v0.5.6',
+          'release note title does not match EchoFlow AgentMates v0.5.6',
         ])
       }
     } finally {
@@ -98,7 +98,7 @@ describe('release note validation', () => {
       releaseNote: '# Wrong title\n',
       releaseNoteFiles: ['release-notes/v0.7.4.md'],
       unresolvedFiles: [],
-    })).toEqual(['release note title does not match EchoFlow v0.7.4'])
+    })).toEqual(['release note title does not match EchoFlow AgentMates v0.7.4'])
   })
 
 })
@@ -107,7 +107,7 @@ describe('public product identity audit', () => {
   // Keep legacy product names off public product surfaces without encoding any
   // former repository or ownership relationship.
   const clean = [
-    { path: 'README.md', content: '# EchoFlow Code\n' },
+    { path: 'README.md', content: '# EchoFlow AgentMates\n' },
     { path: 'package.json', content: '{ "name": "echoflow-code" }\n' },
     { path: 'desktop/package.json', content: '{ "name": "echoflow-code" }\n' },
     { path: 'AGENTS.md', content: 'Rules.\n' },

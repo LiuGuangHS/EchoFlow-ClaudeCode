@@ -87,7 +87,7 @@ test('private signing fixtures always address their explicit keychain and never 
 test('an authenticated permission denial cannot be reported as a native GUI replay pass', () => {
   const report = {
     result: {
-      ping: { protocolVersion: 'CCHahaComputerUseIPC-2' },
+      ping: { protocolVersion: 'AgentMatesComputerUseIPC-2' },
       permissions: { accessibility: false, screenRecording: false },
       first: { content: [{ text: '1' }] }, second: { content: [{ text: '2' }] },
       nativeObservation: { isError: true },

@@ -24,7 +24,7 @@ beforeEach(async () => {
   root = await realpath(await mkdtemp(join(os.tmpdir(), 'cron-admission-')))
   savedEnv = { ...process.env }
   const environment = createSandboxedTestEnvironment(root, {
-    CC_HAHA_LOCAL_INDEX: 'off',
+    ECHOFLOW_LOCAL_INDEX: 'off',
     CLAUDE_CLI_PATH: join(root, 'fixture-cli.ts'),
   })
   for (const key of Object.keys(process.env)) delete process.env[key]

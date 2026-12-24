@@ -5,8 +5,9 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import type { Tool, ToolUseContext } from '../../Tool.js'
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
-const childScenario = process.env.CC_HAHA_TOOL_INPUT_GUARD_SCENARIO
+const childScenario = readLegacyProductEnv('TOOL_INPUT_GUARD_SCENARIO')
 
 // Importing the executor loads the full tools/permissions/MCP graph. Isolate
 // those caches from shared-process suites that install their own module mocks.
@@ -70,7 +71,7 @@ for (const scenario of ['provider', 'history']) {
     const child = Bun.spawn([process.execPath, '--no-env-file', 'test', fileURLToPath(import.meta.url)], {
       cwd: root,
       env: createSandboxedTestEnvironment(root, {
-        CC_HAHA_TOOL_INPUT_GUARD_SCENARIO: scenario,
+        ECHOFLOW_TOOL_INPUT_GUARD_SCENARIO: scenario,
         NODE_ENV: 'production',
         CLAUDE_CODE_SIMPLE: '1',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',

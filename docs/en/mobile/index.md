@@ -23,9 +23,9 @@ See [desktop remote access](../desktop/remote.md) for enabling connections on th
 
 ## Distribution and availability
 
-| How to open EchoFlow Code on your phone | Availability | How to get started |
+| How to open EchoFlow AgentMates on your phone | Availability | How to get started |
 |---|---|---|
-| Android app | Check the EchoFlow release page for availability | Use artifacts actually listed in [EchoFlow Releases](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest); upstream APKs are not an EchoFlow distribution channel |
+| Android app | Check the EchoFlow release page for availability | Use artifacts actually listed in [EchoFlow Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest); upstream APKs are not an EchoFlow distribution channel |
 | iPhone / iPad app | No EchoFlow distribution channel verified | This page does not link the upstream TestFlight group; use the phone browser instead |
 | Phone browser (H5) | Available now | Select **Use phone browser** on the desktop, then enable the connection and scan as described in [desktop remote access](../desktop/remote.md) |
 

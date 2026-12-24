@@ -1,18 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { shouldSkipWebFetchPreflight } from './utils.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 describe('shouldSkipWebFetchPreflight', () => {
-  const originalDesktopServerUrl = process.env.CC_HAHA_DESKTOP_SERVER_URL
+  const originalDesktopServerUrl = readLegacyProductEnv('DESKTOP_SERVER_URL')
 
   beforeEach(() => {
-    delete process.env.CC_HAHA_DESKTOP_SERVER_URL
+    deleteEnvWithLegacy(process.env, 'DESKTOP_SERVER_URL')
   })
 
   afterEach(() => {
     if (originalDesktopServerUrl === undefined) {
-      delete process.env.CC_HAHA_DESKTOP_SERVER_URL
+      deleteEnvWithLegacy(process.env, 'DESKTOP_SERVER_URL')
     } else {
-      process.env.CC_HAHA_DESKTOP_SERVER_URL = originalDesktopServerUrl
+      process.env.ECHOFLOW_DESKTOP_SERVER_URL = originalDesktopServerUrl
     }
   })
 
@@ -23,7 +24,7 @@ describe('shouldSkipWebFetchPreflight', () => {
   })
 
   test('respects explicit false from settings even on desktop', () => {
-    process.env.CC_HAHA_DESKTOP_SERVER_URL = 'http://127.0.0.1:3456'
+    process.env.ECHOFLOW_DESKTOP_SERVER_URL = 'http://127.0.0.1:3456'
 
     expect(
       shouldSkipWebFetchPreflight({ skipWebFetchPreflight: false }),
@@ -31,7 +32,7 @@ describe('shouldSkipWebFetchPreflight', () => {
   })
 
   test('defaults to enabled for desktop sessions', () => {
-    process.env.CC_HAHA_DESKTOP_SERVER_URL = 'http://127.0.0.1:3456'
+    process.env.ECHOFLOW_DESKTOP_SERVER_URL = 'http://127.0.0.1:3456'
 
     expect(shouldSkipWebFetchPreflight({})).toBe(true)
   })

@@ -1,7 +1,7 @@
 ---
 title: 下载与安装
 nav_title: 下载与安装
-description: 下载 EchoFlow Code 桌面端：macOS、Windows、Linux 安装包，无需另装 Node.js 或 Claude Code，以及系统拦截安装时的处理办法。
+description: 下载 EchoFlow AgentMates 桌面端：macOS、Windows、Linux 安装包，无需另装 Node.js 或 Claude Code，以及系统拦截安装时的处理办法。
 order: 1
 ---
 
@@ -9,24 +9,24 @@ order: 1
 
 装完就能用，不需要另外安装 Node.js、Python 或任何外部命令行工具——CLI 内核和文件搜索用的 ripgrep 都已经打进安装包里了。
 
-产品名称统一为 **EchoFlow Code**。现有安装包、已安装的应用和系统进程可能仍显示旧名称；下面的文件名和命令按实际发布包保留。
+产品名称统一为 **EchoFlow AgentMates**。旧版本升级到新版本后，数据目录、配置和登录态会自动迁移或原地保留。
 
 ## 挑对安装包
 
-所有 EchoFlow 安装包都在 [GitHub Releases](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest)，按系统和 CPU 架构选一个；以该发布页实际列出的文件名为准，下面保留的上游文件名不代表 EchoFlow 已发布这些产物：
+所有 EchoFlow 安装包都在 [GitHub Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest)，按系统和 CPU 架构选一个；以该发布页实际列出的文件名为准：
 
 | 你的系统 | 下载 |
 |---|---|
-| macOS，Apple 芯片（M 系列） | `Claude-Code-Haha-<版本>-macOS-Apple-Silicon.dmg` |
-| macOS，Intel 芯片 | `Claude-Code-Haha-<版本>-macOS-Intel.dmg` |
-| Windows x64 | `Claude-Code-Haha-<版本>-Windows-x64-Setup.exe` |
-| Windows ARM64 | `Claude-Code-Haha-<版本>-Windows-arm64-Setup.exe` |
-| Linux x64 | `Claude-Code-Haha-<版本>-Linux-x64.AppImage`、`.deb` 或 `.rpm` |
-| Linux ARM64 | `Claude-Code-Haha-<版本>-Linux-arm64.AppImage`、`.deb` 或 `.rpm` |
+| macOS，Apple 芯片（M 系列） | `EchoFlow-AgentMates-<版本>-mac-arm64.dmg` |
+| macOS，Intel 芯片 | `EchoFlow-AgentMates-<版本>-mac-x64.dmg` |
+| Windows x64 | `EchoFlow-AgentMates-<版本>-win-x64.exe` |
+| Windows ARM64 | `EchoFlow-AgentMates-<版本>-win-arm64.exe` |
+| Linux x64 | `EchoFlow-AgentMates-<版本>-linux-x86_64.AppImage`、`.deb` 或 `.rpm` |
+| Linux ARM64 | `EchoFlow-AgentMates-<版本>-linux-arm64.AppImage`、`.deb` 或 `.rpm` |
 
 不确定自己是哪种架构：macOS 看「关于本机」里的芯片型号，Windows 看「设置 → 系统 → 系统信息」里的系统类型。别只凭机器牌子猜。
 
-名字以 `-update.zip` 结尾的文件和 `latest*.yml` 是应用自动更新用的，不用手动下载。不同发布批次可能使用不同的系统与架构标记；按对应 EchoFlow 发布页选择文件，不使用上游版本号推断本站安装包名称。
+名字以 `-update.zip` 结尾的文件和 `latest*.yml` 是应用自动更新用的，不用手动下载。按对应发布页选择与你系统架构匹配的文件。
 
 ## macOS
 
@@ -54,7 +54,7 @@ bash install-macos-unsigned.sh
 已经把应用拖进「应用程序」了，就直接执行：
 
 ```bash
-xattr -dr com.apple.quarantine "/Applications/Claude Code Haha.app"
+xattr -dr com.apple.quarantine "/Applications/EchoFlow AgentMates.app"
 ```
 
 只对你确认来自本仓库 Release 的安装包这么做。来路不明的应用不要绕过 Gatekeeper。
@@ -74,8 +74,8 @@ xattr -dr com.apple.quarantine "/Applications/Claude Code Haha.app"
 **AppImage**（免安装，下载即用）：
 
 ```bash
-chmod +x Claude-Code-Haha-<版本>-Linux-x64.AppImage
-./Claude-Code-Haha-<版本>-Linux-x64.AppImage
+chmod +x EchoFlow-AgentMates-<版本>-linux-x86_64.AppImage
+./EchoFlow-AgentMates-<版本>-linux-x86_64.AppImage
 ```
 
 启动失败并提示 FUSE 相关错误时，装一下运行库：Ubuntu 22.04 及更早用 `sudo apt install libfuse2`，24.04 及以后用 `libfuse2t64`。
@@ -83,13 +83,13 @@ chmod +x Claude-Code-Haha-<版本>-Linux-x64.AppImage
 **deb**（Ubuntu、Debian 等，装进系统菜单）：
 
 ```bash
-sudo apt install ./Claude-Code-Haha-<版本>-Linux-x64.deb
+sudo apt install ./EchoFlow-AgentMates-<版本>-linux-amd64.deb
 ```
 
 **rpm**（Fedora、openSUSE 等）：
 
 ```bash
-sudo dnf install ./Claude-Code-Haha-<版本>-Linux-x64.rpm
+sudo dnf install ./EchoFlow-AgentMates-<版本>-linux-x86_64.rpm
 ```
 
 ARM64 机器换成对应的 `Linux-arm64` 文件。
@@ -99,11 +99,11 @@ ARM64 机器换成对应的 `Linux-arm64` 文件。
 想改代码、调试内核，或者只想在终端里用 CLI，可以从源码起：
 
 ```bash
-git clone https://github.com/LiuGuangHS/EchoFlow-ClaudeCode.git
-cd EchoFlow-ClaudeCode
+git clone https://github.com/LiuGuangHS/EchoFlow-AgentMates.git
+cd EchoFlow-AgentMates
 bun install
 cp .env.example .env
-./bin/echoflow-code
+./bin/agentmates
 ```
 
 需要 [Bun](https://bun.sh) 和 Git。这条路只跑 CLI，桌面端的构建方式和本地服务参数见 [命令行](../cli/index.md)。

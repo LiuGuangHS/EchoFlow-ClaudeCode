@@ -3,6 +3,7 @@ import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { ConversationService } from '../services/conversationService.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 const SDK_URL = 'ws://127.0.0.1:1/sdk/process-lifecycle?token=test-token'
 
@@ -115,13 +116,13 @@ describe('ConversationService process lifecycle', () => {
   }
 
   beforeEach(async () => {
-    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cc-haha-conversation-process-'))
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'agentmates-conversation-process-'))
     originalConfigDir = process.env.CLAUDE_CONFIG_DIR
     originalHome = process.env.HOME
-    originalDisableTerminalShellEnv = process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV
+    originalDisableTerminalShellEnv = readLegacyProductEnv('DISABLE_TERMINAL_SHELL_ENV')
     process.env.CLAUDE_CONFIG_DIR = path.join(tmpDir, '.claude')
     process.env.HOME = tmpDir
-    process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV = '1'
+    process.env.ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV = '1'
   })
 
   afterEach(async () => {
@@ -133,8 +134,8 @@ describe('ConversationService process lifecycle', () => {
     else process.env.CLAUDE_CONFIG_DIR = originalConfigDir
     if (originalHome === undefined) delete process.env.HOME
     else process.env.HOME = originalHome
-    if (originalDisableTerminalShellEnv === undefined) delete process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV
-    else process.env.CC_HAHA_DISABLE_TERMINAL_SHELL_ENV = originalDisableTerminalShellEnv
+    if (originalDisableTerminalShellEnv === undefined) deleteEnvWithLegacy(process.env, 'DISABLE_TERMINAL_SHELL_ENV')
+    else process.env.ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV = originalDisableTerminalShellEnv
     await fs.rm(tmpDir, { recursive: true, force: true })
   })
 

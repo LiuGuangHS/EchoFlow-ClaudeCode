@@ -14,8 +14,9 @@ import {
   traceCaptureService,
   updateTraceCaptureSettings,
 } from './traceCapture.js'
+import { deleteEnvWithLegacy, legacyEnvName, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
-const envKeys = ['CLAUDE_CONFIG_DIR', 'CC_HAHA_TRACE_DIR', 'CC_HAHA_TRACE_API_CALLS', 'CC_HAHA_LOCAL_INDEX'] as const
+const envKeys = ['CLAUDE_CONFIG_DIR', legacyEnvName('TRACE_DIR'), legacyEnvName('TRACE_API_CALLS'), legacyEnvName('LOCAL_INDEX')] as const
 let savedEnv: Array<string | undefined>
 let root: string
 let config: string
@@ -25,9 +26,9 @@ beforeEach(async () => {
   root = await fs.mkdtemp(join(tmpdir(), 'trace-storage-'))
   config = join(root, 'config')
   process.env.CLAUDE_CONFIG_DIR = config
-  process.env.CC_HAHA_LOCAL_INDEX = 'on'
-  delete process.env.CC_HAHA_TRACE_DIR
-  delete process.env.CC_HAHA_TRACE_API_CALLS
+  process.env.ECHOFLOW_LOCAL_INDEX = 'on'
+  deleteEnvWithLegacy(process.env, 'TRACE_DIR')
+  deleteEnvWithLegacy(process.env, 'TRACE_API_CALLS')
   clearTraceCaptureStateForTests()
 })
 
@@ -114,7 +115,7 @@ test('preserves legacy settings fields at canonical JSONL and SQLite locations',
 
 test('stores and reads custom traces and their index without moving managed settings', async () => {
   const storageDir = join(config, 'custom traces')
-  process.env.CC_HAHA_TRACE_DIR = storageDir
+  process.env.ECHOFLOW_TRACE_DIR = storageDir
   expect(getTraceStorageDir()).toBe(storageDir)
   expect(readTraceCaptureSettingsSync()).toEqual({ enabled: true, storageDir })
   expect(await readTraceCaptureSettings()).toEqual({ enabled: true, storageDir })
@@ -139,11 +140,11 @@ test('isolates indexes, reads, lists and deletion across storage roots with the 
   const first = join(config, 'first')
   const second = join(config, 'second')
   for (const storageDir of [first, second]) {
-    process.env.CC_HAHA_TRACE_DIR = storageDir
+    process.env.ECHOFLOW_TRACE_DIR = storageDir
     await record(storageDir === first ? 'first' : 'second')
   }
   for (const storageDir of [first, second, first]) {
-    process.env.CC_HAHA_TRACE_DIR = storageDir
+    process.env.ECHOFLOW_TRACE_DIR = storageDir
     const id = storageDir === first ? 'first' : 'second'
     expect((await traceCaptureService.getSessionTraceOverview('shared-session')).calls.map(call => call.id)).toEqual([id])
     const list = await traceCaptureService.listSessionTraces()
@@ -152,15 +153,15 @@ test('isolates indexes, reads, lists and deletion across storage roots with the 
     expect(list.traces[0]?.summary.models).toEqual([{ model: id, calls: 1 }])
     expect((await traceCaptureService.listSessionTraceFiles()).storageDir).toBe(storageDir)
     // Exercise the canonical cache as well as the SQLite read path.
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     expect((await traceCaptureService.getSessionTrace('shared-session')).calls.map(call => call.id)).toEqual([id])
-    process.env.CC_HAHA_LOCAL_INDEX = 'on'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'on'
   }
   expect(await traceCaptureService.deleteSessionTrace('shared-session')).toEqual({ sessionId: 'shared-session', deleted: true })
   expect((await traceCaptureService.getSessionTraceOverview('shared-session')).calls).toEqual([])
-  process.env.CC_HAHA_TRACE_DIR = second
+  process.env.ECHOFLOW_TRACE_DIR = second
   expect((await traceCaptureService.getSessionTraceOverview('shared-session')).calls[0]?.id).toBe('second')
-  delete process.env.CC_HAHA_TRACE_DIR
+  deleteEnvWithLegacy(process.env, 'TRACE_DIR')
   expect(await fs.readFile(defaultFile, 'utf8')).toBe(defaultBytes)
   expect((await traceCaptureService.getSessionTraceOverview('shared-session')).calls[0]?.id).toBe('default')
 })
@@ -168,7 +169,7 @@ test('isolates indexes, reads, lists and deletion across storage roots with the 
 test('keeps an in-flight append and index projection in the captured custom directory', async () => {
   const first = join(config, 'first')
   const second = join(config, 'second')
-  process.env.CC_HAHA_TRACE_DIR = first
+  process.env.ECHOFLOW_TRACE_DIR = first
   let release!: () => void
   const blocked = new Promise<void>(resolve => { release = resolve })
   let signalStarted!: () => void
@@ -181,13 +182,13 @@ test('keeps an in-flight append and index projection in the captured custom dire
   const pending = record('first')
   try {
     await started
-    process.env.CC_HAHA_TRACE_DIR = second
+    process.env.ECHOFLOW_TRACE_DIR = second
   } finally {
     release()
     await pending
   }
   await expect(fs.stat(second)).rejects.toMatchObject({ code: 'ENOENT' })
-  process.env.CC_HAHA_TRACE_DIR = first
+  process.env.ECHOFLOW_TRACE_DIR = first
   expect((await traceCaptureService.listSessionTraces()).traces[0]?.summary.models).toEqual([{ model: 'first', calls: 1 }])
 })
 
@@ -195,14 +196,14 @@ test('keeps the default index isolated when the custom trace directory is the co
   await record('default')
   const defaultFile = join(getTraceStorageDir(), 'shared-session.jsonl')
   const defaultBytes = await fs.readFile(defaultFile, 'utf8')
-  process.env.CC_HAHA_TRACE_DIR = config
+  process.env.ECHOFLOW_TRACE_DIR = config
   await record('custom')
   await drainTraceCaptureForTests()
   clearTraceCaptureStateForTests()
-  delete process.env.CC_HAHA_TRACE_DIR
+  deleteEnvWithLegacy(process.env, 'TRACE_DIR')
   expect((await traceCaptureService.listSessionTraces()).traces[0]?.summary.models).toEqual([{ model: 'default', calls: 1 }])
   expect(await fs.readFile(defaultFile, 'utf8')).toBe(defaultBytes)
-  process.env.CC_HAHA_TRACE_DIR = config
+  process.env.ECHOFLOW_TRACE_DIR = config
   expect((await traceCaptureService.listSessionTraces()).traces[0]?.summary.models).toEqual([{ model: 'custom', calls: 1 }])
   expect((await traceCaptureService.getSessionTrace('shared-session')).calls.map(call => call.id)).toEqual(['custom'])
 })
@@ -210,19 +211,19 @@ test('keeps the default index isolated when the custom trace directory is the co
 test('keeps list results and settings on the captured root across an asynchronous environment switch', async () => {
   const first = join(config, 'first')
   const second = join(config, 'second')
-  process.env.CC_HAHA_TRACE_DIR = first
+  process.env.ECHOFLOW_TRACE_DIR = first
   await record('first')
   const readFile = fs.readFile.bind(fs)
   const spy = spyOn(fs, 'readFile').mockImplementation(async (...args) => {
     const result = await readFile(...args)
-    if (args[0] === join(config, 'echoflow-code', 'settings.json')) process.env.CC_HAHA_TRACE_DIR = second
+    if (args[0] === join(config, 'echoflow-code', 'settings.json')) process.env.ECHOFLOW_TRACE_DIR = second
     return result
   })
   await updateTraceCaptureSettings({ enabled: true })
-  process.env.CC_HAHA_TRACE_DIR = first
+  process.env.ECHOFLOW_TRACE_DIR = first
   try {
     const list = await traceCaptureService.listSessionTraces()
-    expect(process.env.CC_HAHA_TRACE_DIR).toBe(second)
+    expect(readLegacyProductEnv('TRACE_DIR')).toBe(second)
     expect(list.storageDir).toBe(first)
     expect(list.settings.storageDir).toBe(first)
     expect(list.traces[0]?.summary.models).toEqual([{ model: 'first', calls: 1 }])
@@ -234,9 +235,9 @@ test('keeps list results and settings on the captured root across an asynchronou
 test('deletion waits for an in-flight append and stays on its captured custom root', async () => {
   const first = join(config, 'first')
   const second = join(config, 'second')
-  process.env.CC_HAHA_TRACE_DIR = second
+  process.env.ECHOFLOW_TRACE_DIR = second
   await record('second')
-  process.env.CC_HAHA_TRACE_DIR = first
+  process.env.ECHOFLOW_TRACE_DIR = first
   let release!: () => void
   const blocked = new Promise<void>(resolve => { release = resolve })
   let signalStarted!: () => void
@@ -256,7 +257,7 @@ test('deletion waits for an in-flight append and stays on its captured custom ro
   try {
     await new Promise<void>(resolve => setImmediate(resolve))
     expect(deleted).toBe(false)
-    process.env.CC_HAHA_TRACE_DIR = second
+    process.env.ECHOFLOW_TRACE_DIR = second
   } finally {
     release()
     await pending
@@ -264,13 +265,13 @@ test('deletion waits for an in-flight append and stays on its captured custom ro
   expect(await deleting).toEqual({ sessionId: 'shared-session', deleted: true })
   await expect(fs.stat(join(first, 'shared-session.jsonl'))).rejects.toMatchObject({ code: 'ENOENT' })
   expect((await traceCaptureService.getSessionTraceOverview('shared-session')).calls.map(call => call.id)).toEqual(['second'])
-  process.env.CC_HAHA_TRACE_DIR = first
+  process.env.ECHOFLOW_TRACE_DIR = first
   expect((await traceCaptureService.getSessionTraceOverview('shared-session')).calls).toEqual([])
 })
 
 test('a directory shared with other JSONL files neither lists nor deletes them as traces', async () => {
   const shared = join(config, 'shared')
-  process.env.CC_HAHA_TRACE_DIR = shared
+  process.env.ECHOFLOW_TRACE_DIR = shared
   await record('mine')
   const history = join(shared, 'history.jsonl')
   await fs.writeFile(history, '{"display":"a user prompt"}\n')
@@ -283,8 +284,8 @@ test('a directory shared with other JSONL files neither lists nor deletes them a
 })
 
 test('rejects relative paths without writing to the default directory', async () => {
-  process.env.CC_HAHA_TRACE_DIR = 'relative-traces'
-  expect(() => getTraceStorageDir()).toThrow('CC_HAHA_TRACE_DIR must be an absolute directory path')
+  process.env.ECHOFLOW_TRACE_DIR = 'relative-traces'
+  expect(() => getTraceStorageDir()).toThrow('ECHOFLOW_TRACE_DIR must be an absolute directory path')
   await expect(record('invalid')).rejects.toMatchObject({ code: 'TRACE_INVALID_STORAGE_DIR' })
   await expect(fs.stat(config)).rejects.toMatchObject({ code: 'ENOENT' })
 })
@@ -293,10 +294,10 @@ test('leaves an occupied path and old trace data untouched after a failed write 
   await record('default')
   const file = join(config, 'occupied')
   await fs.writeFile(file, 'do not overwrite')
-  process.env.CC_HAHA_TRACE_DIR = file
+  process.env.ECHOFLOW_TRACE_DIR = file
   await expect(record('failed')).rejects.toThrow()
   expect(await fs.readFile(file, 'utf8')).toBe('do not overwrite')
-  delete process.env.CC_HAHA_TRACE_DIR
+  deleteEnvWithLegacy(process.env, 'TRACE_DIR')
   expect((await traceCaptureService.getSessionTraceOverview('shared-session')).calls.map(call => call.id)).toEqual(['default'])
 })
 
@@ -304,7 +305,7 @@ test('rejects root-external storage without changing the external evidence', asy
   const outside = join(root, 'external')
   await fs.mkdir(outside)
   await fs.writeFile(join(outside, 'history.jsonl'), 'fixture-evidence')
-  process.env.CC_HAHA_TRACE_DIR = outside
+  process.env.ECHOFLOW_TRACE_DIR = outside
   expect(() => getTraceStorageDir()).toThrow('outside the selected storage root')
   await expect(record('external')).rejects.toThrow('outside the selected storage root')
   expect(await fs.readFile(join(outside, 'history.jsonl'), 'utf8')).toBe('fixture-evidence')
@@ -313,6 +314,6 @@ test('rejects root-external storage without changing the external evidence', asy
 })
 
 test('treats an empty directory override as unset', () => {
-  process.env.CC_HAHA_TRACE_DIR = '  '
+  process.env.ECHOFLOW_TRACE_DIR = '  '
   expect(getTraceStorageDir()).toBe(join(config, 'echoflow-code', 'traces'))
 })

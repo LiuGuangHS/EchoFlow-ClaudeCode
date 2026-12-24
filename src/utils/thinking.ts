@@ -8,6 +8,7 @@ import { getAPIProvider, isFirstPartyAnthropicBaseUrl } from './model/providers.
 import { readProviderEnv } from './model/providerEnvScope.js'
 import { getSettingsWithErrors } from './settings/settings.js'
 import { isEnvTruthy } from './envUtils.js'
+import { legacyEnvName } from '../shared/brandCompatibility.js'
 
 export type ThinkingConfig =
   | { type: 'adaptive' }
@@ -248,6 +249,6 @@ export function shouldEnableThinkingByDefault(): boolean {
 
 export function shouldSendExplicitDisabledThinking(): boolean {
   return isEnvTruthy(
-    readProviderEnv('ECHOFLOW_SEND_DISABLED_THINKING') ?? readProviderEnv('CC_HAHA_SEND_DISABLED_THINKING'),
+    readProviderEnv('ECHOFLOW_SEND_DISABLED_THINKING') ?? readProviderEnv(legacyEnvName('SEND_DISABLED_THINKING')),
   )
 }

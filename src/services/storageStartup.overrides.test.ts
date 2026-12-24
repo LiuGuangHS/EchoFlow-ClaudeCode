@@ -39,7 +39,7 @@ for (const { consumer, inPlace } of cases) {
         await fs.writeFile(path.join(old, 'projects', 'fixture', 'session.jsonl'), transcript)
         process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR = oldCustom
         process.env.CLAUDE_CODE_PLUGIN_USE_ZIP_CACHE = '1'
-        process.env.CC_HAHA_TRACE_DIR = oldCustom
+        process.env.ECHOFLOW_TRACE_DIR = oldCustom
         process.env.OPENAI_CODEX_OAUTH_FILE = path.join(oldCustom, 'oauth.json')
         process.env.WHATSAPP_AUTH_DIR = oldCustom
         const consumer = ${JSON.stringify(consumer)}

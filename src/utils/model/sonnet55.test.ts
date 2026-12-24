@@ -38,6 +38,7 @@ import {
 } from './model.js'
 import { getMaxSonnet46_1MOption, getSonnet46_1MOption } from './modelOptions.js'
 import { get3PModelCapabilityOverride } from './modelSupportOverrides.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
 const envKeys = [
   'HOME',
@@ -52,7 +53,7 @@ const envKeys = [
   'CLAUDE_CODE_USE_FOUNDRY',
   'CLAUDE_CODE_DISABLE_1M_CONTEXT',
   'CLAUDE_CODE_DISABLE_ADAPTIVE_THINKING',
-  'CC_HAHA_SEND_DISABLED_THINKING',
+  legacyEnvName('SEND_DISABLED_THINKING'),
 ] as const
 let savedEnv: (string | undefined)[]
 let temporaryHome: string

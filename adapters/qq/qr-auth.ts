@@ -9,6 +9,7 @@
  */
 
 import * as crypto from 'node:crypto'
+import { LEGACY_IM_OAUTH_SOURCES } from '../../src/shared/brandCompatibility.js'
 
 export type QqQrCredentials = { appId: string; appSecret: string; userOpenid?: string }
 
@@ -47,7 +48,7 @@ export type QqQrPollResult =
       verificationUrl?: string
     }
 
-const DEFAULT_SOURCE = 'claude-code-haha'
+const DEFAULT_SOURCE = LEGACY_IM_OAUTH_SOURCES.default
 const QR_READY_TIMEOUT_MS = 20_000
 const SESSION_TTL_MS = 10 * 60_000
 export const QQ_POLL_INTERVAL_MS = 2_000

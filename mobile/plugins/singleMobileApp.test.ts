@@ -39,7 +39,7 @@ test('the single app keeps one Android/iOS identity and one user version', () =>
 
 test('Duty notification links use the registered scheme and stay scoped to this package', () => {
   const { scheme } = JSON.parse(read('mobile/app.json')).expo
-  const duty = read('mobile/modules/cchaha-duty/android/src/main/java/app/cchaha/duty/DutyService.kt')
+  const duty = read('mobile/modules/agentmates-duty/android/src/main/java/app/agentmates/duty/DutyService.kt')
   expect(duty.match(/"([^":]+):\/\/\/chat\//)?.[1]).toBe(scheme)
   expect(duty).toContain(`val base = sessionId?.let { "${scheme}:///chat/\${enc(it)}?host=\${enc(host.hostId)}"`)
   expect(duty).toContain('requestId?.let { id -> "&requestId=${enc(id)}" }')

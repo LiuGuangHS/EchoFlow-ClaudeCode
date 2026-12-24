@@ -80,7 +80,7 @@ export async function executeReplayDesktopSmoke(rootDir: string, artifactDir: st
   const sandbox = createQualityGateSandbox({
     label: 'desktop-ui-replay',
     seedProviders: false,
-    envOverrides: { CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1', CI: '' },
+    envOverrides: { ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV: '1', CI: '' },
   })
   seedDesktopUiReplayProvider(sandbox.configDir, cassette.providerConfig, replay.url)
 

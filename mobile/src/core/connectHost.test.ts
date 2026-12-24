@@ -1,3 +1,4 @@
+import { LEGACY_MOBILE_STORAGE_KEYS } from '../../../src/shared/brandCompatibility'
 import { expect, test } from 'bun:test'
 import { ApiClient } from './client'
 import { connectHost, pairingMessage, type ConnectPhase } from './connectHost'
@@ -104,7 +105,7 @@ test('native pairing waits for approval and accepts only the native Bearer contr
   ])
   expect(requests[0].body).toEqual({
     secret: 'fake-secret',
-    name: 'EchoFlow Code App · ios',
+    name: 'EchoFlow AgentMates App · ios',
     clientType: 'native',
   })
   expect(requests[1].body).toEqual({ id: 'pair', claimSecret: 'claim' })
@@ -128,7 +129,7 @@ for (const origin of ['https://workstation-fixture.trycloudflare.com', 'https://
     })
     expect(phases).toEqual(['requesting', 'approval'])
     expect(requests.map(request => request.path)).toEqual(['/api/public-access/pair', '/api/public-access/claim'])
-    expect(requests[0].body).toMatchObject({ clientType: 'native', name: `EchoFlow Code App · ${platform}` })
+    expect(requests[0].body).toMatchObject({ clientType: 'native', name: `EchoFlow AgentMates App · ${platform}` })
     expect(requests.every(request => request.origin === origin)).toBe(true)
     expect(result.host).toMatchObject({ url: origin, auth: 'remote' })
     expect(JSON.stringify(result.host)).not.toContain('fake-secret')
@@ -149,7 +150,7 @@ for (const origin of ['https://workstation-fixture.trycloudflare.com', 'https://
     const restored = await repository.load()
     expect(restored.hosts).toEqual([{ id: 'b', name: 'Office', url: origin, auth: 'remote' }])
     expect(await repository.credential('b')).toBe('native_fake')
-    const raw = metadata.get('cc-haha.hosts')!
+    const raw = metadata.get(LEGACY_MOBILE_STORAGE_KEYS.hosts)!
     expect(raw).not.toContain('fake-secret')
     expect(raw).not.toContain('native_fake')
     expect(raw).not.toContain('/remote')

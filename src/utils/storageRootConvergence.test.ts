@@ -7,12 +7,12 @@ import { createSandboxedTestEnvironment, removeTestSandbox } from '../../scripts
 
 const repositoryRoot = fileURLToPath(new URL('../../', import.meta.url))
 const inspectRoots = `
-  import { getClaudeConfigHomeDir, getCcHahaDir } from './src/utils/envUtils.ts'
+  import { getClaudeConfigHomeDir, getInternalStorageDir } from './src/utils/envUtils.ts'
   import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './src/utils/echoFlowConfigRoot.ts'
   console.log(JSON.stringify({
     runtimeRoot: getClaudeConfigHomeDir(),
     productRoot: getEchoFlowConfigDir(),
-    runtimeInternal: getCcHahaDir(),
+    runtimeInternal: getInternalStorageDir(),
     productInternal: getEchoFlowInternalDir(),
   }))
 `
@@ -25,7 +25,7 @@ describe('product storage root convergence', () => {
         import assert from 'node:assert/strict'
         import { join } from 'node:path'
         import { resolveStorageBinding, bindStorageRoot, getEchoFlowConfigDir } from './src/utils/echoFlowConfigRoot.ts'
-        import { getClaudeConfigHomeDir, getCcHahaDir } from './src/utils/envUtils.ts'
+        import { getClaudeConfigHomeDir, getInternalStorageDir } from './src/utils/envUtils.ts'
         const binding = resolveStorageBinding()
         const other = join(binding.root, '..', 'other')
         assert.throws(() => resolveStorageBinding({ roots: [other] }), /Conflicting/)
@@ -33,12 +33,12 @@ describe('product storage root convergence', () => {
         bindStorageRoot(binding)
         bindStorageRoot(binding)
         assert.equal(getClaudeConfigHomeDir(), binding.root)
-        assert.equal(getCcHahaDir(), binding.internalDir)
+        assert.equal(getInternalStorageDir(), binding.internalDir)
         assert.throws(() => bindStorageRoot(resolveStorageBinding({ env: {}, roots: [other] })), /already bound/)
         process.env.CLAUDE_CONFIG_DIR = other
         assert.throws(() => getEchoFlowConfigDir(), /changed after binding/)
         assert.throws(() => getClaudeConfigHomeDir(), /changed after binding/)
-        assert.throws(() => getCcHahaDir(), /changed after binding/)
+        assert.throws(() => getInternalStorageDir(), /changed after binding/)
       `], { cwd: repositoryRoot, env: createSandboxedTestEnvironment(home), stdout: 'pipe', stderr: 'pipe' })
       expect(result.stderr.toString()).toBe('')
       expect(result.exitCode).toBe(0)

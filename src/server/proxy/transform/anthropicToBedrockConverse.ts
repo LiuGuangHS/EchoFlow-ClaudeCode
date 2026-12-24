@@ -7,6 +7,7 @@ import { normalizeOpenAIReasoningEffort } from './effort.js'
 import { parseReplayedToolInput } from './toolArguments.js'
 import { RequestCompatibilityError, resolveRequestCompatibility, type RequestCompatibilityOptions } from './requestCompatibility.js'
 import type { AnthropicContentBlock, AnthropicRequest } from './types.js'
+import { LEGACY_GEMINI_THOUGHT_SIGNATURE_PREFIXES } from '../../../shared/brandCompatibility.js'
 
 type Block = Record<string, unknown>
 type Message = { role: 'user' | 'assistant'; content: Block[] }
@@ -83,12 +84,12 @@ function convertMessages(body: AnthropicRequest, withTools: boolean, claude: boo
     for (const block of blocks) {
       switch (block.type) {
         case 'thinking':
-          if (block.signature && !block.signature.startsWith(GEMINI_THOUGHT_SIGNATURE_PREFIX)) {
+          if (block.signature && !block.signature.startsWith(GEMINI_THOUGHT_SIGNATURE_PREFIX) && !LEGACY_GEMINI_THOUGHT_SIGNATURE_PREFIXES.some(prefix => block.signature.startsWith(prefix))) {
             content.push({ reasoningContent: { reasoningText: { text: block.thinking, signature: block.signature } } })
           }
           break
         case 'redacted_thinking':
-          if (claude && block.data && !block.data.startsWith(GEMINI_THOUGHT_SIGNATURE_PREFIX)) {
+          if (claude && block.data && !block.data.startsWith(GEMINI_THOUGHT_SIGNATURE_PREFIX) && !LEGACY_GEMINI_THOUGHT_SIGNATURE_PREFIXES.some(prefix => block.data.startsWith(prefix))) {
             content.push({ reasoningContent: { redactedContent: block.data } })
           }
           break

@@ -26,6 +26,7 @@ import type { AnthropicRequest } from '../../server/proxy/transform/types.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { assertDirectTransportAllowed } from '../localRedactionGuard.js'
 import { OPENAI_CODEX_STREAM_MARKER_HEADER } from './streamPolicy.js'
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 export const OPENAI_OAUTH_DUMMY_KEY = 'openai-oauth-dummy-key'
 
@@ -89,7 +90,7 @@ export function buildOpenAICodexFetch(
       },
       include: ['reasoning.encrypted_content'],
       stream: true,
-      ...(process.env.CC_HAHA_OPENAI_FAST_MODE === '1' ? { service_tier: 'priority' as const } : {}),
+      ...(readLegacyProductEnv('OPENAI_FAST_MODE') === '1' ? { service_tier: 'priority' as const } : {}),
     }
 
     const tokens = await ensureFreshOpenAITokens()

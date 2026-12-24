@@ -11,10 +11,11 @@ import {
   clearDesktopClaudeModelCatalogCache,
   getDesktopClaudeModelCatalog,
 } from './claudeModelCatalog.js'
+import { deleteEnvWithLegacy, legacyEnvName } from '../../shared/brandCompatibility.js'
 
 const ENV_KEYS = [
   'HOME', 'CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN',
-  'CC_HAHA_SYSTEM_PROXY_URL', 'CC_HAHA_SYSTEM_PROXY_ERROR', 'NO_PROXY', 'no_proxy',
+  legacyEnvName('SYSTEM_PROXY_URL'), legacyEnvName('SYSTEM_PROXY_ERROR'), 'NO_PROXY', 'no_proxy',
 ] as const
 
 type FetchCall = { url: URL; init: RequestInit | undefined }
@@ -39,8 +40,8 @@ describe('desktop Claude model catalog', () => {
     process.env.HOME = directory
     process.env.CLAUDE_CONFIG_DIR = directory
     process.env.CLAUDE_CODE_OAUTH_TOKEN = 'other-cli-token'
-    delete process.env.CC_HAHA_SYSTEM_PROXY_URL
-    delete process.env.CC_HAHA_SYSTEM_PROXY_ERROR
+    deleteEnvWithLegacy(process.env, 'SYSTEM_PROXY_URL')
+    deleteEnvWithLegacy(process.env, 'SYSTEM_PROXY_ERROR')
     delete process.env.NO_PROXY
     delete process.env.no_proxy
     await writeFile(join(directory, '.credentials.json'), JSON.stringify({

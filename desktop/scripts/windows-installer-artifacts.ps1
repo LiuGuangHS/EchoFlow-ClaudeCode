@@ -22,8 +22,9 @@ if ($copies.Count -ne 1 -or $copies[0].Name -cne $name -or
     @(Get-ChildItem -LiteralPath $unpacked -Filter 'installer-storage-recovery-*.exe' -Force).Count) {
   throw "Expected exactly one packaged installer recovery executable for $Arch in $recoveryDir"
 }
-Assert-WindowsInstallerBinary -Path (Join-Path $ApplicationDir 'EchoFlow Code.exe') -Arch $Arch
-Assert-WindowsInstallerBinary -Path (Join-Path $unpacked "claude-sidecar-$triple.exe") -Arch $Arch -Console
+$desktopPackage = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+Assert-WindowsInstallerBinary -Path (Join-Path $ApplicationDir "$($desktopPackage.build.productName).exe") -Arch $Arch
+Assert-WindowsInstallerBinary -Path (Join-Path $unpacked "agentmates-sidecar-$triple.exe") -Arch $Arch -Console
 Assert-WindowsInstallerBinary -Path (Join-Path $unpacked 'agent-desktop.exe') -Arch $Arch
 Assert-WindowsInstallerBinary -Path $recovery -Arch $Arch -Console
 $digest = (Get-FileHash -LiteralPath $recovery -Algorithm SHA256).Hash

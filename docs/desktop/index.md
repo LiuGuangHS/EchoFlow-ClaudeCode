@@ -1,13 +1,13 @@
 ---
 title: 桌面端功能总览
 nav_title: 功能总览
-description: EchoFlow Code 桌面端功能总览：会话与权限、Diff 审阅、Agent Teams、Dynamic Workflow、Computer Use、定时任务、手机与 IM 接力，一屏看懂。
+description: EchoFlow AgentMates 桌面端功能总览：会话与权限、Diff 审阅、Agent Teams、Dynamic Workflow、Computer Use、定时任务、手机与 IM 接力，一屏看懂。
 order: 0
 ---
 
 # 桌面端功能总览
 
-EchoFlow Code 是支持 macOS、Windows 和 Linux 的本地优先 AI 编程桌面客户端：模型由你选择，Agent 在项目中读写文件、运行命令，你在同一个窗口查看权限请求、工具调用和逐文件 Diff。左边是项目和会话，中间是对话，右边是文件、Diff 与网页预览；Agent Teams、Dynamic Workflow、定时任务和手机接力用于扩展这条工作流。各能力的平台与联网边界见对应页面。
+EchoFlow AgentMates 是支持 macOS、Windows 和 Linux 的本地优先 AI 编程桌面客户端：模型由你选择，Agent 在项目中读写文件、运行命令，你在同一个窗口查看权限请求、工具调用和逐文件 Diff。左边是项目和会话，中间是对话，右边是文件、Diff 与网页预览；Agent Teams、Dynamic Workflow、定时任务和手机接力用于扩展这条工作流。各能力的平台与联网边界见对应页面。
 
 这一篇是地图，不是说明书。每个功能只写一句话，想细看点进去。还没装好或还没连上模型，先去[开始使用](../start/index.md)。
 

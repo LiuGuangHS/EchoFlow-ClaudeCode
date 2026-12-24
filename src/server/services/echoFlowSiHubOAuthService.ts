@@ -11,7 +11,9 @@ import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRo
 import { getNetworkProxyFetchOptions, getNetworkProxyUrl, loadNetworkSettings } from './networkSettings.js'
 
 const issuer = 'https://expapi.echoflowai.cc'
-const oauthBase = new URL('/oauth/', PRODUCT_IDENTITY.docsUrl)
+// OAuth redirect URLs must stay on the registered origin unless a new redirect URI
+// is registered with the identity provider.
+const oauthBase = new URL('/oauth/', PRODUCT_IDENTITY.legacyDocsUrls[0] ?? PRODUCT_IDENTITY.docsUrl)
 export const ECHOFLOWSIHUB_OAUTH = {
   issuer,
   authorization_endpoint: issuer + '/app-oauth/authorize',

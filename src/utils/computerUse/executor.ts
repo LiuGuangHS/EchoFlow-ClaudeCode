@@ -34,11 +34,12 @@ import {
 // Platform-routed helper: macOS → native cu-helper (no cursor steal),
 // Windows → Python helper (pyautogui, which does move the real cursor).
 import { callHelper } from './helperBridge.js'
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 const SCREENSHOT_JPEG_QUALITY = 0.75
 const MOVE_SETTLE_MS = 50
 const hostBundleId =
-  process.env.CC_HAHA_COMPUTER_USE_HOST_BUNDLE_ID || CLI_HOST_BUNDLE_ID
+  readLegacyProductEnv('COMPUTER_USE_HOST_BUNDLE_ID') || CLI_HOST_BUNDLE_ID
 
 type PythonDisplayGeometry = DisplayGeometry
 

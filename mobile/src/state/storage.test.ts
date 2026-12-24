@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { LEGACY_MOBILE_STORAGE_KEYS } from '../../../src/shared/brandCompatibility'
 import type { Host } from '../core/types'
 import {
   HostRepository,
@@ -7,8 +8,8 @@ import {
   type Storage,
 } from './storage'
 
-const registryKey = 'cc-haha.hosts'
-const credentialKey = (id: string) => `cc-haha.host.${id}`
+const registryKey = 'agentmates.hosts'
+const credentialKey = (id: string) => `agentmates.host.${id}`
 const hostA: Host = {
   id: 'host-a',
   name: '电脑 A',

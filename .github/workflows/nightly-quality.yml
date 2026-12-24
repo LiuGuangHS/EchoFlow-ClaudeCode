@@ -95,6 +95,10 @@ jobs:
         id: public-content
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && !inputs.release_sha }}
         run: bun run check:upstream-content
+      - name: Unified brand policy audit
+        id: brand-policy
+        if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && !inputs.release_sha }}
+        run: bun run check:brand-policy
       - name: Deterministic agent flow
         id: agent-flow
         if: ${{ !cancelled() && steps.dependencies.outcome == 'success' && !inputs.release_sha }}

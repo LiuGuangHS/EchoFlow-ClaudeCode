@@ -1,4 +1,4 @@
-# EchoFlow Code 桌面端
+# EchoFlow AgentMates 桌面端
 
 基于 Electron、React 和 TypeScript 的桌面 Coding Agent 工作台。桌面端负责项目与会话界面、设置与本地持久化、WebSocket 聊天、权限交互，以及 Electron host、sidecar、终端、通知和桌面打包；模型执行与外部执行引擎通过既有 execution binding 连接，不在本目录创建第二套运行时循环。
 

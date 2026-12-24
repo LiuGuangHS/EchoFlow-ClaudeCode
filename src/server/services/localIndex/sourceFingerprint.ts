@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { open, stat, type FileHandle } from 'node:fs/promises'
 import type { Stats } from 'node:fs'
+import { LEGACY_FINGERPRINT_PREFIXES } from '../../../shared/brandCompatibility.js'
 
 export type SourceChange =
   | { kind: 'unchanged' }
@@ -76,7 +77,7 @@ type VerifySourceFingerprintOptions = {
 }
 
 const FINGERPRINT_WINDOW_BYTES = 64 * 1024
-const STORED_FINGERPRINT_PREFIX = 'cc-haha-source-fingerprint:v2:'
+const STORED_FINGERPRINT_PREFIX = 'agentmates-source-fingerprint:v2:'
 
 const defaultIo: SourceFingerprintIo = {
   openReadonly(path, flags): Promise<FileHandle> {
@@ -407,10 +408,11 @@ function isHash(value: unknown): value is string {
 }
 
 export function deserializeSourceFingerprint(value: string): SourceFingerprint | null {
-  if (!value.startsWith(STORED_FINGERPRINT_PREFIX)) return null
+  const prefix = [STORED_FINGERPRINT_PREFIX, ...Object.values(LEGACY_FINGERPRINT_PREFIXES).filter(p => p.includes('source'))].find(p => value.startsWith(p))
+  if (!prefix) return null
   try {
     const parsed = JSON.parse(
-      Buffer.from(value.slice(STORED_FINGERPRINT_PREFIX.length), 'base64url').toString('utf8'),
+      Buffer.from(value.slice(prefix.length), 'base64url').toString('utf8'),
     ) as unknown
     if (!Array.isArray(parsed) || parsed.length !== 9) return null
     const [

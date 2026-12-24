@@ -206,7 +206,7 @@ describe('offline current-platform Electron directory packaging', () => {
     const f = fixture('darwin', 'arm64')
     const inherited = {
       ECHOFLOW_SIGN_IDENTITY: 'Developer ID Application: Sidecar (FIXTURE)',
-      CC_HAHA_SIGN_IDENTITY: 'Developer ID Application: Helper (FIXTURE)',
+      ECHOFLOW_SIGN_IDENTITY: 'Developer ID Application: Helper (FIXTURE)',
       CU_HELPER_IDENTITY: 'Developer ID Application: Stale (FIXTURE)',
       CU_HELPER_TIMESTAMP_MODE: 'secure',
       CSC_IDENTITY_AUTO_DISCOVERY: 'true',
@@ -223,7 +223,7 @@ describe('offline current-platform Electron directory packaging', () => {
     for (const call of f.run.mock.calls.slice(1)) {
       const env = call[2].env!
       expect(env).toMatchObject({
-        ECHOFLOW_SIGN_IDENTITY: '-', CC_HAHA_SIGN_IDENTITY: '-', CC_HAHA_LOCAL_UNSIGNED_BUILD: '1',
+        ECHOFLOW_SIGN_IDENTITY: '-', ECHOFLOW_LOCAL_UNSIGNED_BUILD: '1',
         CU_HELPER_TIMESTAMP_MODE: 'none', CSC_IDENTITY_AUTO_DISCOVERY: 'false',
       })
       for (const key of ['CSC_NAME', 'CSC_LINK', 'CSC_KEY_PASSWORD', 'CSC_KEYCHAIN', 'CSC_INSTALLER_LINK', 'CSC_INSTALLER_KEY_PASSWORD']) {
@@ -233,7 +233,7 @@ describe('offline current-platform Electron directory packaging', () => {
       expect(identity).toBe('-')
       expect(codesignTimestampArgument(identity)).toBe('--timestamp=none')
       expect(createCuHelperBuildEnv('aarch64-apple-darwin', env)).toMatchObject({
-        CC_HAHA_SIGN_IDENTITY: '-', CU_HELPER_IDENTITY: '-', CC_HAHA_LOCAL_UNSIGNED_BUILD: '1', CU_HELPER_TIMESTAMP_MODE: 'none',
+        ECHOFLOW_SIGN_IDENTITY: '-', CU_HELPER_IDENTITY: '-', ECHOFLOW_LOCAL_UNSIGNED_BUILD: '1', CU_HELPER_TIMESTAMP_MODE: 'none',
       })
     }
     expect(console.warn).toHaveBeenCalledWith(expect.stringContaining('Computer Use is unavailable'))
@@ -250,8 +250,8 @@ describe('offline current-platform Electron directory packaging', () => {
   it.each(['linux', 'win32'] as const)('does not apply macOS signing overrides to %s', platform => {
     const f = fixture(platform)
     vi.stubEnv('ECHOFLOW_SIGN_IDENTITY', 'release-fixture')
-    vi.stubEnv('CC_HAHA_SIGN_IDENTITY', 'release-fixture')
-    vi.stubEnv('CC_HAHA_LOCAL_UNSIGNED_BUILD', undefined)
+    vi.stubEnv('ECHOFLOW_SIGN_IDENTITY', 'release-fixture')
+    vi.stubEnv('ECHOFLOW_LOCAL_UNSIGNED_BUILD', undefined)
     const inherited = { ...process.env }
     packageElectronDirectory(f.options)
     for (const call of f.run.mock.calls.slice(1)) expect(call[2].env ?? process.env).toEqual(inherited)

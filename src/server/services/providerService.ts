@@ -121,10 +121,11 @@ import {
   isBuiltInProviderId,
   supportsEnvironmentAuth,
 } from '../types/provider.js'
+import { LEGACY_PERSISTED_TAGS } from '../../shared/brandCompatibility.js'
 
 type ProviderAuthStatus = {
   hasAuth: boolean
-  source: 'cc-haha-provider' | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'echoflowsihub-app-oauth' | 'original-settings' | 'env' | 'none'
+  source: 'agentmates-provider' | typeof LEGACY_PERSISTED_TAGS.providerSource | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'echoflowsihub-app-oauth' | 'original-settings' | 'env' | 'none'
   activeProvider?: string
 }
 
@@ -295,12 +296,12 @@ export class ProviderService {
     return getEchoFlowConfigDir()
   }
 
-  private getCcHahaDir(): string {
+  private getInternalStorageDir(): string {
     return getEchoFlowInternalDir(this.getConfigDir())
   }
 
   private getIndexPath(): string {
-    return path.join(this.getCcHahaDir(), 'providers.json')
+    return path.join(this.getInternalStorageDir(), 'providers.json')
   }
 
   private async readIndex(): Promise<ProvidersIndex> {
@@ -1074,7 +1075,7 @@ export class ProviderService {
       )
       const authEnv = buildProviderAuthEnv(provider, presetDefaultEnv, needsProxy)
       if (Object.values(authEnv).some(value => value.length > 0)) {
-        return { hasAuth: true, source: 'cc-haha-provider', activeProvider: provider.name }
+        return { hasAuth: true, source: 'agentmates-provider', activeProvider: provider.name }
       }
     }
     if (globalDefault) return this.checkAmbientAuth()
@@ -1414,7 +1415,7 @@ export class ProviderService {
  */
 function connectivityProbeSessionId(): string {
   const random = globalThis.crypto?.randomUUID?.()
-  return random ? `cc-haha-probe-${random}` : 'cc-haha-probe'
+  return random ? `agentmates-probe-${random}` : 'agentmates-probe'
 }
 
 const PROBE_PROMPT = 'Say "ok" and nothing else.'

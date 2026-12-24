@@ -244,4 +244,26 @@ test('callback middleware responds at the edge without forwarding authorization 
   assert.equal((await callback('state=' + state + '&code=fixture-code', 'https://preview.example')).status, 400)
   assert.equal((await callback('state=' + state + '&code=fixture-code', origin, 'POST')).status, 400)
   assert.equal((await callback('code=' + 'x'.repeat(8192))).status, 400)
+  assert.equal((await callback('state=' + state + '&code=fixture-code', 'https://agentmates.echoflow.cn')).status, 200)
+})
+
+test('legacy domain 301s public pages while preserving OAuth POST and update endpoints', () => {
+  const run = (url, method = 'GET') => middleware({
+    request: new Request(url, { method }),
+    next: () => new Response(null, { status: 204 }),
+  })
+  const redirected = run('https://code.echoflow.cn/start/first-session?lang=zh')
+  assert.equal(redirected.status, 301)
+  assert.equal(redirected.headers.get('location'), 'https://agentmates.echoflow.cn/start/first-session?lang=zh')
+
+  const update = run('https://code.echoflow.cn/update/latest.yml')
+  assert.equal(update.status, 204)
+  assert.equal(update.headers.get('location'), null)
+
+  const oauthPost = run('https://code.echoflow.cn/oauth/token', 'POST')
+  assert.equal(oauthPost.status, 204)
+  assert.equal(oauthPost.headers.get('location'), null)
+
+  const primary = run('https://agentmates.echoflow.cn/desktop/index')
+  assert.equal(primary.status, 204)
 })

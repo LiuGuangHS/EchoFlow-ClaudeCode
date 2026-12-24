@@ -11,10 +11,10 @@ This is a maintainer workflow. Finish merges on `main` and start from a clean wo
 
 ## Version, release notes, and tag
 
-EchoFlow Code uses its own version line. A release must satisfy all of these conditions:
+EchoFlow AgentMates uses its own version line. A release must satisfy all of these conditions:
 
 - the desktop version comes from `desktop/package.json`; mobile releases independently, so only `mobile/package.json` and `mobile/app.json` `expo.version` must match each other, not the desktop version;
-- `release-notes/vX.Y.Z.md` exists and starts with `# EchoFlow Code vX.Y.Z`;
+- `release-notes/vX.Y.Z.md` exists and starts with `# EchoFlow AgentMates vX.Y.Z`;
 - the release tag is `vX.Y.Z` and matches the `desktop/package.json` version;
 - root `package.json` `999.0.0-local` is for local development, not a product release.
 

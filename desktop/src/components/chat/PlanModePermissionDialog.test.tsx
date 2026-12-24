@@ -1,5 +1,7 @@
 import '@testing-library/jest-dom'
+
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 const { sendMock } = vi.hoisted(() => ({
@@ -21,12 +23,19 @@ vi.mock('../../api/websocket', () => ({
 }))
 
 import { useChatStore } from '../../stores/chatStore'
+
 import { useSettingsStore } from '../../stores/settingsStore'
+
 import { useTabStore } from '../../stores/tabStore'
+
 import { useProviderStore } from '../../stores/providerStore'
+
 import { useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
+
 import { useHahaOAuthStore } from '../../stores/hahaOAuthStore'
+
 import { PermissionDialog } from './PermissionDialog'
+
 import { ToolCallBlock } from './ToolCallBlock'
 
 const PLAN = [
@@ -411,12 +420,12 @@ describe('plan mode permission UI', () => {
     })
     expect(screen.getByTestId('plan-execution-model').textContent).toContain('Sonnet 5')
 
-    const persistedBeforeSend = localStorage.getItem('cc-haha-session-runtime')
+    const persistedBeforeSend = localStorage.getItem('agentmates-session-runtime')
     sendMock.mockImplementationOnce(() => {
       expect(useSessionRuntimeStore.getState().selections['session-1']).toEqual({
         providerId: 'deepseek', modelId: 'deepseek-v4-pro',
       })
-      expect(localStorage.getItem('cc-haha-session-runtime')).toBe(persistedBeforeSend)
+      expect(localStorage.getItem('agentmates-session-runtime')).toBe(persistedBeforeSend)
     })
     fireEvent.click(screen.getByRole('button', { name: 'Approve plan' }))
 
@@ -447,7 +456,7 @@ describe('plan mode permission UI', () => {
     const originalRespond = useChatStore.getState().respondToPermission
     const planningRuntime = { providerId: 'deepseek', modelId: 'deepseek-v4-pro' }
     useSessionRuntimeStore.getState().setSelection('session-1', planningRuntime)
-    const persisted = localStorage.getItem('cc-haha-session-runtime')
+    const persisted = localStorage.getItem('agentmates-session-runtime')
     const errors: string[] = []
     const onError = (event: ErrorEvent) => {
       errors.push(event.message)
@@ -483,7 +492,7 @@ describe('plan mode permission UI', () => {
       expect([...new Set(errors)]).toEqual(outcome === 'offline' ? ['Approval requires a connected session'] : [])
       expect(sendMock).toHaveBeenCalledTimes(outcome === 'offline' ? 1 : 0)
       expect(useSessionRuntimeStore.getState().selections['session-1']).toEqual(planningRuntime)
-      expect(localStorage.getItem('cc-haha-session-runtime')).toBe(persisted)
+      expect(localStorage.getItem('agentmates-session-runtime')).toBe(persisted)
       const pending = useChatStore.getState().sessions['session-1']?.pendingPermission
       if (outcome === 'offline') {
         expect(pending?.requestId).toBe('perm-plan')

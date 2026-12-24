@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 import { readResponseBytes, withDeadline } from '../common/transport.js'
+import { LEGACY_IM_OAUTH_SOURCES } from '../../src/shared/brandCompatibility.js'
 
 export const WECHAT_DEFAULT_BASE_URL = 'https://ilinkai.weixin.qq.com'
 export const WECHAT_DEFAULT_BOT_TYPE = '3'
@@ -270,7 +271,7 @@ export class WechatApiRejection extends Error {
 }
 
 export function createWechatClientId(): string {
-  return `claude-code-haha-wechat-${crypto.randomUUID()}`
+  return `${LEGACY_IM_OAUTH_SOURCES.wechatPrefix}-${crypto.randomUUID()}`
 }
 
 type SendOptions = {

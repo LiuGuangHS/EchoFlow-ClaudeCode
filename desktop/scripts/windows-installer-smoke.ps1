@@ -31,7 +31,7 @@ function Remove-SmokeFixture {
   $ownedRoot = [IO.Path]::GetFullPath($testRoot)
   $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
   if ([IO.Path]::GetDirectoryName($ownedRoot) -ne $tempRoot -or
-      [IO.Path]::GetFileName($ownedRoot) -notmatch '^cc-haha-installer-smoke-[a-f0-9]{32}$' -or
+      [IO.Path]::GetFileName($ownedRoot) -notmatch '^agentmates-installer-smoke-[a-f0-9]{32}$' -or
       $MaxAttempts -lt 1 -or $RetryDelayMilliseconds -lt 0) {
     throw "Refusing unexpected smoke fixture cleanup path or retry budget: $ownedRoot"
   }
@@ -109,13 +109,13 @@ try {
   $transcriptStarted = $true
 $resolvedArtifactsDir = (Resolve-Path -LiteralPath $ArtifactsDir).Path
 $installers = @(Get-ChildItem -LiteralPath $resolvedArtifactsDir -File |
-  Where-Object { $_.Name -like "EchoFlow-Code-*-win-$Arch.exe" })
+  Where-Object { $_.Name -like "EchoFlow-AgentMates-*-win-$Arch.exe" })
 if ($installers.Count -ne 1) {
   throw "Expected exactly one Windows $Arch installer in $resolvedArtifactsDir, found $($installers.Count)."
 }
 $installer = $installers[0].FullName
 $desktopPackage = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if ($installers[0].Name -cne "EchoFlow-Code-$($desktopPackage.version)-win-$Arch.exe") {
+if ($installers[0].Name -cne "EchoFlow-AgentMates-$($desktopPackage.version)-win-$Arch.exe") {
   throw "Unexpected Windows installer version for $Arch"
 }
 $nativeArchitecture = @(Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Architecture -Unique)
@@ -163,14 +163,14 @@ if ($PreviousInstaller) {
 $activeCheck = 'packaged-smoke'
 $results['packaged-smoke'].reason = 'Packaged assertions have not all completed (not reached or interrupted).'
 
-$testRoot = Join-Path ([IO.Path]::GetTempPath()) "cc-haha-installer-smoke-$([Guid]::NewGuid().ToString('N'))"
-$installDir = Join-Path $testRoot '中文 安装目录\EchoFlow Code'
+$testRoot = Join-Path ([IO.Path]::GetTempPath()) "agentmates-installer-smoke-$([Guid]::NewGuid().ToString('N'))"
+$installDir = Join-Path $testRoot '中文 安装目录\EchoFlow AgentMates'
 $appData = Join-Path $testRoot 'AppData\Roaming'
 $localAppData = Join-Path $testRoot 'AppData\Local'
 $userProfile = Join-Path $testRoot 'UserProfile'
-$appExe = Join-Path $installDir 'EchoFlow Code.exe'
-$uninstaller = Join-Path $installDir 'Uninstall EchoFlow Code.exe'
-$productIdentity = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\..\product.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$appExe = Join-Path $installDir 'EchoFlow AgentMates.exe'
+$uninstaller = Join-Path $installDir 'Uninstall EchoFlow AgentMates.exe'
+$productIdentity = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\..\brand\product.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 $recoveryHelper = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\build\recover-legacy-install-data.ps1')).Path
 $processHelper = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\build\check-install-processes.ps1')).Path
 . (Join-Path $PSScriptRoot '..\build\windows-installer-binary.ps1')
@@ -179,7 +179,7 @@ $installProcess = $null
 $bundledHelperProcess = $null
 
 $savedEnvironment = @{}
-foreach ($name in @('APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOME', 'CLAUDE_CONFIG_DIR', 'CC_HAHA_APP_PORTABLE_DIR', 'COMPLUS_Version')) {
+foreach ($name in @('APPDATA', 'LOCALAPPDATA', 'USERPROFILE', 'HOME', 'CLAUDE_CONFIG_DIR', 'ECHOFLOW_APP_PORTABLE_DIR', 'CC_HAHA_APP_PORTABLE_DIR', 'COMPLUS_Version')) {
   $savedEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
 }
 
@@ -276,15 +276,15 @@ function Test-IsProcessElevated {
 }
 
 # The exact image names installer.nsh falls back to when PowerShell is
-# unavailable (see CcHahaFindInstallProcess's findstr list). Without a CLR the
+# unavailable (see FindInstallProcess's findstr list). Without a CLR the
 # installer cannot resolve paths, so it matches on these names alone and any
 # process carrying one -- whoever started it -- reads as "the app is still
 # running". Keep this in sync with installer.nsh.
 $installerFallbackImageNames = @(
-  'EchoFlow Code.exe',
-  'claude-sidecar-x86_64-pc-windows-msvc.exe',
-  'claude-sidecar-aarch64-pc-windows-msvc.exe',
-  'claude-sidecar.exe',
+  'EchoFlow AgentMates.exe',
+  'agentmates-sidecar-x86_64-pc-windows-msvc.exe',
+  'agentmates-sidecar-aarch64-pc-windows-msvc.exe',
+  'agentmates-sidecar.exe',
   'OpenConsole.exe',
   'winpty-agent.exe',
   'rg.exe'
@@ -418,7 +418,7 @@ function Invoke-InstalledApplicationSmoke {
   $hostDiagnostics = Join-Path (Join-Path $configDir $productIdentity.configDir) 'diagnostics\electron-host.log'
   $smokeEnvironmentNames = @(
     'CLAUDE_CONFIG_DIR',
-    'CC_HAHA_ELECTRON_WINDOW_SMOKE_LOG',
+    'ECHOFLOW_ELECTRON_WINDOW_SMOKE_LOG',
     'HOME',
     'CI',
     'NO_PROXY',
@@ -437,7 +437,7 @@ function Invoke-InstalledApplicationSmoke {
     foreach ($stale in @($windowLog, $serverStateFile)) {
       if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale -Force }
     }
-    $env:CC_HAHA_ELECTRON_WINDOW_SMOKE_LOG = $windowLog
+    $env:ECHOFLOW_ELECTRON_WINDOW_SMOKE_LOG = $windowLog
     $env:HOME = $IsolatedUserProfile
     Remove-Item Env:CI -ErrorAction SilentlyContinue
     $env:NO_PROXY = '127.0.0.1,localhost,::1'
@@ -504,7 +504,7 @@ function Invoke-InstalledApplicationSmoke {
             -Stage 'Installed application Unicode-path smoke cleanup' `
             -Arguments @(
               '-InstallDir', $InstallDirectory,
-              '-ProcessName', 'EchoFlow Code.exe',
+              '-ProcessName', 'EchoFlow AgentMates.exe',
               '-Action', 'KillForce',
               '-InstallerPid', [string]$PID
             )
@@ -607,11 +607,11 @@ function Invoke-LegacyRecoveryDiagnostic {
     '-DesktopPackageName',
     $productIdentity.slug,
     '-LegacyDesktopPackageName',
-    $productIdentity.legacyDesktopPackageName,
+    $productIdentity.legacyDesktopPackageNames[0],
     '-RecoveryBridge',
     $recoveryBridge,
     '-ProcessName',
-    'EchoFlow Code.exe',
+    'EchoFlow AgentMates.exe',
     '-InstallerIdentitySafety',
     'trusted-user'
   )
@@ -757,12 +757,12 @@ function Invoke-LegacyStartupRefusal {
 
 function Invoke-NoClrProfileSmoke {
   $profiles = [ordered]@{
-    Local = Join-Path $localAppData 'EchoFlow Code'
-    Roaming = Join-Path $appData 'EchoFlow Code'
+    Local = Join-Path $localAppData 'EchoFlow AgentMates'
+    Roaming = Join-Path $appData 'EchoFlow AgentMates'
     LocalPackage = Join-Path $localAppData $productIdentity.slug
     RoamingPackage = Join-Path $appData $productIdentity.slug
-    LocalLegacy = Join-Path $localAppData $productIdentity.legacyDesktopPackageName
-    RoamingLegacy = Join-Path $appData $productIdentity.legacyDesktopPackageName
+    LocalLegacy = Join-Path $localAppData $productIdentity.legacyDesktopPackageNames[0]
+    RoamingLegacy = Join-Path $appData $productIdentity.legacyDesktopPackageNames[0]
   }
   $backupRoot = Join-Path $testRoot 'saved-profile-fixtures'
   New-Item -ItemType Directory -Path $backupRoot | Out-Null
@@ -873,6 +873,7 @@ try {
     throw 'Ordinary-user installer smoke requires a non-elevated CI process'
   }
   Remove-Item Env:CLAUDE_CONFIG_DIR -ErrorAction SilentlyContinue
+  Remove-Item Env:ECHOFLOW_APP_PORTABLE_DIR -ErrorAction SilentlyContinue
   Remove-Item Env:CC_HAHA_APP_PORTABLE_DIR -ErrorAction SilentlyContinue
   if ($PreviousInstaller) {
     $activeCheck = 'previous-version-upgrade'
@@ -919,7 +920,7 @@ try {
   Invoke-LegacyRecoveryDiagnostic
   $activeCheck = 'packaged-smoke'
 
-  $legacyProfile = Join-Path $appData $productIdentity.legacyDesktopPackageName
+  $legacyProfile = Join-Path $appData $productIdentity.legacyDesktopPackageNames[0]
   $legacyPortable = Join-Path $userProfile 'legacy portable data'
   New-Item -ItemType Directory -Path $legacyProfile, $legacyPortable -Force | Out-Null
   $legacyModeFile = Join-Path $legacyProfile 'app-mode.json'
@@ -934,7 +935,7 @@ try {
     throw 'Legacy-package profile reinstall changed its persisted pointer or sentinel.'
   }
   foreach ($profileRoot in @($appData, $localAppData)) {
-    foreach ($name in @($productIdentity.name, $productIdentity.slug, $productIdentity.legacyDesktopPackageName)) {
+    foreach ($name in @($productIdentity.name, $productIdentity.slug, $productIdentity.legacyDesktopPackageNames[0])) {
       $candidate = Join-Path $profileRoot $name
       if ($candidate -ne $legacyProfile -and (Test-Path -LiteralPath $candidate)) {
         $state = @(Get-ChildItem -LiteralPath $candidate -Force | Where-Object { $_.Name -cnotin @('Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'ShaderCache', 'GrShaderCache', 'Crashpad', 'logs') })
@@ -950,7 +951,7 @@ try {
 
   $processProbeSource = Join-Path $env:SystemRoot 'System32\ping.exe'
   $siblingDir = "$installDir Tools"
-  $siblingProbe = Join-Path $siblingDir 'EchoFlow Code.exe'
+  $siblingProbe = Join-Path $siblingDir 'EchoFlow AgentMates.exe'
   New-Item -ItemType Directory -Path $siblingDir -Force | Out-Null
   Copy-Item -LiteralPath $processProbeSource -Destination $siblingProbe
   $siblingProcess = Start-Process -FilePath $siblingProbe -ArgumentList @('-t', '127.0.0.1') -PassThru
@@ -970,7 +971,7 @@ try {
     -ExpectedExitCode 0 `
     -Arguments @(
       '-InstallDir', $installDir,
-      '-ProcessName', 'EchoFlow Code.exe',
+      '-ProcessName', 'EchoFlow AgentMates.exe',
       '-Action', 'Find',
       '-InstallerPid', [string]$PID
     )

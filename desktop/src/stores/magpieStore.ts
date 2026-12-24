@@ -4,9 +4,8 @@ import { providersApi } from '../api/providers'
 import type { MagpieModel, MagpieState, OpenMagpieResult, SavedProvider } from '../types/provider'
 
 export const MAGPIE_PRESET_ID = 'magpie'
-
 /** The connect bar was closed with ×; it stays closed on this computer. */
-export const MAGPIE_BANNER_DISMISSED_KEY = 'cc-haha-magpie-banner-dismissed'
+export const MAGPIE_BANNER_DISMISSED_KEY = 'agentmates-magpie-banner-dismissed'
 
 function readBannerDismissed(): boolean {
   try {

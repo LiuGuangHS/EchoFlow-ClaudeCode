@@ -7,15 +7,15 @@ order: 9
 
 # Mobile App, H5, and IM
 
-A task is running on your computer and you want to check on it, or add one more instruction, from your phone. Open **Phone connection** in the desktop's left sidebar, or go to **Settings → Phone connection**. You can install the EchoFlow Code mobile app, or connect with your phone's browser.
+A task is running on your computer and you want to check on it, or add one more instruction, from your phone. Open **Phone connection** in the desktop's left sidebar, or go to **Settings → Phone connection**. You can install the EchoFlow AgentMates mobile app, or connect with your phone's browser.
 
 See [Mobile overview](../mobile/index.md) for access choices, distribution status, and the mobile and H5 capability boundaries. This page maintains the computer-side steps for enabling connections, browser pairing, and the remote entry. The interface is currently Chinese only.
 
 **Use phone browser** selects **Same Wi-Fi**. You still need to read the notice and enable the connection yourself. Connect directly when your phone and computer share a trusted Wi-Fi network. Use **Cloudflare remote connection** below over cellular data or another Wi-Fi network. Neither method needs another VPN app on the phone.
 
-Keep the computer on, awake, and running EchoFlow Code. Tasks always execute on the computer. Cloudflare Tunnel provides connectivity while away; the EchoFlow Code mobile app and browser let you check tasks and respond to approvals.
+Keep the computer on, awake, and running EchoFlow AgentMates. Tasks always execute on the computer. Cloudflare Tunnel provides connectivity while away; the EchoFlow AgentMates mobile app and browser let you check tasks and respond to approvals.
 
-Approval, completion and error alerts after you leave the app need no setup on the computer. On iPhone, the Expo push service relays system notifications, so the computer must be able to reach `exp.host`. On Android, the persistent 「正在值守」 (on duty) notification keeps a direct connection to the computer without Google services; on Xiaomi, Huawei, OPPO, vivo and similar phones, also tap 「允许后台运行」 (allow background running) under the app's 设置 → 通知, and allow EchoFlow Code to auto-start and stay locked in recent apps in the system settings.
+Approval, completion and error alerts after you leave the app need no setup on the computer. On iPhone, the Expo push service relays system notifications, so the computer must be able to reach `exp.host`. On Android, the persistent 「正在值守」 (on duty) notification keeps a direct connection to the computer without Google services; on Xiaomi, Huawei, OPPO, vivo and similar phones, also tap 「允许后台运行」 (allow background running) under the app's 设置 → 通知, and allow EchoFlow AgentMates to auto-start and stay locked in recent apps in the system settings.
 
 To chat from an IM app, go to **Settings → IM Adapters**; setup for all eight platforms lives in the [messaging guide](../im/index.md).
 
@@ -23,7 +23,7 @@ If you want another computer's desktop app to control this one (rather than a ph
 
 ## Keep this computer awake
 
-Remote access and remote hosts require this computer to stay awake. Open **Settings → General → Prevent Sleep → Prevent system sleep while running tasks** (off by default). While EchoFlow Code is running tasks or waiting for approval, the computer stays awake and the **display can still turn off**. System sleep settings return when tasks finish or the app quits. Full system sleep interrupts tunnels and sessions.
+Remote access and remote hosts require this computer to stay awake. Open **Settings → General → Prevent Sleep → Prevent system sleep while running tasks** (off by default). While EchoFlow AgentMates is running tasks or waiting for approval, the computer stays awake and the **display can still turn off**. System sleep settings return when tasks finish or the app quits. Full system sleep interrupts tunnels and sessions.
 
 ## H5 Access
 
@@ -72,7 +72,7 @@ Only when a task is idle *and* nothing is connected does the CLI process stop, a
 
 ### What works on a phone
 
-A phone or tablet browser opens the same interface as the EchoFlow Code phone app: home lists tasks under Recent and by project, and new tasks, conversations, tool approvals, questions, plan review, Agent Teams (plan review, member progress and run logs), context usage, changes and file preview, scheduled tasks, background activity and this computer's defaults for new tasks all work as in the app. The interface is currently Chinese only.
+A phone or tablet browser opens the same interface as the EchoFlow AgentMates phone app: home lists tasks under Recent and by project, and new tasks, conversations, tool approvals, questions, plan review, Agent Teams (plan review, member progress and run logs), context usage, changes and file preview, scheduled tasks, background activity and this computer's defaults for new tasks all work as in the app. The interface is currently Chinese only.
 
 Compared with the app, a browser has no push notifications, lock-screen live activities or system permission settings, and cannot add or switch to another computer: the page only connects to the computer that served it. **Download file** in the file preview saves the file to the phone instead of the app's share sheet. Voice input needs HTTPS, so it is unavailable on a LAN `http://` address but works over the remote connection. A computer driven by a mouse or trackpad, including a laptop with a touch screen, still gets the desktop interface in a wide window.
 
@@ -80,7 +80,7 @@ Providers and API keys, MCP, skills and plugins, and configuration import remain
 
 ## Cloudflare remote connection
 
-Away from home or the office, use **Cloudflare** to connect to this computer. The desktop manages the connector automatically; neither the phone app nor the browser needs another VPN app. Requests pass through Cloudflare to EchoFlow Code's separate, restricted gateway. Your computer still handles pairing, access authorization, and task execution.
+Away from home or the office, use **Cloudflare** to connect to this computer. The desktop manages the connector automatically; neither the phone app nor the browser needs another VPN app. Requests pass through Cloudflare to EchoFlow AgentMates's separate, restricted gateway. Your computer still handles pairing, access authorization, and task execution.
 
 **Phone connection** opens on **Away from home → Quick connection**. Selecting a method only shows its settings. Access stays off until you enable it and confirm the notice.
 
@@ -89,7 +89,7 @@ Away from home or the office, use **Cloudflare** to connect to this computer. Th
 1. Open **Phone connection** in the desktop sidebar and keep **Away from home → Quick connection** selected.
 2. Click **Enable connection**. Read and confirm the access notice the first time.
 3. Wait for preparation, connection, and the public-entry check. When **Connection ready** appears, a pairing QR code is shown automatically. No terminal command or address entry is needed.
-4. Scan with your phone camera or the EchoFlow Code app. Browser users should open the link in their usual Safari, Chrome, or system browser.
+4. Scan with your phone camera or the EchoFlow AgentMates app. Browser users should open the link in their usual Safari, Chrome, or system browser.
 5. Check and approve the phone on your computer. After pairing, view tasks and respond to approvals from the phone.
 
 Quick connection assigns a temporary `https://random-name.trycloudflare.com` address. **Each newly created tunnel gets a new address and requires a new scan.** Reconnecting the same tunnel after a brief network interruption does not itself require pairing again. Cloudflare positions Quick Tunnels for temporary development and testing, without an uptime guarantee. See the [official Quick Tunnel guide](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/). Use the fixed-domain method below to retain the address across restarts.
@@ -98,17 +98,17 @@ Quick connection assigns a temporary `https://random-name.trycloudflare.com` add
 
 ### Fixed domain: use a tunnel you create
 
-This method requires a Cloudflare account and a domain already added to Cloudflare. EchoFlow Code runs the connector; you create the tunnel and its hostname route in Cloudflare.
+This method requires a Cloudflare account and a domain already added to Cloudflare. EchoFlow AgentMates runs the connector; you create the tunnel and its hostname route in Cloudflare.
 
 1. In **Phone connection → Away from home**, choose **Fixed domain**.
-2. Click **Open Cloudflare**. Under **Networking → Tunnels**, create a tunnel. Cloudflare then shows install commands; copy any one of them. **Do not run these commands in a terminal**: EchoFlow Code includes the connector, and `cloudflared service install` would add a system service that starts with the computer.
-3. Back in EchoFlow Code, paste the copied command into **Tunnel Token**. The page takes the token out of the command and shows the tunnel ID it found, so you can compare it with the Tunnel ID in Cloudflare. Click **Enable connection**. The status changes to **Waiting for a Cloudflare route**, Cloudflare's Connection Status shows the tunnel as connected, and **Continue** becomes available.
-4. In Cloudflare, click **Continue** and add a **Published application**. Choose a hostname such as `phone.example.com`, and enter the local address shown in EchoFlow Code as the **Service URL** exactly as shown, normally `http://127.0.0.1:17463`. Keep `http://`; do not change it to `https://` or add a path.
-5. Once it is saved, EchoFlow Code picks up the hostname and checks the entry. When the check succeeds, scan with your phone and approve pairing on the computer.
+2. Click **Open Cloudflare**. Under **Networking → Tunnels**, create a tunnel. Cloudflare then shows install commands; copy any one of them. **Do not run these commands in a terminal**: EchoFlow AgentMates includes the connector, and `cloudflared service install` would add a system service that starts with the computer.
+3. Back in EchoFlow AgentMates, paste the copied command into **Tunnel Token**. The page takes the token out of the command and shows the tunnel ID it found, so you can compare it with the Tunnel ID in Cloudflare. Click **Enable connection**. The status changes to **Waiting for a Cloudflare route**, Cloudflare's Connection Status shows the tunnel as connected, and **Continue** becomes available.
+4. In Cloudflare, click **Continue** and add a **Published application**. Choose a hostname such as `phone.example.com`, and enter the local address shown in EchoFlow AgentMates as the **Service URL** exactly as shown, normally `http://127.0.0.1:17463`. Keep `http://`; do not change it to `https://` or add a path.
+5. Once it is saved, EchoFlow AgentMates picks up the hostname and checks the entry. When the check succeeds, scan with your phone and approve pairing on the computer.
 
-Cloudflare's setup wizard moves on to the hostname step only after it sees the connector online, so enable the connection in EchoFlow Code first and configure the route in Cloudflare afterwards. You don't enter the hostname in EchoFlow Code: it uses the hostname whose route sends traffic to the local address. If the tunnel has other routes but none of them reach the local address, the page asks you to check the Service URL. See the [official Cloudflare setup guide](https://developers.cloudflare.com/tunnel/get-started/) for the full steps.
+Cloudflare's setup wizard moves on to the hostname step only after it sees the connector online, so enable the connection in EchoFlow AgentMates first and configure the route in Cloudflare afterwards. You don't enter the hostname in EchoFlow AgentMates: it uses the hostname whose route sends traffic to the local address. If the tunnel has other routes but none of them reach the local address, the page asks you to check the Service URL. See the [official Cloudflare setup guide](https://developers.cloudflare.com/tunnel/get-started/) for the full steps.
 
-EchoFlow Code saves only the token from the command and never runs the command. The token is saved only on this computer and is never returned to the settings field. Leave the field blank to keep a saved token, or paste a new command to replace it. If you have left Cloudflare's creation page, click **Add a replica** on the tunnel's page to copy a command again. With the hostname unchanged and the phone authorization still valid, the phone can reuse its saved connection after the desktop restarts and the tunnel resumes.
+EchoFlow AgentMates saves only the token from the command and never runs the command. The token is saved only on this computer and is never returned to the settings field. Leave the field blank to keep a saved token, or paste a new command to replace it. If you have left Cloudflare's creation page, click **Add a replica** on the tunnel's page to copy a command again. With the hostname unchanged and the phone authorization still valid, the phone can reuse its saved connection after the desktop restarts and the tunnel resumes.
 
 ### Network proxy and connection failures
 
@@ -126,7 +126,7 @@ The computer's proxy handles its connection to Cloudflare; it does not enable a 
 | Proxy connection failed | Proxy address, port, credentials, and whether it allows Cloudflare connections; provider-specific proxy settings are separate from the global network proxy |
 | "Edge node TLS handshake failed" (`edge-tls`) | A proxy or security tool is doing TLS sniffing/decryption (for example Clash sniffer or v2rayN/xray sniffing) and rewriting the tunnel SNI `h2.cftunnel.com` or `*.argotunnel.com`. Switch sniffing to route-only mode (such as `routeOnly`) or disable TLS decryption, and make sure `region*.argotunnel.com:7844` is forwarded properly. The tunnel uses HTTP/2 to edge TCP port `7844`, not port 443 |
 | Cloudflare rejected the Tunnel Token | The token belongs to another tunnel, was rotated, or the tunnel was deleted. Click **Add a replica** on the tunnel's page and paste the new command |
-| Stuck on Waiting for a Cloudflare route | Add a Published application in the tunnel's Routes whose Service URL matches the local address in EchoFlow Code. Also check that you pasted the command for the same tunnel |
+| Stuck on Waiting for a Cloudflare route | Add a Published application in the tunnel's Routes whose Service URL matches the local address in EchoFlow AgentMates. Also check that you pasted the command for the same tunnel |
 | Fixed domain fails | Whether DNS for the HTTPS hostname has taken effect, and whether the computer's network and proxy work |
 | Computer says ready but phone cannot open the entry | Test the hostname on cellular data, and confirm the computer is running, online, and awake |
 | An old quick address stops working after restart | Scan the new code on the desktop, or use a fixed domain to keep a long-lived address |
@@ -140,7 +140,7 @@ The phone app connects through Cloudflare first, then tries to set up a **direct
 
 - Direct connections are on by default. Turn off **Allow direct phone connections (P2P)** under **Phone connection → Away from home** to disable them. Only paired phones can use them, with exactly the same authorization and features as through Cloudflare.
 - Paired phones can see this computer's LAN and public IP addresses.
-- The connection details are exchanged through the Cloudflare gateway; EchoFlow Code runs no relay server of its own. The data channel is encrypted by WebRTC (DTLS).
+- The connection details are exchanged through the Cloudflare gateway; EchoFlow AgentMates runs no relay server of its own. The data channel is encrypted by WebRTC (DTLS).
 - To find a working public path, the computer and the phone ask the public STUN servers of Cloudflare (`stun.cloudflare.com`), Xiaomi (`stun.miwifi.com`), and Google (`stun.l.google.com`) for their own public addresses. These servers can see both ends' public IP addresses, but none of the session content. Turn direct connections off if you do not want that.
 - The status line under the switch shows how direct connections stand on the computer's side: **Direct connections are off** means the switch is off or remote connection is not turned on; **Preparing direct connections** means the direct-connection component is starting, which it does whenever the remote connection turns on or reconnects; **Direct connections are ready** means phones can switch to a direct connection at any time; **Direct connections could not start** means the computer's direct-connection component failed to start or stopped unexpectedly. It retries on its own and pauses after several failures in a row until the remote connection is turned on again or reconnects. Meanwhile phones keep working through Cloudflare.
 - Browsers always go through Cloudflare. Direct connections need a phone app version that includes the direct-connection module; older versions keep working through Cloudflare.

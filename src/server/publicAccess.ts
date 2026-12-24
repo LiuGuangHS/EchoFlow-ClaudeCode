@@ -12,6 +12,7 @@ import { projectRemoteAgents, projectRemoteConnectors, projectRemoteSettings, pr
 import type { WebSocketData } from './ws/handler.js'
 import { parseResumeRequest } from './ws/resumableStreams.js'
 import type { TunnelGateway } from './p2p/mux.js'
+import { LEGACY_PROVIDER_SOURCE_TAGS } from '../shared/brandCompatibility.js'
 
 const PREFIX = '/api/public-access'
 const COOKIE = '__Host-haha-remote'
@@ -552,7 +553,7 @@ export class PublicAccessServer {
         const response = await this.deps.handleApiRequest(request, url, context)
         if (route === 'api/providers/auth-status' && response.ok) {
           const status = await response.json() as Record<string, unknown>
-          const sources = ['cc-haha-provider', 'claude-oauth', 'openai-oauth', 'grok-oauth', 'deepseek-oauth', 'original-settings', 'env', 'none']
+          const sources = ['agentmates-provider', ...LEGACY_PROVIDER_SOURCE_TAGS, 'claude-oauth', 'openai-oauth', 'grok-oauth', 'deepseek-oauth', 'original-settings', 'env', 'none']
           return json({
             hasAuth: status.hasAuth === true,
             source: typeof status.source === 'string' && sources.includes(status.source) ? status.source : 'none',

@@ -50,6 +50,7 @@ import {
   getVertexRegionForModel,
   isEnvTruthy,
 } from '../../utils/envUtils.js'
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 export { shouldForceOpenAICodexProvider }
 
@@ -131,7 +132,7 @@ export function resolveManagedProviderProxyAccessToken({
   providerManagedByHost = process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST,
   apiKey = process.env.ANTHROPIC_API_KEY,
   baseUrl = process.env.ANTHROPIC_BASE_URL,
-  localAccessToken = process.env.CC_HAHA_LOCAL_ACCESS_TOKEN,
+  localAccessToken = readLegacyProductEnv('LOCAL_ACCESS_TOKEN'),
   requestUrl = baseUrl,
 }: {
   providerManagedByHost?: string
@@ -278,11 +279,11 @@ export async function getAnthropicClient({
 
   const isOpenAIModel = model ? isOpenAIResponsesModel(model) : false
   const forceOpenAICodex = shouldForceOpenAICodexProvider()
-  const forceGrok = isEnvTruthy(process.env.CC_HAHA_GROK_OAUTH_PROVIDER)
+  const forceGrok = isEnvTruthy(readLegacyProductEnv('GROK_OAUTH_PROVIDER'))
   // Selected account mode stays selected while signed out: the fetch wrapper
   // answers with a sign-in-required error instead of this request falling
   // through to a different credential.
-  const usingDeepSeek = isEnvTruthy(process.env.CC_HAHA_DEEPSEEK_OAUTH_PROVIDER)
+  const usingDeepSeek = isEnvTruthy(readLegacyProductEnv('DEEPSEEK_OAUTH_PROVIDER'))
   const isClaudeSubscriber = forceGrok || usingDeepSeek ? false : isClaudeAISubscriber()
   const hasOpenAIAuth = shouldUseOpenAICodexAuth()
   const usingGrok = forceGrok && shouldUseGrokAuth()

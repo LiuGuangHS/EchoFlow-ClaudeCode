@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from 'crypto'
 import { readFileSync, rmSync } from 'fs'
 import * as fs from 'fs/promises'
-import { getEchoFlowInternalDir as getCcHahaDir } from '../../utils/echoFlowConfigRoot.js'
+import { getEchoFlowInternalDir as getInternalStorageDir } from '../../utils/echoFlowConfigRoot.js'
 import * as path from 'path'
 import { AuthCodeListener } from '../../services/oauth/auth-code-listener.js'
 import { generateCodeChallenge } from '../../services/oauth/crypto.js'
@@ -52,7 +52,7 @@ const PROFILE_TIMEOUT_MS = 5_000
 
 export const DEEPSEEK_OAUTH_SUCCESS_HTML = `<!doctype html><html><head><meta charset="utf-8"><title>DeepSeek Login Success</title>
 <style>body{font-family:-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;background:#fafafa;color:#333}.card{text-align:center;padding:40px;background:white;border-radius:12px;box-shadow:0 4px 16px rgba(0,0,0,.06)}h1{color:#16a34a;margin:0 0 12px}p{color:#666}</style>
-</head><body><div class="card"><h1>✓ DeepSeek Login Successful</h1><p>Authorization is complete. You can close this window and return to Claude Code Haha.</p></div><script>setTimeout(() => window.close(), 3000)</script></body></html>`
+</head><body><div class="card"><h1>✓ DeepSeek Login Successful</h1><p>Authorization is complete. You can close this window and return to EchoFlow AgentMates.</p></div><script>setTimeout(() => window.close(), 3000)</script></body></html>`
 
 function renderErrorHtml(message: string): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>DeepSeek Login Failed</title>
@@ -70,13 +70,13 @@ function escapeHtml(value: string): string {
 }
 
 export function getHahaDeepSeekOAuthFilePath(): string {
-  return path.join(getCcHahaDir(), 'deepseek-oauth.json')
+  return path.join(getInternalStorageDir(), 'deepseek-oauth.json')
 }
 
 // The device id identifies this installation to the platform. It outlives a
 // sign-out so signing in again does not register a new device every time.
 function getDeviceFilePath(): string {
-  return path.join(getCcHahaDir(), 'deepseek-device.json')
+  return path.join(getInternalStorageDir(), 'deepseek-device.json')
 }
 
 export class HahaDeepSeekOAuthService {
@@ -288,7 +288,7 @@ export class HahaDeepSeekOAuthService {
             })
             response.end(
               renderErrorHtml(
-                'Sign-in failed. Close this tab and try again in Claude Code Haha.',
+                'Sign-in failed. Close this tab and try again in EchoFlow AgentMates.',
               ),
             )
           })

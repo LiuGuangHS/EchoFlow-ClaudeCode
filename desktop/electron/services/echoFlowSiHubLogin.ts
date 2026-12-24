@@ -59,7 +59,7 @@ export async function openEchoFlowSiHubLogin(options: EchoFlowSiHubLoginOptions)
     }
     if (authorize.origin !== DEDICATED_LOGIN_PROFILE.origin || authorize.pathname !== '/app-oauth/authorize' ||
         authorize.username || authorize.password || authorize.hash || !/^[\w-]{43}$/.test(state) ||
-        redirect.href !== new URL('/oauth/callback', PRODUCT_IDENTITY.docsUrl).href ||
+        redirect.href !== new URL('/oauth/callback', PRODUCT_IDENTITY.legacyDocsUrls[0] ?? PRODUCT_IDENTITY.docsUrl).href ||
         [...params].length !== Object.keys(expected).length + 1 ||
         !/^[\w-]{43}$/.test(params.get('code_challenge') ?? '') ||
         Object.entries(expected).some(([name, value]) => params.get(name) !== value)) return 'failed'
@@ -83,7 +83,7 @@ export async function openEchoFlowSiHubLogin(options: EchoFlowSiHubLoginOptions)
           finish('failed')
           return
         }
-        callbackUrl = new URL('/oauth/callback', PRODUCT_IDENTITY.docsUrl).href + new URL(receivedCallback).search
+        callbackUrl = new URL('/oauth/callback', PRODUCT_IDENTITY.legacyDocsUrls[0] ?? PRODUCT_IDENTITY.docsUrl).href + new URL(receivedCallback).search
       }
       if (closed || settled || !callbackUrl || checking || signal.aborted) return
       checking = true

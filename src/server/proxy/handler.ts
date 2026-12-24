@@ -79,6 +79,7 @@ import { applyUpstreamHeaders, resolveUpstreamHeaders } from './upstreamHeaders.
 import { randomBytes } from 'node:crypto'
 import { redactJson, restoreText } from './redaction.js'
 import { readLocalRedactionState, type LocalRedactionState } from '../../services/localRedactionGuard.js'
+import { LEGACY_INTERNAL_HEADERS } from '../../shared/brandCompatibility.js'
 
 const providerService = new ProviderService()
 
@@ -140,7 +141,7 @@ type ProxyTraceContext = {
   protocolTrace?: ProtocolTraceObserver
 }
 
-const TRACE_RECORDED_ERROR_MARKER = Symbol('cc-haha-trace-recorded-error')
+const TRACE_RECORDED_ERROR_MARKER = Symbol('agentmates-trace-recorded-error')
 
 // Per-context dedup for failures that rethrow a value that cannot carry a
 // marker (stream errors may be any value, e.g. a string from
@@ -423,7 +424,7 @@ async function forwardProxyRequest(
   const promptCacheKey = resolvePromptCacheKey(body, inboundSessionId)
   const requestOptions: RequestCompatibilityOptions = {
     requestCompatibility: config.requestCompatibility,
-    budgetSource: req.headers.get(OUTPUT_BUDGET_SOURCE_HEADER) === 'default' ? 'default' : 'explicit',
+    budgetSource: (req.headers.get(OUTPUT_BUDGET_SOURCE_HEADER) ?? req.headers.get(LEGACY_INTERNAL_HEADERS.outputBudgetSource)) === 'default' ? 'default' : 'explicit',
   }
 
   // Gateways that bind the wire format to the URL path announce their exceptions

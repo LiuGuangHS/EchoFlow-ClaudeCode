@@ -54,7 +54,7 @@ beforeAll(async () => {
   })
   const env = createSandboxedTestEnvironment(root, {
     CLAUDE_CONFIG_DIR: root, ADAPTER_SERVER_URL: `ws://127.0.0.1:${server.port}`,
-    ADAPTER_ALLOWED_PROJECT_ROOTS: root, CC_HAHA_LOCAL_ACCESS_TOKEN: 'fixture-token',
+    ADAPTER_ALLOWED_PROJECT_ROOTS: root, ECHOFLOW_LOCAL_ACCESS_TOKEN: 'fixture-token',
     WECOM_BOT_ID: 'fixture-bot', WECOM_BOT_SECRET: 'fixture-secret',
   })
   savedEnv = new Map(Object.keys(env).map(key => [key, process.env[key]]))

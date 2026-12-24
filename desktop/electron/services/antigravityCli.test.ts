@@ -8,6 +8,7 @@ import { createElectronHost } from '../../src/lib/desktopHost/electronHost'
 import type { AntigravityRequest } from '../../src/lib/desktopHost/types'
 import { ELECTRON_IPC_CHANNELS, type ElectronIpcChannel } from '../ipc/channels'
 import { AntigravityCli, antigravityManifestUrl } from './antigravityCli'
+import { legacyEnvName } from '../../../src/shared/brandCompatibility'
 
 // A standalone fixture exercises the CLI pipes and the ACP handshake without a browser or an account.
 const executable = String.raw`#!/usr/bin/env node
@@ -23,7 +24,7 @@ if (state().inspectEnv && args.startsWith('acp')) {
   fs.writeFileSync(file('env'), JSON.stringify({
     http: process.env.HTTP_PROXY, https: process.env.HTTPS_PROXY, bypass: process.env.NO_PROXY,
     compact: process.env.AGY_CLI_AUTO_COMPACT_OVERRIDE, adc: process.env.AGY_ADC_AUTH,
-    leaked: process.env.GOOGLE_API_KEY || process.env.CC_HAHA_SYSTEM_PROXY_URL,
+    leaked: process.env.GOOGLE_API_KEY || process.env.ECHOFLOW_SYSTEM_PROXY_URL || process.env['${legacyEnvName('SYSTEM_PROXY_URL')}'],
   }))
 }
 if (process.env.ECHOFLOW_SITE_SESSION_BRIDGE_TOKEN || process.env.ANTHROPIC_API_KEY || process.env.DISPLAY) process.exit(8)
@@ -456,7 +457,7 @@ describe.skipIf(process.platform === 'win32')('Antigravity CLI lifecycle', () =>
   it('uses system proxy bridge or a SOCKS-only environment with loopback exemptions and a minimal CLI environment', async () => {
     seed({ email: 'a@example.test', inspectEnv: true })
     for (const [source, expected] of [
-      [{ CC_HAHA_SYSTEM_PROXY_URL: 'http://127.0.0.1:41000', ALL_PROXY: 'http://obsolete.invalid' }, 'http://127.0.0.1:41000'],
+      [{ ECHOFLOW_SYSTEM_PROXY_URL: 'http://127.0.0.1:41000', ALL_PROXY: 'http://obsolete.invalid' }, 'http://127.0.0.1:41000'],
       [{ all_proxy: 'socks5h://127.0.0.1:41001' }, 'socks5://127.0.0.1:41001'],
     ] as const) {
       cli = create(undefined, { env: {

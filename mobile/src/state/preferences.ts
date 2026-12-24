@@ -1,4 +1,5 @@
 import type { Storage } from './storage'
+import { LEGACY_MOBILE_STORAGE_KEYS } from '../../../src/shared/brandCompatibility'
 
 export type Appearance = 'light' | 'dark' | 'system'
 export type Preferences = Record<string, unknown> & {
@@ -24,7 +25,7 @@ export type PreferencesPatch = Omit<
   notifications?: Partial<Preferences['notifications']>
   quietHours?: Partial<Preferences['quietHours']>
 }
-export const preferencesKey = 'cc-haha.mobile.preferences'
+export const preferencesKey = 'agentmates.mobile.preferences'
 export function migratePreferences(raw: string | null): Preferences {
   const value = raw ? JSON.parse(raw) : {}
   if (!value || typeof value !== 'object' || Array.isArray(value))
@@ -95,19 +96,25 @@ export class PreferencesRepository {
   private queue: Promise<unknown> = Promise.resolve()
   constructor(private storage: Storage) {}
   load() {
-    return this.serial(async () => {
-      const raw = await this.storage.getItem(preferencesKey)
-      const result = migratePreferences(raw)
-      if (raw && raw !== JSON.stringify(result))
-        await this.storage.setItem(preferencesKey, JSON.stringify(result))
-      return result
-    })
+    return this.serial(() => this.loadNow())
+  }
+  private async loadNow() {
+    let raw = await this.storage.getItem(preferencesKey)
+    if (raw === null) {
+      const legacy = await this.storage.getItem(LEGACY_MOBILE_STORAGE_KEYS.preferences)
+      if (legacy !== null) {
+        await this.storage.setItem(preferencesKey, legacy)
+        raw = legacy
+      }
+    }
+    const result = migratePreferences(raw)
+    if (raw && raw !== JSON.stringify(result))
+      await this.storage.setItem(preferencesKey, JSON.stringify(result))
+    return result
   }
   update(patch: PreferencesPatch) {
     return this.serial(async () => {
-      const current = migratePreferences(
-        await this.storage.getItem(preferencesKey)
-      )
+      const current = await this.loadNow()
       const next = migratePreferences(
         JSON.stringify({
           ...current,

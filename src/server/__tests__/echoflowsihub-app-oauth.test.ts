@@ -12,6 +12,7 @@ import { echoFlowSiHubOAuthService } from '../services/echoFlowSiHubOAuthService
 import { ProviderService } from '../services/providerService.js'
 import { activeProviderNeedsProxy, readSavedProviderRuntime } from '../services/providerRuntimeEnv.js'
 import { CURRENT_PROVIDER_INDEX_SCHEMA_VERSION, resetPersistentStorageMigrationsForTests } from '../services/persistentStorageMigrations.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
 const issuer = 'https://expapi.echoflowai.cc'
 const clientId = 'app_81d7e757b3248c5a7a2c'
@@ -32,7 +33,7 @@ const providers = new ProviderService()
 const originalFetch = globalThis.fetch
 const originalAdapter = axios.defaults.adapter
 const envNames = ['HOME', 'CLAUDE_CONFIG_DIR', 'ECHOFLOWSIHUB_OAUTH_CLIENT_SECRET', 'ECHOFLOWSIHUB_OAUTH_REDIRECT_URI',
-  'CC_HAHA_LOCAL_ACCESS_TOKEN', 'ECHOFLOW_SITE_SESSION_BRIDGE_TOKEN']
+  legacyEnvName('LOCAL_ACCESS_TOKEN'), 'ECHOFLOW_SITE_SESSION_BRIDGE_TOKEN']
 let previous: Record<string, string | undefined>
 let root: string
 let directory: string
@@ -60,7 +61,7 @@ beforeEach(async () => {
   directory = join(root, 'config', 'echoflow-code')
   credentials = join(directory, 'echoflowsihub-app-oauth.json')
   await mkdir(directory, { recursive: true })
-  process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'fixture-local'
+  process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = 'fixture-local'
   process.env.ECHOFLOW_SITE_SESSION_BRIDGE_TOKEN = 'fixture-bridge'
   delete process.env.ECHOFLOWSIHUB_OAUTH_CLIENT_SECRET
   siteEnv = { ECHOFLOWSIHUB_OAUTH_CLIENT_SECRET: clientSecret }

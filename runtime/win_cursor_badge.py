@@ -78,7 +78,8 @@ GW_HWNDNEXT = 2
 GWL_EXSTYLE = -20
 MONITOR_DEFAULTTONEAREST = 2
 MDT_EFFECTIVE_DPI = 0
-INPUT_TAG_ENV = "CC_HAHA_COMPUTER_USE_INPUT_TAG"
+INPUT_TAG_ENV = "ECHOFLOW_COMPUTER_USE_INPUT_TAG"
+LEGACY_INPUT_TAG_ENV = "CC_HAHA_COMPUTER_USE_INPUT_TAG"
 
 # Windows 10 1703+. Negative pseudo-handles are the documented ABI values.
 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = ctypes.c_void_p(-4)
@@ -341,7 +342,7 @@ def _pid_for_window(hwnd: int | None) -> int | None:
 
 def _input_tag() -> int | None:
     try:
-        value = int(os.environ[INPUT_TAG_ENV]) & 0xFFFFFFFF
+        value = int(os.environ.get(INPUT_TAG_ENV) or os.environ[LEGACY_INPUT_TAG_ENV]) & 0xFFFFFFFF
         return value or None
     except (KeyError, TypeError, ValueError):
         return None
@@ -599,7 +600,7 @@ class VirtualCursorOverlay:
 
     def create(self) -> None:
         hinst = kernel32.GetModuleHandleW(None)
-        class_name = "CcHahaVirtualCursorOverlay"
+        class_name = "AgentMatesVirtualCursorOverlay"
         wc = WNDCLASS()
         wc.lpfnWndProc = self._wndproc
         wc.hInstance = hinst

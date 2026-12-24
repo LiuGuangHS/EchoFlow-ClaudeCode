@@ -32,7 +32,7 @@ let originalConfigDir: string | undefined
 
 beforeEach(async () => {
   originalConfigDir = process.env.CLAUDE_CONFIG_DIR
-  configDir = await mkdtemp(join(tmpdir(), 'cc-haha-mailbox-'))
+  configDir = await mkdtemp(join(tmpdir(), 'agentmates-mailbox-'))
   process.env.CLAUDE_CONFIG_DIR = configDir
 })
 

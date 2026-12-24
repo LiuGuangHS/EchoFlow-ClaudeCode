@@ -225,7 +225,7 @@ describe('delivery card', () => {
 
 describe('settings summaries and copy', () => {
   test('local fallback note says it only tests the system banner', () => {
-    expect(testNotificationContent.title).toBe('测试通知 · EchoFlow Code')
+    expect(testNotificationContent.title).toBe('测试通知 · EchoFlow AgentMates')
     expect(testNotificationNote).toContain('升级电脑端')
     expect(testNotificationNote).toContain('只测试手机通知，未验证电脑推送')
   })

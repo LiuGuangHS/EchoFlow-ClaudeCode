@@ -1,21 +1,39 @@
 import { spawn } from 'node:child_process'
+
 import { createHmac, randomBytes } from 'node:crypto'
+
 import fs from 'node:fs/promises'
+
 import { homedir } from 'node:os'
+
 import path from 'node:path'
+
 import { pathToFileURL } from 'node:url'
+
 import { assertUnlinkedDirectoryPath, migrationManifest, readStorageMigrationStatus, type StorageMigrationSource, type VerifiedMigrationFile } from '../../../src/services/storageMigration'
+
 import { DatabaseSync } from 'node:sqlite'
+
 import { validateStorageSQLite as validateDesktopSQLite } from '../../../src/services/storageMigrationValidation'
+
 export { createStorageMigrationHooks as createDesktopStorageHooks } from '../../../src/services/storageMigrationValidation'
+
 export { validateDesktopSQLite }
+
 import type { StorageBinding } from '../../../src/utils/echoFlowConfigRoot'
+
 import { APP_ZOOM_STORAGE_KEY, LEGACY_UI_ZOOM_STORAGE_KEY, isValidStoredAppZoomLevel, normalizeAppZoomLevel } from '../../src/lib/appZoom'
+
 import { CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION, DESKTOP_PERSISTENCE_VERSION_KEY, runDesktopPersistenceMigrations } from '../../src/lib/persistenceMigrations'
-import { LEGACY_WORKSPACE_BROWSER_PARTITION, WORKSPACE_BROWSER_PARTITION } from '../../src/lib/workspace/browserGuestContract'
+
+import { INTERMEDIATE_WORKSPACE_BROWSER_PARTITION, LEGACY_WORKSPACE_BROWSER_PARTITION, WORKSPACE_BROWSER_PARTITION } from '../../src/lib/workspace/browserGuestContract'
+
 import { WORKSPACE_STORAGE_KEY, WORKSPACE_STORAGE_VERSION } from '../../src/lib/workspace/storageKey'
+
 import { ECHOFLOW_LOGIN_PROFILES, type EchoFlowLoginEndpoint } from './echoFlowLogin'
+
 import { resolveRendererEntry } from './rendererEntry'
+
 import { resolveWorkspaceBrowserPartition } from './workspaceBrowserGuest'
 
 export type NativeStorageSnapshot = {
@@ -23,6 +41,7 @@ export type NativeStorageSnapshot = {
   indexedDB: { name: string; version: number; stores: { name: string; keyPath: string | string[] | null; autoIncrement: boolean; indexes: unknown[]; records: unknown[] }[] }[]
   login?: { storageDigest: string; localCount: number; indexedCount: number; cookieDigest: string; cookieCount: number; cookieExpiryDigest: string }
 }
+
 export type StorageValidationRequest = {
   version: 1
   directory: string
@@ -38,7 +57,6 @@ function retained(before: unknown, after: unknown): boolean {
   return before === after
 }
 
-/** Exercise the real schema owner without starting stores or writing a published profile. */
 export function validateDesktopStorageSnapshot(snapshot: NativeStorageSnapshot): void {
   if (!snapshot || !snapshot.localStorage || typeof snapshot.localStorage !== 'object' || Array.isArray(snapshot.localStorage) ||
     !Object.values(snapshot.localStorage).every(value => typeof value === 'string') || !Array.isArray(snapshot.indexedDB)) throw new Error('Invalid native storage snapshot')
@@ -89,14 +107,18 @@ async function exists(file: string): Promise<boolean> {
   }
 }
 
-// Only Chromium-owned persistent data is copied, never transcripts, plugins or runtime code.
 const profileEntries = ['Local Storage', 'IndexedDB', 'Session Storage', 'WebStorage']
+
 const loginPartitions = Object.values(ECHOFLOW_LOGIN_PROFILES)
+
 const partitionDirectory = (partition: string) => partition.slice('persist:'.length)
+
 const cookieFamily = /^Cookies(?:-journal|-wal|-shm)?$/
-const browserPartitions = [LEGACY_WORKSPACE_BROWSER_PARTITION, WORKSPACE_BROWSER_PARTITION].map(partitionDirectory)
+
+const browserPartitions = [INTERMEDIATE_WORKSPACE_BROWSER_PARTITION, LEGACY_WORKSPACE_BROWSER_PARTITION, WORKSPACE_BROWSER_PARTITION].map(partitionDirectory)
+
 const browserCaches = new Set(['Cache', 'Code Cache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'GPUCache'])
-// Keep these Chromium-generated files in the migration, but never load them in the reader.
+
 const loginRuntimeEntries = new Set([
   'Cache', 'Code Cache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'GPUCache', 'blob_storage',
   'DIPS', 'DIPS-journal', 'Network Persistent State', 'Preferences', 'Shared Dictionary',
@@ -314,8 +336,6 @@ function levelDBChecksum(type: number, payload: Buffer): number {
   return (((crc >>> 15) | (crc << 17)) + 0xa282ead8) >>> 0
 }
 
-// Session namespaces cannot be restored into a new window. Prove the generated
-// store has no saved values; compacted or populated stores need an explicit reader.
 export async function assertEmptySessionStorage(directory: string): Promise<void> {
   const saved = new Map<string, Buffer>()
   for (const name of (await fs.readdir(directory)).sort()) {
@@ -380,8 +400,6 @@ export async function assertEmptySessionStorage(directory: string): Promise<void
   }
 }
 
-// Chromium can recreate an empty Local Storage database after sign-out. Its
-// complete WAL record sets only VERSION=1, with a variable batch sequence number.
 const localStorageVersionEntry = Buffer.from('\x01\x07VERSION\x011')
 
 async function isLocalStorageVersionLog(file: string, size: number): Promise<boolean> {
@@ -494,7 +512,6 @@ export async function runRestrictedStorageChild(request: StorageValidationReques
   return JSON.parse(await fs.readFile(path.join(request.directory, 'result.json'), 'utf8')) as NativeStorageSnapshot
 }
 
-/** Copies live only in the current core transaction; Chromium never opens published R. */
 export async function validateRestrictedDesktopStorage(binding: StorageBinding, options: { executable?: string; childEntry?: string } = {}): Promise<void> {
   const status = await readStorageMigrationStatus(binding)
   if (status?.state !== 'validation-required' || !status.id || !/^[a-f0-9-]{36}$/.test(status.id)) throw new Error('Native validation requires the current published migration transaction')

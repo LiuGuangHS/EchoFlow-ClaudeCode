@@ -96,6 +96,7 @@ import { getSettings_DEPRECATED } from './settings/settings.js'
 import { jsonParse, jsonStringify } from './slowOperations.js'
 import type { ContentReplacementRecord } from './toolResultStorage.js'
 import { validateUuid } from './uuid.js'
+import { readLegacyProductEnv } from '../shared/brandCompatibility.js'
 
 // Cache MACRO.VERSION at module level to work around bun --define bug in async contexts
 // See: https://github.com/oven-sh/bun/issues/26168
@@ -487,7 +488,7 @@ export function getUserType(): string {
 
 function getEntrypoint(): string | undefined {
   return (
-    process.env.CC_HAHA_TRANSCRIPT_ENTRYPOINT?.trim() ||
+    readLegacyProductEnv('TRANSCRIPT_ENTRYPOINT')?.trim() ||
     process.env.CLAUDE_CODE_ENTRYPOINT
   )
 }

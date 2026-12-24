@@ -1,4 +1,5 @@
 import * as fs from 'node:fs'
+import { LEGACY_WHATSAPP_BROWSER } from '../../src/shared/brandCompatibility.js'
 import { adapterMigrationLifecycle } from '../common/migration-lifecycle.js'
 import * as path from 'node:path'
 import {
@@ -64,7 +65,7 @@ export async function createWhatsAppSocket(options: {
     version,
     logger,
     printQRInTerminal: false,
-    browser: ['cc-haha', 'desktop', '1.0'],
+    browser: [...LEGACY_WHATSAPP_BROWSER],
     syncFullHistory: false,
     markOnlineOnConnect: false,
   })

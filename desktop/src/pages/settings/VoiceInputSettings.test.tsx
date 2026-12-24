@@ -1,7 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+
 import '@testing-library/jest-dom'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
 import { ApiError } from '@/api/client'
+
 import type {
   VoiceCatalog,
   VoiceCorrectionTarget,
@@ -12,6 +16,7 @@ import type {
   VoiceTranscript,
   VoiceVocabulary,
 } from '@/api/voice'
+
 import type { SavedProvider } from '@/types/provider'
 
 vi.mock('@/api/voice', () => ({
@@ -45,27 +50,40 @@ vi.mock('@/features/voiceInput/recorder', async (importOriginal) => ({
 }))
 
 import { voiceApi } from '@/api/voice'
+
 import { listAudioInputs } from '@/features/voiceInput/devices'
+
 import { getPreferredMicrophoneId } from '@/features/voiceInput/devicePreference'
+
 import {
   isVoiceCaptureSupported,
   startRecording,
   VoiceRecorderError,
   type StartRecordingOptions,
 } from '@/features/voiceInput/recorder'
+
 import { useProviderStore } from '@/stores/providerStore'
+
 import { useSettingsStore } from '@/stores/settingsStore'
+
 import { useUIStore } from '@/stores/uiStore'
+
 import { useVoiceInputStore } from '@/stores/voiceInputStore'
+
 import { useVoiceVocabularyStore } from '@/stores/voiceVocabularyStore'
+
 import { VoiceInputSettings } from './VoiceInputSettings'
 
 const api = vi.mocked(voiceApi)
+
 const listInputs = vi.mocked(listAudioInputs)
+
 const captureSupported = vi.mocked(isVoiceCaptureSupported)
+
 const start = vi.mocked(startRecording)
 
 const MODEL_BYTES = 241_357_257
+
 const DEFAULT_TARGET: VoiceCorrectionTarget = { providerId: 'deepseek', providerName: 'DeepSeek', modelId: 'deepseek-flash' }
 
 function prefs(patch: Partial<VoicePreferences> = {}): VoicePreferences {
@@ -113,12 +131,13 @@ function makeCatalog(
 }
 
 const READY: VoicePreparationState = { phase: 'ready' }
+
 const UNPREPARED: VoicePreparationState = { phase: 'unprepared' }
 
 const FUNASR = { id: 'funasr-nano-local', name: 'Fun-ASR-Nano', languages: ['auto'] as VoiceLanguage[], downloadBytes: 950 * 1024 * 1024 }
+
 const QWEN = { id: 'qwen3-asr-local', name: 'Qwen3-ASR 0.6B', languages: ['auto'] as VoiceLanguage[], downloadBytes: 980 * 1024 * 1024 }
 
-/** The three local models in server order; each phase can be set, the rest are not downloaded. */
 function threeModels(
   phases: { sense?: VoicePreparationState; nano?: VoicePreparationState; qwen?: VoicePreparationState } = {},
   preferences: Partial<VoicePreferences> = {},
@@ -142,19 +161,19 @@ async function renderPage(catalog: VoiceCatalog) {
   await screen.findAllByTestId('voice-model-row')
 }
 
-/** A model's row in the recognition list. */
 const modelRow = (id = 'sensevoice-local') => {
   const row = screen.getAllByTestId('voice-model-row').find(element => element.dataset.provider === id)
   if (!row) throw new Error(`no row for ${id}`)
   return row
 }
 
-/** The library Dropdown: a trigger button, then a listbox of role=option rows once opened. */
 const trigger = (name: string) => screen.getByRole('button', { name })
+
 function openPicker(name: string) {
   fireEvent.click(trigger(name))
   return screen.getByRole('listbox', { name })
 }
+
 const optionLabels = (list: HTMLElement) =>
   within(list).getAllByRole('option').map(option => option.querySelector('.font-medium')?.textContent)
 
@@ -180,8 +199,11 @@ const KIMI: SavedProvider = {
 }
 
 let mediaDevices: EventTarget
+
 let objectUrlCounter: number
+
 const createObjectURL = vi.fn()
+
 const revokeObjectURL = vi.fn()
 
 beforeEach(() => {
@@ -684,6 +706,7 @@ describe('VoiceInputSettings AI correction', () => {
     expect(modelField()).toHaveTextContent('k3.1-pro')
   })
 })
+
 describe('VoiceInputSettings microphone', () => {
   it('lists devices without asking for permission and stores the choice locally', async () => {
     listInputs.mockResolvedValue([
@@ -843,7 +866,7 @@ describe('VoiceInputSettings microphone', () => {
   })
 
   it('falls back to the system default, with a notice, when the saved device is gone', async () => {
-    localStorage.setItem('cc-haha-voice-input-device', 'mic-unplugged')
+    localStorage.setItem('agentmates-voice-input-device', 'mic-unplugged')
     listInputs.mockResolvedValue([{ deviceId: 'mic-a', label: 'Built-in Microphone' }])
     await renderPage(makeCatalog(READY))
 
@@ -861,7 +884,7 @@ describe('VoiceInputSettings microphone', () => {
   })
 
   it('keeps a saved device selected while names are still hidden', async () => {
-    localStorage.setItem('cc-haha-voice-input-device', 'mic-a')
+    localStorage.setItem('agentmates-voice-input-device', 'mic-a')
     listInputs.mockResolvedValue([])
     await renderPage(makeCatalog(READY))
 
@@ -924,7 +947,7 @@ describe('VoiceInputSettings transcription test', () => {
   it('records with the chosen device, draws the trace, and shows text, duration and timing', async () => {
     // Only the clock's interval and Date: the trace's frames are driven by hand.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
-    localStorage.setItem('cc-haha-voice-input-device', 'mic-b')
+    localStorage.setItem('agentmates-voice-input-device', 'mic-b')
     listInputs.mockResolvedValue([
       { deviceId: 'mic-a', label: 'Built-in Microphone' },
       { deviceId: 'mic-b', label: 'USB Microphone' },

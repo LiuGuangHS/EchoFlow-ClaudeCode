@@ -50,7 +50,7 @@ General covers four areas: appearance and replies, how the agent works, notifica
 | Auto-dream | Off by default. After enough sessions have accumulated, it can organize auto-memory in the background, using additional model calls and tokens. |
 | Agent Trace | On by default. New sessions write raw request, response, and status events to a local traces directory. To investigate a failure, open an assistant line in the session's **Trajectory** and switch to its **Raw request** tab; turning it off stops new records, while old ones remain readable. |
 
-In versions that use one data root, Agent Trace writes JSONL files to `<data-root>/echoflow-code/traces` by default, with auxiliary indexes in `<data-root>/echoflow-code/db`. `CC_HAHA_TRACE_DIR` can select an absolute directory inside the data root. An external path identifies legacy data; after migration, Trace uses the destination inside the root. An external path that has not been migrated produces an error instead of silently switching to an empty directory. Older releases such as v0.7.7 default to `cc-haha/traces` inside the config directory and allow the variable to write directly to a directory outside it.
+In versions that use one data root, Agent Trace writes JSONL files to `<data-root>/echoflow-code/traces` by default, with auxiliary indexes in `<data-root>/echoflow-code/db`. `ECHOFLOW_TRACE_DIR` (legacy `CC_HAHA_TRACE_DIR` also accepted) can select an absolute directory inside the data root. An external path identifies legacy data; after migration, Trace uses the destination inside the root. An external path that has not been migrated produces an error instead of silently switching to an empty directory. Older releases such as v0.7.7 default to `cc-haha/traces` inside the config directory and allow the variable to write directly to a directory outside it.
 
 ### Network, web search, and notifications
 
@@ -59,7 +59,7 @@ In versions that use one data root, Agent Trace writes JSONL files to `<data-roo
 
 ### Prevent Sleep
 
-- **Prevent system sleep while running tasks** is off by default. When enabled, EchoFlow Code keeps the computer awake while running tasks or waiting for approval; the **display can still turn off**. Normal sleep settings resume when tasks finish or the app quits. Turn it on before using **Mobile connection** or **Remote hosts** away from the computer.
+- **Prevent system sleep while running tasks** is off by default. When enabled, EchoFlow AgentMates keeps the computer awake while running tasks or waiting for approval; the **display can still turn off**. Normal sleep settings resume when tasks finish or the app quits. Turn it on before using **Mobile connection** or **Remote hosts** away from the computer.
 - **AI request timeout** defaults to 1800 seconds and accepts at least 30 seconds. Raise it only when the first model response or connection test really times out. For a local model that thinks for a long time, you can enter 14400 seconds (four hours).
 - **WebFetch preflight** skips the upstream domain check by default to avoid false failures with third-party providers or restricted networks. Turn this off only when you specifically want the upstream check.
 - **WebSearch** defaults to **Auto**: Claude models try native search first, then Tavily or Brave on failure or with non-Claude models. You can force Claude, Tavily, Brave, or Off. Tavily and Brave require your own API keys and a click on **Save**.
@@ -67,13 +67,13 @@ In versions that use one data root, Agent Trace writes JSONL files to `<data-roo
 ### Local data: check the effect before changing it
 
 - **Session retention** defaults to 365 days and accepts 0–3650 days. Reducing it immediately removes older records; setting 0 removes all existing records and stops recording session contents. The UI previews and confirms the change. This is not a backup system.
-- **Data Storage Location** uses one data root: `%LOCALAPPDATA%/EchoFlow Code` on Windows, `~/Library/Application Support/EchoFlow Code` on macOS, or `${XDG_DATA_HOME:-~/.local/share}/echoflow-code` on Linux. Portable mode or `CLAUDE_CONFIG_DIR` selects the complete root; Desktop profiles, CLI, IM, and logs cannot use separate locations. The root must be outside the app installation directory. Changing roots requires a full quit and restart. Old directories undergo ownership, quiescence, content, and recovery checks; existing target data must not be overwritten on same-name conflicts. Migration is complete only after the new root passes validation and the old sources are safely cleaned up. Backups and migration records stay inside the new root. Other shared Claude data and the OS credential store are not taken over or deleted wholesale.
+- **Data Storage Location** uses one data root: `%LOCALAPPDATA%/EchoFlow AgentMates` on Windows, `~/Library/Application Support/EchoFlow AgentMates` on macOS, or `${XDG_DATA_HOME:-~/.local/share}/echoflow-code` on Linux. Portable mode or `CLAUDE_CONFIG_DIR` selects the complete root; Desktop profiles, CLI, IM, and logs cannot use separate locations. The root must be outside the app installation directory. Changing roots requires a full quit and restart. Old directories undergo ownership, quiescence, content, and recovery checks; existing target data must not be overwritten on same-name conflicts. Migration is complete only after the new root passes validation and the old sources are safely cleaned up. Backups and migration records stay inside the new root. Other shared Claude data and the OS credential store are not taken over or deleted wholesale.
 
 Product screenshots in this guide consistently use the **Pure White** theme so the interface can be compared without palette changes.
 
 ## Runtime management
 
-Manage the runtimes available to EchoFlow Code: runtime behavior options, agent automation, discovery of installed Claude Code versions (choose bundled or system-installed), and the DeepSeek Harness connection. Keep defaults unless your toolchain requires a specific local CLI path.
+Manage the runtimes available to EchoFlow AgentMates: runtime behavior options, agent automation, discovery of installed Claude Code versions (choose bundled or system-installed), and the DeepSeek Harness connection. Keep defaults unless your toolchain requires a specific local CLI path.
 
 ## Network
 
@@ -98,7 +98,7 @@ Turn speech into text locally on this computer. Optional **AI correction** uses 
 
 ## Remote hosts
 
-Connect to EchoFlow Code on another computer, or share this computer with another desktop app:
+Connect to EchoFlow AgentMates on another computer, or share this computer with another desktop app:
 
 - **Switch host:** switch between **This computer** and saved remote hosts, and rename or delete entries. After switching to a remote host, the window shows its workspace with **Manage hosts** and **Return to this computer** in the top bar.
 - **Pairing link:** paste `https://<host>/remote#pair=…` from the remote host to request pairing, then approve the device on the host's **Mobile connection** page. Paired credentials last 30 days.

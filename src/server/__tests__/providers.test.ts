@@ -23,6 +23,7 @@ import {
 import type { CreateProviderInput } from '../types/provider.js'
 import { buildComputerUseTools } from '../../vendor/computer-use-mcp/tools.js'
 import { GROK_MODEL_CATALOG, setGrokRuntimeModelCatalog } from '../../services/grokAuth/models.js'
+import { deleteEnvWithLegacy, readEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 // ─── Test helpers ─────────────────────────────────────────────────────────────
 
@@ -486,7 +487,7 @@ describe('ProviderService', () => {
 
       const settings = await readSettings()
       const env = settings.env as Record<string, string>
-      expect(env.CC_HAHA_SEND_DISABLED_THINKING).toBeUndefined()
+      expect(readEnvWithLegacy(env, 'SEND_DISABLED_THINKING')).toBeUndefined()
       expect(env.ANTHROPIC_DEFAULT_SONNET_MODEL_SUPPORTED_CAPABILITIES).toBe(
         'thinking,effort,adaptive_thinking,xhigh_effort,max_effort',
       )
@@ -702,7 +703,7 @@ describe('ProviderService', () => {
         const settings = await readSettings()
         expect(config.activeId).toBe('openai-official')
         const env = settings.env as Record<string, string>
-        expect(env.CC_HAHA_OPENAI_OAUTH_PROVIDER).toBe('1')
+        expect(readEnvWithLegacy(env, 'OPENAI_OAUTH_PROVIDER')).toBe('1')
         expect(env.OPENAI_CODEX_OAUTH_FILE).toBe(
           path.join(getEchoFlowInternalDir(tmpDir), 'openai-oauth.json'),
         )
@@ -749,7 +750,7 @@ describe('ProviderService', () => {
 
         const settings = await readSettings()
         const env = settings.env as Record<string, string>
-        expect(env.CC_HAHA_OPENAI_OAUTH_PROVIDER).toBe('1')
+        expect(readEnvWithLegacy(env, 'OPENAI_OAUTH_PROVIDER')).toBe('1')
         expect(env.OPENAI_CODEX_OAUTH_FILE).toBe(
           path.join(getEchoFlowInternalDir(tmpDir), 'openai-oauth.json'),
         )
@@ -824,7 +825,7 @@ describe('ProviderService', () => {
         await svc.activateProvider(provider.id)
 
         const env = (await readSettings()).env as Record<string, string>
-        expect(env.CC_HAHA_OPENAI_OAUTH_PROVIDER).toBeUndefined()
+        expect(readEnvWithLegacy(env, 'OPENAI_OAUTH_PROVIDER')).toBeUndefined()
         expect(env.OPENAI_CODEX_OAUTH_FILE).toBeUndefined()
         expect(env.ANTHROPIC_BASE_URL).toBe('https://api.example.com')
         expect(env.ANTHROPIC_AUTH_TOKEN).toBe('sk-test-key-123')
@@ -841,18 +842,18 @@ describe('ProviderService', () => {
         try {
           const svc = new ProviderService()
           await svc.updateManagedSettings({ env: {
-            CC_HAHA_GROK_MODEL_CATALOG: 'stale-catalog', USER_CUSTOM_ENV: 'preserved',
+            ECHOFLOW_GROK_MODEL_CATALOG: 'stale-catalog', USER_CUSTOM_ENV: 'preserved',
           } })
           await svc.activateProvider('grok-official')
           const persistedEnv = (await readSettings()).env as Record<string, string>
-          expect(persistedEnv.CC_HAHA_GROK_MODEL_CATALOG).toBeUndefined()
+          expect(readEnvWithLegacy(persistedEnv, 'GROK_MODEL_CATALOG')).toBeUndefined()
           expect(persistedEnv.USER_CUSTOM_ENV).toBe('preserved')
           const runtimeEnv = await svc.getProviderRuntimeEnv('grok-official')
-          expect(JSON.parse(runtimeEnv.CC_HAHA_GROK_MODEL_CATALOG!)).toEqual(catalog)
+          expect(JSON.parse(readEnvWithLegacy(runtimeEnv, 'GROK_MODEL_CATALOG')!)).toEqual(catalog)
 
-          await svc.updateManagedSettings({ env: { ...persistedEnv, CC_HAHA_GROK_MODEL_CATALOG: 'stale-catalog' } })
+          await svc.updateManagedSettings({ env: { ...persistedEnv, ECHOFLOW_GROK_MODEL_CATALOG: 'stale-catalog' } })
           await svc.activateOfficial()
-          expect(((await readSettings()).env as Record<string, string>).CC_HAHA_GROK_MODEL_CATALOG).toBeUndefined()
+          expect(((await readSettings()).env as Record<string, string>).ECHOFLOW_GROK_MODEL_CATALOG).toBeUndefined()
         } finally {
           setGrokRuntimeModelCatalog(GROK_MODEL_CATALOG)
         }
@@ -908,7 +909,7 @@ describe('ProviderService', () => {
         const config = await readProvidersConfig()
         const env = (await readSettings()).env as Record<string, string>
         expect(config.activeId).toBe('grok-official')
-        expect(env.CC_HAHA_GROK_OAUTH_PROVIDER).toBe('1')
+        expect(readEnvWithLegacy(env, 'GROK_OAUTH_PROVIDER')).toBe('1')
         expect(env.GROK_OAUTH_FILE).toBe(
           path.join(getEchoFlowInternalDir(tmpDir), 'grok-oauth.json'),
         )
@@ -916,7 +917,7 @@ describe('ProviderService', () => {
         expect(env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe('grok-4.7')
         expect(env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe('grok-4.7')
         expect(env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe('grok-4.7')
-        expect(env.CC_HAHA_OPENAI_OAUTH_PROVIDER).toBeUndefined()
+        expect(readEnvWithLegacy(env, 'OPENAI_OAUTH_PROVIDER')).toBeUndefined()
         expect(env.OPENAI_CODEX_OAUTH_FILE).toBeUndefined()
       })
 
@@ -1016,7 +1017,7 @@ describe('ProviderService', () => {
         const config = await readProvidersConfig()
         const env = (await readSettings()).env as Record<string, string>
         expect(config.activeId).toBe('deepseek-account')
-        expect(env.CC_HAHA_DEEPSEEK_OAUTH_PROVIDER).toBe('1')
+        expect(readEnvWithLegacy(env, 'DEEPSEEK_OAUTH_PROVIDER')).toBe('1')
         expect(env.DEEPSEEK_OAUTH_FILE).toBe(
           path.join(getEchoFlowInternalDir(tmpDir), 'deepseek-oauth.json'),
         )
@@ -1031,7 +1032,7 @@ describe('ProviderService', () => {
         expect(env.ANTHROPIC_AUTH_TOKEN).toBeUndefined()
         expect(env.ANTHROPIC_API_KEY).toBe('deepseek-oauth-dummy-key')
         // The previously active OAuth provider's markers are cleared.
-        expect(env.CC_HAHA_GROK_OAUTH_PROVIDER).toBeUndefined()
+        expect(readEnvWithLegacy(env, 'GROK_OAUTH_PROVIDER')).toBeUndefined()
         expect(env.GROK_OAUTH_FILE).toBeUndefined()
       })
 
@@ -1257,19 +1258,19 @@ describe('ProviderService', () => {
       let settings = await readSettings()
       let env = settings.env as Record<string, string>
       expect(env).toMatchObject({
-        CC_HAHA_IMAGE_PROVIDER_KIND: 'openai_images',
-        CC_HAHA_IMAGE_PROVIDER_ID: added.id,
-        CC_HAHA_IMAGE_BASE_URL: 'https://images.example.test/v1',
-        CC_HAHA_IMAGE_API_KEY: 'image-secret',
-        CC_HAHA_IMAGE_MODEL: 'image-model',
+        ECHOFLOW_IMAGE_PROVIDER_KIND: 'openai_images',
+        ECHOFLOW_IMAGE_PROVIDER_ID: added.id,
+        ECHOFLOW_IMAGE_BASE_URL: 'https://images.example.test/v1',
+        ECHOFLOW_IMAGE_API_KEY: 'image-secret',
+        ECHOFLOW_IMAGE_MODEL: 'image-model',
       })
 
       const updated = await svc.updateProvider(added.id, { imageGeneration: null })
       expect(updated.imageGeneration).toBeUndefined()
       settings = await readSettings()
       env = settings.env as Record<string, string>
-      expect(env.CC_HAHA_IMAGE_PROVIDER_KIND).toBeUndefined()
-      expect(env.CC_HAHA_IMAGE_API_KEY).toBeUndefined()
+      expect(readEnvWithLegacy(env, 'IMAGE_PROVIDER_KIND')).toBeUndefined()
+      expect(readEnvWithLegacy(env, 'IMAGE_API_KEY')).toBeUndefined()
     })
   })
 
@@ -1593,8 +1594,8 @@ describe('ProviderService', () => {
     })
 
     test('proxy providers keep transient desktop auth out of persisted settings', async () => {
-      const originalLocalAccessToken = process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-      process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'desktop-local-secret'
+      const originalLocalAccessToken = readLegacyProductEnv('LOCAL_ACCESS_TOKEN')
+      process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = 'desktop-local-secret'
 
       try {
         const svc = new ProviderService()
@@ -1615,9 +1616,9 @@ describe('ProviderService', () => {
         }
       } finally {
         if (originalLocalAccessToken === undefined) {
-          delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
+          deleteEnvWithLegacy(process.env, 'LOCAL_ACCESS_TOKEN')
         } else {
-          process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = originalLocalAccessToken
+          process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = originalLocalAccessToken
         }
       }
     })

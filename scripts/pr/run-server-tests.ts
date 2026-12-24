@@ -79,7 +79,7 @@ function summaryCount(output: string, label: 'pass' | 'fail') {
 }
 
 async function runTestFile(file: string): Promise<TestFileResult> {
-  const sandboxHome = mkdtempSync(join(tmpdir(), 'cc-haha-server-test-'))
+  const sandboxHome = mkdtempSync(join(tmpdir(), 'agentmates-server-test-'))
   try {
     const env = createSandboxedTestEnvironment(sandboxHome)
     if (file.endsWith('/dshHostDriver.realHost.test.ts')) env.ECHOFLOW_TEST_NODE = resolveTestNodeExecutable()

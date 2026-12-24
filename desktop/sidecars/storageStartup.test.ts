@@ -29,8 +29,8 @@ async function launch(mode: 'server' | 'adapters' | 'cli' | 'installed', options
     await writeFile(sentinel, '{"owner":"someone else"}')
   }
   const driver = path.join(home, 'driver.ts')
-  const entry = path.join(repository, 'desktop/sidecars/claude-sidecar.ts')
-  const installed = path.join(home, process.platform === 'win32' ? 'claude-haha.exe' : 'claude-haha')
+  const entry = path.join(repository, 'desktop/sidecars/agentmates-sidecar.ts')
+  const installed = path.join(home, process.platform === 'win32' ? 'agentmates.exe' : 'agentmates')
   const args = mode === 'installed'
     ? options.args ?? []
     : [mode, '--app-root', repository, ...(mode === 'adapters' ? ['--feishu'] : []), ...(options.args ?? [])]
@@ -77,7 +77,7 @@ async function launch(mode: 'server' | 'adapters' | 'cli' | 'installed', options
   const env = createSandboxedTestEnvironment(home, {
     CLAUDE_CONFIG_DIR: root,
     BUN_RUNTIME_TRANSPILER_CACHE_PATH: '0',
-    ...(options.inactive ? { CC_HAHA_MIGRATION_CONTROL: '1' } : {}),
+    ...(options.inactive ? { ECHOFLOW_MIGRATION_CONTROL: '1' } : {}),
   })
   const before = (await readdir(home, { recursive: true })).sort()
   // Let the sidecar own preload timing instead of the root Bun config.
@@ -137,7 +137,7 @@ describe('real merged sidecar storage startup', () => {
     const home = await mkdtemp(path.join(os.tmpdir(), 'echoflow-sidecar-whatsapp-'))
     homes.push(home)
     const root = path.join(home, 'storage')
-    const entry = path.join(repository, 'desktop/sidecars/claude-sidecar.ts')
+    const entry = path.join(repository, 'desktop/sidecars/agentmates-sidecar.ts')
     const script = `
       import { mock } from 'bun:test'
       globalThis.fetch = async () => { throw new Error('Unexpected network request') }

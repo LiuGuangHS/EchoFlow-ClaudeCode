@@ -24,7 +24,7 @@ import type {
 } from '../src/core/operations'
 
 export const FIXTURE_TOKEN = 'mobile-fixture'
-const FIXTURE_ROOT = '/fixture/cc-haha-demo'
+const FIXTURE_ROOT = '/fixture/agentmates-demo'
 const MODES = [
   'default',
   'acceptEdits',
@@ -54,7 +54,7 @@ const MODELS = [
 ]
 const FILES: Record<string, string> = {
   'README.md':
-    '# cc-haha mobile fixture\n\n本目录不存在于磁盘。这是内存中的测试文件。\n',
+    '# agentmates mobile fixture\n\n本目录不存在于磁盘。这是内存中的测试文件。\n',
   'src/index.ts': 'export const message = "Hello from the mobile fixture"\n',
   'src/session.ts': 'export const sessionStatus = "ready"\n',
 }
@@ -944,7 +944,7 @@ export function startFixtureServer({
       state: 'ok',
       workDir,
       repoRoot: FIXTURE_ROOT,
-      repoName: 'claude-code-haha',
+      repoName: 'agentmates-fixture',
       currentBranch: 'main',
       defaultBranch: 'main',
       headCommit: '0000000000000000000000000000000000000001',
@@ -1311,7 +1311,7 @@ export function startFixtureServer({
       }
       const headers: Record<string, string> = {
         'Cache-Control': 'no-store',
-        'X-CC-Haha-Fixture': 'true',
+        'X-AgentMates-Fixture': 'true',
       }
       if (allowedOrigin && origin)
         Object.assign(headers, {
@@ -1412,7 +1412,7 @@ export function startFixtureServer({
       if (path === '/api/filesystem/browse' && method === 'GET') {
         const currentPath = url.searchParams.get('path') || '/fixture'
         const tree: Record<string, string[]> = {
-          '/fixture': ['cc-haha-demo', '中文项目', 'empty'],
+          '/fixture': ['agentmates-demo', '中文项目', 'empty'],
           [FIXTURE_ROOT]: ['src', 'mobile'],
           [`${FIXTURE_ROOT}/src`]: [],
           [`${FIXTURE_ROOT}/mobile`]: [],
@@ -1545,7 +1545,7 @@ export function startFixtureServer({
       if (path === '/api/providers/auth-status')
         return json({
           hasAuth: true,
-          source: 'cc-haha-provider',
+          source: 'agentmates-provider',
           activeProvider: 'Fixture API',
         })
       if (path === '/api/providers/presets')
@@ -1791,9 +1791,9 @@ export function startFixtureServer({
             {
               projectPath: FIXTURE_ROOT,
               realPath: FIXTURE_ROOT,
-              projectName: 'cc-haha-demo · Fixture',
+              projectName: 'agentmates-demo · Fixture',
               isGit: true,
-              repoName: 'cc-haha-demo',
+              repoName: 'agentmates-demo',
               branch: 'main',
               modifiedAt: new Date().toISOString(),
               sessionCount: sessions.size,
@@ -1885,7 +1885,7 @@ export function startFixtureServer({
         if (action === 'git-info' && method === 'GET')
           return json({
             branch: session.branch,
-            repoName: 'claude-code-haha',
+            repoName: 'agentmates-fixture',
             workDir: session.summary.workDir,
             changedFiles: 3,
             worktree: null,
@@ -2145,7 +2145,7 @@ export function startFixtureServer({
           return json({
             state: 'ok',
             workDir: FIXTURE_ROOT,
-            repoName: 'cc-haha-demo',
+            repoName: 'agentmates-demo',
             branch: 'main',
             isGitRepo: true,
             changedFiles: [

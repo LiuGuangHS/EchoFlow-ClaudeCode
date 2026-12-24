@@ -25,7 +25,7 @@ import {
 
 describe('coverage gate helpers', () => {
   test('collects isolated root coverage with the transcript classifier and an explicit target-root preload', () => {
-    const root = join(tmpdir(), 'cc-haha-coverage-command-fixture')
+    const root = join(tmpdir(), 'agentmates-coverage-command-fixture')
     expect(buildRootCoverageCommand('/tmp/coverage', ['src/example.test.ts'], root)).toEqual([
       'bun',
       '--no-env-file',
@@ -519,7 +519,7 @@ describe('coverage gate helpers', () => {
   })
 
   test('collects non-quarantined server tests when review windows have expired', () => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-'))
     try {
       mkdirSync(join(root, 'src/server/__tests__'), { recursive: true })
       mkdirSync(join(root, 'src/services'), { recursive: true })
@@ -588,7 +588,7 @@ describe('coverage gate helpers', () => {
 
 describe('coverage gate scope and process reporting', () => {
   async function fixture(options: { strategy: 'explicit-base' | 'dirty-worktree' | 'branch-fallback' | 'none'; signal?: 'root-server' | 'adapters' | 'desktop'; baseRef?: string }) {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-scope-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-scope-'))
     const git = (...args: string[]) => {
       const result = Bun.spawnSync(['git', ...args], { cwd: root, stdout: 'pipe', stderr: 'pipe' })
       expect(result.exitCode).toBe(0)
@@ -726,7 +726,7 @@ describe('coverage gate scope and process reporting', () => {
 
 describe('coverage subprocess output', () => {
   test('publishes phase and live capture before the child exits', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-progress-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-progress-'))
     const logPath = join(root, 'reports', 'coverage.log')
     const events: string[] = []
     const log = spyOn(console, 'log').mockImplementation(message => { events.push(String(message)) })
@@ -767,7 +767,7 @@ describe('coverage subprocess output', () => {
   })
 
   test('persists spawn failure and partial output before removing the sandbox and rethrowing', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-spawn-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-spawn-'))
     const logPath = join(root, 'coverage.log')
     const failure = new Error('fixture spawn failed')
     let sandboxHome = ''
@@ -792,7 +792,7 @@ describe('coverage subprocess output', () => {
   })
 
   test('persists real missing-executable errors without manufacturing an exit code', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-missing-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-missing-'))
     const logPath = join(root, 'coverage.log')
     try {
       await expect(runCommand([join(root, 'absent-executable')], root, logPath)).rejects.toThrow()
@@ -807,7 +807,7 @@ describe('coverage subprocess output', () => {
   })
 
   test('persists signal diagnostics and partial output without sending a signal', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-signal-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-signal-'))
     const logPath = join(root, 'coverage.log')
     const command = ['fixture-signalled-command']
     const spawn = spyOn(Bun, 'spawn').mockImplementation(((_command, options) => {
@@ -837,7 +837,7 @@ describe('coverage subprocess output', () => {
   })
 
   test.each(['root', 'adapters'])('isolates %s globals and module caches while retaining coverage from every test file', async suite => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-isolation-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-isolation-'))
     const outputDir = join(root, 'coverage')
     try {
       mkdirSync(join(root, 'src'))
@@ -906,7 +906,7 @@ describe('coverage subprocess output', () => {
   })
 
   test('initializes macros in the real coverage subprocess when bunfig only configures run preloads', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-preload-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-preload-'))
     const outputDir = join(root, 'coverage')
     try {
       mkdirSync(join(root, 'src'))
@@ -921,7 +921,7 @@ describe('coverage subprocess output', () => {
         import { version } from './version'
         test('coverage macro startup contract', () => {
           expect(version()).toBe('coverage-fixture')
-          expect(process.env.HOME).toContain('cc-haha-coverage-test-')
+          expect(process.env.HOME).toContain('agentmates-coverage-test-')
           expect(process.env.CLAUDE_CONFIG_DIR).toBe(join(process.env.HOME!, '.claude'))
         })
       `)
@@ -944,7 +944,7 @@ describe('coverage subprocess output', () => {
   })
 
   test('preserves output when the reporter replaces its destination directory', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-cleanup-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-cleanup-'))
     const script = join(root, 'reporter.ts')
     const logPath = join(root, 'reports', 'coverage.log')
     try {
@@ -969,7 +969,7 @@ describe('coverage subprocess output', () => {
   })
 
   test('captures large synchronous reports to regular files without losing artifacts or exit status', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-output-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-output-'))
     const script = join(root, 'reporter.ts')
     const logPath = join(root, 'logs', 'coverage.log')
     const summary = '\nRan 1 test across 1 file. [1.00ms]\n'
@@ -1025,7 +1025,7 @@ describe('coverage subprocess output', () => {
 
   // Root ignores directory permissions, so only a non-root POSIX run proves the retry.
   test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('removes a sandbox whose tests left read-only directories behind', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'cc-haha-coverage-readonly-'))
+    const root = mkdtempSync(join(tmpdir(), 'agentmates-coverage-readonly-'))
     const script = join(root, 'leaves-readonly.ts')
     const logPath = join(root, 'logs', 'coverage.log')
     try {
@@ -1051,7 +1051,7 @@ describe('coverage subprocess output', () => {
         console.warn = originalWarn
       }
       expect(result.exitCode).toBe(0)
-      expect(result.output).toContain('cc-haha-coverage-test-')
+      expect(result.output).toContain('agentmates-coverage-test-')
       expect(existsSync(result.output)).toBe(false)
       expect(warnings).toEqual([])
     } finally {
@@ -1061,7 +1061,7 @@ describe('coverage subprocess output', () => {
 
   test('reports a sandbox it cannot remove instead of failing the finished run', () => {
     const warnings: string[] = []
-    expect(() => removeSandboxHome(join(tmpdir(), 'cc-haha-coverage-missing-\0-sandbox'), message => warnings.push(message))).not.toThrow()
+    expect(() => removeSandboxHome(join(tmpdir(), 'agentmates-coverage-missing-\0-sandbox'), message => warnings.push(message))).not.toThrow()
     expect(warnings).toHaveLength(1)
     expect(warnings[0]).toContain('could not remove test sandbox')
   })

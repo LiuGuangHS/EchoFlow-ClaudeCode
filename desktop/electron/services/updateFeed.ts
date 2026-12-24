@@ -1,9 +1,12 @@
-export const DIRECT_GITHUB_RELEASE_FEED_URL = 'https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest/download/'
+import { PRODUCT_IDENTITY, PRODUCT_REPO_URL } from '../../src/lib/productIdentity.generated'
+
+export const DIRECT_GITHUB_RELEASE_FEED_URL = `${PRODUCT_REPO_URL}/releases/latest/download/`
+export const LEGACY_GITHUB_RELEASE_FEED_URLS = PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`)
 // 加速前缀与 site/src/lib/releaseDownload.js 的 GITHUB_ACCELERATOR_PREFIX 必须一致，换镜像两处同改。
 const DEFAULT_PROXY_FEED_URL = `https://gh-proxy.org/${DIRECT_GITHUB_RELEASE_FEED_URL}`
 // 自有域名上的更新元数据镜像（/update/*.yml），发版时从 GitHub 发布资产逐字节镜像。
 // 元数据先走这里，GitHub 直连是兜底；安装包字节仍走下方 downloadFeedUrls。
-const SELF_UPDATE_METADATA_URL = 'https://code.echoflow.cn/update/'
+const SELF_UPDATE_METADATA_URL = `${PRODUCT_IDENTITY.docsUrl}/update/`
 const DIFFERENTIAL_DOWNLOAD_CONTRACT_VERSION = 'range-v1'
 const DIFFERENTIAL_DOWNLOAD_CONTRACT_FINGERPRINT = '06c65fc3422243ebb7f83089cc304009c4cfcb43407c4877e2c07f2521b5b379'
 
@@ -92,8 +95,8 @@ export function resolveUpdateFeedConfig(env: NodeJS.ProcessEnv): UpdateFeedConfi
 
   return {
     metadataUrl: SELF_UPDATE_METADATA_URL,
-    metadataFallbackUrls: [DIRECT_GITHUB_RELEASE_FEED_URL],
-    downloadFeedUrls: dedupeUpdateFeedUrls([proxyFeedUrl, DIRECT_GITHUB_RELEASE_FEED_URL]),
+    metadataFallbackUrls: [...PRODUCT_IDENTITY.legacyDocsUrls.map(url => `${url}/update/`), DIRECT_GITHUB_RELEASE_FEED_URL, ...LEGACY_GITHUB_RELEASE_FEED_URLS],
+    downloadFeedUrls: dedupeUpdateFeedUrls([proxyFeedUrl, DIRECT_GITHUB_RELEASE_FEED_URL, ...LEGACY_GITHUB_RELEASE_FEED_URLS]),
     differentialDownloadFeedUrls: [DIRECT_GITHUB_RELEASE_FEED_URL],
     differentialDownloadContracts,
   }

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import net from 'node:net'
 import path from 'node:path'
+import { LEGACY_COMPUTER_USE_EXECUTABLE_NAMES } from '../../shared/brandCompatibility.js'
 import { getSessionId } from '../../bootstrap/state.js'
 import { registerCleanup } from '../cleanupRegistry.js'
 import { logForDebugging } from '../debug.js'
@@ -36,7 +37,7 @@ import { NativeCommandError } from '../../vendor/computer-use-mcp/nativeError.js
 const REQUEST_TIMEOUT_MS = 20_000
 const READINESS_TIMEOUT_MS = 8_000
 const SHUTDOWN_GRACE_MS = 1_000
-export const CU_HELPER_PROTOCOL_VERSION = 'CCHahaComputerUseIPC-2'
+export const CU_HELPER_PROTOCOL_VERSION = 'AgentMatesComputerUseIPC-2'
 const CONNECTION_SCOPED_COMMANDS = new Set([
   'ping',
   'check_permissions',
@@ -233,7 +234,7 @@ function pidsRunningCuHelper(pids: number[]): Set<number> {
     if (res.status !== 0 || !res.stdout) return found
     for (const line of res.stdout.split('\n')) {
       const m = line.trim().match(/^(\d+)\s+(.*)$/)
-      if (m && m[2].includes('cc-haha-computer-use')) found.add(Number.parseInt(m[1], 10))
+      if (m && (m[2].includes('agentmates-computer-use') || LEGACY_COMPUTER_USE_EXECUTABLE_NAMES.some(name => m[2].includes(name)))) found.add(Number.parseInt(m[1], 10))
     }
   } catch {
     // ps unavailable → reap nothing (fail safe: never kill unverified pids).

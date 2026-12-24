@@ -14,6 +14,7 @@ import { handlePluginsApi } from '../api/plugins.js'
 import { getEchoFlowInternalDir } from '../services/echoFlowConfigRoot.js'
 import { handleComputerUseApi } from '../api/computer-use.js'
 import { handleSkillsApi, listSkillSlashCommands, type SkillSlashCommand } from '../api/skills.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
 let tmpHome: string
 let originalHome: string | undefined
@@ -209,7 +210,7 @@ describe('Skills API', () => {
   it('offers bundled imagegen to @ mentions only when the session provider generates images', async () => {
     // The image provider is injected into each session's CLI, never into the
     // server. Nothing here may leak in from the developer's environment.
-    const imageEnvKeys = Object.keys(process.env).filter(key => key.startsWith('CC_HAHA_IMAGE_'))
+    const imageEnvKeys = Object.keys(process.env).filter(key => key.startsWith(legacyEnvName('IMAGE_')))
     const savedImageEnv = Object.fromEntries(imageEnvKeys.map(key => [key, process.env[key]]))
     for (const key of imageEnvKeys) delete process.env[key]
     const models = { main: 'fixture-main', haiku: 'fixture-haiku', sonnet: 'fixture-sonnet', opus: 'fixture-opus' }
@@ -254,7 +255,7 @@ describe('Skills API', () => {
       expect(imagegen.source).toBe('bundled')
       expect(imagegen.modelText).toBe('Use the Skill tool with skill: "imagegen" for this request.')
       // The provider decides availability without touching the server's env.
-      expect(Object.keys(process.env).some(key => key.startsWith('CC_HAHA_IMAGE_'))).toBe(false)
+      expect(Object.keys(process.env).some(key => key.startsWith(legacyEnvName('IMAGE_')))).toBe(false)
     } finally {
       Object.assign(process.env, savedImageEnv)
     }

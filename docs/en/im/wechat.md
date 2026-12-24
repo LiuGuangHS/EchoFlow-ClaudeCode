@@ -98,7 +98,7 @@ Rules and limits:
 
 ## Connection state, restarts, and resending
 
-Every reply and permission notice is written to a local delivery journal (under `wechat-delivery/` in EchoFlow Code's internal config directory) before sending to WeChat. The journal is written atomically and keeps the **19 most recent** regular batches, plus any unfinished approval batches across restarts.
+Every reply and permission notice is written to a local delivery journal (under `wechat-delivery/` in EchoFlow AgentMates's internal config directory) before sending to WeChat. The journal is written atomically and keeps the **19 most recent** regular batches, plus any unfinished approval batches across restarts.
 
 - **Marked `unknown` before sending:** Right before calling WeChat's send API, an item is persisted as `unknown` (handed to the channel, no success receipt yet). If the process crashes or restarts, a message that may already have arrived is **never treated as unsent and replayed automatically**.
 - **Unknown items are locked:** `/delivery` reports "Missing a valid receipt; check WeChat history. Unknown items are locked." Locked items cannot be blindly resent with `/retry`. Check your WeChat history first, then ask the assistant to restate anything missing.

@@ -2,7 +2,7 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import { getCcHahaVersion } from '../../utils/userAgent.js'
+import { getAppVersion } from '../../utils/userAgent.js'
 import { EchoFlowMainFreeSourceSchema, type EchoFlowMainFreeSource } from '../types/provider.js'
 import {
   echoFlowAccountService,
@@ -294,7 +294,7 @@ export class EchoFlowMainFreeService {
         '/api/desktop/attest',
         {
           method: 'POST',
-          body: JSON.stringify({ device_id: deviceId, app_version: getCcHahaVersion().slice(0, 32) }),
+          body: JSON.stringify({ device_id: deviceId, app_version: getAppVersion().slice(0, 32) }),
           ...(signal ? { signal } : {}),
         },
       )

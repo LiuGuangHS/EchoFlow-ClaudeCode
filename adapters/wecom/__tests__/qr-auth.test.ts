@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test'
+import { LEGACY_IM_OAUTH_SOURCES } from '../../../src/shared/brandCompatibility.js'
 import {
   cancelWecomQrLogin,
   pollWecomQrLogin,
@@ -37,7 +38,7 @@ describe('startWecomQrLogin', () => {
     const started = await startWecomQrLogin({ fetchImpl: impl, sessionKey: 'k1' })
 
     expect(calls[0]!.url.pathname).toBe('/ai/qc/generate')
-    expect(calls[0]!.url.searchParams.get('source')).toBe('claude-code-haha')
+    expect(calls[0]!.url.searchParams.get('source')).toBe(LEGACY_IM_OAUTH_SOURCES.default)
     expect(['1', '2', '3']).toContain(calls[0]!.url.searchParams.get('plat'))
     expect(started.verificationUrl).toBe(GENERATED.data.auth_url)
     expect(started.expiresAt).toBeGreaterThan(Date.now())

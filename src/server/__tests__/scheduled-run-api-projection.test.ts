@@ -4,15 +4,16 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { handleScheduledTasksApi } from '../api/scheduled-tasks.js'
 import { resetScheduledRunReadModelForTests } from '../services/localIndex/scheduledRunReadModel.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 let tmpDir: string
 const originalConfigDir = process.env.CLAUDE_CONFIG_DIR
-const originalLocalIndexMode = process.env.CC_HAHA_LOCAL_INDEX
+const originalLocalIndexMode = readLegacyProductEnv('LOCAL_INDEX')
 
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'scheduled-run-api-'))
   process.env.CLAUDE_CONFIG_DIR = tmpDir
-  process.env.CC_HAHA_LOCAL_INDEX = 'on'
+  process.env.ECHOFLOW_LOCAL_INDEX = 'on'
   await fs.writeFile(path.join(tmpDir, 'scheduled_tasks_log.json'), JSON.stringify({
     runs: [
       {
@@ -53,8 +54,8 @@ afterEach(async () => {
   await resetScheduledRunReadModelForTests()
   if (originalConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = originalConfigDir
-  if (originalLocalIndexMode === undefined) delete process.env.CC_HAHA_LOCAL_INDEX
-  else process.env.CC_HAHA_LOCAL_INDEX = originalLocalIndexMode
+  if (originalLocalIndexMode === undefined) deleteEnvWithLegacy(process.env, 'LOCAL_INDEX')
+  else process.env.ECHOFLOW_LOCAL_INDEX = originalLocalIndexMode
   await fs.rm(tmpDir, { recursive: true, force: true })
 })
 

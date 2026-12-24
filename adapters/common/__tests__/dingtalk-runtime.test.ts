@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { DWClient, TOPIC_CARD, TOPIC_ROBOT } from 'dingtalk-stream'
 import { AdapterMigrationLifecycle, adapterMigrationLifecycle } from '../migration-lifecycle.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../../src/shared/brandCompatibility'
 
 const user = 'fixture-dt-user'
 const chatId = `dingtalk:dm:${user}`
@@ -11,7 +12,7 @@ const webhook = 'http://webhook.fixture.test/send'
 const mediaOrigin = 'http://media.fixture.test'
 const signalNames = ['SIGINT', 'SIGTERM'] as const
 const fixtureEnv = {
-  ADAPTER_SERVER_URL: 'ws://127.0.0.1:1', CC_HAHA_LOCAL_ACCESS_TOKEN: '',
+  ADAPTER_SERVER_URL: 'ws://127.0.0.1:1', ECHOFLOW_LOCAL_ACCESS_TOKEN: '',
   DINGTALK_CLIENT_ID: 'fixture-client', DINGTALK_CLIENT_SECRET: 'fixture-secret',
   DINGTALK_PERMISSION_CARD_TEMPLATE_ID: 'tpl-fixture.schema', DINGTALK_STREAM_ENDPOINT: '',
 }
@@ -470,8 +471,8 @@ test('clear drops pending approvals and sends /clear, or reports when the connec
 const pictureMessage = () => dmMessage('', { msgtype: 'picture', text: undefined, content: { downloadCode: 'dl-1' } })
 
 test('a stalled DingTalk token body does not block the next message', async () => {
-  const previous = process.env.CC_HAHA_IM_CARD_REQUEST_TIMEOUT_MS
-  process.env.CC_HAHA_IM_CARD_REQUEST_TIMEOUT_MS = '30'
+  const previous = readLegacyProductEnv('IM_CARD_REQUEST_TIMEOUT_MS')
+  process.env.ECHOFLOW_IM_CARD_REQUEST_TIMEOUT_MS = '30'
   let cancelled = false
   let watchdog: ReturnType<typeof setTimeout> | undefined
   try {
@@ -489,8 +490,8 @@ test('a stalled DingTalk token body does not block the next message', async () =
     expect(webhookTexts().at(-1)).toContain('/sessions')
   } finally {
     clearTimeout(watchdog)
-    if (previous === undefined) delete process.env.CC_HAHA_IM_CARD_REQUEST_TIMEOUT_MS
-    else process.env.CC_HAHA_IM_CARD_REQUEST_TIMEOUT_MS = previous
+    if (previous === undefined) deleteEnvWithLegacy(process.env, 'IM_CARD_REQUEST_TIMEOUT_MS')
+    else process.env.ECHOFLOW_IM_CARD_REQUEST_TIMEOUT_MS = previous
   }
 })
 

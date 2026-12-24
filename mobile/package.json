@@ -1,5 +1,5 @@
 {
-  "name": "echoflow-code-mobile",
+  "name": "@echoflow/agentmates-mobile",
   "version": "0.1.4",
   "main": "expo-router/entry",
   "dependencies": {

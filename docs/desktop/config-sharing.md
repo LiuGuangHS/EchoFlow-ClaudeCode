@@ -7,7 +7,7 @@ order: 14
 
 # 配置分享
 
-外部服务或管理员可以按[深链接协议](./deep-link-protocol.md)生成导入链接，应用不再内置链接生成器。接收者打开链接后，EchoFlow Code 会显示确认窗口并新增 Provider。
+外部服务或管理员可以按[深链接协议](./deep-link-protocol.md)生成导入链接，应用不再内置链接生成器。接收者打开链接后，EchoFlow AgentMates 会显示确认窗口并新增 Provider。
 
 **配置模板分享 Provider 连接参数和模型映射，不含 API Key。** 兼容的 `provider/add` 链接可以单独携带 API Key，因此只打开可信来源发送的链接。
 
@@ -15,7 +15,7 @@ order: 14
 
 ## 打开与导入
 
-接收者需安装 EchoFlow Code 桌面应用，并通过可信渠道收到链接。打开链接后核对来源、Provider 名称和服务地址，再确认导入。普通配置模板导入后需自行填写 API Key；带有 `provider/add` API Key 的链接会将该密钥用于新 Provider。来源标识由链接创建者填写，仅用于导入预览，**不代表经过认证的身份**。链接格式和校验规则见[深链接协议](./deep-link-protocol.md)。
+接收者需安装 EchoFlow AgentMates 桌面应用，并通过可信渠道收到链接。打开链接后核对来源、Provider 名称和服务地址，再确认导入。普通配置模板导入后需自行填写 API Key；带有 `provider/add` API Key 的链接会将该密钥用于新 Provider。来源标识由链接创建者填写，仅用于导入预览，**不代表经过认证的身份**。链接格式和校验规则见[深链接协议](./deep-link-protocol.md)。
 
 深链接格式：
 

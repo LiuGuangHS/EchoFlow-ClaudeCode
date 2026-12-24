@@ -1,4 +1,4 @@
-package app.cchaha.duty
+package app.agentmates.duty
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
@@ -28,9 +28,11 @@ internal data class DutyHost(
  * one lock: the app and the service's own threads both edit it.
  */
 internal object DutyStore {
-  private const val PREFS = "cchaha_duty"
+  private const val PREFS = "agentmates_duty"
+  private const val LEGACY_PREFS = "cchaha_duty"
   private const val CONFIG = "config"
-  private const val KEY_ALIAS = "cchaha_duty_config"
+  private const val KEY_ALIAS = "agentmates_duty_config"
+  private const val LEGACY_KEY_ALIAS = "cchaha_duty_config"
 
   fun host(item: JSONObject): DutyHost? {
     val origin = item.optString("origin")
@@ -54,19 +56,28 @@ internal object DutyStore {
   @Synchronized
   fun load(context: Context): List<DutyHost> {
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-    val stored = prefs.getString(CONFIG, null) ?: return emptyList()
+    val stored = prefs.getString(CONFIG, null) ?: readLegacy(context)
+    if (stored == null) return emptyList()
+    val fromLegacy = prefs.getString(CONFIG, null) == null
     return try {
       val sealed = Base64.decode(stored, Base64.NO_WRAP)
       val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-      cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, sealed, 0, 12))
+      cipher.init(Cipher.DECRYPT_MODE, key(context, fromLegacy), GCMParameterSpec(128, sealed, 0, 12))
       val hosts = JSONArray(String(cipher.doFinal(sealed, 12, sealed.size - 12), Charsets.UTF_8))
-      (0 until hosts.length()).mapNotNull { index -> hosts.optJSONObject(index)?.let(::host) }
+      val parsed = (0 until hosts.length()).mapNotNull { index -> hosts.optJSONObject(index)?.let(::host) }
+      if (fromLegacy && parsed.isNotEmpty()) {
+        save(context, parsed)
+        context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).edit().remove(CONFIG).apply()
+      }
+      parsed
     } catch (_: Exception) {
-      // A lost key (restore to another device) cannot be repaired here; the app registers again.
       prefs.edit().remove(CONFIG).apply()
       emptyList()
     }
   }
+
+  private fun readLegacy(context: Context): String? =
+    context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE).getString(CONFIG, null)
 
   private fun save(context: Context, hosts: List<DutyHost>) {
     val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -79,14 +90,15 @@ internal object DutyStore {
         .put("headers", JSONObject(host.headers)).put("token", host.token)
     }).toString()
     val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-    cipher.init(Cipher.ENCRYPT_MODE, key())
+    cipher.init(Cipher.ENCRYPT_MODE, key(context))
     val sealed = cipher.iv + cipher.doFinal(json.toByteArray(Charsets.UTF_8))
     prefs.edit().putString(CONFIG, Base64.encodeToString(sealed, Base64.NO_WRAP)).apply()
   }
 
-  private fun key(): SecretKey {
+  private fun key(context: Context, allowLegacy: Boolean = false): SecretKey {
     val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
+    if (allowLegacy) (keyStore.getKey(LEGACY_KEY_ALIAS, null) as? SecretKey)?.let { return it }
     val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
     generator.init(
       KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)

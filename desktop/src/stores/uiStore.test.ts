@@ -6,6 +6,7 @@ import {
   LIGHT_THEME_STORAGE_KEY,
   THEME_BACKGROUNDS,
   THEME_STORAGE_KEY,
+  THEME_PREFERENCES_STORAGE_KEY,
 } from '../theme/systemAppearance'
 
 type Listener = (event: { matches: boolean }) => void
@@ -61,7 +62,7 @@ describe('uiStore legacy sidebar width startup', () => {
   })
 
   it('hydrates the legacy width through the eager workspace import before startup migrations', async () => {
-    localStorage.setItem('cc-haha.persistence.schemaVersion', '8')
+    localStorage.setItem('agentmates.persistence.schemaVersion', '8')
     localStorage.setItem('echoflow-code-sidebar-width', '368')
     // main.tsx statically imports this bridge before its migration call runs.
     await import('../lib/workspace/persistenceBridge')
@@ -69,20 +70,20 @@ describe('uiStore legacy sidebar width startup', () => {
     const { runDesktopPersistenceMigrations } = await import('../lib/persistenceMigrations')
     runDesktopPersistenceMigrations()
     expect(useUIStore.getState().sidebarWidth).toBe(368)
-    expect(localStorage.getItem('cc-haha-sidebar-width')).toBe('368')
+    expect(localStorage.getItem('agentmates-sidebar-width')).toBe('368')
     expect(localStorage.getItem('echoflow-code-sidebar-width')).toBe('368')
   })
 
   it('does not revive an eagerly imported width on reimport while the global schema remains old', async () => {
-    localStorage.setItem('cc-haha.persistence.schemaVersion', '8')
+    localStorage.setItem('agentmates.persistence.schemaVersion', '8')
     localStorage.setItem('echoflow-code-sidebar-width', '368')
     const first = await import('./uiStore')
     expect(first.useUIStore.getState().sidebarWidth).toBe(368)
-    localStorage.removeItem('cc-haha-sidebar-width')
+    localStorage.removeItem('agentmates-sidebar-width')
     vi.resetModules()
     const second = await import('./uiStore')
     expect(second.useUIStore.getState().sidebarWidth).toBe(280)
-    expect(localStorage.getItem('cc-haha-sidebar-width')).toBeNull()
+    expect(localStorage.getItem('agentmates-sidebar-width')).toBeNull()
     expect(localStorage.getItem('echoflow-code-sidebar-width')).toBe('368')
   })
 
@@ -103,10 +104,10 @@ describe('uiStore legacy sidebar width startup', () => {
 
   it.each([['320', 320], ['invalid', 280]])('never substitutes a stale width for current %s', async (current, expected) => {
     localStorage.setItem('echoflow-code-sidebar-width', '400')
-    localStorage.setItem('cc-haha-sidebar-width', current)
+    localStorage.setItem('agentmates-sidebar-width', current)
     const { useUIStore } = await import('./uiStore')
     expect(useUIStore.getState().sidebarWidth).toBe(expected)
-    expect(localStorage.getItem('cc-haha-sidebar-width')).toBe(current)
+    expect(localStorage.getItem('agentmates-sidebar-width')).toBe(current)
   })
 })
 
@@ -240,8 +241,8 @@ describe('uiStore following the system appearance', () => {
     })
     first.initializeTheme()
     expect(document.documentElement.getAttribute('data-theme')).toBe('celadon')
-    expect(window.localStorage.getItem('echoflow-code-theme')).toBe('celadon')
-    expect(window.localStorage.getItem('echoflow-code-follow-system-theme')).toBe('0')
+    expect(window.localStorage.getItem('agentmates-theme')).toBe('celadon')
+    expect(window.localStorage.getItem('agentmates-follow-system-theme')).toBe('0')
     first.teardownTheme()
 
     vi.resetModules()
@@ -483,7 +484,7 @@ describe('uiStore following the system appearance', () => {
 })
 
 describe('uiStore versioned theme lifecycle', () => {
-  const recordKey = 'echoflow-code-theme-preferences'
+  const recordKey = THEME_PREFERENCES_STORAGE_KEY
   const keys = [recordKey, THEME_STORAGE_KEY, LIGHT_THEME_STORAGE_KEY, DARK_THEME_STORAGE_KEY, FOLLOW_SYSTEM_THEME_STORAGE_KEY]
   let teardown: (() => void) | undefined
   const record = (overrides = {}) => ({ version: 1, theme: 'celadon', lightTheme: 'celadon', darkTheme: 'ink-blue', followSystem: false, mirrorSync: { baseline: ['paper', 'paper', 'dark', '0'], pending: false }, ...overrides })
@@ -679,7 +680,7 @@ describe('uiStore settings tab persistence', () => {
 
     first.useUIStore.getState().setActiveSettingsTab('general')
 
-    expect(window.localStorage.getItem('cc-haha-active-settings-tab')).toBe('general')
+    expect(window.localStorage.getItem('agentmates-active-settings-tab')).toBe('general')
 
     vi.resetModules()
     const recreated = await import('./uiStore')
@@ -692,7 +693,7 @@ describe('uiStore settings tab persistence', () => {
 
     first.useUIStore.getState().setActiveSettingsTab('pets')
 
-    expect(window.localStorage.getItem('cc-haha-active-settings-tab')).toBe('pets')
+    expect(window.localStorage.getItem('agentmates-active-settings-tab')).toBe('pets')
 
     vi.resetModules()
     const recreated = await import('./uiStore')
@@ -701,7 +702,7 @@ describe('uiStore settings tab persistence', () => {
   })
 
   it('ignores an invalid persisted Settings tab', async () => {
-    window.localStorage.setItem('cc-haha-active-settings-tab', 'not-a-settings-tab')
+    window.localStorage.setItem('agentmates-active-settings-tab', 'not-a-settings-tab')
 
     const { useUIStore } = await import('./uiStore')
 
@@ -713,7 +714,7 @@ describe('uiStore settings tab persistence', () => {
   // must reopen that same section, not silently fall back to General/providers.
   for (const tab of ['network', 'runtime', 'data', 'trace'] as const) {
     it(`restores a persisted ${tab} Settings tab to its own section`, async () => {
-      window.localStorage.setItem('cc-haha-active-settings-tab', tab)
+      window.localStorage.setItem('agentmates-active-settings-tab', tab)
 
       const { useUIStore } = await import('./uiStore')
 

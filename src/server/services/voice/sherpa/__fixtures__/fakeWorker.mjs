@@ -4,11 +4,12 @@
 import { createServer } from 'node:http'
 import { appendFileSync, existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../../../../shared/brandCompatibility.js'
 
-const config = JSON.parse(process.env.CC_HAHA_VOICE_WORKER_CONFIG)
-const token = process.env.CC_HAHA_VOICE_WORKER_TOKEN
-delete process.env.CC_HAHA_VOICE_WORKER_CONFIG
-delete process.env.CC_HAHA_VOICE_WORKER_TOKEN
+const config = JSON.parse(readLegacyProductEnv('VOICE_WORKER_CONFIG'))
+const token = readLegacyProductEnv('VOICE_WORKER_TOKEN')
+deleteEnvWithLegacy(process.env, 'VOICE_WORKER_CONFIG')
+deleteEnvWithLegacy(process.env, 'VOICE_WORKER_TOKEN')
 const dir = dirname(config.vad)
 const log = (name, line) => appendFileSync(join(dir, name), `${line}\n`)
 

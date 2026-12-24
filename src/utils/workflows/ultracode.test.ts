@@ -118,8 +118,8 @@ describe('CLI fast and ultracode requests', () => {
       ], {
         cwd: sandbox.home, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
         env: {
-          ...sandbox.env, CALLER_DIR: sandbox.home, CC_HAHA_SKIP_DOTENV: '1', DISABLE_AUTOUPDATER: '1',
-          CC_HAHA_SESSION_ID: crypto.randomUUID(), ANTHROPIC_BASE_URL: upstream.url, ANTHROPIC_API_KEY: 'mock-api-key',
+          ...sandbox.env, CALLER_DIR: sandbox.home, ECHOFLOW_SKIP_DOTENV: '1', DISABLE_AUTOUPDATER: '1',
+          ECHOFLOW_SESSION_ID: crypto.randomUUID(), ANTHROPIC_BASE_URL: upstream.url, ANTHROPIC_API_KEY: 'mock-api-key',
           ANTHROPIC_DEFAULT_OPUS_MODEL: model, ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES: 'effort,xhigh_effort',
           CLAUDE_CODE_DISABLE_WORKFLOWS: '0', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
         },
@@ -178,7 +178,7 @@ describe('CLI fast and ultracode requests', () => {
       ], {
         cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
         env: {
-          ...sandbox.env, CALLER_DIR: cwd, CC_HAHA_SKIP_DOTENV: '1', DISABLE_AUTOUPDATER: '1',
+          ...sandbox.env, CALLER_DIR: cwd, ECHOFLOW_SKIP_DOTENV: '1', DISABLE_AUTOUPDATER: '1',
           ANTHROPIC_BASE_URL: upstream.url, ANTHROPIC_API_KEY: 'mock-api-key',
           ANTHROPIC_DEFAULT_OPUS_MODEL: model,
           ANTHROPIC_DEFAULT_OPUS_MODEL_SUPPORTED_CAPABILITIES: denied === 'model' ? 'effort' : 'effort,xhigh_effort',

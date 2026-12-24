@@ -28,11 +28,11 @@ async function run(command: string, args: string[], cwd: string, env: NodeJS.Pro
 }
 
 it.each([false, true])('creates and resizes packaged images from a user project (embedded assets: %s)', async embeddedAssets => {
-  const root = await mkdtemp(path.join(tmpdir(), 'cc-haha-packaged-images-'))
+  const root = await mkdtemp(path.join(tmpdir(), 'agentmates-packaged-images-'))
   try {
     const appDirectory = path.join(root, 'app')
     const resources = path.join(root, '中文 安装目录', 'resources')
-    const binaryName = process.platform === 'win32' ? 'claude-sidecar.exe' : 'claude-sidecar'
+    const binaryName = process.platform === 'win32' ? 'agentmates-sidecar.exe' : 'agentmates-sidecar'
     const relativeBinary = path.join('src-tauri', 'binaries', binaryName)
     const buildBinary = path.join(appDirectory, relativeBinary)
     const project = path.join(root, '中文 用户项目')

@@ -9,6 +9,7 @@ import { SessionService, sessionService as sharedSessionService } from './sessio
 import { sanitizePath } from '../../utils/sessionStoragePortable.js'
 import { resetSettingsCache } from '../../utils/settings/settingsCache.js'
 import { resetTerminalShellEnvironmentCacheForTests } from '../../utils/terminalShellEnvironment.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 import { __resetWebSocketHandlerStateForTests, translateCliMessage } from '../ws/handler.js'
 
 type LaunchCapture = { args: string[]; sessionId: string; launchCwd: string; cwd: string; transcriptPath: string }
@@ -103,7 +104,7 @@ const transcriptPath = join(directory, sessionId + '.jsonl')
 await appendFile(transcriptPath, JSON.stringify({
   type: 'assistant', uuid: crypto.randomUUID(), parentUuid: null, sessionId,
   cwd: process.cwd(), timestamp: new Date().toISOString(),
-  entrypoint: process.env.CC_HAHA_TRANSCRIPT_ENTRYPOINT,
+  entrypoint: process.env.ECHOFLOW_TRANSCRIPT_ENTRYPOINT || process.env['${legacyEnvName('TRANSCRIPT_ENTRYPOINT')}'],
   message: { role: 'assistant', content: [{ type: 'text', text: 'fixture persisted turn' }] },
 }) + '\\n')
 await appendFile(${JSON.stringify(capturePath)}, JSON.stringify({ args, sessionId, launchCwd, cwd: process.cwd(), transcriptPath }) + '\\n')

@@ -1,3 +1,4 @@
+import { readLegacyProductEnv } from '../../src/shared/brandCompatibility'
 const DINGTALK_API = 'https://api.dingtalk.com'
 const AI_CARD_TEMPLATE_ID = '02fcf2f4-5e02-4a85-b672-46d1f715543e.schema'
 const CARD_API_MAX_QPS = 20
@@ -210,7 +211,7 @@ async function requestJson(
 }
 
 export function getImCardRequestTimeoutMs(): number {
-  const raw = process.env.CC_HAHA_IM_CARD_REQUEST_TIMEOUT_MS
+  const raw = readLegacyProductEnv('IM_CARD_REQUEST_TIMEOUT_MS')
   const parsed = raw ? Number(raw) : DEFAULT_IM_CARD_REQUEST_TIMEOUT_MS
   return Number.isFinite(parsed) && parsed > 0
     ? parsed

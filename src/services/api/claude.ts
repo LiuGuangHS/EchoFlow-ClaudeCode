@@ -1,5 +1,7 @@
-﻿import { getConfiguredProviderOutputBudget, getOutputBudgetHeaders, markOutputBudgetSource } from './outputBudget.js'
+import { getConfiguredProviderOutputBudget, getOutputBudgetHeaders, markOutputBudgetSource } from './outputBudget.js'
+
 import { OpenAICodexTurnState } from '../openaiAuth/turnState.js';
+
 import type {
   BetaContentBlock,
   BetaContentBlockParam,
@@ -19,17 +21,23 @@ import type {
   BetaUsage,
   BetaMessageParam as MessageParam,
 } from "@anthropic-ai/sdk/resources/beta/messages/messages.mjs";
+
 import type { TextBlockParam } from "@anthropic-ai/sdk/resources/index.mjs";
+
 import type { Stream } from "@anthropic-ai/sdk/streaming.mjs";
+
 import { randomUUID } from "crypto";
+
 import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
 } from "src/utils/model/providers.js";
+
 import {
   getAttributionHeader,
   getCLISyspromptPrefix,
 } from "../../constants/system.js";
+
 import {
   getEmptyToolPermissionContext,
   type QueryChainTracking,
@@ -38,12 +46,15 @@ import {
   type ToolPermissionContext,
   type Tools,
 } from "../../Tool.js";
+
 import type { AgentDefinition } from "../../tools/AgentTool/loadAgentsDir.js";
+
 import {
   type ConnectorTextBlock,
   type ConnectorTextDelta,
   isConnectorTextBlock,
 } from "../../types/connectorText.js";
+
 import type {
   AssistantMessage,
   Message,
@@ -52,30 +63,42 @@ import type {
   SystemStreamingFallbackMessage,
   UserMessage,
 } from "../../types/message.js";
+
 import {
   type CacheScope,
   logAPIPrefix,
   splitSysPromptPrefix,
   toolToAPISchema,
 } from "../../utils/api.js";
+
 import { getOauthAccountUuid } from "../../utils/auth.js";
+
 import {
   getBedrockExtraBodyParamsBetas,
   getMergedBetas,
   getModelBetas,
 } from "../../utils/betas.js";
+
 import { getOrCreateUserID } from "../../utils/config.js";
+
 import {
   CAPPED_DEFAULT_MAX_TOKENS,
   getModelMaxOutputTokens,
   getSonnet1mExpTreatmentEnabled,
 } from "../../utils/context.js";
+
 import { resolveAppliedEffort } from "../../utils/effort.js";
+
 import { isEnvTruthy } from "../../utils/envUtils.js";
+
 import { errorMessage } from "../../utils/errors.js";
+
 import { computeFingerprintFromMessages } from "../../utils/fingerprint.js";
+
 import { normalizeImagesForAPI } from '../../utils/imageValidation.js'
+
 import { captureAPIRequest, logError } from "../../utils/log.js";
+
 import {
   createSystemStreamingFallbackMessage,
   createUserMessage,
@@ -87,6 +110,7 @@ import {
   stripSignatureBlocksAfterModelChange,
   stripToolReferenceBlocksFromUserMessage,
 } from "../../utils/messages.js";
+
 import {
   getCanonicalName,
   getDefaultOpusModel,
@@ -94,32 +118,40 @@ import {
   getSmallFastModel,
   isNonCustomOpusModel,
 } from "../../utils/model/model.js";
+
 import { disableKeepAlive } from "../../utils/proxy.js";
+
 import {
   asSystemPrompt,
   type SystemPrompt,
 } from "../../utils/systemPromptType.js";
+
 import { tokenCountFromLastAPIResponse } from "../../utils/tokens.js";
+
 import { getDynamicConfig_BLOCKS_ON_INIT } from "../analytics/growthbook.js";
+
 import {
   currentLimits,
   extractQuotaStatusFromError,
   extractQuotaStatusFromHeaders,
 } from "../claudeAiLimits.js";
+
 import { getAPIContextManagement } from "../compact/apiMicrocompact.js";
 
-/* eslint-disable @typescript-eslint/no-require-imports */
 const autoModeStateModule = feature("TRANSCRIPT_CLASSIFIER")
   ? (require("../../utils/permissions/autoModeState.js") as typeof import("../../utils/permissions/autoModeState.js"))
   : null;
 
 import type { ClientOptions } from "@anthropic-ai/sdk";
+
 import {
   APIConnectionTimeoutError,
   APIError,
   APIUserAbortError,
 } from "@anthropic-ai/sdk/error";
+
 import { feature } from "bun:bundle";
+
 import {
   addToTotalGenerationDuration,
   getAfkModeHeaderLatched,
@@ -138,6 +170,7 @@ import {
   setPromptCache1hEligible,
   setThinkingClearLatched,
 } from "src/bootstrap/state.js";
+
 import {
   AFK_MODE_BETA_HEADER,
   THINKING_BINDING_CONTROLS_BETA_HEADER,
@@ -150,11 +183,17 @@ import {
   STRUCTURED_OUTPUTS_BETA_HEADER,
   TASK_BUDGETS_BETA_HEADER,
 } from "src/constants/betas.js";
+
 import type { QuerySource } from "src/constants/querySource.js";
+
 import type { Notification } from "src/context/notifications.js";
+
 import { addToTotalSessionCost } from "src/cost-tracker.js";
+
 import { getFeatureValue_CACHED_MAY_BE_STALE } from "src/services/analytics/growthbook.js";
+
 import type { AgentId } from "src/types/ids.js";
+
 import {
   ADVISOR_TOOL_INSTRUCTIONS,
   getExperimentAdvisorModels,
@@ -162,41 +201,60 @@ import {
   isValidAdvisorModel,
   modelSupportsAdvisor,
 } from "src/utils/advisor.js";
+
 import { getAgentContext } from "src/utils/agentContext.js";
+
 import { getAgentProfile } from "src/utils/agentProfile.js";
+
 import { isClaudeAISubscriber } from "src/utils/auth.js";
+
 import {
   getToolSearchBetaHeader,
   modelSupportsStructuredOutputs,
   shouldIncludeFirstPartyOnlyBetas,
   shouldUseGlobalCacheScope,
 } from "src/utils/betas.js";
+
 import { CLAUDE_IN_CHROME_MCP_SERVER_NAME } from "src/utils/claudeInChrome/common.js";
+
 import { CHROME_TOOL_SEARCH_INSTRUCTIONS } from "src/utils/claudeInChrome/prompt.js";
+
 import { getMaxThinkingTokensForModel } from "src/utils/context.js";
+
 import { logForDebugging } from "src/utils/debug.js";
+
 import { logForDiagnosticsNoPII } from "src/utils/diagLogs.js";
+
 import {
   type EffortLevel,
   type EffortValue,
   modelSupportsEffort,
 } from "src/utils/effort.js";
+
 import {
   isFastModeAvailable,
   isFastModeCooldown,
   isFastModeEnabled,
   isFastModeSupportedByModel,
 } from "src/utils/fastMode.js";
+
 import { returnValue } from "src/utils/generators.js";
+
 import { headlessProfilerCheckpoint } from "src/utils/headlessProfiler.js";
+
 import { isMcpInstructionsDeltaEnabled } from "src/utils/mcpInstructionsDelta.js";
+
 import { calculateUSDCost } from "src/utils/modelCost.js";
+
 import { isOpenAIResponsesModel } from "src/services/openaiAuth/models.js";
+
 import {
   canRetryOpenAICodexStreamWithBufferedContent,
   resolveOpenAICodexFirstTokenTimeoutMs,
 } from "src/services/openaiAuth/streamPolicy.js";
+
 import { endQueryProfile, queryCheckpoint } from "src/utils/queryProfiler.js";
+
 import {
   modelSupportsAdaptiveThinking,
   modelUsesBoundThinking,
@@ -207,81 +265,111 @@ import {
   shouldSendExplicitDisabledThinking,
   type ThinkingConfig,
 } from "src/utils/thinking.js";
+
 import {
   extractDiscoveredToolNames,
   isDeferredToolsDeltaEnabled,
   isToolSearchEnabled,
 } from "src/utils/toolSearch.js";
+
 import { API_MAX_MEDIA_PER_REQUEST } from "../../constants/apiLimits.js";
+
 import { ADVISOR_BETA_HEADER } from "../../constants/betas.js";
+
 import {
   formatDeferredToolLine,
   isDeferredTool,
   TOOL_SEARCH_TOOL_NAME,
 } from "../../tools/ToolSearchTool/prompt.js";
+
 import { count } from "../../utils/array.js";
+
 import { insertBlockAfterToolResults } from "../../utils/contentArray.js";
+
 import { validateBoundedIntEnvVar } from "../../utils/envValidation.js";
+
 import { safeParseJSON } from "../../utils/json.js";
+
 import { getInferenceProfileBackingModel } from "../../utils/model/bedrock.js";
+
 import {
   normalizeModelStringForAPI,
   parseUserSpecifiedModel,
 } from "../../utils/model/model.js";
+
 import {
   startSessionActivity,
   stopSessionActivity,
 } from "../../utils/sessionActivity.js";
+
 import { isOpenAIPolicyError } from "../openaiAuth/policyError.js"
+
 import {
   shouldTriggerNonStreamingFallbackForEmptyStream,
   StreamEndedEarlyError,
   type StreamEndedEarlyEvidence,
 } from "./streamFallback.js";
+
 import { StreamAssistantCommitBuffer } from "./streamAssistantCommitBuffer.js";
+
 import {
   commitOutputLimitResponse,
   createOutputLimitErrorMessage,
 } from "./streamResponseBoundary.js";
+
 import { StreamToolInputDurationGuard } from "./streamToolInputDurationGuard.js";
+
 import {
   StreamWatchdogTimeoutError,
   createStreamWatchdogState,
 } from "./streamWatchdog.js";
+
 import { StreamDecodeSpan } from "./streamDecodeSpan.js";
+
 import { jsonStringify } from "../../utils/slowOperations.js";
+
 import {
   isBetaTracingEnabled,
   type LLMRequestNewContext,
   startLLMRequestSpan,
 } from "../../utils/telemetry/sessionTracing.js";
-/* eslint-enable @typescript-eslint/no-require-imports */
+
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from "../analytics/index.js";
+
 import {
   consumePendingCacheEdits,
   getPinnedCacheEdits,
   markToolsSentToAPIState,
   pinCacheEdits,
 } from "../compact/microCompact.js";
+
 import { getInitializationStatus } from "../lsp/manager.js";
+
 import { isToolFromMcpServer } from "../mcp/utils.js";
+
 import { withStreamingVCR, withVCR } from "../vcr.js";
+
 import { requestAzureOpenAI } from "./azureOpenAI.js";
+
 import { CLIENT_REQUEST_ID_HEADER, getAnthropicClient } from "./client.js";
+
 import {
   CUSTOM_OFF_SWITCH_MESSAGE,
   getAssistantMessageFromError,
   getErrorMessageIfRefusal,
 } from "./errors.js";
+
 import {
   isTextOnlyImageModel,
   rememberTextOnlyImageModel,
   replaceImagesForTextOnlyModel,
 } from "./imageInputRefusals.js";
+
 import { isImageInputRefusalMessage } from "./unsupportedImageInput.js";
+
 import {
   EMPTY_USAGE,
   type GlobalCacheStrategy,
@@ -291,14 +379,19 @@ import {
   normalizeUsage,
   type NonNullableUsage,
 } from "./logging.js";
+
 import {
   CACHE_TTL_1HOUR_MS,
   checkResponseForCacheBreak,
   recordPromptState,
 } from "./promptCacheBreakDetection.js";
+
 import { recordPromptSnapshot } from "./promptSnapshot.js";
+
 import { withStreamRetry } from "./streamRetry.js";
+
 import { readProviderEnv, withRequestProviderRoute } from "../../utils/model/providerEnvScope.js";
+
 import {
   type ApiAttemptBudget,
   CannotRetryError,
@@ -312,19 +405,13 @@ import {
   withRetry,
 } from "./withRetry.js";
 
-// Define a type that represents valid JSON values
+
 type JsonValue = string | number | boolean | null | JsonObject | JsonArray;
+
 type JsonObject = { [key: string]: JsonValue };
+
 type JsonArray = JsonValue[];
 
-/**
- * Assemble the extra body parameters for the API request, based on the
- * CLAUDE_CODE_EXTRA_BODY environment variable if present and on any beta
- * headers (primarily for Bedrock requests).
- *
- * @param betaHeaders - An array of beta headers to include in the request.
- * @returns A JSON object representing the extra body parameters.
- */
 export function getExtraBodyParams(betaHeaders?: string[]): JsonObject {
   // Parse user's extra body parameters first
   const extraBodyStr = process.env.CLAUDE_CODE_EXTRA_BODY;
@@ -429,23 +516,6 @@ export function getCacheControl({
   };
 }
 
-/**
- * Determines if 1h TTL should be used for prompt caching.
- *
- * Only applied when:
- * 1. User is eligible (ant or subscriber within rate limits)
- * 2. The query source matches a pattern in the GrowthBook allowlist
- *
- * GrowthBook config shape: { allowlist: string[] }
- * Patterns support trailing '*' for prefix matching.
- * Examples:
- * - { allowlist: ["repl_main_thread*", "sdk"] } — main thread + SDK only
- * - { allowlist: ["repl_main_thread*", "sdk", "agent:*"] } — also subagents
- * - { allowlist: ["*"] } — all sources
- *
- * The allowlist is cached in STATE for session stability — prevents mixed
- * TTLs when GrowthBook's disk cache updates mid-request.
- */
 function should1hCacheTTL(querySource?: QuerySource): boolean {
   // 3P Bedrock users get 1h TTL when opted in via env var — they manage their own billing
   // No GrowthBook gating needed since 3P users don't have GrowthBook configured
@@ -489,10 +559,6 @@ function should1hCacheTTL(querySource?: QuerySource): boolean {
   );
 }
 
-/**
- * Configure effort parameters for API request.
- *
- */
 export function configureEffortParams(
   effortValue: EffortValue | undefined,
   outputConfig: BetaOutputConfig,
@@ -522,7 +588,7 @@ export function configureEffortParams(
     // Native Claude defaults to high effort when this field is omitted, and
     // historically sends it explicitly for stable request behavior. OpenAI
     // Responses is different: its Desktop session effort lives in
-    // CC_HAHA_OPENAI_REASONING_EFFORT and its catalog has per-model defaults.
+    // legacy OpenAI reasoning effort env override and its catalog has per-model defaults.
     // Writing a synthetic `high` here would make the transport mistake that
     // fallback for an explicit request value and override both layers.
     if (isOpenAIResponsesModel(model)) return
@@ -569,11 +635,6 @@ function shouldSuppressEffortOutputConfig(): boolean {
   }
 }
 
-// output_config.task_budget — API-side token budget awareness for the model.
-// Stainless SDK types don't yet include task_budget on BetaOutputConfig, so we
-// define the wire shape locally and cast. The API validates on receipt; see
-// api/api/schemas/messages/request/output_config.py:12-39 in the monorepo.
-// Beta: task-budgets-2026-03-13 (EAP, claude-strudel-eap only as of Mar 2026).
 type TaskBudgetParam = {
   type: "tokens";
   total: number;
@@ -903,10 +964,6 @@ export async function* queryModelWithStreaming({
   });
 }
 
-/**
- * Determines if an LSP tool should be deferred (tool appears with defer_loading: true)
- * because LSP initialization is not yet complete.
- */
 function shouldDeferLspTool(tool: Tool): boolean {
   if (!("isLsp" in tool) || !tool.isLsp) {
     return false;
@@ -916,29 +973,12 @@ function shouldDeferLspTool(tool: Tool): boolean {
   return status.status === "pending" || status.status === "not-started";
 }
 
-/**
- * Per-attempt timeout for non-streaming fallback requests, in milliseconds.
- * Reads API_TIMEOUT_MS when set so slow backends and the streaming path
- * share the same ceiling.
- *
- * Remote sessions default to 120s to stay under CCR's container idle-kill
- * (~5min) so a hung fallback to a wedged backend surfaces a clean
- * APIConnectionTimeoutError instead of stalling past SIGKILL.
- *
- * Otherwise defaults to 300s — long enough for slow backends without
- * approaching the API's 10-minute non-streaming boundary.
- */
 function getNonstreamingFallbackTimeoutMs(): number {
   const override = parseInt(process.env.API_TIMEOUT_MS || "", 10);
   if (override) return override;
   return isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) ? 120_000 : 300_000;
 }
 
-/**
- * Helper generator for non-streaming API requests.
- * Encapsulates the common pattern of creating a withRetry generator,
- * iterating to yield system messages, and returning the final BetaMessage.
- */
 export async function* executeNonStreamingRequest(
   clientOptions: {
     model: string;
@@ -1047,15 +1087,6 @@ export async function* executeNonStreamingRequest(
   return { ...(e.value as BetaMessage), role: "assistant" };
 }
 
-/**
- * Extracts the request ID from the most recent assistant message in the
- * conversation. Used to link consecutive API requests in analytics so we can
- * join them for cache-hit-rate analysis and incremental token tracking.
- *
- * Deriving this from the message array (rather than global state) ensures each
- * query chain (main thread, subagent, teammate) tracks its own request chain
- * independently, and rollback/undo naturally updates the value.
- */
 function getPreviousRequestIdFromMessages(
   messages: Message[],
 ): string | undefined {
@@ -1080,10 +1111,6 @@ function isToolResult(
   return block.type === "tool_result";
 }
 
-/**
- * Ensures messages contain at most `limit` media items (images + documents).
- * Strips oldest media first to preserve the most recent.
- */
 export function stripExcessMediaItems(
   messages: (UserMessage | AssistantMessage)[],
   limit: number,
@@ -3636,10 +3663,6 @@ async function* queryModel(
   releaseStreamResources();
 }
 
-/**
- * Cleans up stream resources to prevent memory leaks.
- * @internal Exported for testing
- */
 export function cleanupStream(
   stream: Stream<BetaRawMessageStreamEvent> | undefined,
 ): void {
@@ -3656,16 +3679,6 @@ export function cleanupStream(
   }
 }
 
-/**
- * Updates usage statistics with new values from streaming API events.
- * Note: Anthropic's streaming API provides cumulative usage totals, not incremental deltas.
- * Each event contains the complete usage up to that point in the stream.
- *
- * Input-related tokens (input_tokens, cache_creation_input_tokens, cache_read_input_tokens)
- * are typically set in message_start and remain constant. message_delta events may send
- * explicit 0 values for these fields, which should not overwrite the values from message_start.
- * We only update these fields if they have a non-null, non-zero value.
- */
 export function updateUsage(
   usage: Readonly<NonNullableUsage>,
   partUsage: BetaMessageDeltaUsage | undefined,
@@ -3731,10 +3744,6 @@ export function updateUsage(
   };
 }
 
-/**
- * Accumulates usage from one message into a total usage object.
- * Used to track cumulative usage across multiple assistant turns.
- */
 export function accumulateUsage(
   totalUsage: Readonly<NonNullableUsage>,
   messageUsage: Readonly<NonNullableUsage>,
@@ -3804,7 +3813,6 @@ type CachedMCPinnedEdits = {
   block: CachedMCEditsBlock;
 };
 
-// Exported for testing cache_reference placement constraints
 export function addCacheBreakpoints(
   messages: (UserMessage | AssistantMessage)[],
   enablePromptCaching: boolean,
@@ -4039,11 +4047,6 @@ export async function queryHaiku({
 
 type QueryWithModelOptions = Omit<Options, "getToolPermissionContext">;
 
-/**
- * Query a specific model through the Claude Code infrastructure.
- * This goes through the full query pipeline including proper authentication,
- * betas, and headers - unlike direct API calls.
- */
 export async function queryWithModel({
   systemPrompt = asSystemPrompt([]),
   userPrompt,
@@ -4094,20 +4097,8 @@ export async function queryWithModel({
   return result[0]! as AssistantMessage;
 }
 
-// Non-streaming requests have a 10min max per the docs:
-// https://platform.claude.com/docs/en/api/errors#long-requests
-// The SDK's 21333-token cap is derived from 10min 脳 128k tokens/hour, but we
-// bypass it by setting a client-level timeout, so we can cap higher.
 export const MAX_NON_STREAMING_TOKENS = 64_000;
 
-/**
- * Adjusts thinking budget when max_tokens is capped for non-streaming fallback.
- * Ensures the API constraint: max_tokens > thinking.budget_tokens
- *
- * @param params - The parameters that will be sent to the API
- * @param maxTokensCap - The maximum allowed tokens (MAX_NON_STREAMING_TOKENS)
- * @returns Adjusted parameters with thinking budget capped if needed
- */
 export function adjustParamsForNonStreaming<
   T extends {
     max_tokens: number;

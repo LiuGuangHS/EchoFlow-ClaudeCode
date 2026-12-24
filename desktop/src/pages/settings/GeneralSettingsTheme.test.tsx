@@ -69,5 +69,5 @@ it('desktop palette controls keep following the OS and change only their selecte
   fireEvent.click(follow)
   expect(useUIStore.getState()).toMatchObject({ theme: 'celadon', followSystemTheme: false })
   expect(update).not.toHaveBeenCalled()
-  expect(JSON.parse(localStorage.getItem('echoflow-code-theme-preferences')!)).toMatchObject({ theme: 'celadon', followSystem: false, mirrorSync: { pending: false } })
+  expect(JSON.parse(localStorage.getItem('agentmates-theme-preferences')!)).toMatchObject({ theme: 'celadon', followSystem: false, mirrorSync: { pending: false } })
 })

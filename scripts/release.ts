@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Release script for Claude Code Haha Desktop
+ * Release script for EchoFlow AgentMates Desktop
  *
  * This helper prepares a version bump and can create a local tag. It does not
  * publish; official releases are authorized by the trusted Release Please workflow.

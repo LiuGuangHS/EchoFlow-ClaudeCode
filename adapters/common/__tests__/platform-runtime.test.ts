@@ -14,7 +14,7 @@ import { SlackApiClient } from '../../slack/api.js'
 const user = 'fixture-user'
 const signalNames = ['SIGINT', 'SIGTERM'] as const
 const fixtureEnv = {
-  ADAPTER_SERVER_URL: 'ws://127.0.0.1:1', CC_HAHA_LOCAL_ACCESS_TOKEN: '',
+  ADAPTER_SERVER_URL: 'ws://127.0.0.1:1', ECHOFLOW_LOCAL_ACCESS_TOKEN: '',
   QQ_APP_ID: 'fixture-qq', QQ_APP_SECRET: 'fixture-secret',
   WECOM_BOT_ID: 'fixture-wecom', WECOM_BOT_SECRET: 'fixture-secret',
   SLACK_BOT_TOKEN: 'xoxb-fixture', SLACK_APP_TOKEN: 'xapp-fixture',

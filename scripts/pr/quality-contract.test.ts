@@ -48,7 +48,7 @@ describe('feature quality contract', () => {
 
   test('links the PR template to the contribution guide', () => {
     const template = readFileSync('.github/pull_request_template.md', 'utf8')
-    expect(template).toContain('(https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/docs/internals/contributing.md#pr-提交流程)')
+    expect(template).toContain('(https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/docs/internals/contributing.md#pr-提交流程)')
   })
 
   test('keeps quality policy and cross-process boundaries maintainer-owned', () => {
@@ -254,7 +254,7 @@ describe('feature quality contract', () => {
     expect(sandbox).toContain('createSandboxedTestEnvironment')
     expect(sandbox).toContain('GUARDED_USER_STATE_PATHS')
     expect(sandbox).toContain("'settings.json'")
-    expect(sandbox).toContain("'cc-haha/providers.json'")
+    expect(sandbox).toContain('LEGACY_INTERNAL_DIRNAMES')
   })
 
   test('keeps general AI coding tools pointed at the same quality bar', () => {

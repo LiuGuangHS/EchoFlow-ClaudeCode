@@ -1531,7 +1531,7 @@ describe('Settings > General tab', () => {
       expect(desktopNotificationsMock.requestDesktopNotificationPermission).toHaveBeenCalledTimes(1)
     })
     expect(desktopNotificationsMock.notifyDesktop).toHaveBeenCalledWith({
-      title: 'EchoFlow Code notifications are enabled',
+      title: 'EchoFlow AgentMates notifications are enabled',
       body: 'Permission prompts and completed agent replies will now use system notifications.',
     })
   })
@@ -3339,12 +3339,12 @@ describe('Settings > Providers tab', () => {
 
     render(<Settings />)
 
-    fireEvent.click(screen.getByRole('button', { name: /Import from cc-switch|从 cc-switch 导入/i }))
+    fireEvent.click(screen.getByRole('button', { name: /Import from CC Switch|从 CC Switch 导入/i }))
 
     await waitFor(() => {
       expect(providerStoreState.scanCcSwitch).toHaveBeenCalled()
     })
-    expect(await screen.findByText(/No cc-switch configuration was found/i)).toBeInTheDocument()
+    expect(await screen.findByText(/No CC Switch configuration was found/i)).toBeInTheDocument()
   })
 
   it('explains that an API key is required before models can be fetched', () => {

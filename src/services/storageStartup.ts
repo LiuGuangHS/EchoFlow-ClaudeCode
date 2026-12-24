@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path'
 import { bindStorageRoot, resolveStorageBinding, type StorageBinding } from '../utils/echoFlowConfigRoot.js'
 import { PRODUCT_IDENTITY } from '../utils/productIdentity.generated.js'
 import type { StorageMigrationHooks, StorageMigrationResult, StorageMigrationSource } from './storageMigration.js'
+import { LEGACY_INTERNAL_DIRNAMES } from '../shared/brandCompatibility.js'
 
 async function populated(directory: string): Promise<boolean> {
   try {
@@ -27,15 +28,15 @@ export async function discoverHeadlessStorageSources(binding: StorageBinding): P
       ? [join(home, 'Library', 'Application Support')]
       : [process.env.XDG_CONFIG_HOME || join(home, '.config')]
   const profiles = new Set(parents.flatMap(parent =>
-    [PRODUCT_IDENTITY.name, PRODUCT_IDENTITY.slug, PRODUCT_IDENTITY.legacyDesktopPackageName].map(name => join(parent, name))))
+    [PRODUCT_IDENTITY.storageName, ...PRODUCT_IDENTITY.legacyDesktopNames, ...PRODUCT_IDENTITY.legacyDesktopPackageNames].map(name => join(parent, name))))
   for (const directory of profiles) {
     if (resolve(directory) !== binding.root && await populated(directory)) sources.push({ directory, markerRoot: directory })
   }
   for (const parent of new Set([join(home, '.claude'), binding.root])) {
-    for (const name of ['cc-haha', 'echoflow-code']) {
-      if (resolve(parent) === binding.root && name === 'echoflow-code') continue
+    for (const name of [...LEGACY_INTERNAL_DIRNAMES, PRODUCT_IDENTITY.configDir]) {
+      if (resolve(parent) === binding.root && name === PRODUCT_IDENTITY.configDir) continue
       const directory = join(parent, name)
-      if (await populated(directory)) sources.push({ directory, markerRoot: parent, ownership: 'legacy-internal', destination: 'echoflow-code' })
+      if (await populated(directory)) sources.push({ directory, markerRoot: parent, ownership: 'legacy-internal', destination: PRODUCT_IDENTITY.configDir })
     }
     if (resolve(parent) !== binding.root) {
       try {
@@ -55,7 +56,7 @@ export async function discoverHeadlessStorageSources(binding: StorageBinding): P
   }
   try {
     if ((await readdir(binding.internalDir)).some(name => /^(?:index-v1|trace-index-v1|search-index-v1|scheduled-runs-v1)\.sqlite(?:-(?:wal|shm|journal))?$/.test(name))) {
-      sources.push({ directory: binding.internalDir, markerRoot: binding.root, destination: 'echoflow-code', layout: 'flat-indexes' })
+      sources.push({ directory: binding.internalDir, markerRoot: binding.root, destination: PRODUCT_IDENTITY.configDir, layout: 'flat-indexes' })
     }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error

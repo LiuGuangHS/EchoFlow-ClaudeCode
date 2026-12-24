@@ -10,6 +10,7 @@ import { useWorkbenchPreferences } from '@/stores/workbenchPreferences'
 import { useUIStore } from '../../stores/uiStore'
 import { useTranslation, type TranslationKey } from '../../i18n'
 import { BrandSeal } from '@/components/composite/BrandSeal'
+import { PRODUCT_IDENTITY, PRODUCT_REPO_URL } from '@/lib/productIdentity.generated'
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { EmptyState } from '@/components/ui/EmptyState'
@@ -1138,7 +1139,7 @@ export function Sidebar({
             <span
               className={`sidebar-copy ${expanded ? 'sidebar-copy--visible' : 'sidebar-copy--hidden'} text-[15px] font-semibold leading-5 tracking-tight text-[var(--color-text-primary)]`}
             >
-              EchoFlow <span className="text-[var(--color-brand)]">Code</span>
+              {PRODUCT_IDENTITY.wordmark.primary} <span className="text-[var(--color-brand)]">{PRODUCT_IDENTITY.wordmark.accent}</span>
             </span>
           </div>
           <div className={`flex items-center ${expanded ? 'gap-0.5' : 'flex-col gap-2'}`}>
@@ -1163,7 +1164,7 @@ export function Sidebar({
               />
             </span>
             <a
-              href="https://github.com/LiuGuangHS/EchoFlow-ClaudeCode"
+              href={PRODUCT_REPO_URL}
               target="_blank"
               rel="noopener noreferrer"
               className={`sidebar-copy ${expanded ? 'sidebar-copy--visible' : 'sidebar-copy--hidden'} inline-flex h-7 w-7 items-center justify-center rounded-[var(--radius-sm)] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-sidebar-item-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]`}

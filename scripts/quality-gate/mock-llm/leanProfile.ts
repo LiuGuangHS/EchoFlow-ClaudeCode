@@ -87,7 +87,7 @@ export async function runLeanNotificationProvenanceScenario(rootDir: string, art
       '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose',
     ], {
       cwd: workDir, stdin: 'pipe', stdout: 'pipe', stderr: 'pipe',
-      env: { ...sandbox.env, CALLER_DIR: workDir, CC_HAHA_SKIP_DOTENV: '1',
+      env: { ...sandbox.env, CALLER_DIR: workDir, ECHOFLOW_SKIP_DOTENV: '1',
         ANTHROPIC_BASE_URL: upstream.url, ANTHROPIC_API_KEY: 'mock-api-key',
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', CI: '1' },
     })
@@ -170,7 +170,7 @@ export async function runLeanProfileScenario(rootDir: string, artifactDir: strin
           '--permission-mode', 'bypassPermissions', 'LEAN_PROFILE_FIXTURE: repair value.txt and verify it.']),
       ], {
         cwd: workDir, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
-        env: { ...sandbox.env, CALLER_DIR: workDir, CC_HAHA_SKIP_DOTENV: '1',
+        env: { ...sandbox.env, CALLER_DIR: workDir, ECHOFLOW_SKIP_DOTENV: '1',
           ANTHROPIC_BASE_URL: upstream.url, ANTHROPIC_API_KEY: 'mock-api-key',
           CLAUDE_CODE_ENABLE_TASKS: '1',
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', CI: '1' },
@@ -410,7 +410,7 @@ async function runLeanCapabilitiesScenario(rootDir: string, artifactDir: string)
     ], {
       cwd: workDir, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe',
       env: {
-        ...sandbox.env, CALLER_DIR: workDir, CC_HAHA_SKIP_DOTENV: '1', CLAUDE_CODE_ENABLE_TASKS: '1',
+        ...sandbox.env, CALLER_DIR: workDir, ECHOFLOW_SKIP_DOTENV: '1', CLAUDE_CODE_ENABLE_TASKS: '1',
         TEST_ENABLE_SESSION_PERSISTENCE: '1', NODE_ENV: 'production',
         ANTHROPIC_BASE_URL: upstream.url, ANTHROPIC_API_KEY: 'mock-api-key',
         ANTHROPIC_DEFAULT_HAIKU_MODEL: 'mock-model', ANTHROPIC_DEFAULT_SONNET_MODEL: 'mock-model',

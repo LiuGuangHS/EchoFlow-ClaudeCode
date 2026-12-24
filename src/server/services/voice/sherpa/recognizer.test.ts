@@ -9,6 +9,7 @@ import type { WorkerConfig } from './protocol.js'
 import { installFakeSherpa } from './__fixtures__/fakeSherpa.js'
 import { makeWav } from './__fixtures__/wav.js'
 import { SherpaRecognizer, isBundledWorkerHost, workerEnvironment, type RecognizerOptions, type SpawnWorker } from './recognizer.js'
+import { readEnvWithLegacy } from '../../../../shared/brandCompatibility.js'
 
 const fakeWorker = fileURLToPath(new URL('./__fixtures__/fakeWorker.mjs', import.meta.url))
 const wav = new Uint8Array(64)
@@ -104,9 +105,9 @@ describe('SherpaRecognizer', () => {
     })
     await recognizer.transcribe(wav, 'zh', signal())
     await recognizerWithSpy.transcribe(wav, 'zh', signal())
-    expect(seen.CC_HAHA_VOICE_WORKER_TOKEN).toMatch(/^[a-f0-9]{64}$/)
+    expect(readEnvWithLegacy(seen, 'VOICE_WORKER_TOKEN')).toMatch(/^[a-f0-9]{64}$/)
     expect(Object.keys(seen)).not.toContain('HTTP_PROXY')
-    expect(JSON.parse(seen.CC_HAHA_VOICE_WORKER_CONFIG!).model).toEqual({ engine: 'sensevoice', model: join(dir, 'model.onnx'), tokens: join(dir, 'tokens.txt') })
+    expect(JSON.parse(readEnvWithLegacy(seen, 'VOICE_WORKER_CONFIG')!).model).toEqual({ engine: 'sensevoice', model: join(dir, 'model.onnx'), tokens: join(dir, 'tokens.txt') })
   })
 
   it('stops an idle worker and starts a fresh one for the next request', async () => {
@@ -337,10 +338,10 @@ describe('default worker launch', () => {
   })
 
   it('detects compiled executables by their virtual module URLs', () => {
-    expect(isBundledWorkerHost('file:///$bunfs/root/claude-sidecar', false)).toBe(true)
-    expect(isBundledWorkerHost('file:///B:/~BUN/root/claude-sidecar.exe', false)).toBe(true)
-    expect(isBundledWorkerHost('file:///B:/%7EBUN/root/claude-sidecar.exe', false)).toBe(true)
-    expect(isBundledWorkerHost('file:///B:/%7eBUN/root/claude-sidecar.exe', false)).toBe(true)
+    expect(isBundledWorkerHost('file:///$bunfs/root/agentmates-sidecar', false)).toBe(true)
+    expect(isBundledWorkerHost('file:///B:/~BUN/root/agentmates-sidecar.exe', false)).toBe(true)
+    expect(isBundledWorkerHost('file:///B:/%7EBUN/root/agentmates-sidecar.exe', false)).toBe(true)
+    expect(isBundledWorkerHost('file:///B:/%7eBUN/root/agentmates-sidecar.exe', false)).toBe(true)
     expect(isBundledWorkerHost('file:///repo/src/server/services/voice/sherpa/recognizer.ts', false)).toBe(false)
     expect(isBundledWorkerHost('file:///C:/project/~BUN-tools/recognizer.ts', false)).toBe(false)
     expect(isBundledWorkerHost('https://example.test/B:/%7EBUN/root/recognizer.ts', false)).toBe(false)

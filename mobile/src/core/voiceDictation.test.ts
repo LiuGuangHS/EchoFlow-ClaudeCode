@@ -254,6 +254,6 @@ test('voice text insertion replaces a selection and joins Latin words without ad
 
 test('microphone permission guidance names the installed product', () => {
   expect(voiceIssue({ code: 'permission' })).toEqual({
-    code: 'permission', message: '请在系统设置中允许 EchoFlow Code 使用麦克风。',
+    code: 'permission', message: '请在系统设置中允许 EchoFlow AgentMates 使用麦克风。',
   })
 })

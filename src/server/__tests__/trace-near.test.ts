@@ -18,17 +18,18 @@ import {
 import { TRACE_WINDOW_RECORD_LIMIT } from '../../services/api/traceCapture.js'
 import type { TraceCallsNear } from '../services/trajectoryTypes.js'
 import { ECHOFLOW_INTERNAL_DIR } from '../../utils/echoFlowConfigRoot.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
 let tmpDir: string
 const saved: Record<string, string | undefined> = {}
-const ENV_KEYS = ['CLAUDE_CONFIG_DIR', 'CC_HAHA_LOCAL_INDEX', 'CC_HAHA_TRACE_API_CALLS'] as const
+const ENV_KEYS = ['CLAUDE_CONFIG_DIR', legacyEnvName('LOCAL_INDEX'), legacyEnvName('TRACE_API_CALLS')] as const
 
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'trace-near-'))
   for (const key of ENV_KEYS) saved[key] = process.env[key]
   process.env.CLAUDE_CONFIG_DIR = tmpDir
-  process.env.CC_HAHA_LOCAL_INDEX = 'on'
-  process.env.CC_HAHA_TRACE_API_CALLS = '1'
+  process.env.ECHOFLOW_LOCAL_INDEX = 'on'
+  process.env.ECHOFLOW_TRACE_API_CALLS = '1'
   clearTraceCaptureStateForTests()
 })
 
@@ -95,7 +96,7 @@ describe('GET /api/sessions/:id/trace/near', () => {
   test('falls back to the bounded scan when the index is off with the same answer', async () => {
     await recordCalls('near-scan', [5, 3, 4, 10, 1])
     const indexed = await near('near-scan', at(3), at(5))
-    process.env.CC_HAHA_LOCAL_INDEX = 'off'
+    process.env.ECHOFLOW_LOCAL_INDEX = 'off'
     clearTraceCaptureStateForTests()
     const scanned = await near('near-scan', at(3), at(5))
     expect(scanned.calls.map(call => call.id)).toEqual(indexed.calls.map(call => call.id))

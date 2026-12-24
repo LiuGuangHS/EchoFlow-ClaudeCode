@@ -3,7 +3,7 @@ import { describe, expect, test } from 'bun:test'
 import { applyUpstreamHeaders, resolveUpstreamHeaders } from './upstreamHeaders.js'
 
 const OPENCODE_GO_HEADERS = {
-  'User-Agent': 'cc-haha/$VERSION',
+  'User-Agent': 'agentmates/$VERSION',
   'x-opencode-session': '$SESSION_ID',
 }
 
@@ -11,7 +11,7 @@ describe('resolveUpstreamHeaders', () => {
   test('substitutes the session id and version placeholders', () => {
     const headers = resolveUpstreamHeaders(OPENCODE_GO_HEADERS, { sessionId: 'session-abc' })
     expect(headers['x-opencode-session']).toBe('session-abc')
-    expect(headers['User-Agent']).toMatch(/^cc-haha\//)
+    expect(headers['User-Agent']).toMatch(/^agentmates\//)
   })
 
   test('omits a session header when the request carries no session id', () => {
@@ -21,14 +21,14 @@ describe('resolveUpstreamHeaders', () => {
       const headers = resolveUpstreamHeaders(OPENCODE_GO_HEADERS, { sessionId })
       expect(headers['x-opencode-session']).toBeUndefined()
       // A header that does not reference the session still goes out.
-      expect(headers['User-Agent']).toMatch(/^cc-haha\//)
+      expect(headers['User-Agent']).toMatch(/^agentmates\//)
     }
   })
 
   test('defaults to an empty context rather than requiring one', () => {
     const headers = resolveUpstreamHeaders(OPENCODE_GO_HEADERS)
     expect(headers['x-opencode-session']).toBeUndefined()
-    expect(headers['User-Agent']).toMatch(/^cc-haha\//)
+    expect(headers['User-Agent']).toMatch(/^agentmates\//)
   })
 
   test('returns an empty map when no template is declared', () => {
@@ -116,7 +116,7 @@ describe('applyUpstreamHeaders', () => {
     try {
       process.env.APP_VERSION = '1.2.3'
       const headers = resolveUpstreamHeaders(OPENCODE_GO_HEADERS, { sessionId: 's' })
-      expect(headers['User-Agent']).toBe('cc-haha/1.2.3')
+      expect(headers['User-Agent']).toBe('agentmates/1.2.3')
     } finally {
       if (original === undefined) delete process.env.APP_VERSION
       else process.env.APP_VERSION = original

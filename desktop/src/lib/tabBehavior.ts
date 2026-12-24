@@ -1,4 +1,4 @@
-export const TAB_BEHAVIOR_STORAGE_KEY = 'cc-haha-tab-behavior'
+export const TAB_BEHAVIOR_STORAGE_KEY = 'agentmates-tab-behavior'
 export const TAB_BEHAVIOR_VERSION = 1
 
 // Open tabs have only shipped as an array or an unversioned object.

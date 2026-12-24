@@ -23,6 +23,7 @@ import { appendFile, mkdir } from 'fs/promises'
 import { dirname } from 'path'
 import { logForDebugging } from '../../utils/debug.js'
 import { getPromptSnapshotPath } from '../../utils/sessionStorage.js'
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 export const PROMPT_SNAPSHOT_MAX_BLOB_CHARS = 1024 * 1024
 const MAX_CONSECUTIVE_FAILURES = 3
@@ -93,7 +94,7 @@ let resolveSnapshotPath: () => string = getPromptSnapshotPath
 
 function isEnabled(): boolean {
   if (process.env.CLAUDE_CODE_ENTRYPOINT !== 'claude-desktop') return false
-  const flag = process.env.CC_HAHA_PROMPT_SNAPSHOT
+  const flag = readLegacyProductEnv('PROMPT_SNAPSHOT')
   if (flag !== undefined && FALSY_FLAG_VALUES.has(flag.trim().toLowerCase())) {
     return false
   }

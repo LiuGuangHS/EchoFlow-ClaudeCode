@@ -48,6 +48,7 @@ import { cleanupTeamDirectories } from '../../utils/swarm/teamHelpers.js'
 import { parseMemberCommand, unsupportedMemberCommandReason } from '../../utils/swarm/memberCommand.js'
 import type { TaskInfo } from './taskService.js'
 import { powerActivityClock } from './powerActivityClock.js'
+import { LEGACY_TASK_NOTIFICATION_ENTRY_TYPES } from '../../shared/brandCompatibility.js'
 
 // ─── Types ─────────────────────────────────────────────────────────────────
 
@@ -240,8 +241,8 @@ const MESSAGE_ENTRY_TYPES = new Set([
   'tool_result',
 ])
 const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPES = new Set([
-  'cc-haha-task-notification',
-  'echoflow-code-task-notification',
+  'agentmates-task-notification',
+  ...LEGACY_TASK_NOTIFICATION_ENTRY_TYPES,
 ])
 const TASK_NOTIFICATION_BLOCK_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/i
 

@@ -14,8 +14,8 @@ const roots: string[] = []
 function fixture() {
   const root = mkdtempSync(path.join(os.tmpdir(), 'echoflow-user-data-'))
   roots.push(root)
-  const local = path.join(root, 'Local', 'EchoFlow Code')
-  const roaming = path.join(root, 'Roaming', 'EchoFlow Code')
+  const local = path.join(root, 'Local', PRODUCT_IDENTITY.name)
+  const roaming = path.join(root, 'Roaming', PRODUCT_IDENTITY.name)
   let selected = roaming
   const app = {
     commandLine: { hasSwitch: vi.fn((_name: string) => false) },
@@ -230,7 +230,7 @@ describe('Electron EchoFlow data root', () => {
   })
 
   describe.each(['win32', 'linux', 'darwin'] as const)('%s bounded profile discovery', platform => {
-    const names = [PRODUCT_IDENTITY.name, PRODUCT_IDENTITY.slug, 'claude-code-desktop']
+    const names = [PRODUCT_IDENTITY.name, ...PRODUCT_IDENTITY.legacyDesktopNames.filter(name => !name.startsWith('echoflow-')), 'claude-code-desktop']
     it.each(names)('resumes %s state and portable selection across relaunch without moving it', name => {
       const f = fixture()
       const profileRoot = platform === 'win32' ? f.env.APPDATA!
@@ -351,7 +351,7 @@ describe('Electron EchoFlow data root', () => {
     }
 
     expect(defaultEchoFlowDataRoot(env, 'win32', homeDir)).toBe(
-      path.join(env.LOCALAPPDATA!, 'EchoFlow Code'),
+      path.join(env.LOCALAPPDATA!, PRODUCT_IDENTITY.name),
     )
     for (const platform of ['win32', 'linux', 'darwin'] as const) {
       expect(defaultEchoFlowDataRoot(env, platform, homeDir)).toBe(getDefaultEchoFlowConfigDir({ env, platform, homeDir }))

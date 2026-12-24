@@ -56,10 +56,10 @@ beforeEach(() => {
 
 describe('serialize', () => {
   it('writes to the existing EchoFlow workspace storage key', () => {
-    expect(WORKSPACE_STORAGE_KEY).toBe('echoflow-code.workspace')
+    expect(WORKSPACE_STORAGE_KEY).toBe('agentmates.workspace')
     const storage = memoryStorage()
     writeWorkspaceStorage(storage, serializeWorkspace({}, { sideWidth: 640, bottomHeight: 300 }))
-    expect(storage.getItem('echoflow-code.workspace')).not.toBeNull()
+    expect(storage.getItem('agentmates.workspace')).not.toBeNull()
     expect(storage.getItem('cc-haha.workspace')).toBeNull()
   })
 

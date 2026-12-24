@@ -1,5 +1,6 @@
 import { expect, test } from 'bun:test'
 import { sessionCollaborationTools } from './SessionCollaborationTool.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
 test('exposes session tools with explicit mutation boundaries and bounded arguments', () => {
   expect(sessionCollaborationTools.map(tool => tool.name)).toEqual(['ListSessions', 'ReadSession', 'CreateSession', 'SendSessionMessage', 'WaitSessions', 'ListSessionModels', 'CreateSessions'])
@@ -23,15 +24,15 @@ test('batch creation bounds tasks and accepts exact provider/model identities', 
 
 test('pending proposals yield the turn and explicit quotes get the actual latest human message identity', async () => {
   const { consumeUserDecisionTurnPause } = await import('../../utils/userDecisionTurnBoundary.js')
-  const names = ['CC_HAHA_DESKTOP_SERVER_URL', 'CC_HAHA_SESSION_COLLABORATION_TOKEN', 'CC_HAHA_SESSION_ID'] as const
+  const names = [legacyEnvName('DESKTOP_SERVER_URL'), legacyEnvName('SESSION_COLLABORATION_TOKEN'), legacyEnvName('SESSION_ID')] as const
   const original = names.map(name => process.env[name])
   const fetchBefore = globalThis.fetch
   const payloads: any[] = []
   let requiresReview = true
   try {
-    process.env.CC_HAHA_DESKTOP_SERVER_URL = 'http://127.0.0.1:12345'
-    process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = 'fixture-token'
-    process.env.CC_HAHA_SESSION_ID = 'fixture-parent'
+    process.env.ECHOFLOW_DESKTOP_SERVER_URL = 'http://127.0.0.1:12345'
+    process.env.ECHOFLOW_SESSION_COLLABORATION_TOKEN = 'fixture-token'
+    process.env.ECHOFLOW_SESSION_ID = 'fixture-parent'
     globalThis.fetch = (async (_url, options) => {
       payloads.push(JSON.parse(String(options?.body)))
       return Response.json({ state: requiresReview ? 'review' : 'launched', requiresReview })

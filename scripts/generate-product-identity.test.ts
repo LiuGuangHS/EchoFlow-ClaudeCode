@@ -30,28 +30,29 @@ afterEach(() => {
 })
 
 describe('product identity generator', () => {
-  test('reads the real identity from product.json', () => {
-    expect(identity.name).toBe('EchoFlow Code')
-    expect(identity.slug).toBe('echoflow-code')
+  test('reads the real identity from brand/product.json', () => {
+    expect(identity.name).toBe('EchoFlow AgentMates')
+    expect(identity.slug).toBe('agentmates')
     expect(identity.appId).toBe('com.echoflow.code.desktop')
     expect(identity.mobilePackage).toBe('com.echoflow.code.mobile')
     expect(identity.mobileBundleId).toBe('com.echoflow.code.mobile')
     expect(identity.scheme).toBe('codemobile')
     expect(identity.protocol).toBe('echoflowcode')
     expect(identity.envPrefix).toBe('ECHOFLOW_')
-    expect(identity.legacyEnvPrefix).toBe('CC_HAHA_')
+    expect(identity.npmScope).toBe('@echoflow')
     expect(identity.configDir).toBe('echoflow-code')
     expect(identity.adsPublisherId).toBe('pub-1962125033823297')
   })
 
-  test('writes the same generated module to all three targets', () => {
+  test('writes the same generated module to all targets', () => {
     const dir = makeOutDir()
     const files = generate(ROOT, dir)
 
     expect(files).toEqual([...TARGETS, NSIS_TARGET].map(target => path.join(dir, target)))
     const nsis = readFileSync(path.join(dir, NSIS_TARGET), 'utf8')
     expect(nsis).toContain(`!define ECHOFLOW_PRODUCT_SLUG "${identity.slug}"`)
-    expect(nsis).toContain(`!define ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME "${identity.legacyDesktopPackageName}"`)
+    expect(nsis).toContain(`!define ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME "${identity.legacyDesktopPackageNames[0]}"`)
+    expect(nsis).toContain(`!define ECHOFLOW_PRODUCT_CONFIG_DIR "${identity.configDir}"`)
 
     const contents = TARGETS.map(target =>
       readFileSync(path.join(dir, target), 'utf8'),
@@ -59,7 +60,7 @@ describe('product identity generator', () => {
     expect(new Set(contents).size).toBe(1)
 
     const content = contents[0]
-    expect(content.startsWith('// GENERATED FROM product.json')).toBe(true)
+    expect(content.startsWith('// GENERATED FROM brand/product.json')).toBe(true)
     expect(content).toContain('as const')
     expect(content).toContain('export type ProductIdentity')
     for (const value of Object.values(identity)) {
@@ -73,15 +74,16 @@ describe('product identity generator', () => {
     expect(check(ROOT, dir)).toEqual([])
 
     const target = path.join(dir, TARGETS[0])
-    writeFileSync(target, readFileSync(target, 'utf8').replace('EchoFlow Code', 'Tampered'))
+    writeFileSync(target, readFileSync(target, 'utf8').replace('EchoFlow AgentMates', 'Tampered'))
 
     expect(check(ROOT, dir)).toEqual([TARGETS[0]])
   })
 
   test('checks actual packaging fields even when generated modules are fresh', () => {
     const root = makeOutDir()
-    writeFileSync(path.join(root, 'product.json'), JSON.stringify(identity))
-    for (const file of ['desktop/package.json', 'mobile/app.json', 'desktop/src-tauri/tauri.conf.json', 'desktop/src-tauri/Cargo.toml']) {
+    mkdirSync(path.join(root, 'brand'), { recursive: true })
+    writeFileSync(path.join(root, 'brand', 'product.json'), JSON.stringify(identity))
+    for (const file of ['package.json', 'desktop/package.json', 'mobile/package.json', 'mobile/app.json', 'adapters/package.json', 'site/package.json', 'desktop/src-tauri/tauri.conf.json', 'desktop/src-tauri/Cargo.toml']) {
       mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
       writeFileSync(path.join(root, file), readFileSync(path.join(ROOT, file)))
     }
@@ -100,7 +102,7 @@ describe('product identity generator', () => {
         const parent = parts.slice(0, -1).reduce((value, part) => value[part], config)
         parent[parts.at(-1)!] = field.endsWith('schemes') ? ['wrong'] : 'wrong'
         writeFileSync(path.join(root, file), JSON.stringify(config))
-        expect(check(root)).toContain(`${file}: ${field} does not match product.json`)
+        expect(check(root)).toContain(`${file}: ${field} does not match brand/product.json`)
         writeFileSync(path.join(root, file), original)
       }
       writeFileSync(path.join(root, file), '{invalid')
@@ -115,8 +117,9 @@ describe('product identity generator', () => {
 
   test('rejects installer directive injection in identity names', () => {
     const root = makeOutDir()
-    for (const key of ['name', 'slug', 'legacyDesktopPackageName']) {
-      writeFileSync(path.join(root, 'product.json'), JSON.stringify({ ...identity, [key]: 'bad"\n!include evil' }))
+    mkdirSync(path.join(root, 'brand'), { recursive: true })
+    for (const key of ['name', 'slug', 'storageName'] as const) {
+      writeFileSync(path.join(root, 'brand', 'product.json'), JSON.stringify({ ...identity, [key]: 'bad"\n!include evil' }))
       expect(() => generate(root)).toThrow('not a safe filesystem/installer name')
     }
   })

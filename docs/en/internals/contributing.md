@@ -9,7 +9,7 @@ order: 14
 
 This guide covers local setup, development, and module validation, plus PR gates and full sweeps on GitHub Actions. The goal is to help maintainers and contributors use candidate-specific evidence to answer: did this change break the core Coding Agent workflow?
 
-Follow the [root AGENTS.md](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/AGENTS.md) for shared working, authorization, safety, and verification rules, and [DESIGN.md](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/DESIGN.md) for desktop design. See [Execution, data, and trust boundaries](./execution-boundaries.md) for durable rules on product capabilities, execution binding, persistence, and external input. This page owns the check workflow and test design; task progress, audit lists, and temporary validation records are not published as implemented architecture.
+Follow the [root AGENTS.md](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/AGENTS.md) for shared working, authorization, safety, and verification rules, and [DESIGN.md](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/DESIGN.md) for desktop design. See [Execution, data, and trust boundaries](./execution-boundaries.md) for durable rules on product capabilities, execution binding, persistence, and external input. This page owns the check workflow and test design; task progress, audit lists, and temporary validation records are not published as implemented architecture.
 
 ## Setup
 
@@ -19,7 +19,7 @@ Dependency installation and tool/cache preparation require explicit setup within
 
 Run `bun install` at the root, and in `desktop/` when touching that area. Also install in `adapters/` when touching it or running `check:adapters` / `check:native`. Required PR jobs use the matching Bun and `bun install --frozen-lockfile` without updating lockfiles.
 
-Selected harness checks also require Node `>= 24.9.0` and separate dependency preparation with `npm --prefix harness ci` using its independent lockfile (network may be needed). After preparation, run `npm --prefix harness test` (existing Bun scheduling does not change the Node runtime) and the separate `bun run audit:harness`; required audit failures must propagate. `bun run check:harness` includes installation and the suite, not the audit. See the [harness toolchain guide](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/harness/README.md#工具链).
+Selected harness checks also require Node `>= 24.9.0` and separate dependency preparation with `npm --prefix harness ci` using its independent lockfile (network may be needed). After preparation, run `npm --prefix harness test` (existing Bun scheduling does not change the Node runtime) and the separate `bun run audit:harness`; required audit failures must propagate. `bun run check:harness` includes installation and the suite, not the audit. See the [harness toolchain guide](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/harness/README.md#工具链).
 
 Before your first desktop development run or `check:native`, run `bun run prepare:cloudflared` from `desktop/`. It downloads the pinned official connector, verifies SHA-256, and stages it in the Git-ignored local cache; distributed apps already include it. Native checks only validate and use that cache and do not download it. Cross-platform builds can select a target with `--target-triple`.
 
@@ -29,7 +29,7 @@ Downloads show progress, allow up to 10 minutes per attempt, stop after 60 secon
 HTTPS_PROXY=http://127.0.0.1:7890 bun run prepare:cloudflared
 ```
 
-Replace the example with your proxy address. If this network cannot download the file, download the matching version and platform asset from the official URL in the error, then import it with `CC_HAHA_CLOUDFLARED_ARCHIVE=/absolute/path/to/asset bun run prepare:cloudflared`. Offline imports still require the pinned SHA-256; other versions and unverified executables are rejected.
+Replace the example with your proxy address. If this network cannot download the file, download the matching version and platform asset from the official URL in the error, then import it with `ECHOFLOW_CLOUDFLARED_ARCHIVE=/absolute/path/to/asset bun run prepare:cloudflared`. Offline imports still require the pinned SHA-256; other versions and unverified executables are rejected.
 
 Do not commit local artifacts such as `artifacts/quality-runs/`, `node_modules/`, or `desktop/node_modules/`.
 
@@ -46,14 +46,14 @@ Use `nightly-quality.yml` for manual full sweeps; the former `push-quality.yml` 
 
 ## AI Coding Agent Fix Loop
 
-Follow the [root rules](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/AGENTS.md) for daily diagnosis, coordination, and authorization. This is the single change-to-delivery workflow. Compare expected behavior, actual outcomes, and logs along real call chains; separate observations, hypotheses, and unknowns rather than inferring defects from names. Preserve validation and error handling; redesign only when the existing contract cannot meet the goal.
+Follow the [root rules](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/AGENTS.md) for daily diagnosis, coordination, and authorization. This is the single change-to-delivery workflow. Compare expected behavior, actual outcomes, and logs along real call chains; separate observations, hypotheses, and unknowns rather than inferring defects from names. Preserve validation and error handling; redesign only when the existing contract cannot meet the goal.
 
 ### PR Workflow
 
 1. Check that existing explicit authorization covers each intended branch, commit, push, PR, or merge operation. Do not ask again within the same scope; obtain authorization for uncovered operations. When authorized, use a normal product branch such as `fix/session-reconnect`.
 2. Name the surface (`desktop`, `mobile`, `server`, `adapter`, `native`, `docs`, `provider/runtime`, `agent-loop`, or `release`), add regressions under the [Feature Quality Contract](#feature-quality-contract), and make the smallest fix.
 3. On WSL, run the tests that cover the change. Use the [impact report](#path-aware-pr-checks) to select additional checks when the change crosses module boundaries. If live or release evidence is needed, meet the dedicated [Baseline](#live-model-baseline) or [Release](#release-gate) prerequisites.
-4. Record the candidate, commands, summaries, report paths, and gaps under [Evidence and Failure Diagnosis](#evidence-and-failure-diagnosis). Use the [PR template](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/.github/pull_request_template.md) for user impact, changed files, tests added, coverage/E2E/live reports or blockers, and remaining risks; then perform authorized commit, push, and PR operations.
+4. Record the candidate, commands, summaries, report paths, and gaps under [Evidence and Failure Diagnosis](#evidence-and-failure-diagnosis). Use the [PR template](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/.github/pull_request_template.md) for user impact, changed files, tests added, coverage/E2E/live reports or blockers, and remaining risks; then perform authorized commit, push, and PR operations.
 5. Collect the candidate's PR Actions results. Qualify PR-ready/push-ready as “local module validation complete, ready to commit/push for CI” or “the candidate's PR Actions gate passed.” The former proves neither merge readiness nor authorization.
 
 A passed PR gate requires an Actions run link for the full candidate SHA, the final `pr-quality-gate` result, and selected job results; record how the tested checkout/merge SHA maps to PR head/base. An uncommitted worktree, later edits, or another SHA cannot reuse an old green CI result; use `not run` / pending when no corresponding run exists. Qualify full validation with its scope and Actions evidence. Nightly proves only the deterministic full sweep for its SHA, not the PR gate or release live checks, per-platform artifacts, installation/upgrades, or publication acceptance.
@@ -70,7 +70,7 @@ When local policy needs an exception decision but lacks a trusted PR author and 
 
 ### Area-Specific Checks
 
-Run the module commands from impact output rather than every lane. The complete command list lives in root [package.json](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/package.json) `scripts`, with composition and selection in [modes.ts](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/scripts/quality-gate/modes.ts). Persistence changes require `bun run check:persistence-upgrade`; Electron/sidecar/packaging changes require impact-selected `check:native`, not renderer checks as a substitute. Mobile `check:mobile` includes types, lint, tests, and offline H5 export; H5/mocks cannot replace native-device evidence.
+Run the module commands from impact output rather than every lane. The complete command list lives in root [package.json](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/package.json) `scripts`, with composition and selection in [modes.ts](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/scripts/quality-gate/modes.ts). Persistence changes require `bun run check:persistence-upgrade`; Electron/sidecar/packaging changes require impact-selected `check:native`, not renderer checks as a substitute. Mobile `check:mobile` includes types, lint, tests, and offline H5 export; H5/mocks cannot replace native-device evidence.
 
 ### Local Pre-Push Reminder
 
@@ -194,7 +194,7 @@ Coverage reports have limits: `desktop/vitest.config.ts` collects only `src/**`,
 
 ## Maintaining Agent Instructions
 
-Route first-party rules through [root AGENTS.md](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/blob/main/AGENTS.md) by area; user-level preferences cannot override repository constraints. Shared guidance must work across models. Revisit duplication and broad stopping conditions as capabilities change without skipping safety/CI contracts. Maintain domain rules, implementation details, and examples in the nearest authoritative source. Use skills for complex procedures: descriptions state applicable tasks and necessary distinctions, multi-workflow skills use short routers, and operational details live in the body/references rather than keyword-heavy triggers.
+Route first-party rules through [root AGENTS.md](https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/AGENTS.md) by area; user-level preferences cannot override repository constraints. Shared guidance must work across models. Revisit duplication and broad stopping conditions as capabilities change without skipping safety/CI contracts. Maintain domain rules, implementation details, and examples in the nearest authoritative source. Use skills for complex procedures: descriptions state applicable tasks and necessary distinctions, multi-workflow skills use short routers, and operational details live in the body/references rather than keyword-heavy triggers.
 
 Module READMEs describe responsibilities/non-goals, entry points, dependencies, data ownership, and development/verification commands, linking designs without copying global rules or storing task logs. Check touched documentation against implementation and fix scoped gaps, not unrelated modules in bulk. Verify source before documenting model defaults, tool formats, or compaction behavior.
 
@@ -299,7 +299,7 @@ The release workflow generates `latest*.yml` inside each platform matrix job, re
 
 ### Artifact names
 
-File names follow `build.artifactName` in `desktop/package.json` and the release workflow's per-platform asset lists, with the prefix `EchoFlow-Code-<version>`. macOS uses `-mac-arm64` / `-mac-x64` with `.dmg` or auto-update `.zip`; Windows uses `-win-x64.exe` / `-win-arm64.exe`. Linux x64 uses `-linux-x86_64.AppImage`, `-linux-amd64.deb`, and `-linux-x86_64.rpm`; Linux ARM64 uses `-linux-arm64.AppImage`, `-linux-arm64.deb`, and `-linux-aarch64.rpm`. Do not assume electron-builder spells `${arch}` identically across Linux formats.
+File names follow `build.artifactName` in `desktop/package.json` and the release workflow's per-platform asset lists, with the prefix `EchoFlow-AgentMates-<version>`. macOS uses `-mac-arm64` / `-mac-x64` with `.dmg` or auto-update `.zip`; Windows uses `-win-x64.exe` / `-win-arm64.exe`. Linux x64 uses `-linux-x86_64.AppImage`, `-linux-amd64.deb`, and `-linux-x86_64.rpm`; Linux ARM64 uses `-linux-arm64.AppImage`, `-linux-arm64.deb`, and `-linux-aarch64.rpm`. Do not assume electron-builder spells `${arch}` identically across Linux formats.
 
 Renames have three hard constraints, each checked by `scripts/pr/release-workflow.test.ts` against electron-updater's selection logic:
 
@@ -331,7 +331,7 @@ Windows signing goes through SignPath and is off until approval lands: tag pushe
 - `true`: the `SIGNPATH_*` variables and `SIGNPATH_API_TOKEN` are required, and a non-draft release with missing configuration is refused.
 - A manual `Release Desktop` run can override it with the `windows_signing` input: `auto` follows the variable, `unsigned` skips signing for that run, and `signed` forces it (failing if configuration is incomplete), so a draft can be trial-signed before the variable is turned on.
 
-Before turning signing on, update the installer artifact configuration in SignPath to match `.github/signpath/windows-installer.xml` (`EchoFlow-Code-*-win-*.exe`), then trial-sign a draft. As long as unsigned Windows releases remain possible, never add `publisherName` or `verifyUpdateCodeSignature` to `desktop/package.json`: clients built with either would reject every later unsigned update, with no way to recover in place.
+Before turning signing on, update the installer artifact configuration in SignPath to match `.github/signpath/windows-installer.xml` (`EchoFlow-AgentMates-*-win-*.exe`), then trial-sign a draft. As long as unsigned Windows releases remain possible, never add `publisherName` or `verifyUpdateCodeSignature` to `desktop/package.json`: clients built with either would reject every later unsigned update, with no way to recover in place.
 
 The application artifact configuration must also match `.github/signpath/windows-application.xml`: it includes the source-built `agent-desktop.exe` alongside the main application and sidecar. When signing is enabled, the workflow submits, restores, and verifies all three executables before building the installer. After adding the native runtime, synchronize the SignPath configuration and trial-sign a draft first; signing the installer does not sign its embedded runtime executables.
 

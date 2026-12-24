@@ -404,6 +404,7 @@ import { initializeGrowthBook } from '../services/analytics/growthbook.js'
 import { errorMessage, toError } from '../utils/errors.js'
 import { sleep } from '../utils/sleep.js'
 import { isExtractModeActive } from '../memdir/paths.js'
+import { readLegacyProductEnv } from '../shared/brandCompatibility.js'
 
 // Dead code elimination: conditional imports
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -2386,7 +2387,7 @@ function runHeadlessStreaming(
             }
           }
           const batchUuids = batch.map(c => c.uuid).filter(u => u !== undefined)
-          if (process.env.CC_HAHA_SESSION_ID) {
+          if (readLegacyProductEnv('SESSION_ID')) {
             output.enqueue({ type: 'system', subtype: 'input_turn_start', message_uuids: batchUuids, session_id: getSessionId(), uuid: randomUUID() })
           }
           // A host notice can batch with the user's next message; the turn is
@@ -4747,7 +4748,7 @@ function runHeadlessStreaming(
         uuid: message.uuid ?? (message.isSynthetic ? randomUUID() : undefined),
         priority: message.priority,
         ...(message.isSynthetic ? { isSynthetic: true } : {}),
-        ...(process.env.CC_HAHA_SESSION_ID && !message.isSynthetic && message.ultracode === true
+        ...(readLegacyProductEnv('SESSION_ID') && !message.isSynthetic && message.ultracode === true
           ? { ultracode: true } : {}),
       })
       // Increment prompt count for attribution tracking and save snapshot

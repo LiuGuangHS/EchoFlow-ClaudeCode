@@ -1,7 +1,7 @@
 ---
 title: Workspace
 nav_title: Workspace
-description: The EchoFlow Code workspace: list the files changed this turn, review syntax-highlighted diffs line by line, leave comments, and preview the edited page in the built-in browser.
+description: The EchoFlow AgentMates workspace: list the files changed this turn, review syntax-highlighted diffs line by line, leave comments, and preview the edited page in the built-in browser.
 order: 2
 ---
 

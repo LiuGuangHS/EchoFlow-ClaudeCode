@@ -2,8 +2,9 @@ import { afterEach, expect, test } from 'bun:test'
 import { ScheduledTaskTool } from './ScheduledTaskTool.js'
 import { callScheduledTaskBridge } from './bridge.js'
 import { getAgentProfile, setAgentProfile } from '../../utils/agentProfile.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
-const names = ['CC_HAHA_DESKTOP_SERVER_URL', 'CC_HAHA_SESSION_COLLABORATION_TOKEN', 'CC_HAHA_SESSION_ID'] as const
+const names = [legacyEnvName('DESKTOP_SERVER_URL'), legacyEnvName('SESSION_COLLABORATION_TOKEN'), legacyEnvName('SESSION_ID')] as const
 const original = names.map(name => process.env[name])
 const profile = getAgentProfile()
 afterEach(() => {
@@ -11,9 +12,9 @@ afterEach(() => {
   setAgentProfile(profile)
 })
 function configure(url: string) {
-  process.env.CC_HAHA_DESKTOP_SERVER_URL = url
-  process.env.CC_HAHA_SESSION_COLLABORATION_TOKEN = 'fixture-token'
-  process.env.CC_HAHA_SESSION_ID = 'fixture-session'
+  process.env.ECHOFLOW_DESKTOP_SERVER_URL = url
+  process.env.ECHOFLOW_SESSION_COLLABORATION_TOKEN = 'fixture-token'
+  process.env.ECHOFLOW_SESSION_ID = 'fixture-session'
 }
 
 test('desktop scheduling is available without a cron feature flag but respects bridge and lean profile', () => {

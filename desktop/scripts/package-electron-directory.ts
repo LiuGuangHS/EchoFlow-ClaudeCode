@@ -100,10 +100,8 @@ export function packageElectronDirectory({
 
   const env = { ...process.env }
   if (platform === 'darwin') {
-    // The sidecar uses the current name; native/cu-helper/build.sh still uses the legacy name.
     env.ECHOFLOW_SIGN_IDENTITY = '-'
-    env.CC_HAHA_SIGN_IDENTITY = '-'
-    env.CC_HAHA_LOCAL_UNSIGNED_BUILD = '1'
+    env.ECHOFLOW_LOCAL_UNSIGNED_BUILD = '1'
     env.CU_HELPER_TIMESTAMP_MODE = 'none'
     env.CSC_IDENTITY_AUTO_DISCOVERY = 'false'
     // Builder can import/download a certificate even with mac.identity=-.

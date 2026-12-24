@@ -10,19 +10,20 @@ import { nextScheduledTime, validateTaskSchedule } from './scheduledTaskSchedule
 import { claimScheduledTaskReceipt, finishScheduledTaskReceipt, readScheduledTaskReceipts, scheduledTaskReceiptsDir } from './scheduledTaskReceipts.js'
 import { ensurePersistentStorageUpgraded, resetPersistentStorageMigrationsForTests } from './persistentStorageMigrations.js'
 import { powerActivityClock } from './powerActivityClock.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 let directory: string
 let service: CronService
 let scheduler: CronScheduler
 let dispose: (() => void) | undefined
 const previousConfig = process.env.CLAUDE_CONFIG_DIR
-const previousIndex = process.env.CC_HAHA_LOCAL_INDEX
+const previousIndex = readLegacyProductEnv('LOCAL_INDEX')
 const originalReadFile = fs.readFile.bind(fs)
 const originalWriteFile = fs.writeFile.bind(fs)
 beforeEach(async () => {
   directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scheduled-session-test-'))
   process.env.CLAUDE_CONFIG_DIR = directory
-  process.env.CC_HAHA_LOCAL_INDEX = 'off'
+  process.env.ECHOFLOW_LOCAL_INDEX = 'off'
   service = new CronService()
   scheduler = new CronScheduler(service)
 })
@@ -34,8 +35,8 @@ afterEach(async () => {
   resetPersistentStorageMigrationsForTests()
   if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR
   else process.env.CLAUDE_CONFIG_DIR = previousConfig
-  if (previousIndex === undefined) delete process.env.CC_HAHA_LOCAL_INDEX
-  else process.env.CC_HAHA_LOCAL_INDEX = previousIndex
+  if (previousIndex === undefined) deleteEnvWithLegacy(process.env, 'LOCAL_INDEX')
+  else process.env.ECHOFLOW_LOCAL_INDEX = previousIndex
   await fs.rm(directory, { recursive: true, force: true })
 })
 function install(executor: ScheduledSessionTaskExecutor) { dispose = setScheduledSessionTaskExecutor(executor) }

@@ -5,20 +5,21 @@ import { join } from 'node:path'
 import { createRemoteHostApi, isRemoteHostRoute } from './remoteHost.js'
 import { remoteHostDiagnostics, remoteHostIdentity } from '../services/remoteHostDiagnostics.js'
 import { REMOTE_HOST_HEADER, REMOTE_PROTOCOL_HEADER } from '../services/remoteHostProtocol.js'
+import { deleteEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 const cleanups: Array<() => void> = []
 afterEach(() => { for (const cleanup of cleanups.splice(0).reverse()) cleanup() })
 
 function fixture() {
-  const old = process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-  process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'fixture-local'
+  const old = readLegacyProductEnv('LOCAL_ACCESS_TOKEN')
+  process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = 'fixture-local'
   const dir = mkdtempSync(join(tmpdir(), 'remote-host-'))
   const device = new AbortController()
   cleanups.push(() => {
     device.abort()
     rmSync(dir, { recursive: true, force: true })
-    if (old === undefined) delete process.env.CC_HAHA_LOCAL_ACCESS_TOKEN
-    else process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = old
+    if (old === undefined) deleteEnvWithLegacy(process.env, 'LOCAL_ACCESS_TOKEN')
+    else process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = old
   })
   const identity = () => remoteHostIdentity(dir)
   const im = mock(async (_action: string, _signal: AbortSignal) => ({ running: ['wechat'] }))

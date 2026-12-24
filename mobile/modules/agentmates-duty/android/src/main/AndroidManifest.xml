@@ -10,7 +10,7 @@
 
   <application>
     <service
-      android:name="app.cchaha.duty.DutyService"
+      android:name="app.agentmates.duty.DutyService"
       android:exported="false"
       android:foregroundServiceType="specialUse">
       <property
@@ -18,10 +18,10 @@
         android:value="Keeps the connection to the user's own paired computer open so its approval requests and task results arrive as notifications. Distributed outside Google Play; most target devices have no Firebase Cloud Messaging." />
     </service>
     <receiver
-      android:name="app.cchaha.duty.DutyWatchdogReceiver"
+      android:name="app.agentmates.duty.DutyWatchdogReceiver"
       android:exported="false" />
     <receiver
-      android:name="app.cchaha.duty.DutyBootReceiver"
+      android:name="app.agentmates.duty.DutyBootReceiver"
       android:exported="false">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />

@@ -23,7 +23,7 @@ function readBuildScript() {
 
 function readCliLauncher() {
   return readFileSync(
-    path.resolve(import.meta.dirname, '../../bin/claude-haha'),
+    path.resolve(import.meta.dirname, '../../bin/agentmates'),
     'utf8',
   )
 }
@@ -484,7 +484,7 @@ describe('build-sidecars Windows x64 target mapping', () => {
       CC_HAHA_LOCAL_INDEX: process.env.CC_HAHA_LOCAL_INDEX,
       CC_HAHA_LOCAL_ACCESS_TOKEN: process.env.CC_HAHA_LOCAL_ACCESS_TOKEN,
     }
-    const rootDir = await mkdtemp(joinPath(tmpdir(), 'cc-haha-hung-sidecar-smoke-'))
+    const rootDir = await mkdtemp(joinPath(tmpdir(), 'agentmates-hung-sidecar-smoke-'))
     const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
       stdio: ['pipe', 'pipe', 'pipe'],
     })
@@ -615,7 +615,7 @@ describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar CLI mode', () =>
     const fixture = await mkdtemp(joinPath(tmpdir(), 'echoflow-compiled-cli-smoke-'))
     const run = promisify(execFile)
     try {
-      const installed = joinPath(fixture, process.platform === 'win32' ? 'claude-haha.exe' : 'claude-haha')
+      const installed = joinPath(fixture, process.platform === 'win32' ? 'agentmates.exe' : 'agentmates')
       const home = joinPath(fixture, 'home')
       const config = joinPath(home, 'storage')
       await copyFile(builtExecutable, installed)
@@ -659,7 +659,7 @@ describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar local-index smok
     )
     await stat(builtExecutable)
 
-    const rootDir = await mkdtemp(joinPath(tmpdir(), 'cc-haha-compiled-sidecar-smoke-'))
+    const rootDir = await mkdtemp(joinPath(tmpdir(), 'agentmates-compiled-sidecar-smoke-'))
     const unicodeInstallDir = joinPath(rootDir, '中文 安装目录')
     const executable = process.platform === 'win32'
       ? joinPath(unicodeInstallDir, path.basename(builtExecutable))
@@ -800,8 +800,8 @@ describe('build-sidecars cu-helper macOS gating', () => {
 describe.skipIf(!compiledSidecarSmokeEnabled || process.platform !== 'darwin')('staged cu-helper resource smoke', () => {
   it('loads optional cursor resources from a relocated staged app instead of the build tree', async context => {
     const exec = promisify(execFile)
-    const sourceApp = path.resolve(import.meta.dirname, '../src-tauri/binaries/cc-haha-computer-use.app')
-    const inner = path.join('Contents', 'MacOS', 'cc-haha-computer-use')
+    const sourceApp = path.resolve(import.meta.dirname, '../src-tauri/binaries/agentmates-computer-use.app')
+    const inner = path.join('Contents', 'MacOS', 'agentmates-computer-use')
     const { stdout: architectures } = await exec('/usr/bin/lipo', ['-archs', path.join(sourceApp, inner)])
     const hostArch = process.arch === 'arm64' ? 'arm64' : 'x86_64'
     if (!architectures.trim().split(/\s+/).includes(hostArch)) {
@@ -811,7 +811,7 @@ describe.skipIf(!compiledSidecarSmokeEnabled || process.platform !== 'darwin')('
     }
     const fixtureRoot = await mkdtemp(path.join(tmpdir(), 'cu-helper-staged-resources-'))
     try {
-      const app = path.join(fixtureRoot, 'cc-haha-computer-use.app')
+      const app = path.join(fixtureRoot, 'agentmates-computer-use.app')
       await cp(sourceApp, app, { recursive: true, verbatimSymlinks: true })
       const home = path.join(fixtureRoot, 'home')
       const config = path.join(fixtureRoot, 'config')
@@ -833,7 +833,7 @@ describe.skipIf(!compiledSidecarSmokeEnabled || process.platform !== 'darwin')('
       }
       expect(report.resourceDirectory).not.toBeNull()
       expect(await realpath(report.resourceDirectory!)).toBe(await realpath(path.join(
-        app, 'Contents', 'Resources', 'cu-helper_cc-haha-computer-use.bundle', 'LensSequence',
+        app, 'Contents', 'Resources', 'cu-helper_agentmates-computer-use.bundle', 'LensSequence',
       )))
       expect(Number.isInteger(report.frameCount)).toBe(true)
       expect(report.frameCount).toBeGreaterThanOrEqual(0)
@@ -846,7 +846,7 @@ describe.skipIf(!compiledSidecarSmokeEnabled || process.platform !== 'darwin')('
 
 /**
  * The adapters mode is the one launcher path no unit test can reach: nothing
- * imports `claude-sidecar.ts`, and its module body runs `runAdapters` before
+ * imports `agentmates-sidecar.ts`, and its module body runs `runAdapters` before
  * the rest of the file is evaluated. A `const` declared below that call sits in
  * its temporal dead zone, which crashed every adapter sidecar in the packaged
  * app while every other check stayed green — so this exercises the real binary.
@@ -860,7 +860,7 @@ describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar adapters mode', 
 
     // An isolated HOME/CLAUDE_CONFIG_DIR: the launcher reads adapters.json, and
     // this must never see the developer's real credentials.
-    const rootDir = await mkdtemp(joinPath(tmpdir(), 'cc-haha-adapters-smoke-'))
+    const rootDir = await mkdtemp(joinPath(tmpdir(), 'agentmates-adapters-smoke-'))
     const configDir = joinPath(rootDir, 'storage')
     try {
       const child = spawn(executable, ['adapters', '--app-root', repoRoot, ...args], {

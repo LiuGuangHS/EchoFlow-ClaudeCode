@@ -24,7 +24,7 @@ for (const startup of ['headless', 'desktop']) {
         const binding = resolveStorageBinding()
         const profileParent = process.platform === 'win32' ? process.env.APPDATA
           : process.platform === 'darwin' ? path.join(home, 'Library', 'Application Support') : process.env.XDG_CONFIG_HOME
-        const profile = path.join(profileParent, PRODUCT_IDENTITY.legacyDesktopPackageName)
+        const profile = path.join(profileParent, PRODUCT_IDENTITY.legacyDesktopNames[0])
         const external = path.join(home, 'mixed-external')
         const bytes = '{ "fixture":true, "future":{"keep":[1,2]} }\n'
         const preserved = new Map()
@@ -35,7 +35,7 @@ for (const startup of ['headless', 'desktop']) {
           preserved.set(file, raw)
           return file
         }
-        process.env.CC_HAHA_TRACE_DIR = path.dirname(await retain('trace/capture.jsonl'))
+        process.env.ECHOFLOW_TRACE_DIR = path.dirname(await retain('trace/capture.jsonl'))
         process.env.OPENAI_CODEX_OAUTH_FILE = await retain('oauth/token.json', '{"accessToken":"fixture-only","future":7}')
         await retain('oauth/foreign-account.json')
         process.env.CLAUDE_CODE_PLUGIN_CACHE_DIR = path.dirname(await retain('plugins/installed_plugins.json'))

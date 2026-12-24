@@ -1,10 +1,10 @@
 {
-  "name": "echoflow-code",
-  "productName": "EchoFlow Code",
+  "name": "@echoflow/agentmates-desktop",
+  "productName": "EchoFlow AgentMates",
   "private": true,
   "version": "0.8.0",
-  "description": "Desktop coding agent workbench for EchoFlow Code.",
-  "homepage": "https://github.com/LiuGuangHS/EchoFlow-ClaudeCode",
+  "description": "Desktop agent workbench for EchoFlow AgentMates.",
+  "homepage": "https://github.com/LiuGuangHS/EchoFlow-AgentMates",
   "author": {
     "name": "LiuGuangHS",
     "email": "zhijun2003@users.noreply.github.com"
@@ -13,14 +13,14 @@
   "main": "electron-dist/storage-validation.cjs",
   "build": {
     "appId": "com.echoflow.code.desktop",
-    "productName": "EchoFlow Code",
+    "productName": "EchoFlow AgentMates",
     "protocols": {
-      "name": "EchoFlow Code URL",
+      "name": "EchoFlow AgentMates URL",
       "schemes": [
         "echoflowcode"
       ]
     },
-    "artifactName": "EchoFlow-Code-${version}-${os}-${arch}.${ext}",
+    "artifactName": "EchoFlow-AgentMates-${version}-${os}-${arch}.${ext}",
     "asar": true,
     "asarUnpack": [
       "dist/**",
@@ -63,8 +63,8 @@
       "signIgnore": [
         "/Contents/Frameworks/.+\\.(?:pak|bin|dat|nib)$",
         "/Contents/Resources/.+\\.(?:asar|pak|bin|dat|icns|png|jpg|jpeg|gif|svg|ttf|woff|woff2)$",
-        "cc-haha-computer-use\\.app",
-        "claude-sidecar-[^/]+$"
+        "agentmates-computer-use\\.app",
+        "agentmates-sidecar-[^/]+$"
       ],
       "notarize": true
     },
@@ -79,7 +79,9 @@
         {
           "from": "src-tauri/binaries",
           "to": "installer-recovery",
-          "filter": ["installer-storage-recovery-*.exe"]
+          "filter": [
+            "installer-storage-recovery-*.exe"
+          ]
         }
       ]
     },
@@ -101,7 +103,7 @@
       {
         "provider": "github",
         "owner": "LiuGuangHS",
-        "repo": "EchoFlow-ClaudeCode"
+        "repo": "EchoFlow-AgentMates"
       }
     ]
   },

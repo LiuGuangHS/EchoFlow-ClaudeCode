@@ -5,6 +5,9 @@ import { createPrivateStorageTempDirectory } from '../../utils/cachePaths.js'
 import { dirname, extname, join, posix as posixPath, resolve, win32 as winPath } from 'node:path'
 import { promisify } from 'node:util'
 import { ApiError } from '../middleware/errorHandler.js'
+import { LEGACY_CU_HELPER_IDENTIFIERS } from '../../shared/brandCompatibility.js'
+import { PRODUCT_IDENTITY } from '../../utils/productIdentity.generated.js'
+
 
 const execFile = promisify(execFileCallback)
 const DEFAULT_TTL_MS = 30_000
@@ -583,8 +586,8 @@ async function defaultConvertIconToPng(iconPath: string, size: number): Promise<
 async function convertWindowsIconToPng(iconPath: string, outputPath: string): Promise<void> {
   const script = `
 Add-Type -AssemblyName System.Drawing
-$source = $env:CC_HAHA_ICON_SOURCE
-$output = $env:CC_HAHA_ICON_OUTPUT
+$source = $env:ECHOFLOW_ICON_SOURCE
+$output = $env:ECHOFLOW_ICON_OUTPUT
 $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($source)
 if ($null -eq $icon) { exit 2 }
 $bitmap = $icon.ToBitmap()
@@ -603,8 +606,8 @@ $icon.Dispose()
   ], {
     env: {
       ...process.env,
-      CC_HAHA_ICON_SOURCE: iconPath,
-      CC_HAHA_ICON_OUTPUT: outputPath,
+      ECHOFLOW_ICON_SOURCE: iconPath,
+      ECHOFLOW_ICON_OUTPUT: outputPath,
     },
     timeout: 5_000,
     windowsHide: true,
@@ -742,7 +745,7 @@ function assertSafeSystemOpen(target: ResolvedOpenPath): void {
  * in `.app` from being swept up with it.
  */
 function isHiddenApplication(application: NativeApplication): boolean {
-  if (application.bundleId === 'com.claude-code-haha.desktop') return true
+  if (application.bundleId === PRODUCT_IDENTITY.appId || application.bundleId === LEGACY_CU_HELPER_IDENTIFIERS.hostBundleId) return true
   return `${application.appPath}/`.includes('.app/Contents/')
 }
 

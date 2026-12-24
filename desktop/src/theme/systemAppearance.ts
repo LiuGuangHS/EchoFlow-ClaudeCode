@@ -19,6 +19,7 @@
  * `desktop/electron/services/nativeAppearance.ts` for why.
  */
 
+import { getLegacyDesktopStorageKeys } from '../../../src/shared/brandCompatibility'
 import {
   isDarkThemeMode,
   isLightThemeMode,
@@ -32,10 +33,10 @@ export type SystemAppearance = 'dark' | 'light'
 
 export const DARK_SCHEME_QUERY = '(prefers-color-scheme: dark)'
 
-export const THEME_STORAGE_KEY = 'echoflow-code-theme'
-export const FOLLOW_SYSTEM_THEME_STORAGE_KEY = 'echoflow-code-follow-system-theme'
-export const LIGHT_THEME_STORAGE_KEY = 'echoflow-code-light-theme'
-export const DARK_THEME_STORAGE_KEY = 'echoflow-code-dark-theme'
+export const THEME_STORAGE_KEY = 'agentmates-theme'
+export const FOLLOW_SYSTEM_THEME_STORAGE_KEY = 'agentmates-follow-system-theme'
+export const LIGHT_THEME_STORAGE_KEY = 'agentmates-light-theme'
+export const DARK_THEME_STORAGE_KEY = 'agentmates-dark-theme'
 
 export const DEFAULT_THEME: ThemeMode = 'white'
 export const DEFAULT_LIGHT_THEME: LightThemeMode = 'white'
@@ -118,7 +119,7 @@ export function subscribeSystemAppearance(
   return () => {}
 }
 
-export const THEME_PREFERENCES_STORAGE_KEY = 'echoflow-code-theme-preferences'
+export const THEME_PREFERENCES_STORAGE_KEY = 'agentmates-theme-preferences'
 export const THEME_MIRROR_KEYS = [
   THEME_STORAGE_KEY,
   LIGHT_THEME_STORAGE_KEY,
@@ -224,15 +225,37 @@ export function readThemeSnapshot(storage: StorageLike | null = getStorage()): T
   let rawRecord: string | null = null
   let recordReadable = false
   try {
-    if (storage) { rawRecord = storage.getItem(THEME_PREFERENCES_STORAGE_KEY); recordReadable = true }
+    if (storage) {
+      rawRecord = storage.getItem(THEME_PREFERENCES_STORAGE_KEY)
+      if (rawRecord === null) {
+        for (const legacyKey of getLegacyDesktopStorageKeys(THEME_PREFERENCES_STORAGE_KEY)) {
+          const legacy = storage.getItem(legacyKey)
+          if (legacy !== null) { rawRecord = legacy; break }
+        }
+      }
+      recordReadable = true
+    }
   } catch { /* A failed read is not a missing record. */ }
   let mirrorsReadable = !!storage
   const mirrors = THEME_MIRROR_KEYS.map(key => {
-    try { return storage?.getItem(key) ?? null } catch { mirrorsReadable = false; return null }
+    try {
+      return storage ? storage.getItem(key) : null
+    } catch { mirrorsReadable = false; return null }
+  }) as MirrorTuple
+  const displayMirrors = THEME_MIRROR_KEYS.map((key, index) => {
+    if (mirrors[index] !== null) return mirrors[index]
+    try {
+      if (!storage) return null
+      for (const legacyKey of getLegacyDesktopStorageKeys(key)) {
+        const legacy = storage.getItem(legacyKey)
+        if (legacy !== null) return legacy
+      }
+      return null
+    } catch { mirrorsReadable = false; return null }
   }) as MirrorTuple
   const snapshot: ThemeSnapshot = {
     rawRecord, recordStatus: 'missing', record: null, mirrors,
-    preferences: scalarPreferences(mirrors), persistence: null,
+    preferences: scalarPreferences(displayMirrors), persistence: null,
   }
   const blocked = (reason: Extract<ThemePersistenceResult, { status: 'blocked' }>['reason']) => {
     snapshot.persistence = { status: 'blocked', reason }

@@ -39,12 +39,12 @@ afterEach(async () => {
 
 function start(fetch: (req: Request, server: Bun.Server<undefined>) => Response | undefined | Promise<Response | undefined>): void {
   server = Bun.serve<undefined>({ hostname: '127.0.0.1', port: 0, fetch, websocket: { message() {} } })
-  const running = spawn(process.execPath, ['--no-env-file', join(repo, 'desktop/sidecars/claude-sidecar.ts'), 'adapters', '--app-root', repo, '--wechat'], {
+  const running = spawn(process.execPath, ['--no-env-file', join(repo, 'desktop/sidecars/agentmates-sidecar.ts'), 'adapters', '--app-root', repo, '--wechat'], {
     cwd: home,
     env: createSandboxedTestEnvironment(home, {
       CLAUDE_CONFIG_DIR: data,
-      CC_HAHA_MIGRATION_CONTROL: '1',
-      CC_HAHA_LOCAL_ACCESS_TOKEN: token,
+      ECHOFLOW_MIGRATION_CONTROL: '1',
+      ECHOFLOW_LOCAL_ACCESS_TOKEN: token,
       ADAPTER_SERVER_URL: `ws://${server.url.host}`,
       ADAPTER_DEFAULT_PROJECT_DIR: home,
       WECHAT_ACCOUNT_ID: 'fixture-account',

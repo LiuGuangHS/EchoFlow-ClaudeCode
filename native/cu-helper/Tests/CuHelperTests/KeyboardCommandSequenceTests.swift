@@ -1,6 +1,6 @@
 import XCTest
 
-@testable import cc_haha_computer_use
+@testable import agentmates_computer_use
 
 final class KeyboardCommandSequenceTests: XCTestCase {
     @MainActor

@@ -1,11 +1,12 @@
 import { Platform } from 'react-native'
 import { h5EntryUrl, type H5Location } from '../core/h5Session'
+import { readLegacyProductEnv } from '../../../src/shared/brandCompatibility'
 
 /**
  * 桌面服务端托管给手机浏览器的这份网页版（H5 构建，见 app.config.ts 的 withH5Build）。
  * 导出时 Expo 把这个公开变量内联进包里；开发用的 `bun run web` 预览和原生 App 都不是 H5。
  */
-export const isH5 = Platform.OS === 'web' && process.env.EXPO_PUBLIC_CC_HAHA_H5 === '1'
+export const isH5 = Platform.OS === 'web' && process.env.EXPO_PUBLIC_AGENTMATES_H5 === '1'
 
 export function h5Location(): H5Location {
   return { origin: window.location.origin, hostname: window.location.hostname }

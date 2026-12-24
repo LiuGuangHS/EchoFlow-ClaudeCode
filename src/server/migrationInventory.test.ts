@@ -70,7 +70,7 @@ test('unregistered descriptors, cwd, deleted files and mapped files in exactly t
 
 for (const launch of [
   '/app/EchoFlow Code Helper (Renderer)\0--type=renderer\0',
-  '/app/claude-sidecar-x86_64-pc-windows-msvc.exe\0server\0',
+  '/app/agentmates-sidecar-x86_64-pc-windows-msvc.exe\0server\0',
   '/usr/bin/bun\0/repo/adapters/slack/index.ts\0',
   '/usr/bin/bun\0/repo/src/entrypoints/cli.tsx\0',
   '/usr/bin/node\0/repo/src/server/index.ts\0',
@@ -211,7 +211,7 @@ test('Windows requires the native stdin transport, not a CIM/empty owner fallbac
     expect(request.version).toBe(1)
     expect(request.roots).toEqual([f.root])
     expect(request.ownedPids).toEqual([process.pid])
-    expect(request.ownerPatterns.some((pattern: string) => new RegExp(pattern, 'i').test('C:\\app\\claude-sidecar.exe'))).toBe(true)
+    expect(request.ownerPatterns.some((pattern: string) => new RegExp(pattern, 'i').test('C:\\app\\agentmates-sidecar.exe'))).toBe(true)
     // No generic OS command fallback may replace an incomplete native receipt.
     return { stdout: '{"version":1,"owners":[]}', stderr: '', pid: 7001 }
   }, run: async () => { throw new Error('unexpected CIM fallback') } })).rejects.toThrow('per-PID completeness')

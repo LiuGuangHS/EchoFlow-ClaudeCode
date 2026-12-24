@@ -105,7 +105,7 @@ describe('provider settings isolation', () => {
     `], {
       env: {
         HOME: tmpDir, PATH: process.env.PATH, XDG_DATA_HOME: path.join(tmpDir, 'data'),
-        CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1',
+        ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV: '1',
         CLAUDE_CLI_PATH: path.resolve(import.meta.dir, 'fixtures/mock-startup-exit-cli.ts'),
       },
       stdout: 'pipe', stderr: 'pipe',

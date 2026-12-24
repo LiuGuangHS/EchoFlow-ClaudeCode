@@ -1,8 +1,9 @@
 import { copyLegacyPreference } from '../lib/legacyPreferenceMigration'
+import { getLegacyDesktopStorageKeys } from '../../../src/shared/brandCompatibility'
 
 export type Locale = 'en' | 'zh' | 'zh-TW' | 'jp' | 'kr'
 
-export const LOCALE_STORAGE_KEY = 'cc-haha-locale'
+export const LOCALE_STORAGE_KEY = 'agentmates-locale'
 
 const VALID_LOCALES: readonly Locale[] = ['en', 'zh', 'zh-TW', 'jp', 'kr']
 const DOCUMENT_LANG: Record<Locale, string> = {
@@ -68,11 +69,13 @@ export function resolveSupportedLocale(languageTags: readonly string[]): Locale 
 }
 
 export function migrateLegacyLocalePreference(storage: Pick<Storage, 'getItem' | 'setItem'>): boolean {
-  return copyLegacyPreference(storage, LOCALE_STORAGE_KEY, (version) => {
-    // Schema 9 repairs the prefix rename, including already-upgraded schema 8.
-    if (version >= 9) return null
-    const legacy = storage.getItem('echoflow-code-locale')
-    return isLocale(legacy) ? legacy : null
+  const legacyKeys = getLegacyDesktopStorageKeys(LOCALE_STORAGE_KEY)
+  return copyLegacyPreference(storage, LOCALE_STORAGE_KEY, () => {
+    for (const key of legacyKeys) {
+      const value = storage.getItem(key)
+      if (isLocale(value)) return value
+    }
+    return null
   })
 }
 

@@ -1,6 +1,7 @@
 import type { MobileActivity } from './dashboard'
 import type { Preferences } from '../state/preferences'
 import { isQuietTime } from '../state/preferences'
+import { CURRENT_PUSH_CATEGORIES, LEGACY_PUSH_CATEGORY_ALIASES } from '../../../src/shared/brandCompatibility'
 
 const SIMPLE_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode', 'ComputerUse'])
 const FILE_EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'NotebookEdit'])
@@ -47,9 +48,13 @@ export type NotificationEvent = {
   kind: 'decision' | 'completed' | 'error'
   toolName?: string
   preview: string
-  category: 'cchahaTool' | 'cchahaDecision' | 'cchahaResult'
+  category: 'agentmatesTool' | 'agentmatesDecision' | 'agentmatesResult'
   key: string
 }
+export function normalizeNotificationCategory(category: string): NotificationEvent['category'] {
+  return (LEGACY_PUSH_CATEGORY_ALIASES[category] ?? category) as NotificationEvent['category']
+}
+
 export function notificationEvents(
   previous: MobileActivity[] | null,
   current: MobileActivity[],
@@ -81,8 +86,8 @@ export function notificationEvents(
           ),
           category:
             item.toolName && !SIMPLE_TOOLS.has(item.toolName)
-              ? 'cchahaTool'
-              : 'cchahaDecision',
+              ? 'agentmatesTool'
+              : 'agentmatesDecision',
           key: `${item.id}:decision:${item.requestId ?? ''}`,
         } satisfies NotificationEvent,
       ]
@@ -98,7 +103,7 @@ export function notificationEvents(
           sessionId: item.id,
           kind: 'error',
           preview: NOTIFICATION_COPY.stalled,
-          category: 'cchahaResult',
+          category: 'agentmatesResult',
           key: `${item.id}:stalled:${item.lastProgressAt ?? ''}`,
         } satisfies NotificationEvent,
       ]
@@ -113,7 +118,7 @@ export function notificationEvents(
           sessionId: item.id,
           kind: 'error',
           preview: NOTIFICATION_COPY.failed,
-          category: 'cchahaResult',
+          category: 'agentmatesResult',
           key: `${item.id}:error`,
         } satisfies NotificationEvent,
       ]
@@ -131,7 +136,7 @@ export function notificationEvents(
           sessionId: item.id,
           kind: 'completed',
           preview: NOTIFICATION_COPY.completed,
-          category: 'cchahaResult',
+          category: 'agentmatesResult',
           key: `${item.id}:completed:${item.completedAt}`,
         } satisfies NotificationEvent,
       ]

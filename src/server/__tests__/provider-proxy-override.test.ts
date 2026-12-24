@@ -149,8 +149,8 @@ describe('per-provider proxy override', () => {
 
   describe('providers index normalization', () => {
     test('a legacy index without proxy fields loads unchanged', async () => {
-      const ccHahaDir = getEchoFlowInternalDir(tmpDir)
-      await fs.mkdir(ccHahaDir, { recursive: true })
+      const internalDir = getEchoFlowInternalDir(tmpDir)
+      await fs.mkdir(internalDir, { recursive: true })
       const legacy = {
         schemaVersion: 8,
         activeId: 'legacy-provider',
@@ -165,7 +165,7 @@ describe('per-provider proxy override', () => {
         }],
         providerOrder: ['legacy-provider'],
       }
-      await fs.writeFile(path.join(ccHahaDir, 'providers.json'), JSON.stringify(legacy))
+      await fs.writeFile(path.join(internalDir, 'providers.json'), JSON.stringify(legacy))
 
       const svc = new ProviderService()
       const provider = await svc.getProvider('legacy-provider')

@@ -1,3 +1,4 @@
+import { INTERMEDIATE_DESKTOP_STORAGE_KEYS } from '../../../src/shared/brandCompatibility'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { CHAT_APPEARANCE_STORAGE_KEY, DEFAULT_CHAT_APPEARANCE, getChatAppearanceStyle, migrateChatAppearance, normalizeChatAppearance, persistChatAppearance, readChatAppearance } from './chatAppearance'
 import { runDesktopPersistenceMigrations } from './persistenceMigrations'
@@ -44,7 +45,7 @@ describe('chat appearance preferences', () => {
 
   it('reads the migrated v0.7.4 font, size and width and retains its unknown fields on edits', () => {
     const legacy = JSON.stringify({ version: 1, font: 'serif', fontSize: 18, width: 'wide', extra: { keep: true } })
-    localStorage.setItem('echoflow-code-chat-appearance', legacy)
+    localStorage.setItem(INTERMEDIATE_DESKTOP_STORAGE_KEYS.chatAppearance, legacy)
 
     runDesktopPersistenceMigrations()
 
@@ -53,7 +54,7 @@ describe('chat appearance preferences', () => {
     expect(JSON.parse(localStorage.getItem(CHAT_APPEARANCE_STORAGE_KEY)!)).toEqual({
       version: 1, font: 'serif', fontSize: 20, width: 'wide', extra: { keep: true },
     })
-    expect(localStorage.getItem('echoflow-code-chat-appearance')).toBe(legacy)
+    expect(localStorage.getItem(INTERMEDIATE_DESKTOP_STORAGE_KEYS.chatAppearance)).toBe(legacy)
   })
 
   it('preserves future schemas through reads, migrations and user changes', () => {

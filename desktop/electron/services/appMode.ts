@@ -5,6 +5,7 @@ import process from 'node:process'
 import type { AppModeConfig, AppModeSetInput } from '../../src/lib/desktopHost/types'
 import { getDefaultEchoFlowConfigDir, resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
 import { hasExternalDesktopStorageControls } from './desktopStorageProvenance'
+import { deleteEnvWithLegacy } from '../../../src/shared/brandCompatibility'
 
 const APP_MODE_FILE = 'app-mode.json'
 
@@ -97,7 +98,7 @@ function externallyControlled(env: NodeJS.ProcessEnv): boolean {
 // Retire old mode flags, but keep the complete root through relaunch/updater.
 // An old profile is no longer a hidden locator for custom storage.
 export function clearAppManagedPortableEnv(env: NodeJS.ProcessEnv = process.env): void {
-  delete env.CC_HAHA_APP_PORTABLE_DIR
+  deleteEnvWithLegacy(env, 'APP_PORTABLE_DIR')
   delete env.ECHOFLOW_APP_PORTABLE_DIR
 }
 

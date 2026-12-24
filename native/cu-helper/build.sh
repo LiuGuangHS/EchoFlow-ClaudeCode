@@ -6,18 +6,18 @@
 #
 # Env overrides:
 #   CU_HELPER_IDENTITY   (default: auto -> 'Apple Development: ...' if found, else 'cu-helper-dev')
-#   CU_HELPER_BUNDLE_ID  (default: dev.cchaha.cu-helper)  # constant => stable TCC row
+#   CU_HELPER_BUNDLE_ID  (default: dev.cchaha.cu-helper, frozen TCC identity)  # constant => stable TCC row
 #   CU_HELPER_ARCH       (default: current machine arch; arm64 or x86_64)
 #   CU_HELPER_TIMESTAMP_MODE
 #                        (default: auto; secure for Developer ID, none for local development)
-#   CC_HAHA_LOCAL_UNSIGNED_BUILD=1
+#   ECHOFLOW_LOCAL_UNSIGNED_BUILD=1
 #                        Local desktop packaging only: permits the explicit
 #                        build-wide identity '-' (Computer Use is unavailable).
 #   ECHOFLOW_MACOS_SIGNING_MODE=unsigned
 #                        Explicit unsigned releases also permit '-' in CI;
 #                        runtime attestation still rejects Computer Use.
 #
-# Output: prints "built: <arch-specific abs path>/cc-haha-computer-use.app"
+# Output: prints "built: <arch-specific abs path>/agentmates-computer-use.app"
 #
 # Stable-identity contract: same cert + same --identifier on every build,
 # --options runtime, a secure timestamp for Developer ID distribution.
@@ -104,7 +104,7 @@ preflight() {
 # 2. Resolve a STABLE signing identity.
 #
 #    Priority:
-#      a) $CC_HAHA_SIGN_IDENTITY (shared host/sidecar/helper build identity)
+#      a) $ECHOFLOW_SIGN_IDENTITY (shared host/sidecar/helper build identity)
 #      b) $CU_HELPER_IDENTITY (legacy helper-only override for direct builds)
 #      c) the first 'Developer ID Application: ...' identity (release/CI)
 #      d) the first real 'Apple Development: ...' identity in the keychain
@@ -189,18 +189,20 @@ resolve_identity() {
   #     every call (see desktop/scripts/sign-identity.ts). It deliberately wins
   #     over the legacy helper-only variable so stale shell state cannot split a
   #     signed app across two certificates.
-  if [ -n "${CC_HAHA_SIGN_IDENTITY:-}" ]; then
-    SIGN_IDENTITY="$CC_HAHA_SIGN_IDENTITY"
+  local env_sign_identity="${ECHOFLOW_SIGN_IDENTITY:-}"
+  local env_local_unsigned="${ECHOFLOW_LOCAL_UNSIGNED_BUILD:-}"
+  if [ -n "$env_sign_identity" ]; then
+    SIGN_IDENTITY="$env_sign_identity"
     if [ "$SIGN_IDENTITY" = "-" ]; then
       if [ "${ECHOFLOW_MACOS_SIGNING_MODE:-}" != "unsigned" ]; then
-        if [ "${CC_HAHA_LOCAL_UNSIGNED_BUILD:-}" != "1" ] \
+        if [ "$env_local_unsigned" != "1" ] \
           || [ "${CI:-}" = "true" ] || [ "${CI:-}" = "1" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
           die "Ad-hoc signing requires explicit local unsigned packaging or an unsigned release mode."
         fi
       fi
       log "warning: ad-hoc helper build; Computer Use is unavailable without a shared signing certificate."
     fi
-    log "identity: $SIGN_IDENTITY (from CC_HAHA_SIGN_IDENTITY)"
+    log "identity: $SIGN_IDENTITY (from ECHOFLOW_SIGN_IDENTITY)"
     return 0
   fi
 
@@ -323,9 +325,9 @@ resolve_build_paths() {
     --scratch-path "$SWIFT_SCRATCH_PATH" \
     --show-bin-path)"
   [ -n "$BIN_DIR" ] || die "swift build --show-bin-path returned an empty path for $ARCH"
-  BIN_PATH="$BIN_DIR/cc-haha-computer-use"
-  APP_PATH="$BIN_DIR/cc-haha-computer-use.app"
-  RESOURCE_BUNDLE_PATH="$BIN_DIR/cu-helper_cc-haha-computer-use.bundle"
+  BIN_PATH="$BIN_DIR/agentmates-computer-use"
+  APP_PATH="$BIN_DIR/agentmates-computer-use.app"
+  RESOURCE_BUNDLE_PATH="$BIN_DIR/cu-helper_agentmates-computer-use.bundle"
 }
 
 build() {
@@ -455,7 +457,7 @@ wrap_app() {
   rm -rf "$APP_PATH"
   mkdir -p "$APP_PATH/Contents/MacOS" "$APP_PATH/Contents/Resources"
 
-  cp "$BIN_PATH" "$APP_PATH/Contents/MacOS/cc-haha-computer-use"
+  cp "$BIN_PATH" "$APP_PATH/Contents/MacOS/agentmates-computer-use"
 
   [ -f "$PKG_DIR/Info.plist" ] || die "Info.plist not found at $PKG_DIR/Info.plist (needed for the .app bundle)."
   cp "$PKG_DIR/Info.plist" "$APP_PATH/Contents/Info.plist"
@@ -466,7 +468,7 @@ wrap_app() {
   # NOT also put it in MacOS/ — a nested .bundle there breaks codesign with an
   # "In subcomponent" error. The optional sequence may contain only its README;
   # missing PNGs are supported, a missing declared build resource is not.
-  local res_bundle="${RESOURCE_BUNDLE_PATH:-$BUILD_DIR/$BUILD_CONFIG/cu-helper_cc-haha-computer-use.bundle}"
+  local res_bundle="${RESOURCE_BUNDLE_PATH:-$BUILD_DIR/$BUILD_CONFIG/cu-helper_agentmates-computer-use.bundle}"
   copy_cursor_resources "$res_bundle" "$APP_PATH"
 
   # Sign the WHOLE bundle with the SAME stable identity + hardened runtime.
@@ -506,9 +508,9 @@ verify_relocated_cursor_resources() (
 
   # The subshell isolates this variable. Bash 3 unwinds function-local variables
   # before an EXIT trap after die(), so it must remain available for cleanup.
-  probe_root="$(mktemp -d "${TMPDIR:-/tmp}/cc-haha-cursor-probe.XXXXXX")"
+  probe_root="$(mktemp -d "${TMPDIR:-/tmp}/agentmates-cursor-probe.XXXXXX")"
   trap 'rm -rf "$probe_root"' EXIT
-  local probe_app="$probe_root/cc-haha-computer-use.app"
+  local probe_app="$probe_root/agentmates-computer-use.app"
   local report="$probe_root/resources.json"
   cp -R "$APP_PATH" "$probe_app"
   mkdir -p "$probe_root/home" "$probe_root/config" "$probe_root/tmp"
@@ -518,7 +520,7 @@ verify_relocated_cursor_resources() (
     CFFIXED_USER_HOME="$probe_root/home" \
     CLAUDE_CONFIG_DIR="$probe_root/config" \
     TMPDIR="$probe_root/tmp/" \
-    "$probe_app/Contents/MacOS/cc-haha-computer-use" --probe-cursor-resources >"$report"; then
+    "$probe_app/Contents/MacOS/agentmates-computer-use" --probe-cursor-resources >"$report"; then
     die "Cursor resource probe failed for relocated helper $probe_app"
   fi
 
@@ -527,7 +529,7 @@ verify_relocated_cursor_resources() (
     || die "Cursor resource probe did not report a resourceDirectory"
   resource_directory="$(cd "$resource_directory" 2>/dev/null && pwd -P)" \
     || die "Cursor resource probe reported an unreadable resourceDirectory"
-  local expected_directory="$probe_app/Contents/Resources/cu-helper_cc-haha-computer-use.bundle/LensSequence"
+  local expected_directory="$probe_app/Contents/Resources/cu-helper_agentmates-computer-use.bundle/LensSequence"
   [ -d "$expected_directory" ] || die "Cursor resource probe package is missing $expected_directory"
   expected_directory="$(cd "$expected_directory" && pwd -P)"
   local canonical_app
@@ -555,7 +557,7 @@ main() {
 
   # The ONE machine-readable line on STDOUT — the .app BUNDLE path. The caller
   # (build-sidecars.ts) copies the whole .app; the runtime resolver
-  # (cuHelperBridge.ts) targets <app>/Contents/MacOS/cc-haha-computer-use.
+  # (cuHelperBridge.ts) targets <app>/Contents/MacOS/agentmates-computer-use.
   printf 'built: %s\n' "$APP_PATH"
 }
 

@@ -66,12 +66,12 @@ export const DESKTOP_UI_SMOKE_ATTENTION_PROBE =
 
 export function buildDesktopUiSmokeBootstrap(sessionId: string) {
   return [
-    `localStorage.setItem('cc-haha-locale', ${JSON.stringify(DESKTOP_UI_SMOKE_LOCALE)})`,
-    `localStorage.setItem('cc-haha-open-tabs', ${JSON.stringify(JSON.stringify({
+    `localStorage.setItem('agentmates-locale', ${JSON.stringify(DESKTOP_UI_SMOKE_LOCALE)})`,
+    `localStorage.setItem('agentmates-open-tabs', ${JSON.stringify(JSON.stringify({
       openTabs: [{ sessionId, title: 'Desktop UI Smoke', type: 'session' }],
       activeTabId: sessionId,
     }))})`,
-    `localStorage.removeItem('cc-haha-session-runtime')`,
+    `localStorage.removeItem('agentmates-session-runtime')`,
   ].join(';')
 }
 
@@ -197,7 +197,7 @@ export async function executeDeterministicDesktopSmoke(
     seedProviders: false,
     envOverrides: {
       CLAUDE_CLI_PATH: resolve(rootDir, MOCK_CLI),
-      CC_HAHA_DISABLE_TERMINAL_SHELL_ENV: '1',
+      ECHOFLOW_DISABLE_TERMINAL_SHELL_ENV: '1',
       MOCK_SDK_TEAM_WORKER_AUDIT: join(workRoot, 'team-worker-audit.jsonl'),
     },
   })

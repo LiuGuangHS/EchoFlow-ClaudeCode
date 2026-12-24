@@ -1,3 +1,4 @@
+import { getLegacyDesktopStorageKeys, LEGACY_DESKTOP_STORAGE_SOURCE_MAP } from '../../../src/shared/brandCompatibility'
 import { DARK_THEME_MODES, LIGHT_THEME_MODES, THEME_MODES } from '../types/settings'
 import { migrateLegacyLocalePreference } from '../i18n/locale'
 import {
@@ -28,6 +29,7 @@ import {
   DESKTOP_PERSISTENCE_VERSION_KEY,
   copyLegacyPreference,
   LegacyCopyBlockedError,
+  readDesktopPersistenceVersion,
 } from './legacyPreferenceMigration'
 
 export { CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION, DESKTOP_PERSISTENCE_VERSION_KEY }
@@ -43,24 +45,11 @@ type DesktopMigrationReport = {
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
-const TAB_STORAGE_KEY = 'cc-haha-open-tabs'
-const SESSION_RUNTIME_STORAGE_KEY = 'cc-haha-session-runtime'
-const THEME_STORAGE_KEY = 'cc-haha-theme'
-const FOLLOW_SYSTEM_THEME_STORAGE_KEY = 'cc-haha-follow-system-theme'
-const LIGHT_THEME_STORAGE_KEY = 'cc-haha-light-theme'
-const DARK_THEME_STORAGE_KEY = 'cc-haha-dark-theme'
-const LOCALE_STORAGE_KEY = 'cc-haha-locale'
-const ACTIVE_SETTINGS_TAB_STORAGE_KEY = 'cc-haha-active-settings-tab'
-// v0.7.4 and the builds that followed stored open tabs and per-session
-// runtime choices under the old product prefix. The key rename shipped
-// without a forward copy, so upgrading silently dropped both. `main.tsx`
-// runs these migrations synchronously before any store hydrates; copy only
-// when the current key is missing, never overwrite a newer value, and never
-// remove the legacy source so a downgrade can still read it.
-const LEGACY_STORAGE_RULES = [
-  { targetKey: TAB_STORAGE_KEY, sourceKeys: ['echoflow-code-open-tabs'] },
-  { targetKey: SESSION_RUNTIME_STORAGE_KEY, sourceKeys: ['echoflow-code-session-runtime'] },
-] as const
+const TAB_STORAGE_KEY = 'agentmates-open-tabs'
+const SESSION_RUNTIME_STORAGE_KEY = 'agentmates-session-runtime'
+const LOCALE_STORAGE_KEY = 'agentmates-locale'
+const SIDEBAR_WIDTH_STORAGE_KEY = 'agentmates-sidebar-width'
+const OPEN_TARGET_PREFERENCES_STORAGE_KEY = 'agentmates-open-target-preferences'
 // Schema 6 retired the standalone Trace page: its list tab, its per-session
 // tabs and its Settings rail entry. Per-session traces now live in the chat's
 // 轨迹 view, so a trace tab reopens as that session's chat tab.
@@ -190,7 +179,6 @@ function migrateActiveSettingsTab(storage: StorageLike, report: DesktopMigration
   // The step keeps its slot (and its key/params) for older installs.
   void storage
   void report
-  void ACTIVE_SETTINGS_TAB_STORAGE_KEY
 }
 
 function migrateSessionRuntime(storage: StorageLike, report: DesktopMigrationReport): void {
@@ -407,11 +395,24 @@ function getDefaultStorage(): StorageLike | null {
 
 // The workspace bridge imports uiStore before main.tsx runs migrations, so
 // the store also calls this step before hydrating its width.
+function readFirstLegacy(storage: Pick<Storage, 'getItem'>, targetKey: string, validate?: (value: string | null) => string | null): string | null {
+  for (const key of getLegacyDesktopStorageKeys(targetKey)) {
+    const value = storage.getItem(key)
+    if (validate) {
+      const checked = validate(value)
+      if (checked !== null) return checked
+      continue
+    }
+    if (value !== null) return value
+  }
+  return null
+}
+
 export function migrateLegacySidebarWidth(storage: Pick<Storage, 'getItem' | 'setItem'>): boolean {
-  return copyLegacyPreference(storage, 'cc-haha-sidebar-width', (version) => {
-    if (version >= 9) return null
-    const legacy = storage.getItem('echoflow-code-sidebar-width')
-    return legacy !== null && Number.isFinite(Number(legacy)) && Number(legacy) > 0 ? legacy : null
+  return copyLegacyPreference(storage, SIDEBAR_WIDTH_STORAGE_KEY, () => {
+    return readFirstLegacy(storage, SIDEBAR_WIDTH_STORAGE_KEY, (legacy) => (
+      legacy !== null && Number.isFinite(Number(legacy)) && Number(legacy) > 0 ? legacy : null
+    ))
   })
 }
 
@@ -425,73 +426,89 @@ export function runDesktopPersistenceMigrations(storage: StorageLike | null = ge
   }
   let previousVersion: string | null
   try {
-    previousVersion = storage.getItem(DESKTOP_PERSISTENCE_VERSION_KEY)
+    previousVersion = readDesktopPersistenceVersion(storage)
     if (Number(previousVersion) > CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION) {
       report.status = 'unsupported'
       report.unsupportedKeys.push(DESKTOP_PERSISTENCE_VERSION_KEY)
       return report
     }
   } catch {
-    // An unreadable schema blocks all other reads and every mutation.
     report.failedKeys.push(DESKTOP_PERSISTENCE_VERSION_KEY)
     report.blockedKeys.push(DESKTOP_PERSISTENCE_VERSION_KEY)
     return report
   }
 
-  // Forward-copy the pre-rename keys before any tab/runtime migration reads
-  // them, so the copy is normalized by the steps below exactly like a normal
-  // install.
-  for (const rule of LEGACY_STORAGE_RULES) {
-    runMigrationStep(report, rule.targetKey, () => {
-      if (copyLegacyPreference(storage, rule.targetKey, () => {
-        const sourceKey = rule.sourceKeys.find(key => storage.getItem(key) !== null)
-        return sourceKey ? storage.getItem(sourceKey) : null
-      })) report.migratedKeys.push(rule.targetKey)
-      if (rule.targetKey === TAB_STORAGE_KEY) migrateTabs(storage, report)
+  for (const targetKey of [TAB_STORAGE_KEY, SESSION_RUNTIME_STORAGE_KEY]) {
+    runMigrationStep(report, targetKey, () => {
+      if (copyLegacyPreference(storage, targetKey, () => readFirstLegacy(storage, targetKey))) {
+        report.migratedKeys.push(targetKey)
+      }
+      if (targetKey === TAB_STORAGE_KEY) migrateTabs(storage, report)
       else migrateSessionRuntime(storage, report)
     })
   }
-  runMigrationStep(report, ACTIVE_SETTINGS_TAB_STORAGE_KEY, () => migrateActiveSettingsTab(storage, report))
-  // Copy legacy appearance values before normalizing only the current keys.
-  // Legacy bytes remain intact for downgrade and recovery.
+  runMigrationStep(report, 'agentmates-active-settings-tab', () => {
+    if (copyLegacyPreference(storage, 'agentmates-active-settings-tab', () => readFirstLegacy(storage, 'agentmates-active-settings-tab'))) {
+      report.migratedKeys.push('agentmates-active-settings-tab')
+    }
+    migrateActiveSettingsTab(storage, report)
+  })
+
+  // Copy legacy workspace document before normalizing it, so pre-rename workspace
+  // layouts survive under the current workspace key.
+  runMigrationStep(report, WORKSPACE_STORAGE_KEY, () => {
+    if (copyLegacyPreference(storage, WORKSPACE_STORAGE_KEY, () => readFirstLegacy(storage, WORKSPACE_STORAGE_KEY))) {
+      report.migratedKeys.push(WORKSPACE_STORAGE_KEY)
+    }
+    migrateWorkspaceState(storage, report)
+  })
+
+  // Theme domain: copy legacy record + scalar mirrors first (unless a current
+  // theme record already exists, which owns authority), then run normal theme
+  // normalization and record/mirror sync.
   const themeSnapshot = readThemeSnapshot(storage)
   if (themeSnapshot.recordStatus === 'missing' && themeSnapshot.persistence?.status !== 'blocked') {
-    for (const [legacyKey, currentKey, allowed] of [
-      [THEME_STORAGE_KEY, CURRENT_THEME_STORAGE_KEY, THEME_MODES],
-      [FOLLOW_SYSTEM_THEME_STORAGE_KEY, CURRENT_FOLLOW_SYSTEM_THEME_STORAGE_KEY, ['0', '1']],
-      [LIGHT_THEME_STORAGE_KEY, CURRENT_LIGHT_THEME_STORAGE_KEY, LIGHT_THEME_MODES],
-      [DARK_THEME_STORAGE_KEY, CURRENT_DARK_THEME_STORAGE_KEY, DARK_THEME_MODES],
+    const legacyRecordKeys = getLegacyDesktopStorageKeys(THEME_PREFERENCES_STORAGE_KEY)
+    runMigrationStep(report, THEME_PREFERENCES_STORAGE_KEY, () => {
+      if (copyLegacyPreference(storage, THEME_PREFERENCES_STORAGE_KEY, () => {
+        for (const key of legacyRecordKeys) {
+          const raw = storage.getItem(key)
+          if (raw !== null) return raw
+        }
+        return null
+      })) report.migratedKeys.push(THEME_PREFERENCES_STORAGE_KEY)
+    })
+    for (const [currentKey, allowed] of [
+      [CURRENT_THEME_STORAGE_KEY, THEME_MODES],
+      [CURRENT_FOLLOW_SYSTEM_THEME_STORAGE_KEY, ['0', '1']],
+      [CURRENT_LIGHT_THEME_STORAGE_KEY, LIGHT_THEME_MODES],
+      [CURRENT_DARK_THEME_STORAGE_KEY, DARK_THEME_MODES],
     ] as const) {
       runMigrationStep(report, currentKey, () => {
-        if (copyLegacyPreference(storage, currentKey, (version) => version < 8 ? storage.getItem(legacyKey) : null)) {
+        if (copyLegacyPreference(storage, currentKey, () => readFirstLegacy(storage, currentKey))) {
           report.migratedKeys.push(currentKey)
         }
         migrateThemeKey(storage, currentKey, allowed, report)
       })
     }
   } else {
-    // Present/unreadable authority or incomplete mirrors reserve the whole theme domain.
     const keys = themeSnapshot.recordStatus === 'unsupported' ? report.unsupportedKeys
       : themeSnapshot.recordStatus === 'unreadable' ? report.failedKeys
       : themeSnapshot.persistence?.status === 'blocked' ? report.blockedKeys
       : report.unchangedKeys
     keys.push(THEME_PREFERENCES_STORAGE_KEY)
   }
+
   runMigrationStep(report, LOCALE_STORAGE_KEY, () => {
     if (migrateLegacyLocalePreference(storage)) report.migratedKeys.push(LOCALE_STORAGE_KEY)
     normalizeEnumKey(storage, LOCALE_STORAGE_KEY, SUPPORTED_LOCALES, report)
   })
-  runMigrationStep(report, 'cc-haha-sidebar-width', () => {
-    if (migrateLegacySidebarWidth(storage)) report.migratedKeys.push('cc-haha-sidebar-width')
+  runMigrationStep(report, SIDEBAR_WIDTH_STORAGE_KEY, () => {
+    if (migrateLegacySidebarWidth(storage)) report.migratedKeys.push(SIDEBAR_WIDTH_STORAGE_KEY)
   })
-  for (const [sourceKey, targetKey] of [
-    ['echoflow-code-chat-appearance', CHAT_APPEARANCE_STORAGE_KEY],
-    ['echoflow-code-app-zoom', APP_ZOOM_STORAGE_KEY],
-    ['echoflow-code-open-target-preferences', 'cc-haha-open-target-preferences'],
-  ] as const) {
+  for (const targetKey of [CHAT_APPEARANCE_STORAGE_KEY, APP_ZOOM_STORAGE_KEY, OPEN_TARGET_PREFERENCES_STORAGE_KEY]) {
     runMigrationStep(report, targetKey, () => {
-      // Schema 9 predates these copies; retain their existing per-key boundaries.
-      if (copyLegacyPreference(storage, targetKey, () => storage.getItem(sourceKey))) {
+      if (copyLegacyPreference(storage, targetKey, () => readFirstLegacy(storage, targetKey))) {
         report.migratedKeys.push(targetKey)
       }
       if (targetKey === APP_ZOOM_STORAGE_KEY) normalizeAppZoomKey(storage, report)
@@ -507,9 +524,6 @@ export function runDesktopPersistenceMigrations(storage: StorageLike | null = ge
       }
     })
   }
-  runMigrationStep(report, WORKSPACE_STORAGE_KEY, () => migrateWorkspaceState(storage, report))
-  // Schema 7 adds an opt-in power preference. Old installs stay off; upgrades
-  // preserve either explicit choice and normalize incomplete/invalid values.
   runMigrationStep(report, PREVENT_SLEEP_STORAGE_KEY, () => {
     const stored = storage.getItem(PREVENT_SLEEP_STORAGE_KEY)
     if (stored !== '0' && stored !== '1') {
@@ -517,6 +531,21 @@ export function runDesktopPersistenceMigrations(storage: StorageLike | null = ge
       report.migratedKeys.push(PREVENT_SLEEP_STORAGE_KEY)
     }
   })
+  // Remaining renamed preferences (agentmates-*): copy from legacy keys without overwriting current values.
+  const handledKeys = new Set<string>([
+    TAB_STORAGE_KEY, SESSION_RUNTIME_STORAGE_KEY, 'agentmates-active-settings-tab', WORKSPACE_STORAGE_KEY,
+    THEME_PREFERENCES_STORAGE_KEY, CURRENT_THEME_STORAGE_KEY, CURRENT_FOLLOW_SYSTEM_THEME_STORAGE_KEY,
+    CURRENT_LIGHT_THEME_STORAGE_KEY, CURRENT_DARK_THEME_STORAGE_KEY, LOCALE_STORAGE_KEY, SIDEBAR_WIDTH_STORAGE_KEY,
+    CHAT_APPEARANCE_STORAGE_KEY, APP_ZOOM_STORAGE_KEY, OPEN_TARGET_PREFERENCES_STORAGE_KEY,
+  ])
+  for (const targetKey of Object.keys(LEGACY_DESKTOP_STORAGE_SOURCE_MAP)) {
+    if (handledKeys.has(targetKey)) continue
+    runMigrationStep(report, targetKey, () => {
+      if (copyLegacyPreference(storage, targetKey, () => readFirstLegacy(storage, targetKey))) {
+        report.migratedKeys.push(targetKey)
+      }
+    })
+  }
   // A per-key copy is not a multi-key transaction; uncertain completion blocks the promise.
   const incomplete = new Set([...report.failedKeys, ...report.blockedKeys, ...report.unsupportedKeys])
   report.migratedKeys = [...new Set(report.migratedKeys)].filter(key => !incomplete.has(key))

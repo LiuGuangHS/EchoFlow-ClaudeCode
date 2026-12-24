@@ -10,7 +10,7 @@ import { readTabBehavior, tabExtensions, unsupportedTabLayout } from '../lib/tab
 import { CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION, DESKTOP_PERSISTENCE_VERSION_KEY } from '../lib/legacyPreferenceMigration'
 import { useUIStore } from './uiStore'
 
-const TAB_STORAGE_KEY = 'cc-haha-open-tabs'
+const TAB_STORAGE_KEY = 'agentmates-open-tabs'
 const MAX_CLOSED_SESSION_TABS = 10
 // Session ids are never reused, so a deleted one can be kept out of the closed
 // list for the life of the page. Delete flows close the tab after deleting.

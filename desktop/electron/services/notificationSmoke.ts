@@ -4,6 +4,7 @@ import {
   sendDesktopNotification,
   type ElectronNotificationConstructor,
 } from './notifications'
+import { readEnvWithLegacy } from '../../../src/shared/brandCompatibility'
 
 const DEFAULT_DELAY_MS = 2500
 const MAX_DELAY_MS = 60_000
@@ -72,7 +73,7 @@ export function appendNotificationSmokeLog(logPath: string, event: NotificationS
 }
 
 export function logNotificationSmokeRendererAck(env: NodeJS.ProcessEnv, payload: unknown): boolean {
-  const logPath = env.CC_HAHA_ELECTRON_NOTIFICATION_SMOKE_LOG?.trim()
+  const logPath = readEnvWithLegacy(env, 'ELECTRON_NOTIFICATION_SMOKE_LOG')?.trim()
   if (!logPath) return false
   appendNotificationSmokeLog(logPath, {
     event: 'renderer_ack',
@@ -95,14 +96,14 @@ export function scheduleNotificationSmoke({
   setTimer?: NotificationSmokeTimer
   writeLog?: NotificationSmokeLogWriter
 }): boolean {
-  const sessionId = env.CC_HAHA_ELECTRON_NOTIFICATION_SMOKE_SESSION_ID?.trim()
+  const sessionId = readEnvWithLegacy(env, 'ELECTRON_NOTIFICATION_SMOKE_SESSION_ID')?.trim()
   if (!sessionId) return false
 
-  const title = env.CC_HAHA_ELECTRON_NOTIFICATION_SMOKE_TITLE?.trim() || 'EchoFlow Code notification smoke'
-  const body = env.CC_HAHA_ELECTRON_NOTIFICATION_SMOKE_BODY?.trim() || 'Click to return to the target session.'
-  const delayMs = parseNotificationSmokeDelay(env.CC_HAHA_ELECTRON_NOTIFICATION_SMOKE_DELAY_MS)
-  const triggerSyntheticAction = shouldTriggerSyntheticAction(env.CC_HAHA_ELECTRON_NOTIFICATION_SMOKE_TRIGGER_ACTION)
-  const logPath = env.CC_HAHA_ELECTRON_NOTIFICATION_SMOKE_LOG?.trim()
+  const title = readEnvWithLegacy(env, 'ELECTRON_NOTIFICATION_SMOKE_TITLE')?.trim() || 'EchoFlow AgentMates notification smoke'
+  const body = readEnvWithLegacy(env, 'ELECTRON_NOTIFICATION_SMOKE_BODY')?.trim() || 'Click to return to the target session.'
+  const delayMs = parseNotificationSmokeDelay(readEnvWithLegacy(env, 'ELECTRON_NOTIFICATION_SMOKE_DELAY_MS'))
+  const triggerSyntheticAction = shouldTriggerSyntheticAction(readEnvWithLegacy(env, 'ELECTRON_NOTIFICATION_SMOKE_TRIGGER_ACTION'))
+  const logPath = readEnvWithLegacy(env, 'ELECTRON_NOTIFICATION_SMOKE_LOG')?.trim()
   const log: NotificationSmokeLogWriter = (event) => {
     if (writeLog) {
       writeLog(event)

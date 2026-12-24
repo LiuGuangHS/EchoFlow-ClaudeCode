@@ -1,5 +1,6 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
+import { LEGACY_SIDECAR_PREFIX } from '../shared/brandCompatibility.js'
 
 export type ClaudeCliLauncher = {
   command: string
@@ -12,7 +13,7 @@ export function resolveBundledCliPathFromExecPath(
 ): string | null {
   const execName = path.basename(execPath)
 
-  if (execName.startsWith('claude-sidecar')) {
+  if ((execName.startsWith('agentmates-sidecar') || execName.startsWith(LEGACY_SIDECAR_PREFIX))) {
     return execPath
   }
 
@@ -47,7 +48,7 @@ export function resolveClaudeCliLauncher(options?: {
   }
 
   const cliBaseName = path.basename(command)
-  if (cliBaseName.startsWith('claude-sidecar')) {
+  if ((cliBaseName.startsWith('agentmates-sidecar') || cliBaseName.startsWith(LEGACY_SIDECAR_PREFIX))) {
     return {
       command,
       kind: 'sidecar',

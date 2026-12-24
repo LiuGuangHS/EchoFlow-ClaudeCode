@@ -29,7 +29,7 @@ test('the docs CLI checks all README links and screenshot locales', async (t) =>
       await write(`docs/${relative}`, '---\ntitle: Start\nnav_title: Start\ndescription: Start here\norder: 0\n---\n# Start\n')
     }
   }
-  await write('product.json', JSON.stringify({ docsUrl: 'https://docs.example.test' }))
+  await write('brand/product.json', JSON.stringify({ docsUrl: 'https://docs.example.test' }))
   await write('site/src/lib/locale.js', "const LOCALE_STORAGE_KEY = 'locale'\nconst DEFAULT_LOCALE = 'en'\n")
   await write('site/index.html', `<title>Fixture</title><meta name="description" content="Start here">
     localStorage.getItem('locale'); navigator.languages && navigator.languages[0]; navigator.language;
@@ -131,7 +131,7 @@ test('the docs CLI checks all README links and screenshot locales', async (t) =>
       try {
         await write(landing, original.replace(url, 'https://docs.example.test/en/start'))
         assert.match((await check()).stdout, /Documentation check passed/)
-        for (const target of ['https://testflight.apple.com/join/unverified', 'https://docs.example.test/missing', 'https://docs.example.test/en', 'https://code.echoflow.cn/en/start']) {
+        for (const target of ['https://testflight.apple.com/join/unverified', 'https://docs.example.test/missing', 'https://docs.example.test/en', 'https://agentmates.echoflow.cn/en/start']) {
           await write(landing, original.replace(url, target))
           await assert.rejects(check(), (error) => error.code === 1 && error.stderr.includes(channel))
         }

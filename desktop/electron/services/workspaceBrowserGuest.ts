@@ -1,6 +1,7 @@
 import { lstatSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import {
+  INTERMEDIATE_WORKSPACE_BROWSER_PARTITION,
   LEGACY_WORKSPACE_BROWSER_PARTITION,
   WORKSPACE_BROWSER_INITIAL_SRC,
   WORKSPACE_BROWSER_PARTITION,
@@ -17,11 +18,11 @@ export function resolveWorkspaceBrowserPartition(profile: string): string {
   if (!exists(partitions)) return WORKSPACE_BROWSER_PARTITION
   const currentPath = path.join(partitions, WORKSPACE_BROWSER_PARTITION.slice('persist:'.length))
   const current = exists(currentPath)
-  const legacy = exists(path.join(partitions, LEGACY_WORKSPACE_BROWSER_PARTITION.slice('persist:'.length)))
-  // An empty current directory must not hide a legacy profile.
-  return legacy && (!current || readdirSync(currentPath).length === 0)
-    ? LEGACY_WORKSPACE_BROWSER_PARTITION
-    : WORKSPACE_BROWSER_PARTITION
+  if (current && readdirSync(currentPath).length > 0) return WORKSPACE_BROWSER_PARTITION
+  for (const legacy of [LEGACY_WORKSPACE_BROWSER_PARTITION, INTERMEDIATE_WORKSPACE_BROWSER_PARTITION]) {
+    if (exists(path.join(partitions, legacy.slice('persist:'.length)))) return legacy
+  }
+  return WORKSPACE_BROWSER_PARTITION
 }
 
 /**

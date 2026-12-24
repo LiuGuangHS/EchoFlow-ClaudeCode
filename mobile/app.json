@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "EchoFlow Code",
-    "slug": "echoflow-code",
+    "name": "EchoFlow AgentMates",
+    "slug": "agentmates",
     "version": "0.1.4",
     "orientation": "portrait",
     "scheme": "codemobile",
@@ -15,7 +15,7 @@
         "com.apple.developer.usernotifications.time-sensitive": true
       },
       "infoPlist": {
-        "NSLocalNetworkUsageDescription": "连接同一局域网中运行 EchoFlow Code 的电脑。",
+        "NSLocalNetworkUsageDescription": "连接同一局域网中运行 EchoFlow AgentMates 的电脑。",
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true
         },
@@ -44,7 +44,7 @@
       [
         "expo-camera",
         {
-          "cameraPermission": "扫描 EchoFlow Code 桌面端的连接二维码。",
+          "cameraPermission": "扫描 EchoFlow AgentMates 桌面端的连接二维码。",
           "recordAudioAndroid": false
         }
       ],
@@ -74,7 +74,7 @@
       [
         "expo-notifications",
         {
-          "defaultChannel": "cc-haha",
+          "defaultChannel": "agentmates",
           "enableBackgroundRemoteNotifications": true
         }
       ],

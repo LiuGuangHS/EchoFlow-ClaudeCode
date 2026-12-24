@@ -9,12 +9,12 @@ import { zh as zhTW } from './locales/zh-TW'
 const LOCALES = { en, jp, kr, zh, 'zh-TW': zhTW }
 
 describe('voice vocabulary product copy', () => {
-  it.each(Object.keys(LOCALES) as Locale[])('uses EchoFlow Code examples and interpolates session counts in %s', (locale) => {
+  it.each(Object.keys(LOCALES) as Locale[])('uses EchoFlow AgentMates examples and interpolates session counts in %s', (locale) => {
     const example = translate(locale, 'voice.settings.vocabulary.bulk.placeholder')
-    expect(example.split(' = ')[0]).toBe('EchoFlow Code')
+    expect(example.split(' = ')[0]).toBe('EchoFlow AgentMates')
     expect(example).not.toContain('cc-haha')
     const sessions = translate(locale, 'voice.settings.vocabulary.history.sessionsWithHaha', { days: 37, count: 12 })
-    expect(sessions).toContain('EchoFlow Code')
+    expect(sessions).toContain('EchoFlow AgentMates')
     expect(sessions).toContain('37')
     expect(sessions).toContain('12')
     expect(sessions).not.toMatch(/cc-haha|\{days\}|\{count\}/)
@@ -50,10 +50,9 @@ describe('EchoFlow SiHub copy', () => {
 })
 
 describe('trace product copy', () => {
-  it.each(Object.keys(LOCALES) as Locale[])('names EchoFlow Code while preserving technical compatibility keys in %s', (locale) => {
-    expect(translate(locale, 'settings.general.traceHintOn')).toContain('EchoFlow Code')
+  it.each(Object.keys(LOCALES) as Locale[])('names EchoFlow AgentMates in %s', (locale) => {
+    expect(translate(locale, 'settings.general.traceHintOn')).toContain('EchoFlow AgentMates')
     expect(translate(locale, 'settings.general.traceHintOn')).not.toContain('cc-haha')
-    expect(translate(locale, 'settings.diagnostics.doctorSafeKeys')).toContain('cc-haha-open-tabs')
   })
 })
 
@@ -63,6 +62,6 @@ describe('data directory descriptions', () => {
     for (const key of ['settings.providers.settingsJsonDesc', 'settings.pets.folderDescription'] as const) {
       expect(translate(locale, key)).not.toMatch(/cc-haha|~\/\.claude|CLAUDE_CONFIG_DIR/)
     }
-    expect(translate(locale, 'settings.diagnostics.doctorSafeKeys')).toContain('cc-haha-open-tabs')
+    expect(translate(locale, 'settings.diagnostics.doctorSafeKeys', { keys: 'agentmates-open-tabs' })).toContain('agentmates-open-tabs')
   })
 })

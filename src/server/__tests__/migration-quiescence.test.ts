@@ -12,13 +12,14 @@ import { localIndexCoordinator } from '../services/localIndex/coordinator.js'
 import { searchContentCoordinator } from '../services/localIndex/searchContentCoordinator.js'
 import { getGlobalClaudeFile } from '../../utils/env.js'
 import { sessionService } from '../services/sessionService.js'
+import { legacyEnvName, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 test('validation startup keeps business traffic and index writes disabled until activation', async () => {
   const root = await mkdtemp(join(tmpdir(), 'migration-validation-'))
-  const old = { root: process.env.CLAUDE_CONFIG_DIR, token: process.env.CC_HAHA_LOCAL_ACCESS_TOKEN, validation: process.env.CC_HAHA_MIGRATION_VALIDATION }
+  const old = { root: process.env.CLAUDE_CONFIG_DIR, token: readLegacyProductEnv('LOCAL_ACCESS_TOKEN'), validation: readLegacyProductEnv('MIGRATION_VALIDATION') }
   process.env.CLAUDE_CONFIG_DIR = root
-  process.env.CC_HAHA_LOCAL_ACCESS_TOKEN = 'isolated-token'
-  process.env.CC_HAHA_MIGRATION_VALIDATION = '1'
+  process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN = 'isolated-token'
+  process.env.ECHOFLOW_MIGRATION_VALIDATION = '1'
   let server: ReturnType<typeof startServer> | undefined
   try {
     await mkdir(join(root, 'projects'))
@@ -59,7 +60,7 @@ test('validation startup keeps business traffic and index writes disabled until 
     migrationMaintenance.resetForTests()
     mock.restore()
     getGlobalClaudeFile.cache.clear()
-    for (const [key, value] of [['CLAUDE_CONFIG_DIR', old.root], ['CC_HAHA_LOCAL_ACCESS_TOKEN', old.token], ['CC_HAHA_MIGRATION_VALIDATION', old.validation]]) {
+    for (const [key, value] of [['CLAUDE_CONFIG_DIR', old.root], [legacyEnvName('LOCAL_ACCESS_TOKEN'), old.token], [legacyEnvName('MIGRATION_VALIDATION'), old.validation]]) {
       if (value === undefined) delete process.env[key!]
       else process.env[key!] = value
     }

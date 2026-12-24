@@ -114,7 +114,7 @@ describe('production desktop storage validators', () => {
     expect(report.status).toBe('completed')
     expect(values.get(APP_ZOOM_STORAGE_KEY)).toBe('1.25')
     expect(values.has(LEGACY_UI_ZOOM_STORAGE_KEY)).toBe(false)
-    expect(() => validateDesktopStorageSnapshot(snapshot({ ...stored.localStorage, 'cc-haha-open-tabs': '{broken' }))).toThrow(/discard/)
+    expect(() => validateDesktopStorageSnapshot(snapshot({ ...stored.localStorage, 'agentmates-open-tabs': '{broken' }))).toThrow(/discard/)
     expect(() => validateDesktopStorageSnapshot(snapshot({ [LEGACY_UI_ZOOM_STORAGE_KEY]: '4' }))).toThrow(/discard/)
     expect(() => validateDesktopStorageSnapshot(snapshot({ [LEGACY_UI_ZOOM_STORAGE_KEY]: '1.25', [APP_ZOOM_STORAGE_KEY]: '1.5' }))).toThrow(/discard/)
     expect(() => validateDesktopStorageSnapshot(snapshot({ [LEGACY_UI_ZOOM_STORAGE_KEY]: '1.251', [APP_ZOOM_STORAGE_KEY]: '1.25' }))).not.toThrow()
@@ -127,7 +127,7 @@ describe('production desktop storage validators', () => {
   it('rejects a pending preference copy whose destination is missing without changing the snapshot', () => {
     const stored = snapshot({
       'echoflow-code-app-zoom': '1.25',
-      [`cc-haha.persistence.legacyCopied.${APP_ZOOM_STORAGE_KEY}`]: 'pending',
+      [`agentmates.persistence.legacyCopied.${APP_ZOOM_STORAGE_KEY}`]: 'pending',
     })
     const before = JSON.stringify(stored)
     expect(() => validateDesktopStorageSnapshot(stored)).toThrow(/persistence migration.*blocked/)
@@ -135,8 +135,8 @@ describe('production desktop storage validators', () => {
   })
 
   it('blocks corrupt saved JSON, destructive normalization and future workspace versions', () => {
-    expect(() => validateDesktopStorageSnapshot(snapshot({ 'cc-haha-open-tabs': '{broken' }))).toThrow(/discard/)
-    expect(() => validateDesktopStorageSnapshot(snapshot({ 'cc-haha-session-runtime': '{"saved":{"modelId":"a","providerId":null,"unknown":true},"broken":{}}' }))).toThrow(/discard/)
+    expect(() => validateDesktopStorageSnapshot(snapshot({ 'agentmates-open-tabs': '{broken' }))).toThrow(/discard/)
+    expect(() => validateDesktopStorageSnapshot(snapshot({ 'agentmates-session-runtime': '{"saved":{"modelId":"a","providerId":null,"unknown":true},"broken":{}}' }))).toThrow(/discard/)
     expect(() => validateDesktopStorageSnapshot(snapshot({ [WORKSPACE_STORAGE_KEY]: '{"version":999,"sessions":{}}' }))).toThrow(/schema/)
   })
 

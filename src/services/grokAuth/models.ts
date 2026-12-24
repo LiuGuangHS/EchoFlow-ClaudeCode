@@ -1,11 +1,12 @@
 import { readProviderEnv } from '../../utils/model/providerEnvScope.js'
+import { legacyEnvName } from '../../shared/brandCompatibility.js'
 
 export const GROK_DEFAULT_MAIN_MODEL = 'grok-4.7'
 export const GROK_DEFAULT_SONNET_MODEL = GROK_DEFAULT_MAIN_MODEL
 export const GROK_DEFAULT_HAIKU_MODEL = GROK_DEFAULT_MAIN_MODEL
 export const GROK_DEFAULT_MODEL = GROK_DEFAULT_MAIN_MODEL
 export const GROK_DEFAULT_CONTEXT_WINDOW = 500_000
-export const GROK_MODEL_CATALOG_ENV_KEY = 'CC_HAHA_GROK_MODEL_CATALOG'
+export const GROK_MODEL_CATALOG_ENV_KEY = 'ECHOFLOW_GROK_MODEL_CATALOG'
 
 export type GrokModelCatalogEntry = {
   value: string
@@ -76,7 +77,7 @@ export function setGrokRuntimeModelCatalog(
 export function getGrokRuntimeModelCatalog(): readonly GrokModelCatalogEntry[] {
   if (
     runtimeCatalog === GROK_MODEL_CATALOG &&
-    readProviderEnv('CC_HAHA_GROK_OAUTH_PROVIDER') === '1'
+    (readProviderEnv('ECHOFLOW_GROK_OAUTH_PROVIDER') ?? readProviderEnv(legacyEnvName('GROK_OAUTH_PROVIDER'))) === '1'
   ) {
     return parseRuntimeModelCatalog(process.env[GROK_MODEL_CATALOG_ENV_KEY]) ?? runtimeCatalog
   }

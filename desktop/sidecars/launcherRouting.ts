@@ -1,9 +1,10 @@
 import path from 'node:path'
+import { LEGACY_LAUNCHER_NAMES } from '../../src/shared/brandCompatibility'
 
 export type SidecarMode = 'server' | 'cli' | 'adapters'
 
 const EXPLICIT_MODES = new Set<SidecarMode>(['server', 'cli', 'adapters'])
-const DESKTOP_CLI_NAMES = new Set(['claude-haha', 'claude-haha.exe'])
+const DESKTOP_CLI_NAMES = new Set(['agentmates', 'agentmates.exe', 'echoflow-code', 'echoflow-code.exe', ...LEGACY_LAUNCHER_NAMES])
 
 export function resolveSidecarInvocation(
   rawArgs: string[],
@@ -57,7 +58,7 @@ export function parseLauncherArgs(
   }
 
   if (!appRoot) {
-    throw new Error('Missing --app-root for claude-sidecar')
+    throw new Error('Missing --app-root for agentmates-sidecar')
   }
 
   return { appRoot, args: nextArgs }

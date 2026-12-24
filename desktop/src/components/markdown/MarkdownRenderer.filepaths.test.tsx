@@ -121,7 +121,7 @@ describe('MarkdownRenderer file references', () => {
   })
 
   it.each([
-    ['file:///tmp/cc-haha-qa-checklist-v0.6.6.html', { path: '/tmp/cc-haha-qa-checklist-v0.6.6.html' }],
+    ['file:///tmp/agentmates-qa-checklist-v0.6.6.html', { path: '/tmp/agentmates-qa-checklist-v0.6.6.html' }],
     ['file:///tmp/%E6%B8%85%E5%8D%95.html', { path: '/tmp/清单.html' }],
     ['/tmp/app.ts:42', { path: '/tmp/app.ts', line: 42 }],
     // #1556: CommonMark's two spellings of a space reach the opener as the file on disk.

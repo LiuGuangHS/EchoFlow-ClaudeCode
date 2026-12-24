@@ -6,16 +6,21 @@ const notificationPluginMock = vi.hoisted(() => ({
   sendNotification: vi.fn(),
   onAction: vi.fn(),
 }))
+
 const coreApiMock = vi.hoisted(() => ({
   invoke: vi.fn(),
 }))
+
 const eventApiMock = vi.hoisted(() => ({
   listen: vi.fn(),
 }))
+
 const shellApiMock = vi.hoisted(() => ({
   open: vi.fn(),
 }))
+
 const requestUserAttentionMock = vi.hoisted(() => vi.fn())
+
 const windowApiMock = vi.hoisted(() => ({
   requestUserAttention: requestUserAttentionMock,
   getCurrentWindow: vi.fn(() => ({
@@ -28,9 +33,13 @@ const windowApiMock = vi.hoisted(() => ({
 }))
 
 vi.mock('@tauri-apps/plugin-notification', () => notificationPluginMock)
+
 vi.mock('@tauri-apps/api/core', () => coreApiMock)
+
 vi.mock('@tauri-apps/api/event', () => eventApiMock)
+
 vi.mock('@tauri-apps/api/window', () => windowApiMock)
+
 vi.mock('@tauri-apps/plugin-shell', () => shellApiMock)
 
 import {
@@ -42,7 +51,9 @@ import {
   resetDesktopNotificationsForTests,
   setNativeNotificationSenderForTests,
 } from './desktopNotifications'
+
 import { browserHost } from './desktopHost/browserHost'
+
 import { useSettingsStore } from '../stores/settingsStore'
 
 describe('desktopNotifications', () => {
@@ -153,7 +164,7 @@ describe('desktopNotifications', () => {
       body: 'Approve command execution',
       id: expect.any(Number),
       extra: {
-        ccHahaTarget: JSON.stringify(target),
+        agentMatesTarget: JSON.stringify(target),
       },
     }))
   })
@@ -517,7 +528,7 @@ describe('desktopNotifications', () => {
     expect(nativeRegistered).toBe(true)
     expect(pluginRegistered).toBe(true)
     nativeCallback({ payload: { target: JSON.stringify(sessionTarget) } })
-    pluginCallback({ extra: { ccHahaTarget: JSON.stringify(scheduledTarget) } })
+    pluginCallback({ extra: { agentMatesTarget: JSON.stringify(scheduledTarget) } })
 
     expect(onTarget).toHaveBeenCalledWith(sessionTarget)
     expect(onTarget).toHaveBeenCalledWith(scheduledTarget)

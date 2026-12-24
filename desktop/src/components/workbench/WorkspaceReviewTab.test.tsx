@@ -1,6 +1,9 @@
 import '@testing-library/jest-dom'
+
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
 import type { WorkspaceDiffSurfaceProps } from '../workspace/WorkspaceDiffSurface'
 
 const reviewApi = vi.hoisted(() => ({
@@ -15,7 +18,6 @@ const reviewApi = vi.hoisted(() => ({
 
 vi.mock('../../api/review', () => ({ reviewApi }))
 
-/** The diff renderer has its own suite; here only its presence is the signal. */
 vi.mock('../workspace/WorkspaceDiffSurface', () => ({
   WorkspaceDiffSurface: ({ value, path, mode, wrapLines, hunkAction, onAddComment }: WorkspaceDiffSurfaceProps) => (
     <div data-testid={`diff-surface-${path}`} data-mode={mode} data-wrap={wrapLines}>{value}
@@ -25,25 +27,35 @@ vi.mock('../workspace/WorkspaceDiffSurface', () => ({
 }))
 
 import { useWorkspaceChatContextStore } from '../../stores/workspaceChatContextStore'
+
 import { sessionsApi } from '../../api/sessions'
+
 import { WorkspaceReviewTab } from './WorkspaceReviewTab'
+
 import { useSettingsStore } from '../../stores/settingsStore'
+
 import { useWorkspaceReviewStore } from '../../stores/workspaceReviewStore'
+
 import { useWorkspaceStore } from '../../stores/workspaceStore'
+
 import type {
   ReviewDiffResult,
   ReviewFile,
   ReviewStatusResult,
   ReviewWriteResult,
 } from '../../api/review'
+
 import type {
   WorkspaceReviewSource,
   WorkspaceReviewTab as WorkspaceReviewTabModel,
 } from '../../lib/workspace/types'
 
 const SESSION = 'session-a'
+
 const MODIFIED = 'src/a.ts'
+
 const STAGED_FILE = 'src/b.ts'
+
 const UNTRACKED = 'src/new.ts'
 
 function file(path: string, overrides: Partial<ReviewFile> = {}): ReviewFile {
@@ -129,10 +141,6 @@ async function renderReview(options: {
   return { ...view, tabId, rerender }
 }
 
-/**
- * Drain the status read and the per-file diff reads it triggers, so every case
- * asserts on a finished panel rather than on a half-applied one.
- */
 async function settle() {
   await act(async () => { await Promise.resolve() })
   await act(async () => { await Promise.resolve() })
@@ -142,7 +150,6 @@ function pathsOf(call: unknown[] | undefined): string[] {
   return ((call?.[1] as { paths?: string[] } | undefined)?.paths ?? [])
 }
 
-/** jsdom implements no scrolling; the component calls it optionally. */
 const scrollIntoView = vi.fn()
 
 it.each(['git', 'turn'] as const)('locates the requested second file once after delayed %s status', async (kind) => {
@@ -461,14 +468,14 @@ describe('stale writes', () => {
 
   it('points at the recoverable copy a discard left behind', async () => {
     await renderReview()
-    reviewApi.revert.mockResolvedValue(writeResult({ backupDir: '/tmp/cc-haha-backup-1' }))
+    reviewApi.revert.mockResolvedValue(writeResult({ backupDir: '/tmp/agentmates-backup-1' }))
 
     fireEvent.click(await screen.findByTestId('workspace-review-revert-all'))
     fireEvent.click(
       within(screen.getByRole('dialog')).getByRole('button', { name: 'Discard changes' }),
     )
 
-    expect(await screen.findByText(/\/tmp\/cc-haha-backup-1/)).toBeInTheDocument()
+    expect(await screen.findByText(/\/tmp\/agentmates-backup-1/)).toBeInTheDocument()
   })
 })
 
@@ -864,7 +871,6 @@ describe('states the user must be able to tell apart', () => {
   })
 })
 
-
 describe('review safety regressions', () => {
   it('does not refetch a mismatched snapshot without refresh', async () => {
     reviewApi.getStatus.mockResolvedValue(status({ files: [file(MODIFIED)] }))
@@ -900,7 +906,6 @@ describe('review safety regressions', () => {
   })
 })
 
-
 describe('review hunk and restore controls', () => {
   it('stages only the selected hunk with its displayed snapshot', async () => {
     const first = '@@ -1 +1 @@\n-old\n+first\n'
@@ -935,7 +940,6 @@ describe('review hunk and restore controls', () => {
     expect(reviewApi.getStatus).toHaveBeenCalledTimes(1)
   })
 })
-
 
 it('routes a review comment to its task with comparison, line and side identity', async () => {
   useWorkspaceChatContextStore.setState({ referencesBySession: {} })
