@@ -109,7 +109,7 @@ Entry points differ slightly per platform — Feishu can expose commands as a bo
 - `/status` — current project, model, and run state
 - `/projects` — list recent projects and switch
 - `/new` — start a new session, optionally with a project number or path
-- `/sessions [project]` — list old sessions; `/sessions projects` chooses another project
+- `/sessions [project]` — list old sessions; `/sessions projects` chooses another project; `/sessions next` and `/sessions prev` turn pages
 - `/resume <number>` — continue a session from the list
 - `/cancel` — exit selection and keep the current session
 - `/clear` — clear context, keep the project binding

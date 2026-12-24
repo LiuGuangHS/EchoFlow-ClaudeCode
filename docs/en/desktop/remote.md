@@ -1,6 +1,6 @@
 ---
-title: Mobile App, H5, and IM
-nav_title: Phone and IM
+title: "Remote access: mobile app, H5, and IM"
+nav_title: Remote access
 description: Enable LAN H5 on the desktop, pair remote browsers, and configure access away from home.
 order: 9
 ---
@@ -18,6 +18,12 @@ Keep the computer on, awake, and running EchoFlow Code. Tasks always execute on 
 Approval, completion and error alerts after you leave the app need no setup on the computer. On iPhone, the Expo push service relays system notifications, so the computer must be able to reach `exp.host`. On Android, the persistent 「正在值守」 (on duty) notification keeps a direct connection to the computer without Google services; on Xiaomi, Huawei, OPPO, vivo and similar phones, also tap 「允许后台运行」 (allow background running) under the app's 设置 → 通知, and allow EchoFlow Code to auto-start and stay locked in recent apps in the system settings.
 
 To chat from an IM app, go to **Settings → IM Adapters**; setup for all eight platforms lives in the [messaging guide](../im/index.md).
+
+If you want another computer's desktop app to control this one (rather than a phone or browser), see [Remote hosts](./remote-hosts.md). It reuses the Cloudflare remote connection and approval flow on this page, then pairs from **Settings → Remote hosts** on the other computer.
+
+## Keep this computer awake
+
+Remote access and remote hosts require this computer to stay awake. Open **Settings → General → Prevent Sleep → Prevent system sleep while running tasks** (off by default). While EchoFlow Code is running tasks or waiting for approval, the computer stays awake and the **display can still turn off**. System sleep settings return when tasks finish or the app quits. Full system sleep interrupts tunnels and sessions.
 
 ## H5 Access
 
@@ -106,7 +112,7 @@ EchoFlow Code saves only the token from the command and never runs the command. 
 
 ### Network proxy and connection failures
 
-Cloudflare connections follow the saved mode in **Settings → General → Network proxy**: Direct, System proxy, or Manual proxy. Connection setup and the public-entry check use the same selection. After changing the proxy, turn the remote connection off and on again.
+Cloudflare connections follow the saved mode in **Settings → Network** (or **Settings → General → Network** — both edit the same settings): Direct, System proxy, or Manual proxy. Connection setup and the public-entry check use the same selection. After changing the proxy, turn the remote connection off and on again.
 
 - **Direct** bypasses system and inherited proxy settings.
 - **System proxy** follows the current OS proxy or PAC rules.
@@ -118,6 +124,7 @@ The computer's proxy handles its connection to Cloudflare; it does not enable a 
 |---|---|
 | Connection keeps waiting or reports a network error | The computer's network, saved proxy mode, and proxy availability; restart the connection after changing settings |
 | Proxy connection failed | Proxy address, port, credentials, and whether it allows Cloudflare connections; provider-specific proxy settings are separate from the global network proxy |
+| "Edge node TLS handshake failed" (`edge-tls`) | A proxy or security tool is doing TLS sniffing/decryption (for example Clash sniffer or v2rayN/xray sniffing) and rewriting the tunnel SNI `h2.cftunnel.com` or `*.argotunnel.com`. Switch sniffing to route-only mode (such as `routeOnly`) or disable TLS decryption, and make sure `region*.argotunnel.com:7844` is forwarded properly. The tunnel uses HTTP/2 to edge TCP port `7844`, not port 443 |
 | Cloudflare rejected the Tunnel Token | The token belongs to another tunnel, was rotated, or the tunnel was deleted. Click **Add a replica** on the tunnel's page and paste the new command |
 | Stuck on Waiting for a Cloudflare route | Add a Published application in the tunnel's Routes whose Service URL matches the local address in EchoFlow Code. Also check that you pasted the command for the same tunnel |
 | Fixed domain fails | Whether DNS for the HTTPS hostname has taken effect, and whether the computer's network and proxy work |

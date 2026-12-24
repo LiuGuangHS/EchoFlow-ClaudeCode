@@ -21,6 +21,8 @@ Delegation also costs startup time, context transfer, and integration. The main 
 
 Delegated agents appear under **SubAgents** in the Activity panel with their tool activity streaming live. Open one to read its full transcript and final result. Background agents work the same way — you don't have to wait for them to finish to see what they're doing.
 
+When an Agent Teams plan is running, the team plan card also lets you **pause the team, change models for selected members, and resume only those members**. See [Pause a team, change member models, and resume selected members](./agent-teams.md#pause-a-team-change-member-models-and-resume-selected-members).
+
 ## Built-in agents
 
 Available without any setup:

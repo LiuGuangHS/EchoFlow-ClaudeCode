@@ -129,7 +129,8 @@ const groups = [
         en: 'Continue on your phone',
         pages: [
           ['/mobile', '选择手机接入方式', 'Choose phone access'],
-          ['/desktop/remote', '浏览器扫码与外出连接', 'Browser pairing and remote access']
+          ['/desktop/remote', '浏览器扫码与外出连接', 'Browser pairing and remote access'],
+          ['/desktop/remote-hosts', '远程主机', 'Remote hosts']
         ],
         next: '/im'
       },

@@ -16,7 +16,7 @@ To learn by doing, choose a task from the [practical guides](../cases/index.md).
 ## Three places to know
 
 - **Sidebar** — under the brand seal: New session, Scheduled, Skills Market. Below that, the search bar and your projects and past sessions. Settings sits at the bottom. Drag the edge to resize it.
-- **Tab bar** — sessions side by side, switched like browser tabs. The four buttons on the right are Activity, Open project, Open terminal, and Show/hide workspace.
+- **Tab bar** — sessions side by side, switched like browser tabs. The four buttons on the right are Activity, Open project, Open terminal, and Show/hide workspace. **Open project** opens the current session's project folder in an external app on this computer. When only one target is detected it opens immediately; when several are detected (such as VS Code, Cursor, or a file manager), the main button opens the default target and the adjacent chevron opens a menu of other programs. The default follows **Settings → General → Default editor**, then your last successfully used target.
 - **Composer toolbar** — left to right: attachments, permission mode, launch location, context usage ring, model and effort, and the run button.
 
 ## What you'll use daily
@@ -35,6 +35,7 @@ To learn by doing, choose a task from the [practical guides](../cases/index.md).
 ## Continuing somewhere else
 
 - [Phone (H5) and IM](./remote.md) — while your computer stays running, scan a QR code to continue the session in a mobile browser, or chat remotely from apps such as WeChat, Feishu, or Telegram.
+- [Remote hosts](./remote-hosts.md) — connect from another computer's desktop app to this one: pair, switch to its workspace, sync providers/skills/MCP, and sign in to model accounts remotely.
 - [IM integrations](../im/index.md) — setup, permissions, and troubleshooting by messaging platform.
 
 ## Making it yours

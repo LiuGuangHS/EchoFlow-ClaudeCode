@@ -109,7 +109,7 @@ Telegram 还保留 `/resume` 的项目、会话按钮菜单；各平台都支持
 - `/status` — 当前项目、模型、运行状态
 - `/projects` — 列出最近项目并切换
 - `/new` — 开一条新会话，可带项目编号或路径
-- `/sessions [项目]` — 查看旧会话；`/sessions projects` 选择其他项目
+- `/sessions [项目]` — 查看旧会话；`/sessions projects` 选择其他项目；`/sessions next` 与 `/sessions prev` 翻页
 - `/resume <编号>` — 继续列表中的旧会话
 - `/cancel` — 退出选择，保留当前会话
 - `/clear` — 清空上下文，保留项目绑定

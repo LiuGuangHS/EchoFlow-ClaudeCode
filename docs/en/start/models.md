@@ -98,7 +98,13 @@ Whether a local model can complete an agent workflow depends on its tool-calling
 
 Once connected, the composer's model picker lists every Magpie model, and each conversation can switch at any time. Each model's context length and reply limit come straight from Magpie, so the compaction point and the context percentage follow the model. A model Magpie gives no context length for (common for local models) is counted as 200K; set its length in Magpie. Compaction happens when the context is nearly full by default; to save usage, choose "At 272K" under the Magpie configuration's "Edit".
 
-While Magpie is closed, the configuration shows "Not running" and sending a message tells you to open Magpie; it never switches to another configuration on its own. If you change Magpie's port, the next check follows it.
+While Magpie is closed, the configuration shows "Not running" and sending a message tells you to open Magpie; it never switches to another configuration on its own.
+
+How the Magpie address is resolved:
+
+- Set the `MAGPIE_ADDR` environment variable to point at a custom gateway URL (for example another machine's Magpie on your LAN, such as `http://192.168.1.50:<port>`). It takes priority over default-port detection.
+- Without `MAGPIE_ADDR`, auto-discovered records **without an API key** follow local Magpie's port. Change Magpie's port and the next check follows it; if a previously discovered local port stops responding, discovery can fall back to the currently detected local address.
+- **A Magpie configuration with an API key (or an explicit non-default base URL) stays pinned to its saved address** and does not drift with port discovery — so a remote or authenticated gateway is not hijacked by a temporary local Magpie process.
 
 ## Configuration field reference
 
@@ -121,7 +127,19 @@ Each slot has a `1M` checkbox. Tick it only if that model genuinely supports a o
 
 **Notes** — a line for yourself, e.g. "expires end of month". Doesn't affect any request.
 
-**API Format** — Anthropic Messages (native), OpenAI Chat Completions (proxy), or OpenAI Responses API (proxy). The proxied formats are translated by a loopback proxy the app starts locally. When a preset chooses the protocol by model ID, such as OpenCode Go, the field is fixed and read-only.
+**API Format** — Seven options, chosen to match the protocol served by your provider's endpoint:
+
+| Option | What it does |
+|---|---|
+| Anthropic Messages (native) | Direct Anthropic-compatible API, no protocol translation |
+| OpenAI Chat Completions (proxy) | Standard OpenAI `/chat/completions`, translated by a local loopback proxy |
+| OpenAI Responses API (proxy) | OpenAI Responses endpoint, translated by the local proxy |
+| Google Gemini API (via proxy) | Native Google Gemini API, translated by the local proxy |
+| Google Vertex AI (via proxy) | Google Cloud Vertex AI endpoint, translated by the local proxy |
+| Azure OpenAI (via proxy) | Azure OpenAI deployment endpoint, translated by the local proxy |
+| AWS Bedrock Converse (via proxy) | AWS Bedrock Converse endpoint, translated by the local proxy |
+
+All six non-native formats are translated by a loopback proxy the app starts on your computer — you do not run a separate proxy service. If you override a preset's default protocol, **the Base URL above still holds the preset's URL**; the dialog warns you to confirm that URL actually serves the new protocol and to edit it if needed. When a preset chooses the protocol by model ID, such as OpenCode Go, the field is fixed and read-only.
 
 **Auth Variable** — decides how your key is transmitted. Five options:
 
@@ -133,7 +151,7 @@ Each slot has a `1M` checkbox. Tick it only if that model genuinely supports a o
 | Write token to both variables | Services like Hugging Face Router that check both |
 | Write dummy to both variables | Local vLLM-style services that only need placeholder auth |
 
-Presets pick the right one. If you're guessing, start with Bearer Token and switch to API Key if you get a 401. This field appears only for the native Anthropic format.
+Presets pick the right one. If you're guessing, start with Bearer Token and switch to API Key if you get a 401. This field appears only for the native Anthropic format (proxied formats build upstream auth inside the local translation proxy).
 
 **Enable Tool Search** (off by default) — loads MCP tools and part of the tool definitions on demand, saving schema tokens on the first turn. It depends on both the model and final upstream supporting `tool_reference`; incompatible providers may return HTTP 400. **Enable it only after confirming both ends support it.**
 
@@ -141,7 +159,7 @@ Presets pick the right one. If you're guessing, start with Bearer Token and swit
 
 **Context and auto-compact** — expand **Advanced** to enter each model's real context window. Presets fill these automatically; edit them only when the provider changes limits or you use a custom model ID.
 
-**Network proxy** — affects only this configuration's upstream requests. **Follow global** uses Settings → General, **Direct** ignores system and global proxies, and **Manual** uses the address entered here.
+**Network proxy** — affects only this configuration's upstream requests. **Follow global** uses Settings → Network (also under Settings → General → Network), **Direct** ignores system and global proxies, and **Manual** uses the address entered here.
 
 You can click **Test Connection** before **Add**.
 

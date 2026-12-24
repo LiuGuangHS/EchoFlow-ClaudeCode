@@ -17,7 +17,7 @@ You'll come here once during setup and rarely again. Full steps in [Connecting a
 
 ## General
 
-General covers four areas: appearance and replies, how the agent works, network and notifications, and local data. Check the first two before your first session; adjust the others when you need them.
+General covers four areas: appearance and replies, how the agent works, notifications and sleep, and local data. Check the first two before your first session; adjust the others when you need them.
 
 ![Settings → General: theme, interface language, and font settings](../../images/app/en/settings-general.webp)
 
@@ -55,7 +55,11 @@ In versions that use one data root, Agent Trace writes JSONL files to `<data-roo
 ### Network, web search, and notifications
 
 - **System Notifications** are off by default. Enable them and grant OS permission when you need alerts for permission requests, completed replies, or scheduled tasks away from the app.
-- **Network** uses the system proxy by default. **Direct** bypasses system and inherited process proxies; **Manual** accepts an HTTP/HTTPS URL such as `http://user:password@127.0.0.1:7890`. Click **Save**. New requests use the new route; requests already in flight keep their old route. Model services, account sign-in, MCP, and agent tools use this setting. App updates have a separate proxy under **About**.
+- **Network** proxy mode, AI request timeout, WebFetch preflight, and WebSearch read and write the same settings as the separate **Network** tab in the sidebar (saving here updates both). See [Network](#network) for details.
+
+### Prevent Sleep
+
+- **Prevent system sleep while running tasks** is off by default. When enabled, EchoFlow Code keeps the computer awake while running tasks or waiting for approval; the **display can still turn off**. Normal sleep settings resume when tasks finish or the app quits. Turn it on before using **Mobile connection** or **Remote hosts** away from the computer.
 - **AI request timeout** defaults to 1800 seconds and accepts at least 30 seconds. Raise it only when the first model response or connection test really times out. For a local model that thinks for a long time, you can enter 14400 seconds (four hours).
 - **WebFetch preflight** skips the upstream domain check by default to avoid false failures with third-party providers or restricted networks. Turn this off only when you specifically want the upstream check.
 - **WebSearch** defaults to **Auto**: Claude models try native search first, then Tavily or Brave on failure or with non-Claude models. You can force Claude, Tavily, Brave, or Off. Tavily and Brave require your own API keys and a click on **Save**.
@@ -66,6 +70,48 @@ In versions that use one data root, Agent Trace writes JSONL files to `<data-roo
 - **Data Storage Location** uses one data root: `%LOCALAPPDATA%/EchoFlow Code` on Windows, `~/Library/Application Support/EchoFlow Code` on macOS, or `${XDG_DATA_HOME:-~/.local/share}/echoflow-code` on Linux. Portable mode or `CLAUDE_CONFIG_DIR` selects the complete root; Desktop profiles, CLI, IM, and logs cannot use separate locations. The root must be outside the app installation directory. Changing roots requires a full quit and restart. Old directories undergo ownership, quiescence, content, and recovery checks; existing target data must not be overwritten on same-name conflicts. Migration is complete only after the new root passes validation and the old sources are safely cleaned up. Backups and migration records stay inside the new root. Other shared Claude data and the OS credential store are not taken over or deleted wholesale.
 
 Product screenshots in this guide consistently use the **Pure White** theme so the interface can be compared without palette changes.
+
+## Runtime management
+
+Manage the runtimes available to EchoFlow Code: runtime behavior options, agent automation, discovery of installed Claude Code versions (choose bundled or system-installed), and the DeepSeek Harness connection. Keep defaults unless your toolchain requires a specific local CLI path.
+
+## Network
+
+This tab and the network block in **General** read and write the same settings; saving in either updates both.
+
+- **Proxy mode:** defaults to **System proxy** (system proxy or PAC rules). **Direct** bypasses system and process proxies; **Manual** accepts an HTTP/HTTPS URL such as `http://user:password@127.0.0.1:7890`. Click **Save**. New requests use the new route; requests already in flight keep their old route. Model services, account sign-in, MCP, agent tools, and Cloudflare tunnels use this setting. App updates have a separate proxy under **About**.
+- **AI request timeout:** defaults to 1800 seconds (minimum 30). Raise it only when first-token or connection tests genuinely time out; local models thinking for a long time may need 14400 seconds (4 hours).
+- **WebFetch preflight:** skips the upstream domain preflight by default to avoid false failures on third-party providers or restricted networks. Turn this off only if you explicitly need the upstream preflight.
+- **WebSearch:** defaults to **Auto** — native search for Claude models, falling back to Tavily or Brave. You can pin Claude, Tavily, or Brave (the latter two require your own API key and **Save**), or turn search off.
+
+## Data & Storage
+
+Manage the location of the single data root and run storage migration (same root rules as **General → Data retention and storage**). It offers a wizard to preview the target directory, copy and verify data, and restart into the new location. If `CLAUDE_CONFIG_DIR` pins the data root, the page explains that an environment variable controls it. Close other instances using the same data root and back up important data before migrating. Retention cleanup (days to keep session history) stays under **General**.
+
+## Voice Input
+
+Turn speech into text locally on this computer. Optional **AI correction** uses your own model to fix misheard technical terms; correction sends text only, never audio.
+
+- **Microphone:** pick an input device and test levels. The page warns when no microphone is available or permission is denied.
+- **Transcription test:** record a short clip and inspect the transcript to verify the model and microphone.
+- If model downloads or initial setup stall, check **Settings → Network** for proxy settings.
+
+## Remote hosts
+
+Connect to EchoFlow Code on another computer, or share this computer with another desktop app:
+
+- **Switch host:** switch between **This computer** and saved remote hosts, and rename or delete entries. After switching to a remote host, the window shows its workspace with **Manage hosts** and **Return to this computer** in the top bar.
+- **Pairing link:** paste `https://<host>/remote#pair=…` from the remote host to request pairing, then approve the device on the host's **Mobile connection** page. Paired credentials last 30 days.
+- **Paired device permissions** (visible when **This computer** is active): toggle **Sign in to a provider**, **Restart messaging services**, and **Sync extensions** per device. These grants live in memory; **grant access again after the host service stops**.
+- Full steps for sync, remote sign-in, messaging status, and troubleshooting are in [Remote hosts](./remote-hosts.md).
+
+## Browser Use
+
+Allow built-in Claude and Antigravity to open pages, read content, click, and type, and let you take over a tab in chat.
+
+- Turning on **Allow browser use** shows a consent dialog explaining that page text and screenshots are sent to the active model. Turning it off stops current browser actions immediately.
+- **Target browser** switches between the built-in browser and system Chrome/Chromium, based on what this computer actually has available. On a headless Linux host without a graphical desktop, system Chromium runs headless in the background.
+- Paired remote devices can view and take over browser frames in a remote workspace, but enabling Browser Use or changing the target browser works only **on the local computer**.
 
 ## Phone connection
 
@@ -119,6 +165,10 @@ A little robot floating on your desktop. Off by default. See [Desktop pet](./pet
 
 Let Claude read the screen, click, and type. Enable it, confirm the global consent, and satisfy the OS permission checks; setup steps vary by platform. See [Computer Use](./computer-use.md).
 
+## Trace
+
+Lists model API call traces across sessions: call counts, failures, timing breakdown (model time, tool time, wall time), models used, and per-call request, response, and status. Open an entry to inspect slow or failed calls. Use the filters and delete controls at the top to clean up old records. This cross-session list works together with **Settings → General → Agent Trace**, which controls whether raw request payloads are recorded.
+
 ## Token usage
 
 ![Settings → Token usage: the default EchoFlow profile and example records with zero token usage](../../images/app/en/settings-usage.webp)
@@ -152,4 +202,4 @@ Issue reports and exported bundles are redacted on a best-effort basis — chat 
 
 Version, changelog, GitHub repo, feedback link.
 
-**App Updates** checks GitHub Releases, downloads, and restarts to install. Updates use their own proxy setting, separate from **Settings → General** — if updates stall on a corporate network, configure the advanced update proxy here.
+**App Updates** checks GitHub Releases, downloads, and restarts to install. Updates use their own proxy setting, separate from the model and tool proxy in **Settings → Network** — if updates stall on a corporate network, configure the advanced update proxy here.

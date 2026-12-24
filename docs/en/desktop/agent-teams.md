@@ -45,6 +45,20 @@ These are instructions to the agent, not an additional permission sandbox. Also 
 - **Communication** shows member messages and task notifications so you can spot stalled coordination.
 - **Dependency lanes** arrange tasks by dependency. They are an observation view; they do not reorder work for you.
 
+## Pause a team, change member models, and resume selected members
+
+While a team plan is still `running`, a **Team roster** panel appears below the plan card in the session. Use it to control cost mid-task, pause the group, or resume only a subset of members.
+
+1. **Pause:** Click **Pause** in the panel's top-right. The status line changes to **Paused** (or **Paused · partial/total** while some members are still stopping). Model selectors are locked during pausing and resuming.
+2. **Select members:** Tick the checkboxes on the left. Only currently selectable members (such as paused members) can be ticked; completed or still-running members cannot.
+3. **Change model and effort:** Once ticked, a member's model label becomes a model selector where you can change provider, model ID, and effort level. Unticked members keep their current model.
+4. **Resume only those members:** Click **Resume · N selected** (disabled when nothing is selected). The resume request submits with your chosen model settings for those N members; other paused members stay paused.
+
+Notes:
+
+- The buttons are **Pause** and **Resume · N selected**. There is no separate "apply model edits" button — model changes are submitted together with Resume.
+- If a chosen model is rejected by the provider, an error banner appears above the roster; adjust and submit again. If the plan changed elsewhere (revision conflict), let the panel refresh before retrying.
+
 ## Stop, recover, and diagnose
 
 - Stopping the lead session stops work that is still running in that session. Check Activity first for background members.
