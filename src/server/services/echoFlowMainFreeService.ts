@@ -22,6 +22,7 @@ const ATTEST_PREFIX = 'dsk-'
 const RENEW_MARGIN_MS = 24 * 60 * 60_000
 const REQUEST_TIMEOUT_MS = 15_000
 const CATALOG_TIMEOUT_MS = 8_000
+const STATUS_TTL_MS = 30_000
 
 export type EchoFlowMainFreeErrorCode =
   | 'session_required'
@@ -167,6 +168,9 @@ function isDisabledToken(status?: string): boolean {
 export class EchoFlowMainFreeService {
   private readonly writes = new Map<string, Promise<void>>()
   private inflightAttest?: { key: string; result: Promise<StoredAttest> }
+  private statusCache?: { summary: EchoFlowFreeTierSummary; fetchedAt: number; userId?: string }
+  private inflightStatus?: { generation: number; promise: Promise<EchoFlowFreeTierSummary> }
+  private deliveryCache?: { delivery: EchoFlowModelDelivery; at: number }
   private generation = 0
 
   constructor(private readonly accounts: EchoFlowApiService = echoFlowAccountService) {}
@@ -492,6 +496,21 @@ export class EchoFlowMainFreeService {
 
   async status(force = false, signal?: AbortSignal): Promise<EchoFlowFreeTierSummary> {
     const session = this.accounts.liveSessionCredential('main')
+    if (!force && this.statusCache && Date.now() - this.statusCache.fetchedAt < STATUS_TTL_MS &&
+        this.statusCache.userId === session?.userId) {
+      return this.statusCache.summary
+    }
+    if (this.inflightStatus?.generation === this.generation) return this.inflightStatus.promise
+    const generation = this.generation
+    const promise = this.fetchStatus(generation, force, session?.userId, signal).finally(() => {
+      if (this.inflightStatus?.promise === promise) this.inflightStatus = undefined
+    })
+    this.inflightStatus = { generation, promise }
+    return promise
+  }
+
+  private async fetchStatus(generation: number, force: boolean, sessionUserId: string | undefined, signal?: AbortSignal): Promise<EchoFlowFreeTierSummary> {
+    const session = sessionUserId ? this.accounts.liveSessionCredential('main') : null
     const stored = await this.readState().catch(() => undefined)
     const cached = stored?.attest
     let attest: StoredAttest | undefined
@@ -515,15 +534,23 @@ export class EchoFlowMainFreeService {
       }
     }
 
-    const delivery = await this.fetchDeliverySafely(undefined, signal)
+    if (generation !== this.generation) {
+      return { signedIn: Boolean(session), ready: false, enabled: false, freeModels: [], chatFreeModels: [] }
+    }
+
+    const needDelivery = !attest || force || !this.deliveryCache || Date.now() - this.deliveryCache.at >= STATUS_TTL_MS
+    const delivery = needDelivery ? await this.fetchDeliverySafely(undefined, signal) : this.deliveryCache.delivery
+    if (needDelivery) this.deliveryCache = { delivery, at: Date.now() }
     const freeModels = delivery.freeModels
     const chatFreeModels = chatCapableFreeModels(delivery)
 
     if (!attest) {
-      return {
+      const summary: EchoFlowFreeTierSummary = {
         signedIn: Boolean(session), ready: false, enabled: false, freeModels, chatFreeModels,
         ...(message ? { message } : {}),
       }
+      this.statusCache = { summary, fetchedAt: Date.now(), ...(session ? { userId: session.userId } : {}) }
+      return summary
     }
 
     try {
@@ -533,18 +560,21 @@ export class EchoFlowMainFreeService {
       const envelope = freeTierEnvelopeSchema.safeParse(body)
       if (status >= 200 && status < 300 && envelope.success && envelope.data.success === true && envelope.data.data) {
         const data = envelope.data.data
-        return {
-          signedIn: Boolean(session), ready: true, enabled: data.enabled === true,
+        const summary: EchoFlowFreeTierSummary = {
+          signedIn: Boolean(session), ready: data.enabled === true, enabled: data.enabled === true,
           expiresAt: attest.expiresAt,
           freeModels: freeModels.length ? freeModels : uniqueNames(data.free_models),
           chatFreeModels: freeModels.length ? chatFreeModels : uniqueNames(data.free_models),
           ...(data.per_user_rpm !== undefined ? { perMinute: data.per_user_rpm } : {}),
           ...(data.per_user_daily_requests !== undefined ? { perDay: data.per_user_daily_requests } : {}),
           ...(data.used_today !== undefined ? { usedToday: data.used_today } : {}),
-          ...(data.remaining_today !== undefined ? { remainingToday: data.remaining_today } : {}),
+          ...(data.remaining_today !== undefined ? { remainingToday: Math.max(0, data.remaining_today) } : {}),
           ...(data.daily_reset_at !== undefined ? { resetAt: data.daily_reset_at * 1000 } : {}),
         }
+        this.statusCache = { summary, fetchedAt: Date.now(), ...(session ? { userId: session.userId } : {}) }
+        return summary
       }
+      const reason = envelope.data?.message ?? envelope.message
       if (status === 401) {
         await this.updateState(state => {
           const { attest: _removed, ...rest } = state
@@ -552,14 +582,28 @@ export class EchoFlowMainFreeService {
         }).catch(() => {})
         attest = undefined
       }
+      const last = this.statusCache?.summary
       return {
-        signedIn: Boolean(session), ready: Boolean(attest), enabled: false, expiresAt: attest?.expiresAt, freeModels, chatFreeModels,
-        ...(envelope.success && envelope.data.message ? { message: envelope.data.message } : {}),
+        signedIn: Boolean(session), ready: false, enabled: false,
+        ...(attest ? { expiresAt: attest.expiresAt } : {}),
+        freeModels: last?.freeModels.length ? last.freeModels : freeModels,
+        chatFreeModels: last?.chatFreeModels.length ? last.chatFreeModels : chatFreeModels,
+        ...(last?.remainingToday !== undefined ? { remainingToday: last.remainingToday } : {}),
+        ...(last?.perDay !== undefined ? { perDay: last.perDay } : {}),
+        ...(last?.perMinute !== undefined ? { perMinute: last.perMinute } : {}),
+        message: reason ?? `status_${status}`,
       }
     } catch (error) {
+      const last = this.statusCache?.summary
       return {
-        signedIn: Boolean(session), ready: true, enabled: true, expiresAt: attest.expiresAt, freeModels, chatFreeModels,
-        ...(error instanceof Error ? { message: error.message } : {}),
+        signedIn: Boolean(session), ready: false, enabled: false,
+        expiresAt: last?.expiresAt ?? attest.expiresAt,
+        freeModels: last?.freeModels.length ? last.freeModels : freeModels,
+        chatFreeModels: last?.chatFreeModels.length ? last.chatFreeModels : chatFreeModels,
+        ...(last?.remainingToday !== undefined ? { remainingToday: last.remainingToday } : {}),
+        ...(last?.perDay !== undefined ? { perDay: last.perDay } : {}),
+        ...(last?.perMinute !== undefined ? { perMinute: last.perMinute } : {}),
+        message: error instanceof EchoFlowMainFreeError && error.detail ? error.detail : (error instanceof Error ? error.message : 'unavailable'),
       }
     }
   }
@@ -588,6 +632,8 @@ export class EchoFlowMainFreeService {
   async revoke(): Promise<void> {
     this.generation += 1
     this.inflightAttest = undefined
+    this.inflightStatus = undefined
+    this.statusCache = undefined
     const session = this.accounts.liveSessionCredential('main')
     const state = await this.readState().catch(() => undefined)
     if (session && state?.attest) {

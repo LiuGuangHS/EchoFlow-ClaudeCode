@@ -209,3 +209,63 @@ describe('main free-tier stored provider shape', () => {
     expect(parsed.success).toBe(true)
   })
 })
+
+describe('free-tier status cache and stale fallback', () => {
+  function stubStatusSequence(handlers: Array<() => Response | Promise<Response>>) {
+    let idx = 0
+    let deliveryCalls = 0
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith('/api/desktop-config/model-delivery')) {
+        deliveryCalls += 1
+        return Response.json({ success: true, data: { free_models: ['model-free-a'], chat_models: ['model-free-a'] } })
+      }
+      if (url.endsWith('/desktop/v1/free-tier/status')) {
+        const next = handlers[Math.min(idx, handlers.length - 1)]!
+        idx += 1
+        return next()
+      }
+      return Response.json({ success: false }, { status: 404 })
+    }) as typeof fetch
+    return { deliveryCount: () => deliveryCalls, statusCalls: () => idx }
+  }
+
+  test('throttles status to one request per 30s, clamps remainingToday and coalesces concurrent calls', async () => {
+    const counts = stubStatusSequence([() => Response.json({ success: true, data: { enabled: true, free_models: ['model-free-a'], remaining_today: -3, per_user_daily_requests: 50 } })])
+    const { service } = createService()
+    const [a, b] = await Promise.all([service.status(), service.status()])
+    expect(a).toMatchObject({ ready: true, enabled: true, remainingToday: 0, perDay: 50 })
+    expect(b.remainingToday).toBe(0)
+    const again = await service.status()
+    expect(again.enabled).toBe(true)
+    expect(counts.statusCalls()).toBe(1)
+    expect(counts.deliveryCount()).toBe(1)
+    const forced = await service.status(true)
+    expect(forced.ready).toBe(true)
+    expect(counts.statusCalls()).toBe(2)
+  })
+
+  test('never claims enabled:true on network failure and serves stale usage without lying', async () => {
+    stubStatusSequence([
+      () => Response.json({ success: true, data: { enabled: true, remaining_today: 12 } }),
+      () => { throw new Error('socket hang up') },
+    ])
+    const { service } = createService()
+    const first = await service.status()
+    expect(first).toMatchObject({ ready: true, enabled: true, remainingToday: 12 })
+    const stale = await service.status(true)
+    expect(stale.enabled).toBe(false)
+    expect(stale.ready).toBe(false)
+    expect(stale.remainingToday).toBe(12)
+    expect(stale.message).toBeTruthy()
+  })
+
+  test('reads refusal message from envelope top-level message', async () => {
+    stubStatusSequence([() => Response.json({ success: false, message: 'free tier paused by operator', data: { message: 'nested' } })])
+    const { service } = createService()
+    const summary = await service.status()
+    expect(summary.enabled).toBe(false)
+    expect(summary.ready).toBe(false)
+    expect(summary.message).toBe('free tier paused by operator')
+  })
+})

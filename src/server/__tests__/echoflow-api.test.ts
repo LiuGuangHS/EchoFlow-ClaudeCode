@@ -402,8 +402,8 @@ describe('EchoFlow account API', () => {
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = String(input)
       requested.push(url)
-      const page = new URL(url).searchParams.get('p')
-      const data = page === '0'
+      const page = new URL(url).searchParams.get('page')
+      const data = page === '1'
         ? Array.from({ length: 100 }, (_, index) => ({ id: 'token-' + index, key: 'key-' + index }))
         : [{ id: 'token-99', key: 'duplicate-key' }, { id: 'token-100', key: 'key-100' }]
       return new Response(JSON.stringify({ success: true, data }), { headers: { 'Content-Type': 'application/json' } })
@@ -413,8 +413,8 @@ describe('EchoFlow account API', () => {
       expect(tokens).toHaveLength(101)
       expect(tokens.at(-1)?.id).toBe('token-100')
       expect(requested).toEqual([
-        'https://api.echoflowai.cc/api/token/?p=0&size=100',
-        'https://api.echoflowai.cc/api/token/?p=1&size=100',
+        'https://api.echoflowai.cc/api/token/?page=1&page_size=100',
+        'https://api.echoflowai.cc/api/token/?page=2&page_size=100',
       ])
     } finally {
       globalThis.fetch = originalFetch
@@ -724,7 +724,7 @@ describe('EchoFlow account API', () => {
       if (url.endsWith('/api/user/self') || url.endsWith('/api/v1/auth/me')) {
         return new Response(JSON.stringify({ success: true, data: { quota: 500_000, group: 'default', username: 'echo' } }), { headers: { 'Content-Type': 'application/json' } })
       }
-      if (url.endsWith('/api/token/?p=0&size=100') || url.endsWith('/api/v1/keys?page=1&page_size=100')) {
+      if (url.endsWith('/api/token/?page=1&page_size=100') || url.endsWith('/api/v1/keys?page=1&page_size=100')) {
         return new Response(JSON.stringify({ success: true, data: [{ id: 'model-token', name: 'Model key', key: 'server-model-key' }] }), { headers: { 'Content-Type': 'application/json' } })
       }
       return new Response(JSON.stringify({ data: [{ id: 'echo-model', owned_by: 'echo' }] }), { headers: { 'Content-Type': 'application/json' } })
@@ -796,10 +796,13 @@ describe('EchoFlow account API', () => {
     let upstreamCalls = 0
     globalThis.fetch = mock(async (input: string | URL | Request) => {
       const url = String(input)
+      if (url.endsWith('/api/status')) {
+        return new Response(JSON.stringify({ success: true, data: {} }), { headers: { 'Content-Type': 'application/json' } })
+      }
       if (url.endsWith('/api/user/self')) {
         return new Response(JSON.stringify({ success: true, data: { quota: 500_000, group: 'main', username: 'main-user' } }), { headers: { 'Content-Type': 'application/json' } })
       }
-      if (url.endsWith('/api/token/?p=0&size=100')) {
+      if (url.endsWith('/api/token/?page=1&page_size=100')) {
         return new Response(JSON.stringify({ success: true, data: [{ id: 'main-token', name: 'Main key', key: 'main-api-key' }] }), { headers: { 'Content-Type': 'application/json' } })
       }
       upstreamCalls += 1
@@ -841,7 +844,7 @@ describe('EchoFlow account API', () => {
       if (url.endsWith('/api/user/self') || url.endsWith('/api/v1/auth/me')) {
         return new Response(JSON.stringify({ success: true, data: { quota: 500_000, group: 'dedicated', username: 'dedicated-user' } }), { headers: { 'Content-Type': 'application/json' } })
       }
-      if (url.endsWith('/api/token/?p=0&size=100') || url.endsWith('/api/v1/keys?page=1&page_size=100')) {
+      if (url.endsWith('/api/token/?page=1&page_size=100') || url.endsWith('/api/v1/keys?page=1&page_size=100')) {
         return new Response(JSON.stringify({ success: true, data: [{ id: 'responses-token', name: 'Responses key', key: 'server-responses-key' }] }), { headers: { 'Content-Type': 'application/json' } })
       }
       requests.push({ url, authorization: headers.get('authorization') })
@@ -925,7 +928,7 @@ describe('EchoFlow account API', () => {
       if (url.endsWith('/api/user/self') || url.endsWith('/api/v1/auth/me')) {
         return new Response(JSON.stringify({ success: true, data: { quota: 500_000, group: 'default', username: 'echo' } }), { headers: { 'Content-Type': 'application/json' } })
       }
-      if (url.endsWith('/api/token/?p=0&size=100') || url.endsWith('/api/v1/keys?page=1&page_size=100')) {
+      if (url.endsWith('/api/token/?page=1&page_size=100') || url.endsWith('/api/v1/keys?page=1&page_size=100')) {
         return new Response(JSON.stringify({ success: true, data: [{ id: 'test-token', name: 'Test key', key: 'server-test-key' }] }), { headers: { 'Content-Type': 'application/json' } })
       }
       return new Response(JSON.stringify({ type: 'message', model: 'test-model', content: [] }), { headers: { 'Content-Type': 'application/json' } })

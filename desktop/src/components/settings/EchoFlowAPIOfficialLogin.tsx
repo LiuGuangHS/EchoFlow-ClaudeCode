@@ -98,7 +98,7 @@ export function EchoFlowAPIOfficialLogin({
 }: Props) {
   const t = useTranslation()
   const locale = DATE_LOCALES[useSettingsStore(state => state.locale)]
-  const currency = new Intl.NumberFormat(locale, { style: 'currency', currency: 'CNY' })
+  const currency = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD' })
   const loginTitleId = useId()
   const [login, setLogin] = useState<LoginAttempt | null>(null)
   const [syncFailed, setSyncFailed] = useState(false)
@@ -507,7 +507,7 @@ export function EchoFlowAPIOfficialLogin({
     ? [
         t('echoflowApiOfficialLogin.userIdSummary', { id: account.userId }),
         account.username,
-        account.balance !== undefined && `${t('echoflowApiOfficialLogin.balance')} ${currency.format(account.balance)}`,
+        account.balance !== undefined && `${t('echoflowApiOfficialLogin.balance')} ${formatStationAmount(account.balance, account.currencySymbol, account.currencyTokens, currency)}`,
         account.refreshedAt ? new Intl.DateTimeFormat(locale, { hour: '2-digit', minute: '2-digit' }).format(account.refreshedAt) : t('echoflowApiOfficialLogin.neverSynced'),
       ].filter(Boolean).join(' · ')
     : t('echoflowApiOfficialLogin.neverSynced')
@@ -664,4 +664,10 @@ export function EchoFlowAPIOfficialLogin({
     )}
     {loginPane && (loginHost ? createPortal(loginPane, loginHost) : loginPane)}
   </>)
+}
+
+function formatStationAmount(value: number, symbol: string | undefined, tokens: boolean | undefined, fallback: Intl.NumberFormat): string {
+  if (tokens) return String(Math.round(value))
+  if (symbol !== undefined) return `${symbol}${value.toFixed(2)}`
+  return fallback.format(value)
 }

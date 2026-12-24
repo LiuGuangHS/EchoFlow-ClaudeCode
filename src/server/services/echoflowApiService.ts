@@ -26,6 +26,55 @@ export interface EchoFlowUserInfo {
   username: string
 }
 
+export type EchoFlowCurrency = {
+  perUnit: number
+  symbol: string
+  rate: number
+  tokens: boolean
+}
+
+export const DEFAULT_ECHOFLOW_CURRENCY: EchoFlowCurrency = {
+  perUnit: 500_000,
+  symbol: '$',
+  rate: 1,
+  tokens: false,
+}
+
+const CURRENCY_CACHE_TTL_MS = 10 * 60_000
+const CURRENCY_TIMEOUT_MS = 8_000
+const BALANCE_TIMEOUT_MS = 8_000
+const SESSION_TIMEOUT_MS = 15_000
+
+export function parseEchoFlowCurrency(data: unknown): EchoFlowCurrency {
+  const record = data && typeof data === 'object' ? data as Record<string, unknown> : {}
+  const rawPerUnit = Number(record.quota_per_unit)
+  const perUnit = Number.isFinite(rawPerUnit) && rawPerUnit > 0 ? rawPerUnit : DEFAULT_ECHOFLOW_CURRENCY.perUnit
+  const type = String(record.currency_type ?? 'USD').toUpperCase()
+  if (type === 'CNY') {
+    const rawRate = Number(record.usd_exchange_rate)
+    return { perUnit, symbol: '¥', rate: Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1, tokens: false }
+  }
+  if (type === 'CUSTOM') {
+    const rawRate = Number(record.custom_currency_exchange_rate)
+    const symbol = typeof record.custom_currency_symbol === 'string' && record.custom_currency_symbol.trim()
+      ? record.custom_currency_symbol.trim().slice(0, 8)
+      : '¤'
+    return { perUnit, symbol, rate: Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1, tokens: false }
+  }
+  if (type === 'TOKENS') return { perUnit, symbol: '', rate: 1, tokens: true }
+  return { ...DEFAULT_ECHOFLOW_CURRENCY, perUnit }
+}
+
+export function formatEchoFlowQuota(quota: number, currency: EchoFlowCurrency): string {
+  if (currency.tokens) return String(Math.round(quota))
+  return `${currency.symbol}${(quota / currency.perUnit * currency.rate).toFixed(2)}`
+}
+
+export function convertEchoFlowQuota(quota: number, currency: EchoFlowCurrency): number {
+  if (currency.tokens) return Math.round(quota)
+  return quota / currency.perUnit * currency.rate
+}
+
 export interface EchoFlowTokenOption {
   id: string
   name: string
@@ -36,10 +85,13 @@ export interface EchoFlowTokenOption {
   automatic?: boolean
   remainQuota?: number
   unlimitedQuota?: boolean
+  /** Formatted quota text matching the station's currency configuration. */
+  remainQuotaText?: string
 }
 
-export type EchoFlowTokenSummary = Omit<EchoFlowTokenOption, 'key'> & {
+export type EchoFlowTokenSummary = Omit<EchoFlowTokenOption, 'key' | 'remainQuotaText'> & {
   keyPreview: string
+  remainQuotaText?: string
 }
 
 export type EchoFlowEndpoint = 'main' | 'dedicated'
@@ -47,6 +99,8 @@ export type EchoFlowEndpoint = 'main' | 'dedicated'
 export type EchoFlowAccount = {
   userId: string
   balance?: number
+  currencySymbol?: string
+  currencyTokens?: boolean
   userGroup?: string
   username?: string
   tokens?: EchoFlowTokenSummary[]
@@ -79,6 +133,8 @@ type StoredEchoFlowAccount = {
   credential?: EchoFlowCredentialKind
   managementToken?: string
   balance?: number
+  currencySymbol?: string
+  currencyTokens?: boolean
   userGroup?: string
   username?: string
   tokens?: EchoFlowTokenOption[]
@@ -115,6 +171,8 @@ export class EchoFlowApiService {
   private nextListing = 0
   private readonly appliedListing = { main: 0, dedicated: 0 }
   private readonly rejectedCredentials = new Set<EchoFlowEndpoint>()
+  private readonly currencyCache = new Map<EchoFlowEndpoint, { value: EchoFlowCurrency; at: number }>()
+  private currencyInflight = new Map<EchoFlowEndpoint, Promise<EchoFlowCurrency>>()
   // Do not reuse an old credential under a login's new version while it is being verified.
   private readonly pendingCredentials = new Map<EchoFlowEndpoint, AbortSignal>()
   // shortcut: in-process writers only, add a file lock before introducing another writer process.
@@ -202,7 +260,11 @@ export class EchoFlowApiService {
   ): Promise<{ status: number; data: T }> {
     const credential = this.liveSessionCredential('main')
     if (!credential) throw new EchoFlowApiError('token_invalid')
-    const signal = init.signal ? AbortSignal.any([init.signal, this.credentialSignal('main')]) : this.credentialSignal('main')
+    const signal = AbortSignal.any([
+      this.credentialSignal('main'),
+      AbortSignal.timeout(SESSION_TIMEOUT_MS),
+      ...(init.signal ? [init.signal] : []),
+    ])
     const baseUrl = this.getBaseUrl('main')
     const bridge = siteNetworkBridgeConfig()
     const extraHeaders = init.headers ?? {}
@@ -296,6 +358,7 @@ export class EchoFlowApiService {
       return await this.commitAccount(endpoint, version, trimmed, (previous) => {
         const sameAccount = previous?.userId === trimmed.userId ? previous : undefined
         const { managementToken: _previousToken, ...metadata } = sameAccount ?? {}
+        const currencyMeta = currencyAccountFields(this.currencyCache.get(endpoint)?.value)
         return trimmed.kind === 'token'
         ? {
             ...metadata,
@@ -303,7 +366,11 @@ export class EchoFlowApiService {
             credential: 'token',
             managementToken: trimmed.managementToken,
             ...user,
-            tokens: reattachStoredTokenKeys(tokens ?? [], previous?.tokens, previous?.userId === trimmed.userId),
+            ...currencyMeta,
+            tokens: decorateTokenQuotas(
+              reattachStoredTokenKeys(tokens ?? [], previous?.tokens, previous?.userId === trimmed.userId),
+              this.currencyCache.get(endpoint)?.value ?? DEFAULT_ECHOFLOW_CURRENCY,
+            ),
             refreshedAt: Date.now(),
             endpoint,
           }
@@ -312,6 +379,7 @@ export class EchoFlowApiService {
             userId: trimmed.userId,
             credential: trimmed.kind,
             username: user.username || sameAccount?.username,
+            ...currencyMeta,
             endpoint,
           }
       })
@@ -397,7 +465,8 @@ export class EchoFlowApiService {
         credential: credential.kind,
         ...(credential.kind === 'token' ? { managementToken: credential.managementToken } : {}),
         ...user,
-        tokens: rememberCreatedToken(latest, created),
+        ...currencyAccountFields(this.currencyCache.get(endpoint)?.value),
+        tokens: decorateTokenQuotas(rememberCreatedToken(latest, created), this.currencyCache.get(endpoint)?.value ?? DEFAULT_ECHOFLOW_CURRENCY),
         ...(user ? { refreshedAt: Date.now() } : {}),
         endpoint,
       }
@@ -628,7 +697,7 @@ export class EchoFlowApiService {
         group?: string
         username?: string
         name?: string
-      }>('/api/v1/auth/me', credential, endpoint)
+      }>('/api/v1/auth/me', credential, endpoint, {}, BALANCE_TIMEOUT_MS)
 
       if (!me || typeof me !== 'object') throw new EchoFlowApiError('invalid_response')
       const refusal = gatewayRefusal(me)
@@ -640,10 +709,9 @@ export class EchoFlowApiService {
       if (reportedId != null && String(reportedId) !== credential.userId) {
         throw new EchoFlowApiError('token_invalid', undefined, 'the sign-in belongs to another account')
       }
+      const currency = await this.getStationCurrency(endpoint)
       return {
-        balance: typeof account.quota === 'number'
-          ? account.quota / 500000
-          : typeof account.balance === 'number' ? account.balance : 0,
+        balance: typeof account.quota === 'number' ? convertEchoFlowQuota(account.quota, currency) : 0,
         userGroup: account.group ?? 'default',
         username: account.username ?? account.name ?? '',
       }
@@ -653,6 +721,8 @@ export class EchoFlowApiService {
       '/api/user/self',
       credential,
       endpoint,
+      {},
+      BALANCE_TIMEOUT_MS,
     )
 
     if (!data?.success) {
@@ -673,11 +743,45 @@ export class EchoFlowApiService {
     if (reportedId != null && String(reportedId) !== credential.userId) {
       throw new EchoFlowApiError('token_invalid', undefined, 'the sign-in belongs to another account')
     }
+    const currency = await this.getStationCurrency(endpoint)
     return {
-      balance: typeof account.quota === 'number' ? account.quota / 500000 : 0,
+      balance: typeof account.quota === 'number' ? convertEchoFlowQuota(account.quota, currency) : 0,
       userGroup: account.group ?? 'default',
       username: account.username ?? '',
     }
+  }
+
+  async getStationCurrency(endpoint: EchoFlowEndpoint = 'main'): Promise<EchoFlowCurrency> {
+    const cached = this.currencyCache.get(endpoint)
+    if (cached && Date.now() - cached.at < CURRENCY_CACHE_TTL_MS) return cached.value
+    const inflight = this.currencyInflight.get(endpoint)
+    if (inflight) return inflight
+    const task = (async () => {
+      try {
+        const baseUrl = this.getBaseUrl(endpoint)
+        const response = await fetch(`${baseUrl}/api/status`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'error',
+          signal: AbortSignal.timeout(CURRENCY_TIMEOUT_MS),
+          ...getNetworkProxyFetchOptions(await loadNetworkSettings(), `${baseUrl}/api/status`),
+        })
+        const body = response.ok ? await response.json().catch(() => null) as { success?: boolean; data?: unknown } | null : null
+        const value = body && body.success !== false && body.data !== undefined
+          ? parseEchoFlowCurrency(body.data)
+          : cached?.value ?? DEFAULT_ECHOFLOW_CURRENCY
+        this.currencyCache.set(endpoint, { value, at: Date.now() })
+        return value
+      } catch {
+        const fallback = cached?.value ?? DEFAULT_ECHOFLOW_CURRENCY
+        this.currencyCache.set(endpoint, { value: fallback, at: Date.now() })
+        return fallback
+      } finally {
+        this.currencyInflight.delete(endpoint)
+      }
+    })()
+    this.currencyInflight.set(endpoint, task)
+    return task
   }
 
   async listTokens(userId: string, token: string, endpoint: EchoFlowEndpoint = 'main'): Promise<EchoFlowTokenOption[]> {
@@ -697,20 +801,20 @@ export class EchoFlowApiService {
     // The dedicated gateway's call-token resource is `/api/v1/keys` (sub2api);
     // `/api/token/` only exists on the main site. The route belongs to the
     // gateway, so a management token bound to the dedicated gateway takes it too.
-    // Each one also numbers its own list pages: the main console's first call is
-    // `/api/token/?p=0`, the dedicated one starts at `page=1`.
+    // Both gateways number list pages from one using `page` and `page_size`.
     const [firstPage, listPath] = endpoint === 'dedicated'
       ? [1, (page: number) => `/api/v1/keys?page=${page}&page_size=${pageSize}`]
-      : [0, (page: number) => `/api/token/?p=${page}&size=${pageSize}`]
+      : [1, (page: number) => `/api/token/?page=${page}&page_size=${pageSize}`]
 
-    // Continue while a full page comes back, with a hard cap so a broken
-    // upstream cannot create an endless loop.
-    for (let page = firstPage; page <= firstPage + 100; page += 1) {
-      type TokenPage = { items?: unknown[]; tokens?: unknown[]; records?: unknown[] }
+    // Continue until `total` is reached or a short/empty page arrives, with a
+    // hard cap matching the upstream client (20 pages) as a safety stop.
+    const maxPages = 20
+    for (let page = firstPage; page < firstPage + maxPages; page += 1) {
+      type TokenPage = { items?: unknown[]; tokens?: unknown[]; records?: unknown[]; total?: number }
       const data = await this.fetchManagementApi<TokenPage & {
         success?: boolean
         data?: unknown[] | TokenPage
-      }>(listPath(page), credential, endpoint)
+      }>(listPath(page), credential, endpoint, {}, SESSION_TIMEOUT_MS)
 
       // A refused page is not an empty list: returning the tokens collected so
       // far would tell the user their account has none.
@@ -736,7 +840,9 @@ export class EchoFlowApiService {
         seen.add(item.id)
         tokens.push(item)
       }
-      if (rawList.length < pageSize) break
+      const total = typeof payload === 'object' && payload !== null && 'total' in payload && typeof payload.total === 'number' ? payload.total : undefined
+      if (rawList.length === 0) break
+      if (total !== undefined ? seen.size >= total : rawList.length < pageSize) break
     }
 
     return tokens
@@ -850,6 +956,7 @@ export class EchoFlowApiService {
     credential: EchoFlowCredential,
     endpoint: EchoFlowEndpoint = 'main',
     init: { method?: string; body?: string } = {},
+    timeoutMs = SESSION_TIMEOUT_MS,
   ): Promise<T> {
     const baseUrl = this.getBaseUrl(endpoint)
     // Both browser logins are bound to the client that created them. Bearer
@@ -882,6 +989,7 @@ export class EchoFlowApiService {
         method,
         headers: { 'content-type': 'application/json', ...headers },
         ...(init.body === undefined ? {} : { body: init.body }),
+        signal: AbortSignal.timeout(timeoutMs),
       }).catch(() => { throw new EchoFlowApiError('service_unavailable') })
 
       if (!response.ok) throw failureFromUpstream(response.status, await response.text().catch(() => ''), credential)
@@ -1016,11 +1124,25 @@ function parseUpstreamMessage(text: string): string | undefined {
   }
 }
 
+function currencyAccountFields(currency: EchoFlowCurrency | undefined) {
+  return currency
+    ? { currencySymbol: currency.tokens ? '' : currency.symbol, currencyTokens: currency.tokens }
+    : {}
+}
+
+function decorateTokenQuotas(tokens: EchoFlowTokenOption[], currency: EchoFlowCurrency): EchoFlowTokenOption[] {
+  return tokens.map(token => token.remainQuota === undefined
+    ? token
+    : { ...token, remainQuotaText: formatEchoFlowQuota(token.remainQuota, currency) })
+}
+
 function toPublicAccount(account: StoredEchoFlowAccount, live = true): EchoFlowAccount {
   return {
     userId: account.userId,
     live,
     ...(typeof account.balance === 'number' ? { balance: account.balance } : {}),
+    ...(account.currencySymbol !== undefined ? { currencySymbol: account.currencySymbol } : {}),
+    ...(account.currencyTokens !== undefined ? { currencyTokens: account.currencyTokens } : {}),
     ...(account.userGroup ? { userGroup: account.userGroup } : {}),
     ...(account.username ? { username: account.username } : {}),
     ...(account.tokens ? { tokens: account.tokens.map(toTokenSummary) } : {}),
@@ -1063,6 +1185,7 @@ function toTokenSummary(token: EchoFlowTokenOption): EchoFlowTokenSummary {
     ...(token.automatic !== undefined && { automatic: token.automatic }),
     ...(token.status ? { status: token.status } : {}),
     ...(typeof token.remainQuota === 'number' ? { remainQuota: token.remainQuota } : {}),
+    ...(token.remainQuotaText !== undefined ? { remainQuotaText: token.remainQuotaText } : {}),
     ...(typeof token.unlimitedQuota === 'boolean' ? { unlimitedQuota: token.unlimitedQuota } : {}),
     keyPreview: key ? maskKey(withApiKeyPrefix(key)) : '',
   }
@@ -1109,6 +1232,8 @@ const storedAccountSchema = z.object({
   credential: z.enum(['token', 'session', 'bearer']).optional(),
   endpoint: z.enum(['main', 'dedicated']).optional(),
   balance: z.number().optional(),
+  currencySymbol: z.string().optional(),
+  currencyTokens: z.boolean().optional(),
   userGroup: z.string().optional(),
   username: z.string().optional(),
   refreshedAt: z.number().optional(),

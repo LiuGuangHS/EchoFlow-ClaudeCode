@@ -24,11 +24,14 @@ export interface EchoFlowTokenOption {
   automatic?: boolean
   remainQuota?: number
   unlimitedQuota?: boolean
+  remainQuotaText?: string
 }
 
 export interface EchoFlowAccount {
   userId: string
   balance?: number
+  currencySymbol?: string
+  currencyTokens?: boolean
   userGroup?: string
   username?: string
   tokens?: EchoFlowTokenOption[]
@@ -62,6 +65,7 @@ export type EchoFlowTokenSource = {
   keyPreview: string
   remainQuota?: number
   unlimitedQuota?: boolean
+  remainQuotaText?: string
 }
 
 export type EchoFlowProviderCreateInput = Omit<CreateProviderInput, 'presetId' | 'apiKey'> & EchoFlowTokenSource

@@ -196,7 +196,7 @@ describe('EchoFlowApiService credentials', () => {
     await service.listTokensWithCredential('main')
 
     const tokenCall = calls.at(-1)
-    expect(tokenCall?.url).toBe('https://api.echoflowai.cc/api/token/?p=0&size=100')
+    expect(tokenCall?.url).toBe('https://api.echoflowai.cc/api/token/?page=1&page_size=100')
     expect(tokenCall?.headers.get('cookie')).toBe('session=live')
     expect(tokenCall?.headers.get('new-api-user')).toBe('851842')
   })
@@ -759,11 +759,13 @@ describe('EchoFlowApiService site network bridge', () => {
     const calls: { url: string; authorization: string | null; payload: Record<string, unknown> }[] = []
     globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input)
-      calls.push({
-        url,
-        authorization: new Headers(init?.headers).get('x-echoflow-site-bridge'),
-        payload: typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {},
-      })
+      if (url.endsWith('/fetch')) {
+        calls.push({
+          url,
+          authorization: new Headers(init?.headers).get('x-echoflow-site-bridge'),
+          payload: typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {},
+        })
+      }
       return url.endsWith('/fetch') ? Response.json(relay) : new Response(relay.body, { status: relay.status })
     }) as typeof fetch
     return calls
@@ -829,14 +831,21 @@ describe('EchoFlowApiService site network bridge', () => {
   })
 
   test('leaves management-token credentials on the direct path', async () => {
-    const calls = stubBridge({ status: 200, body: '{"success":true,"data":{"items":[]}}' })
+    stubBridge({ status: 200, body: '{"success":true,"data":{"items":[]}}' })
+    const direct: { url: string; authorization: string | null }[] = []
+    const inner = globalThis.fetch
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!String(input).endsWith('/fetch')) {
+        direct.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') })
+        return Response.json({ success: true, data: { items: [] } })
+      }
+      return inner(input, init)
+    }) as typeof fetch
     const service = new EchoFlowApiService()
 
     await service.listTokens('851842', 'management-token')
 
-    expect(calls).toHaveLength(1)
-    expect(calls[0]?.url).toBe('https://api.echoflowai.cc/api/token/?p=0&size=100')
-    expect(calls[0]?.authorization).toBeNull()
+    expect(direct).toEqual([{ url: 'https://api.echoflowai.cc/api/token/?page=1&page_size=100', authorization: 'management-token' }])
   })
 })
 
@@ -867,8 +876,8 @@ describe('EchoFlowApiService dedicated bearer accounts', () => {
     })
 
     expect(account).toMatchObject({ userId: '7', username: 'gateway-user', endpoint: 'dedicated', live: true })
-    expect(calls.map(call => call.url)).toEqual(['https://expapi.echoflowai.cc/api/v1/auth/me'])
-    expect(calls[0]?.headers.get('authorization')).toBe('Bearer eyJhbGciOi.dedicated-token.sig')
+    expect(calls.map(call => call.url).sort()).toEqual(['https://expapi.echoflowai.cc/api/status', 'https://expapi.echoflowai.cc/api/v1/auth/me'])
+    expect(calls.find(call => call.url.endsWith('/auth/me'))?.headers.get('authorization')).toBe('Bearer eyJhbGciOi.dedicated-token.sig')
 
     const raw = await readAccountFile()
     expect(raw).toContain('"credential": "bearer"')
@@ -1014,10 +1023,10 @@ describe('EchoFlowApiService route selection', () => {
       managementToken: 'eyJhbGciOi.dedicated-token.sig',
     })
 
-    expect(calls).toEqual([
-      'GET https://expapi.echoflowai.cc/api/v1/auth/me',
-      'GET https://expapi.echoflowai.cc/api/v1/keys?page=1&page_size=100',
-    ])
+    expect(calls).toHaveLength(3)
+    expect(calls).toContain('GET https://expapi.echoflowai.cc/api/v1/auth/me')
+    expect(calls).toContain('GET https://expapi.echoflowai.cc/api/v1/keys?page=1&page_size=100')
+    expect(calls).toContain('GET https://expapi.echoflowai.cc/api/status')
   })
 
   test('creates a dedicated call token for a management-token credential too', async () => {
@@ -1110,9 +1119,8 @@ describe('EchoFlowApiService route selection', () => {
 })
 
 describe('EchoFlowApiService list pagination', () => {
-  // Each gateway numbers its own list pages. The main console's own first call
-  // is `/api/token/?p=0`; the dedicated one starts at `page=1`.
-  test('reads the main call-token list starting at page zero', async () => {
+  // Both gateways number list pages from one using `page` and `page_size`.
+  test('reads the main call-token list starting at page one', async () => {
     const urls: string[] = []
     globalThis.fetch = mock(async (input: string | URL | Request) => {
       urls.push(String(input))
@@ -1121,7 +1129,7 @@ describe('EchoFlowApiService list pagination', () => {
 
     await new EchoFlowApiService().listTokens('7', 'eyJhbGciOi.dedicated-token.sig')
 
-    expect(urls[0]).toBe('https://api.echoflowai.cc/api/token/?p=0&size=100')
+    expect(urls[0]).toBe('https://api.echoflowai.cc/api/token/?page=1&page_size=100')
   })
 
   test('reads the dedicated call-token list starting at page one', async () => {
@@ -1470,6 +1478,7 @@ describe('EchoFlowApiService token key lifecycle', () => {
       if (url.includes('/api/token/') && (init?.method ?? 'GET') === 'POST') {
         return Response.json({ success: true, data: 'sk-one-shot' })
       }
+      if (url.endsWith('/api/status')) return Response.json({ success: true, data: {} })
       lists += 1
       if (lists === 1) return Response.json({ success: true, data: { items: [] } })
       return Response.json({ success: false, message: 'list unavailable' }, { status: 503 })
@@ -1528,5 +1537,64 @@ describe('EchoFlowApiService token key lifecycle', () => {
 
     await expect(service.selectAccountToken('main', '11')).resolves.toMatchObject({ key: 'sk-first' })
     await expect(service.selectAccountToken('main', '12')).rejects.toMatchObject({ code: 'token_invalid' })
+  })
+})
+
+describe('EchoFlowApiService currency and pagination alignment', () => {
+  test('converts quota using /api/status currency_type and rate, and formats token remainQuotaText', async () => {
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith('/api/status')) {
+        return Response.json({ success: true, data: { currency_type: 'CNY', quota_per_unit: 500000, usd_exchange_rate: 7.2 } })
+      }
+      if (url.endsWith('/api/user/self')) {
+        return Response.json({ success: true, data: { id: 851842, username: 'u', quota: 500000, group: 'default' } })
+      }
+      return Response.json({ success: true, data: { items: [{ id: 9, name: 'k', remain_quota: 250000 }], total: 1 } })
+    }) as typeof fetch
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', { kind: 'session', userId: '851842', cookie: 'session=c' })
+    const account = await service.refreshAccount('main')
+    expect(account.balance).toBeCloseTo(7.2)
+    expect(account.currencySymbol).toBe('¥')
+    expect(account.currencyTokens).toBe(false)
+    expect(account.tokens?.[0]?.remainQuotaText).toBe('¥3.60')
+  })
+
+  test('supports TOKENS currency without currency formatting and defaults to USD on status failure', async () => {
+    let statusMode: 'tokens' | 'fail' = 'tokens'
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith('/api/status')) {
+        if (statusMode === 'fail') throw new Error('network down')
+        return Response.json({ success: true, data: { currency_type: 'TOKENS', quota_per_unit: 1000000 } })
+      }
+      if (url.endsWith('/api/user/self')) {
+        return Response.json({ success: true, data: { id: 851842, username: 'u', quota: 2500000, group: 'default' } })
+      }
+      return Response.json({ success: true, data: { items: [] } })
+    }) as typeof fetch
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', { kind: 'session', userId: '851842', cookie: 'session=c' })
+    const a1 = await service.refreshAccount('main')
+    expect(a1.balance).toBe(2500000)
+    expect(a1.currencyTokens).toBe(true)
+    statusMode = 'fail'
+    const s2 = new EchoFlowApiService()
+    await s2.setCredential('main', { kind: 'session', userId: '851842', cookie: 'session=c' })
+    const a2 = await s2.refreshAccount('main')
+    expect(a2.currencySymbol).toBe('$')
+    expect(a2.balance).toBe(5)
+  })
+
+  test('stops paginating when total is reached even if the page is full', async () => {
+    const urls: string[] = []
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      urls.push(String(input))
+      return Response.json({ success: true, data: { items: Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: 'k' })), total: 100 } })
+    }) as typeof fetch
+    const tokens = await new EchoFlowApiService().listTokens('1', 'mgmt')
+    expect(tokens).toHaveLength(100)
+    expect(urls).toEqual(['https://api.echoflowai.cc/api/token/?page=1&page_size=100'])
   })
 })

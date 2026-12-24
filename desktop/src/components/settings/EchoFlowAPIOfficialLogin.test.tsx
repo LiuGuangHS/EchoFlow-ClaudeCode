@@ -658,15 +658,14 @@ describe('EchoFlowAPIOfficialLogin', () => {
     expect(token.className).not.toMatch(/opacity-/)
   })
 
-  it('formats summary punctuation, CNY and sync time in the selected locale', async () => {
+  it('formats summary punctuation, station currency and sync time in the selected locale', async () => {
     const refreshedAt = new Date(2026, 1, 1, 15, 42).getTime()
-    mockAccounts({ ...mainAccount, refreshedAt }, null)
+    mockAccounts({ ...mainAccount, currencySymbol: '¥', currencyTokens: false, refreshedAt }, null)
     render(<EchoFlowAPIOfficialLogin onAddFromToken={vi.fn()} />)
-    expect(await screen.findByText(/User ID: main-user/)).toHaveTextContent('Balance CN¥12.50')
+    expect(await screen.findByText(/User ID: main-user/)).toHaveTextContent('Balance ¥12.50')
     act(() => useSettingsStore.setState({ locale: 'jp' }))
-    const balance = new Intl.NumberFormat('ja-JP', { style: 'currency', currency: 'CNY' }).format(12.5)
     const summary = screen.getByText(/main-user/)
-    expect(summary.textContent).toContain(balance)
+    expect(summary.textContent).toContain('¥12.50')
     expect(summary).toHaveTextContent('15:42')
   })
 

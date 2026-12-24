@@ -545,7 +545,7 @@ export function EchoFlowChannels({
         className="flex min-w-0 flex-col gap-2 border-t border-[var(--color-border-separator)] pt-3">
         <div className="flex flex-wrap items-center gap-2">
           <h4 className="min-w-0 flex-1 text-sm font-semibold">{t('settings.echoflowAPIOfficialLogin.freeTier')}</h4>
-          {freeTier?.enabled && <Badge tone="success">{t('echoflowsihub.connected')}</Badge>}
+          {freeTier?.ready && freeTier.enabled && <Badge tone="success">{t('echoflowsihub.connected')}</Badge>}
           <Button variant="ghost" size="sm" icon={<RefreshCw size={14} strokeWidth={1.75} />}
             disabled={freeTierLoading || busy} onClick={() => void reloadFreeTier(true)}>
             {t('settings.echoflowAPIOfficialLogin.freeRefresh')}
@@ -568,7 +568,7 @@ export function EchoFlowChannels({
         </div>}
         {freeTierError && <p role="alert" className="text-xs text-[var(--color-error)]">{t('settings.echoflowAPIOfficialLogin.freeStatusFailed')}</p>}
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" disabled={!freeTier?.enabled || !chatFreeModels.length || freeProviderBusy || busy}
+          <Button variant="secondary" size="sm" disabled={!freeTier?.ready || !freeTier.enabled || !chatFreeModels.length || freeProviderBusy || busy}
             loading={freeProviderBusy} onClick={() => void addFreeProvider()} icon={<Plus size={14} strokeWidth={1.75} />}>
             {t('settings.echoflowAPIOfficialLogin.freeAdd')}
           </Button>
@@ -604,7 +604,7 @@ export function EchoFlowChannels({
         {visible.map(item => {
           const token = item.token
           const quota = token.unlimitedQuota ? t('echoflowApiOfficialLogin.unlimitedQuota')
-            : token.remainQuota !== undefined ? currency.format(token.remainQuota) : null
+            : token.remainQuotaText ?? (token.remainQuota !== undefined ? currency.format(token.remainQuota) : null)
           const details = [item.group, quota, item.issue, item.provider && t('echoflowApiOfficialLogin.added'),
             item.provider?.id === activeId && t('settings.providers.default')]
           return <div key={item.id} role="group" aria-label={item.label} className="flex flex-wrap items-center gap-2 text-sm">
