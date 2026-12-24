@@ -5,6 +5,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { onRequest } from '../../../site/cloud-functions/oauth/[action].js'
+import { middleware as echoflowsihubCallbackMiddleware } from '../../../site/middleware.js'
 import { handleProxyRequest } from '../proxy/handler.js'
 import { handleApiRequest } from '../router.js'
 import { echoFlowSiHubOAuthService } from '../services/echoFlowSiHubOAuthService.js'
@@ -157,7 +158,10 @@ async function browserLogin() {
   let callback = redirectUri + '?code=fixture-code&state=' + state
   const claim = (value = callback) => api(route + '/callback', 'POST', { callback: value })
   const receive = async (params = 'code=fixture-code&state=' + state) => {
-    const response = await onRequest({ request: new Request(redirectUri + '?' + params), env: siteEnv, clientIp: root })
+    const response = await echoflowsihubCallbackMiddleware({
+      request: new Request(redirectUri + '?' + params),
+      next: () => new Response(null, { status: 204 }),
+    })
     expect(response.status).toBe(200)
     const html = await response.text()
     const marker = 'href="echoflowcode://oauth/callback'

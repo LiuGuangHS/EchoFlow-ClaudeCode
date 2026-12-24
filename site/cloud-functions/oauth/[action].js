@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHmac, timingSafeEqual } from 'node:crypto'
 import * as oauth from 'oauth4webapi'
 import { z } from 'zod'
 
@@ -127,62 +127,6 @@ async function readGrantRequest(request, schema) {
   return parsed.success ? parsed.data : reply({ error: 'invalid_request' }, 400)
 }
 
-function escapeHtmlAttribute(value) {
-  return value.replace(/[&<>"']/g, character => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-  })[character])
-}
-
-function callbackPage(state, code, denied) {
-  const wake = new URL('echoflowcode://oauth/callback')
-  if (denied) wake.searchParams.set('error', 'access_denied')
-  else wake.searchParams.set('code', code)
-  wake.searchParams.set('state', state)
-  const wakeUrl = wake.href
-  const nonce = randomBytes(18).toString('base64')
-  const scriptUrl = JSON.stringify(wakeUrl).replace(/</g, '\\u003c')
-  const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
-    '<meta name="viewport" content="width=device-width,initial-scale=1"><title>EchoFlow Code</title>' +
-    '<style nonce="' + nonce + '">body{color-scheme:light dark;font:16px/1.6 system-ui;color:CanvasText;background:Canvas;margin:15vh auto;padding:24px;max-width:430px}h1{font-size:24px}a{display:inline-block;border-radius:24px;padding:10px 22px;background:CanvasText;color:Canvas;text-decoration:none}</style>' +
-    '<h1>EchoFlow Code</h1><p>正在返回 EchoFlow Code。若应用没有自动打开，请点击下方按钮。<br>Returning to EchoFlow Code. If it does not open, use the button below.</p>' +
-    '<a id="open-app" href="' + escapeHtmlAttribute(wakeUrl) + '">打开 EchoFlow Code</a>' +
-    '<script nonce="' + nonce + '">history.replaceState(null,"",location.pathname);location.assign(' + scriptUrl + ')</script></html>'
-  return new Response(html, {
-    headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8',
-      'Content-Security-Policy': headers['Content-Security-Policy'] + "; script-src 'nonce-" + nonce + "'; style-src 'nonce-" + nonce + "'" },
-  })
-}
-
-function browserCallback(params, secret) {
-  if (!secret) return reply({ error: 'not_configured' }, 503)
-  const state = params.get('state')
-  const code = params.get('code')
-  const error = params.get('error')
-  const allowed = new Set(['state', 'code', 'error', 'iss', 'error_description'])
-  if (!randomValue.safeParse(state).success || new Set(params.keys()).size !== params.size ||
-      [...params.keys()].some(key => !allowed.has(key)) ||
-      (params.has('iss') && params.get('iss') !== issuer) ||
-      params.has('code') === params.has('error') || code?.length > 2048 ||
-      (params.has('error_description') && params.get('error_description').length > 2048)) {
-    return reply({ error: 'invalid_request' }, 400)
-  }
-
-  if (params.has('error')) {
-    if (error !== 'access_denied') return reply({ error: 'invalid_request' }, 400)
-    return callbackPage(state, undefined, true)
-  }
-
-  try {
-    const validated = oauth.validateAuthResponse(server, client, params, state)
-    if (validated.getAll('code').length !== 1 || !validated.get('code')?.trim()) {
-      return reply({ error: 'invalid_request' }, 400)
-    }
-  } catch {
-    return reply({ error: 'invalid_request' }, 400)
-  }
-  return callbackPage(state, code, false)
-}
-
 export async function onRequest({ request, env, clientIp }) {
   const url = new URL(request.url)
   // Makers rewrites Host to the internal origin and supplies the public host separately.
@@ -194,17 +138,6 @@ export async function onRequest({ request, env, clientIp }) {
   if (request.method === 'GET' && url.pathname === '/oauth/launch' && !url.search) {
     return new Response(null, { status: 302, headers: { ...headers, Location: 'echoflowcode://open' } })
   }
-  const secret = env?.ECHOFLOWSIHUB_OAUTH_CLIENT_SECRET?.trim()
-  if (request.method === 'GET' && url.pathname === '/oauth/callback') {
-    if (rateLimited(clientIp)) return reply({ error: 'rate_limited' }, 429)
-    const forwarded = request.headers.get('x-echoflowsihub-callback')
-    if (url.search.length > 8192 || (forwarded && url.search)) return reply({ error: 'invalid_request' }, 400)
-    if (forwarded && forwarded.length > 8192) return reply({ error: 'invalid_request' }, 400)
-    const params = forwarded
-      ? new URLSearchParams(forwarded.startsWith('?') ? forwarded.slice(1) : forwarded)
-      : url.searchParams
-    return browserCallback(params, secret)
-  }
   const schema = requests[url.pathname]
   if (!schema || url.search) return reply({ error: 'not_found' }, 404)
   if (request.method !== 'POST') return reply({ error: 'invalid_request' }, 405)
@@ -212,6 +145,7 @@ export async function onRequest({ request, env, clientIp }) {
   if (request.headers.get('content-type')?.split(';')[0] !== 'application/json') return reply({ error: 'invalid_request' }, 415)
   if (Number(request.headers.get('content-length')) > maxBodyBytes) return reply({ error: 'invalid_request' }, 413)
   if (rateLimited(clientIp)) return reply({ error: 'rate_limited' }, 429)
+  const secret = env?.ECHOFLOWSIHUB_OAUTH_CLIENT_SECRET?.trim()
   if (!secret) return reply({ error: 'not_configured' }, 503)
   const body = await readGrantRequest(request, schema).catch(() => reply({ error: 'invalid_request' }, 400))
   if (body instanceof Response) return body
