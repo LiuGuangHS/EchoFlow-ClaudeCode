@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as oauth from 'oauth4webapi'
 import { onRequest } from '../../cloud-functions/oauth/[action].js'
+import { middleware } from '../../middleware.js'
 
 const origin = 'https://code.echoflow.cn'
 const env = { ECHOFLOWSIHUB_OAUTH_CLIENT_SECRET: 'fixture_only' }
@@ -39,13 +40,30 @@ test('uses the Makers public host for launch, callback and login behind the inte
   const launch = await forwarded('launch')
   assert.equal(launch.status, 302)
   assert.equal(launch.headers.get('location'), 'echoflowcode://open')
-  assert.equal((await forwarded('callback')).status, 200)
+  assert.equal((await forwarded('callback?state=' + state + '&code=fixture-code')).status, 200)
   const start = await forwarded('start', {
     method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
     body: JSON.stringify({ state, codeChallenge }),
   })
   assert.equal(start.status, 200)
   assert.equal((await forwarded('launch', { headers: { 'eo-pages-host': 'code.echoflow.cn' } })).status, 302)
+})
+
+test('uses the first forwarded protocol across Makers hops for the OAuth routes', async () => {
+  const headers = { 'eo-pages-host': 'code.echoflow.cn', 'x-forwarded-proto': 'HTTPS , http' }
+  const forwarded = (path, init) => onRequest({
+    request: new Request('http://internal.example/oauth/' + path, { headers, ...init }),
+    env, clientIp: '192.0.2.41',
+  })
+  assert.equal((await forwarded('launch')).status, 302)
+  const start = await forwarded('start', {
+    method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+    body: JSON.stringify({ state, codeChallenge }),
+  })
+  assert.equal(start.status, 200)
+  assert.match((await start.json()).ticket, /^\d{13}\.[\w-]{43}$/)
+  const callback = await forwarded('callback?state=' + state + '&code=fixture-code')
+  assert.equal(callback.status, 200)
 })
 
 test('refuses preview hosts, plain HTTP and untrusted forwarding headers', async () => {
@@ -138,4 +156,102 @@ test('uses raw Basic only at the fixed issuer and returns a narrow no-store resp
   assert.equal(requests.length, 1)
   assert.equal((await call('refresh', { refreshToken: grant.refresh_token })).status, 200)
   assert.equal(requests[1].options.body.get('refresh_token'), 'fixture_refresh')
+  assert.equal((await call('revoke', { refreshToken: grant.refresh_token })).status, 200)
+  assert.equal(requests[2].url, 'https://expapi.echoflowai.cc/api/v1/app-oauth/revoke')
+  assert.equal(requests[2].options.body.get('token'), 'fixture_refresh')
+})
+
+test('legacy token errors keep their OAuth mapping even when the issuer returns 404', async t => {
+  const upstream = t.mock.method(globalThis, 'fetch')
+  for (const [status, error, expectedStatus, expectedError] of [
+    [400, 'invalid_grant', 400, 'invalid_grant'],
+    [401, 'invalid_client', 503, 'not_configured'],
+    [404, 'not_found', 502, 'unavailable'],
+  ]) {
+    upstream.mock.mockImplementation(async () => Response.json({ error }, { status }))
+    const { ticket } = await (await call('start', { state, codeChallenge })).json()
+    const response = await call('token', { state, verifier, ticket, code: 'fixture-code' })
+    assert.equal(response.status, expectedStatus)
+    assert.deepEqual(await response.json(), { error: expectedError })
+  }
+})
+
+test('callback returns a nonce-protected auto-open page with an encoded manual deep link', async () => {
+  const code = '</script><img src=x onerror=alert(1)>'
+  const response = await call('callback?state=' + state + '&code=' + encodeURIComponent(code) + '&iss=' + encodeURIComponent('https://expapi.echoflowai.cc'))
+  assert.equal(response.status, 200)
+  assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8')
+  assert.match(response.headers.get('cache-control'), /no-store/)
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer')
+  const html = await response.text()
+  const clearIndex = html.indexOf('history.replaceState(null,"",location.pathname)')
+  const openIndex = html.indexOf('location.assign(')
+  assert.ok(clearIndex >= 0 && openIndex > clearIndex)
+  const scriptUrl = JSON.parse(html.slice(openIndex + 'location.assign('.length, html.indexOf(')</script>', openIndex)))
+  const wake = new URL(scriptUrl)
+  assert.equal(wake.protocol, 'echoflowcode:')
+  assert.equal(wake.pathname, '/callback')
+  assert.equal(wake.searchParams.get('code'), code)
+  assert.equal(wake.searchParams.get('state'), state)
+  assert.equal(html.includes('<img src=x onerror=alert(1)>'), false)
+  assert.match(html, /id="open-app" href="echoflowcode:\/\/oauth\/callback\?code=/)
+  const nonce = /<script nonce="([^"]+)"/.exec(html)?.[1]
+  assert.ok(nonce)
+  assert.ok(response.headers.get('content-security-policy').includes("script-src 'nonce-" + nonce + "'"))
+  assert.doesNotMatch(JSON.stringify([...response.headers]), /fixture_only|fixture-code|<\/script>/)
+})
+
+test('callback denial forwards only access_denied and state', async () => {
+  const description = 'sensitive-provider-description'
+  const response = await call('callback?state=' + state + '&error=access_denied&error_description=' + description)
+  assert.equal(response.status, 200)
+  const html = await response.text()
+  const openIndex = html.indexOf('location.assign(')
+  const wake = new URL(JSON.parse(html.slice(openIndex + 'location.assign('.length, html.indexOf(')</script>', openIndex))))
+  assert.deepEqual([...wake.searchParams.entries()], [['error', 'access_denied'], ['state', state]])
+  assert.equal(html.includes(description), false)
+})
+
+test('callback rejects bad state, issuer, duplicate and unexpected parameters without echoing them', async () => {
+  for (const query of [
+    'state=short&code=private-code',
+    'state=' + state + '&state=' + state + '&code=private-code',
+    'state=' + state + '&code=private-code&code=private-code',
+    'state=' + state + '&code=private-code&iss=https://other.example',
+    'state=' + state + '&code=private-code&access_token=private-token',
+    'state=' + state + '&code=private-code&error=access_denied',
+    'state=' + state + '&error=temporarily_unavailable&error_description=private-detail',
+    'state=' + state + '&error=access_denied&error_description=' + 'x'.repeat(2049),
+  ]) {
+    const response = await call('callback?' + query)
+    assert.equal(response.status, 400, query.slice(0, 80))
+    assert.doesNotMatch(await response.text(), /private-code|private-token|private-detail/)
+    assert.equal(response.headers.has('location'), false)
+  }
+  const unavailable = await onRequest({
+    request: new Request(origin + '/oauth/callback?state=' + state + '&code=private-code'),
+    env: {}, clientIp: '192.0.2.99',
+  })
+  assert.equal(unavailable.status, 503)
+  assert.doesNotMatch(await unavailable.text(), /private-code|fixture_only/)
+})
+
+test('callback middleware strips the query from the Node URL and rejects forged forwarding headers', async () => {
+  const path = 'callback?state=' + state + '&code=fixture-code'
+  const route = (requestPath, requestHeaders = {}) => middleware({
+    request: new Request(origin + '/oauth/' + requestPath, { headers: requestHeaders }),
+    next: init => new Response(null, { headers: init ? {
+      'x-middleware-request-headers': encodeURIComponent(JSON.stringify(init.request.headers)),
+    } : { 'x-middleware-next': '1' } }),
+    rewrite: url => new Response(null, { headers: { 'x-middleware-rewrite': url } }),
+  })
+  const rewritten = await route(path)
+  assert.equal(rewritten.headers.get('x-middleware-rewrite'), '/oauth/callback')
+  const overrides = JSON.parse(decodeURIComponent(rewritten.headers.get('x-middleware-request-headers')))
+  assert.equal(overrides['x-echoflowsihub-callback'], '?' + path.split('?')[1])
+  const forwarded = await call('callback', undefined, overrides)
+  assert.equal(forwarded.status, 200)
+  assert.doesNotMatch(JSON.stringify([...forwarded.headers]), /x-echoflowsihub-callback|fixture-code/)
+  assert.equal((await route(path, { 'x-echoflowsihub-callback': '?state=' + state })).status, 400)
+  assert.equal((await route('callback?code=' + 'x'.repeat(8192))).status, 400)
 })

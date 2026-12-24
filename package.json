@@ -16,6 +16,8 @@
     "check:upstream-content": "bun run scripts/pr/upstream-content-audit.ts",
     "product:identity": "bun run scripts/generate-product-identity.ts",
     "check:product-identity": "bun run scripts/generate-product-identity.ts --check",
+    "brand:assets": "bun run scripts/generate-brand-assets.ts",
+    "check:brand-assets": "bun run scripts/check-brand-assets.ts",
     "issue-router": "bun --no-env-file run scripts/issue-router/cli.ts",
     "check:issue-router": "bun --no-env-file test ./scripts/issue-router/",
     "perf:local-index": "bun run scripts/perf/local-index-benchmark.ts",

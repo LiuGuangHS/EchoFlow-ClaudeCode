@@ -10,8 +10,13 @@ test('public brand icon and social metadata use the official desktop identity', 
     true,
     'Refresh the docs compatibility icon from desktop/public/app-icon.png'
   )
+  assert.equal(
+    String(await read('../../../docs/images/app-icon.svg')),
+    String(await read('../../../brand/echoflow-logo.svg')),
+    'Regenerate docs/images/app-icon.svg from brand/echoflow-logo.svg'
+  )
   const shell = String(await read('../../index.html'))
-  assert.match(shell, /rel="icon" href="\/images\/app-icon\.png"/)
+  assert.match(shell, /rel="icon" href="\/images\/app-icon\.svg"/)
   assert.match(shell, /property="og:image" content="https:\/\/code\.echoflow\.cn\/images\/app-icon\.png"/)
   assert.match(shell, /name="twitter:card" content="summary"/)
 })
