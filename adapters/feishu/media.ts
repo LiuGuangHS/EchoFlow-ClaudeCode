@@ -15,6 +15,10 @@ import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import { AttachmentStore } from '../common/attachment/attachment-store.js'
 import type { LocalAttachment } from '../common/attachment/attachment-types.js'
+import { FILE_MAX_BYTES, IMAGE_MAX_BYTES } from '../common/attachment/attachment-limits.js'
+import { withDeadline, type TransportOptions } from '../common/transport.js'
+import { feishuDownloadSignal } from './http-client.js'
+import type { Readable } from 'node:stream'
 
 type LarkClient = InstanceType<typeof Lark.Client>
 
@@ -85,6 +89,7 @@ export class FeishuMediaService {
   constructor(
     private readonly client: LarkClient,
     private readonly store: AttachmentStore,
+    private readonly options: TransportOptions = {},
   ) {}
 
   /** Download an image or file the user sent in Feishu into the local stage. */
@@ -94,24 +99,40 @@ export class FeishuMediaService {
     const name = params.fileName || fallbackName
     const target = this.store.resolvePath('feishu', sessionId, name)
 
-    // node-sdk returns an object with a `.writeFile(target)` helper
-    // that dumps the underlying stream. See OpenClaw media.ts:147 and :237.
-    const resp: any = await (this.client.im as any).messageResource.get({
-      path: { message_id: messageId, file_key: fileKey },
-      params: { type: kind },
-    })
-
-    if (typeof resp?.writeFile === 'function') {
-      await adapterMigrationLifecycle.track(Promise.resolve(resp.writeFile(target)))
-    } else if (resp?.data instanceof Buffer) {
-      await this.store.write(target, resp.data)
-    } else if (resp instanceof Buffer) {
-      await this.store.write(target, resp)
-    } else {
-      throw new Error('[FeishuMedia] Unknown downloadResource response shape')
-    }
-
-    const buffer = await fs.readFile(target)
+    const buffer = await withDeadline('Feishu download', async signal => {
+      const resp: any = await feishuDownloadSignal.run(signal, () => this.client.im.messageResource.get({
+        path: { message_id: messageId, file_key: fileKey },
+        params: { type: kind },
+      }))
+      if (typeof resp?.getReadableStream === 'function') {
+        const stream: Readable = resp.getReadableStream()
+        const cancel = () => { stream.destroy() }
+        if (signal.aborted) cancel()
+        signal.addEventListener('abort', cancel, { once: true })
+        const chunks: Buffer[] = []
+        let size = 0
+        try {
+          for await (const chunk of stream) {
+            size += chunk.length
+            if (size > (kind === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES)) throw Error('Feishu attachment exceeds size limit')
+            chunks.push(Buffer.from(chunk))
+          }
+          signal.throwIfAborted()
+          return Buffer.concat(chunks, size)
+        } finally {
+          signal.removeEventListener('abort', cancel)
+          stream.destroy()
+        }
+      }
+      signal.throwIfAborted()
+      if (Buffer.isBuffer(resp?.data)) return resp.data
+      if (Buffer.isBuffer(resp)) return resp
+      if (typeof resp?.writeFile !== 'function') throw Error('[FeishuMedia] Unknown downloadResource response shape')
+      const part = target + '.' + crypto.randomUUID() + '.part'
+      return adapterMigrationLifecycle.track(Promise.resolve(resp.writeFile(part))
+        .then(() => fs.readFile(part)).finally(() => fs.rm(part, { force: true })))
+    }, this.options)
+    await this.store.write(target, buffer)
     return {
       kind,
       name,

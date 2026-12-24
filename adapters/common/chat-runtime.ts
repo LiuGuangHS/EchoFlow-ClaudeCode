@@ -1,3 +1,4 @@
+import { ProjectPicker, formatProjectPicker } from './project-selection-router.js'
 /**
  * Shared IM chat runtime.
  *
@@ -164,7 +165,7 @@ export class ImChatRuntime {
   private readonly pendingPermissions = new Map<string, Set<string>>()
   private readonly permissionNotices = new Map<string, Map<string, { retryable: boolean }>>()
   private readonly submittingPermissions = new Map<string, Set<string>>()
-  private readonly pendingProjectSelection = new Set<string>()
+  private readonly pendingProjectSelection: ProjectPicker
   private readonly imageWatchers = new Map<string, ImageBlockWatcher>()
   private readonly sessionSelection: SessionSelectionController
 
@@ -175,6 +176,7 @@ export class ImChatRuntime {
     this.bridge = options.bridge
     this.sessionStore = options.sessionStore
     this.httpClient = options.httpClient
+    this.pendingProjectSelection = new ProjectPicker(this.httpClient)
     this.defaultWorkDir = options.defaultWorkDir
     this.dedup = options.dedup
     this.flushIntervalMs = options.flushIntervalMs ?? 800
@@ -339,8 +341,8 @@ export class ImChatRuntime {
         await this.port.sendNotice(chatId, result.status === 'unavailable' ? SESSION_RECONNECT_NOTICE : formatImStatus(null))
         return true
       }
-      this.bridge.sendStopGeneration(chatId)
-      await this.port.sendNotice(chatId, '已发送停止信号。')
+      const sent = this.bridge.sendStopGeneration(chatId)
+      await this.port.sendNotice(chatId, sent ? '已发送停止信号。' : '停止信号发送失败，请检查连接后重试。')
       return true
     }
     if (CLEAR_ALIASES.has(text)) {
@@ -500,7 +502,7 @@ export class ImChatRuntime {
           this.pendingPermissions.set(chatId, pending)
         }
         const notices = this.permissionNotices.get(chatId) ?? new Map<string, { retryable: boolean }>()
-        if (pending.has(msg.requestId) && !notices.get(msg.requestId)?.retryable) break
+        if (notices.get(msg.requestId)?.retryable === false) break
         if (this.submittingPermissions.get(chatId)?.has(msg.requestId)) break
         // Claim before awaiting the stream. A late failure can only affect its own attempt.
         const attempt = { retryable: false }
@@ -655,22 +657,8 @@ export class ImChatRuntime {
   async showProjectPicker(chatId: string): Promise<void> {
     this.sessionSelection.clear(chatId)
     try {
-      const projects = await this.httpClient.listRecentProjects()
-      if (projects.length === 0) {
-        await this.port.sendNotice(
-          chatId,
-          `没有找到最近的项目。发送 /new 会使用默认工作目录：${this.defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`,
-        )
-        return
-      }
-      const lines = projects.slice(0, 10).map((project, index) =>
-        `${index + 1}. ${project.projectName}${project.branch ? ` (${project.branch})` : ''}\n   ${project.realPath}`,
-      )
-      this.pendingProjectSelection.add(chatId)
-      await this.port.sendNotice(
-        chatId,
-        `选择项目（回复编号）：\n\n${lines.join('\n\n')}\n\n下次可直接 /new <编号、名称或绝对路径> 快速新建会话`,
-      )
+      const scope = await this.pendingProjectSelection.list(chatId)
+      await this.port.sendNotice(chatId, formatProjectPicker(scope, this.defaultWorkDir))
     } catch (err) {
       await this.port.sendNotice(
         chatId,
@@ -681,44 +669,23 @@ export class ImChatRuntime {
 
   async startNewSession(chatId: string, query?: string): Promise<void> {
     this.sessionSelection.clear(chatId)
+    const project = query
+      ? await this.pendingProjectSelection.select(chatId, query, text => this.port.sendNotice(chatId, text))
+      : null
+    if (query && !project) return
+
     this.bridge.resetSession(chatId)
     this.sessionStore.delete(chatId)
     this.clearTransientChatState(chatId)
     this.pendingProjectSelection.delete(chatId)
 
-    if (!query) {
-      if (this.defaultWorkDir) {
-        const ok = await this.createSessionForChat(chatId, this.defaultWorkDir)
-        if (ok) await this.port.sendNotice(chatId, '已新建会话，可以开始对话了。')
-      } else {
-        await this.showProjectPicker(chatId)
-      }
-      return
-    }
-
-    try {
-      const { project, ambiguous } = await this.httpClient.matchProject(query)
-      if (project) {
-        const ok = await this.createSessionForChat(chatId, project.realPath)
-        if (ok) {
-          await this.port.sendNotice(
-            chatId,
-            `已新建会话：${project.projectName}${project.branch ? ` (${project.branch})` : ''}`,
-          )
-        }
-        return
-      }
-      if (ambiguous) {
-        const list = ambiguous.map((p, i) => `${i + 1}. ${p.projectName} - ${p.realPath}`).join('\n')
-        await this.port.sendNotice(chatId, `匹配到多个项目，请更精确：\n\n${list}`)
-        return
-      }
-      await this.port.sendNotice(
-        chatId,
-        `未找到匹配 "${query}" 的项目。发送 /projects 查看完整列表。`,
-      )
-    } catch (err) {
-      await this.port.sendNotice(chatId, err instanceof Error ? err.message : String(err))
+    const workDir = project?.realPath ?? this.defaultWorkDir
+    if (!workDir) return this.showProjectPicker(chatId)
+    if (await this.createSessionForChat(chatId, workDir)) {
+      const message = project
+        ? `已新建会话：${project.projectName}${project.branch ? ` (${project.branch})` : ''}`
+        : '已新建会话，可以开始对话了。'
+      await this.port.sendNotice(chatId, message)
     }
   }
 

@@ -469,6 +469,31 @@ test('clear drops pending approvals and sends /clear, or reports when the connec
 
 const pictureMessage = () => dmMessage('', { msgtype: 'picture', text: undefined, content: { downloadCode: 'dl-1' } })
 
+test('a stalled DingTalk token body does not block the next message', async () => {
+  const previous = process.env.CC_HAHA_IM_CARD_REQUEST_TIMEOUT_MS
+  process.env.CC_HAHA_IM_CARD_REQUEST_TIMEOUT_MS = '30'
+  let cancelled = false
+  let watchdog: ReturnType<typeof setTimeout> | undefined
+  try {
+    override = call => {
+      if (call.path !== '/v1.0/oauth2/accessToken') return
+      return new Response(new ReadableStream({
+        start(controller) { watchdog = setTimeout(() => controller.close(), 300) },
+        cancel() { cancelled = true; clearTimeout(watchdog) },
+      }))
+    }
+    await runtime.handleRobotMessage(dmMessage('/help') as any).catch(() => {})
+    expect(cancelled).toBe(true)
+    override = null
+    await runtime.handleRobotMessage(dmMessage('/help') as any)
+    expect(webhookTexts().at(-1)).toContain('/sessions')
+  } finally {
+    clearTimeout(watchdog)
+    if (previous === undefined) delete process.env.CC_HAHA_IM_CARD_REQUEST_TIMEOUT_MS
+    else process.env.CC_HAHA_IM_CARD_REQUEST_TIMEOUT_MS = previous
+  }
+})
+
 test('a picture message is downloaded through the download code and forwarded as a base64 image attachment', async () => {
   await openChat()
   bindOpenSession()

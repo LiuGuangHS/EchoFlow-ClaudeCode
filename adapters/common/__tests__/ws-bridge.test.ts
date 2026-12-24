@@ -707,6 +707,20 @@ describe('WsBridge: idle release', () => {
     expect(bridge.releaseIdleSessions()).toEqual(['chat-lead'])
   })
 
+  it('disconnects a half-open socket and restores the same binding without replaying the accepted message', async () => {
+    bridge.destroy()
+    bridge = new WsBridge(serverUrl, 'wechat', undefined, { heartbeatIntervalMs: 15, heartbeatTimeoutMs: 70 })
+    await openChat('stalled', 'session')
+    const frames: string[] = []
+    connections[0]!.on('message', data => frames.push(JSON.parse(data.toString()).type))
+    expect(bridge.sendUserMessage('stalled', 'one')).toBe(true)
+    expect(await waitFor(() => !bridge.isSessionOpen('stalled'))).toBe(true)
+    expect(bridge.getSessionId('stalled')).toBe('session')
+    expect(await waitFor(() => bridge.isSessionOpen('stalled'), 1800)).toBe(true)
+    expect(frames.filter(type => type === 'user_message')).toHaveLength(1)
+    expect(connections).toHaveLength(2)
+  })
+
   it('sweeps on its heartbeat without anyone asking', async () => {
     bridge.destroy()
     bridge = new WsBridge(serverUrl, 'test', undefined, { idleReleaseMs: 50, heartbeatIntervalMs: 20 })

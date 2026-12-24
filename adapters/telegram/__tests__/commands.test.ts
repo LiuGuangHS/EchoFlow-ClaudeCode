@@ -16,6 +16,18 @@ import {
   tryHandleTelegramSelectionCallback,
 } from '../commands.js'
 
+it('shows the IM scope notice alongside Telegram resume buttons with no hidden paths', async () => {
+  const httpClient = createController().deps.httpClient
+  const projects = await httpClient.listRecentProjects()
+  const { controller, sent } = createController({
+    httpClient: { ...httpClient, listRecentProjectsWithScope: async () => ({ projects, filteredCount: 1 }) },
+  })
+  await controller.handleResumeCommand(createCommandContext().ctx)
+  expect(sent[0]?.text).toContain('当前 IM 访问范围')
+  expect(sent[0]?.text).toContain('EchoFlow')
+  expect(JSON.stringify(sent[0]?.options)).toContain('repo')
+})
+
 function createCommandContext(options?: {
   chatId?: number
   userId?: number

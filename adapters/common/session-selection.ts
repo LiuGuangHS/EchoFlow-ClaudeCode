@@ -2,6 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import type { AdapterHttpClient, RecentProject, SessionListItem } from './http-client.js'
 import type { SessionStore } from './session-store.js'
+import { listProjectScope, matchScopedProject, projectMatchNotice, scopeNotice } from './project-selection-router.js'
 import type { ServerMessage, WsBridge } from './ws-bridge.js'
 
 export type SessionRestoreDeps = {
@@ -77,7 +78,7 @@ type Picker = {
   expiresAt: number
   page: number
 } & (
-  | { kind: 'projects'; projects: RecentProject[] }
+  | { kind: 'projects'; projects: RecentProject[]; filteredCount: number }
   | { kind: 'sessions'; project: string; sessions: SessionListItem[] }
 )
 
@@ -183,12 +184,13 @@ export class SessionSelectionController {
   }
 
   private async open(chatId: string, query?: string): Promise<void> {
-    if (query === 'projects') return this.openProjects(chatId, await this.deps.httpClient.listRecentProjects())
+    if (query === 'projects') return this.openProjects(chatId)
     if (query) {
-      const { project, ambiguous } = await this.deps.httpClient.matchProject(query)
+      const match = await matchScopedProject(this.deps.httpClient, query)
+      const { project, ambiguous } = match
       if (project) return this.openProject(chatId, project.realPath)
-      if (ambiguous?.length) return this.openProjects(chatId, ambiguous)
-      await this.deps.sendNotice(chatId, `未找到项目“${oneLine(query)}”。发送 /sessions projects 选择项目，或 /sessions <绝对路径>。`)
+      if (ambiguous?.length) return this.openProjects(chatId, { projects: ambiguous, filteredCount: match.filteredCount ?? 0 })
+      await this.deps.sendNotice(chatId, projectMatchNotice(match, true))
       return
     }
     const current = this.deps.sessionStore.get(chatId)
@@ -199,15 +201,17 @@ export class SessionSelectionController {
       const active = sessions.find((session) => session.id === current.sessionId)
       return this.openProject(chatId, active?.projectRoot || current.workDir, sessions)
     }
-    await this.openProjects(chatId, await this.deps.httpClient.listRecentProjects())
+    await this.openProjects(chatId)
   }
 
-  private async openProjects(chatId: string, projects: RecentProject[]): Promise<void> {
+  private async openProjects(chatId: string, selection?: { projects: RecentProject[]; filteredCount: number }): Promise<void> {
+    const scope = selection ?? await listProjectScope(this.deps.httpClient)
+    const { projects, filteredCount } = scope
     if (!projects.length) {
-      await this.deps.sendNotice(chatId, '没有可访问的历史项目。发送 /new 新建会话，或 /sessions <项目绝对路径> 查找旧会话。')
+      await this.deps.sendNotice(chatId, scopeNotice(scope) || '没有可访问的历史项目。发送 /new 新建会话，或 /sessions <项目绝对路径> 查找旧会话。')
       return
     }
-    const picker: Picker = { kind: 'projects', projects, page: 0, expiresAt: this.now() + SESSION_SELECTION_TTL_MS }
+    const picker: Picker = { kind: 'projects', projects, filteredCount, page: 0, expiresAt: this.now() + SESSION_SELECTION_TTL_MS }
     this.pickers.set(chatId, picker)
     await this.show(chatId, picker)
   }
@@ -254,6 +258,7 @@ export class SessionSelectionController {
       picker.kind === 'projects' ? '选择历史会话所在的项目：' : `历史会话：${picker.project}`,
       `第 ${picker.page + 1}/${Math.ceil(items.length / PAGE_SIZE)} 页`,
       '', ...lines, '',
+      ...(picker.kind === 'projects' && picker.filteredCount ? [scopeNotice(picker)] : []),
       picker.kind === 'projects' ? '回复编号查看会话。' : '回复编号或 /resume <编号> 继续旧会话。',
       '翻页：/sessions next、/sessions prev',
       '/cancel 取消；列表 15 分钟内有效。',

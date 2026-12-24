@@ -1,7 +1,9 @@
 import crypto from 'node:crypto'
+import { readResponseBytes, withDeadline } from '../common/transport.js'
 
 export const WECHAT_DEFAULT_BASE_URL = 'https://ilinkai.weixin.qq.com'
 export const WECHAT_DEFAULT_BOT_TYPE = '3'
+export const WECHAT_CDN = 'https://novac2c.cdn.weixin.qq.com/c2c/'
 
 const ILINK_APP_ID = 'bot'
 const CHANNEL_VERSION = '2.1.7'
@@ -62,6 +64,7 @@ export type WechatMessageItem = {
     thumb_media?: WechatCdnMedia
     aeskey?: string
     url?: string
+    mid_size?: number
   }
   file_item?: {
     media?: WechatCdnMedia
@@ -71,6 +74,8 @@ export type WechatMessageItem = {
   video_item?: {
     media?: WechatCdnMedia
     thumb_media?: WechatCdnMedia
+    video_size?: number
+    video_md5?: string
   }
   ref_msg?: {
     title?: string
@@ -82,6 +87,7 @@ export type WechatCdnMedia = {
   encrypt_query_param?: string
   aes_key?: string
   full_url?: string
+  encrypt_type?: number
 }
 
 export type WechatMessage = {
@@ -250,29 +256,45 @@ export async function getWechatUpdates(params: {
     return JSON.parse(rawText) as WechatGetUpdatesResp
   } catch (err) {
     params.signal?.throwIfAborted()
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError')) {
       return { ret: 0, msgs: [], get_updates_buf: params.getUpdatesBuf }
     }
     throw err
   }
 }
 
-export async function sendWechatText(params: {
+export class WechatApiRejection extends Error {
+  constructor(readonly code: number, message: string) {
+    super(message)
+  }
+}
+
+export function createWechatClientId(): string {
+  return `claude-code-haha-wechat-${crypto.randomUUID()}`
+}
+
+type SendOptions = {
   baseUrl: string
   token: string
   to: string
-  text: string
+  clientId?: string
   contextToken?: string
   timeoutMs?: number
-}): Promise<void> {
+}
+
+export function sendWechatText(params: SendOptions & { text: string }): Promise<void> {
+  return sendWechatItem({ ...params, item: { type: 1, text_item: { text: params.text } } })
+}
+
+export async function sendWechatItem(params: SendOptions & { item: WechatMessageItem }): Promise<void> {
   const body = {
     msg: {
       from_user_id: '',
       to_user_id: params.to,
-      client_id: `claude-code-haha-wechat-${crypto.randomUUID()}`,
+      client_id: params.clientId ?? createWechatClientId(),
       message_type: 2,
       message_state: 2,
-      item_list: params.text ? [{ type: 1, text_item: { text: params.text } }] : undefined,
+      item_list: [params.item],
       context_token: params.contextToken,
     },
     base_info: buildBaseInfo(),
@@ -287,6 +309,70 @@ export async function sendWechatText(params: {
     label: 'wechatSendMessage',
   })
   assertWechatApiOk(rawText, 'wechatSendMessage')
+}
+
+export function wechatCdnUrl(value: string): string {
+  const url = new URL(value)
+  const validHost = url.hostname === 'novac2c.cdn.weixin.qq.com' || url.hostname.endsWith('.cdn.weixin.qq.com') ||
+    url.hostname === 'findermp.video.qq.com'
+  if (!validHost || url.protocol !== 'https:' || url.port || url.username || url.password) {
+    throw Error('Invalid WeChat CDN address')
+  }
+  return url.toString()
+}
+
+/** Stage bytes once. A rejected message can then reuse the same handle for context fallback. */
+export async function uploadWechatItem(
+  options: Pick<SendOptions, 'baseUrl' | 'token' | 'to'>,
+  kind: 'image' | 'file' | 'video',
+  name: string,
+  bytes: Buffer,
+): Promise<WechatMessageItem> {
+  const key = crypto.randomBytes(16)
+  const fileKey = crypto.randomBytes(16).toString('hex')
+  const cipher = crypto.createCipheriv('aes-128-ecb', key, null)
+  const encrypted = Buffer.concat([cipher.update(bytes), cipher.final()])
+  const md5 = crypto.createHash('md5').update(bytes).digest('hex')
+  const raw = await apiPostFetch({
+    baseUrl: options.baseUrl,
+    endpoint: 'ilink/bot/getuploadurl',
+    token: options.token,
+    label: 'wechatGetUploadUrl',
+    timeoutMs: API_TIMEOUT_MS,
+    body: JSON.stringify({
+      filekey: fileKey,
+      media_type: { image: 1, video: 2, file: 3 }[kind],
+      to_user_id: options.to,
+      rawsize: bytes.length,
+      rawfilemd5: md5,
+      filesize: encrypted.length,
+      no_need_thumb: true,
+      aeskey: key.toString('hex'),
+      base_info: buildBaseInfo(),
+    }),
+  })
+  const ticket = JSON.parse(raw)
+  if ((ticket.ret ?? 0) !== 0 || (ticket.errcode ?? 0) !== 0) throw Error('WeChat upload ticket rejected')
+  const url = new URL('upload', WECHAT_CDN)
+  if (typeof ticket.upload_param === 'string' && ticket.upload_param) {
+    url.searchParams.set('encrypted_query_param', ticket.upload_param)
+    url.searchParams.set('filekey', fileKey)
+  } else if (!ticket.upload_full_url) {
+    throw Error('Missing WeChat upload ticket')
+  }
+  const handle = await withDeadline('WeChat upload', async signal => {
+    const response = await fetch(wechatCdnUrl(ticket.upload_full_url || url.toString()), {
+      method: 'POST', body: encrypted, signal, redirect: 'error', headers: { 'Content-Type': 'application/octet-stream' },
+    })
+    void response.body?.cancel().catch(() => {})
+    const value = response.headers.get('x-encrypted-param')?.trim()
+    if (!response.ok || !value) throw Error('Missing WeChat upload receipt')
+    return value
+  })
+  const media = { encrypt_query_param: handle, aes_key: Buffer.from(key.toString('hex')).toString('base64'), encrypt_type: 1 }
+  if (kind === 'image') return { type: 2, image_item: { media, mid_size: encrypted.length } }
+  if (kind === 'video') return { type: 5, video_item: { media, video_size: encrypted.length, video_md5: md5 } }
+  return { type: 4, file_item: { media, file_name: name, len: String(bytes.length) } }
 }
 
 export async function getWechatConfig(params: {
@@ -383,21 +469,21 @@ async function apiPostFetch(params: {
   label: string
 }): Promise<string> {
   const url = new URL(params.endpoint, ensureTrailingSlash(params.baseUrl))
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs)
-  try {
+  return withDeadline(params.label, async signal => {
     const res = await fetch(url.toString(), {
       method: 'POST',
       headers: buildHeaders({ token: params.token, body: params.body }),
       body: params.body,
-      signal: params.signal ? AbortSignal.any([params.signal, controller.signal]) : controller.signal,
+      signal,
     })
-    const rawText = await res.text()
-    if (!res.ok) throw new Error(`${params.label} ${res.status}: ${rawText}`)
-    return rawText
-  } finally {
-    clearTimeout(timer)
-  }
+    const bytes = await readResponseBytes(res, signal, 8 * 1024 * 1024)
+    if (!res.ok) throw new Error(`${params.label} ${res.status}`)
+    return bytes.toString('utf8')
+  }, {
+    timeoutMs: params.timeoutMs,
+    // During storage handoff an accepted command still owns its final reply.
+    signal: params.signal ?? (params.label === 'wechatSendMessage' ? new AbortController().signal : undefined),
+  })
 }
 
 function buildBaseInfo(): { channel_version: string } {
@@ -434,20 +520,22 @@ function randomWechatUin(): string {
   return Buffer.from(String(uint32), 'utf-8').toString('base64')
 }
 
-function assertWechatApiOk(rawText: string, label: string): void {
-  if (!rawText.trim()) return
-
+function assertWechatApiOk(rawText: string, label: 'wechatSendMessage' | 'wechatSendTyping'): void {
   let body: unknown
   try {
     body = JSON.parse(rawText)
   } catch {
-    return
+    // A missing or malformed send receipt leaves delivery uncertain.
   }
 
-  if (!body || typeof body !== 'object') return
-
-  const record = body as Record<string, unknown>
-  const code = typeof record.ret === 'number'
+  const record = body && typeof body === 'object' ? body as Record<string, unknown> : {}
+  if (label === 'wechatSendMessage') {
+    const codes = [record.ret, record.errcode].filter(code => code !== undefined)
+    if (!codes.length || !codes.every(Number.isSafeInteger)) {
+      throw new Error('wechatSendMessage delivery unknown: invalid receipt')
+    }
+  }
+  const code = typeof record.ret === 'number' && record.ret !== 0
     ? record.ret
     : typeof record.errcode === 'number'
       ? record.errcode
@@ -455,7 +543,7 @@ function assertWechatApiOk(rawText: string, label: string): void {
   if (code === 0) return
 
   const message = typeof record.errmsg === 'string' ? record.errmsg : rawText
-  throw new Error(`${label} returned ${code}: ${message}`)
+  throw new WechatApiRejection(code, `${label} returned ${code}: ${message}`)
 }
 
 function isLoginFresh(login: ActiveLogin): boolean {

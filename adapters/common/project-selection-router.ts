@@ -1,4 +1,91 @@
-import type { AdapterHttpClient, RecentProject } from './http-client.js'
+import type { AdapterHttpClient, ProjectMatch, ProjectScope, RecentProject } from './http-client.js'
+
+type ProjectClient = Pick<AdapterHttpClient, 'listRecentProjects' | 'matchProject'> &
+  Partial<Pick<AdapterHttpClient, 'listRecentProjectsWithScope' | 'matchProjectWithScope'>>
+
+export async function listProjectScope(client: ProjectClient): Promise<ProjectScope> {
+  if (client.listRecentProjectsWithScope) return client.listRecentProjectsWithScope()
+  return { projects: await client.listRecentProjects(), filteredCount: 0 }
+}
+
+export function matchScopedProject(client: ProjectClient, query: string): Promise<ProjectMatch> {
+  return client.matchProjectWithScope?.(query) ?? client.matchProject(query)
+}
+
+const SCOPE_HELP = '请在 EchoFlow 设置 → IM 中检查允许访问的项目目录（allowedProjectRoots）。'
+
+export function scopeNotice({ projects, filteredCount }: ProjectScope): string {
+  if (!filteredCount) return ''
+  return projects.length
+    ? `另有 ${filteredCount} 个项目在当前 IM 访问范围外，已隐藏。${SCOPE_HELP}`
+    : `最近项目全部在当前 IM 访问范围外。${SCOPE_HELP}`
+}
+
+export function projectMatchNotice(match: ProjectMatch, history = false): string {
+  const command = history ? '/sessions projects' : '/projects'
+  if (match.issue === 'outside') return `该目录在当前 IM 访问范围外。${SCOPE_HELP}`
+  if (match.issue === 'all_filtered') return scopeNotice({ projects: [], filteredCount: match.filteredCount ?? 1 })
+  if (match.issue === 'invalid_index') return `编号无效，请使用当前列表中的编号，或发送 ${command} 刷新列表。`
+  const hint = match.filteredCount ? `部分项目在当前 IM 访问范围外。${SCOPE_HELP}` : ''
+  return `未找到项目。发送 ${command} 查看可选项目。${hint}`
+}
+
+export function formatProjectPicker(scope: ProjectScope, defaultWorkDir: string): string {
+  const hint = scopeNotice(scope)
+  if (!scope.projects.length) {
+    return hint || `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`
+  }
+  const lines = scope.projects.slice(0, 10).map((project, index) =>
+    `${index + 1}. ${project.projectName}${project.branch ? ` (${project.branch})` : ''}\n   ${project.realPath}`,
+  )
+  return ['选择项目（回复编号）：', ...lines, hint, '下次可直接 /new <编号、名称或绝对路径> 快速新建会话'].filter(Boolean).join('\n\n')
+}
+
+/** A number refers to the visible page, even if the server has reordered recent projects. */
+export class ProjectPicker {
+  private readonly pages = new Map<string, ProjectScope>()
+
+  constructor(private readonly client: ProjectClient) {}
+
+  async list(chatId: string): Promise<ProjectScope> {
+    this.delete(chatId)
+    const scope = await listProjectScope(this.client)
+    this.pages.set(chatId, { ...scope, projects: scope.projects.slice(0, 10) })
+    return scope
+  }
+
+  has(chatId: string): boolean { return Boolean(this.pages.get(chatId)?.projects.length) }
+  notice(chatId: string): string {
+    const scope = this.pages.get(chatId)
+    return scope ? scopeNotice(scope) : ''
+  }
+  delete(chatId: string): void { this.pages.delete(chatId) }
+
+  async match(chatId: string, query: string): Promise<ProjectMatch> {
+    const page = this.pages.get(chatId)
+    if (page?.projects.length && /^\d+$/.test(query)) {
+      const index = Number(query)
+      const project = page.projects[index - 1]
+      if (!project || String(index) !== query) return { issue: 'invalid_index' }
+      const checked = await matchScopedProject(this.client, project.realPath)
+      return checked.project?.realPath === project.realPath ? { project } : { issue: checked.issue ?? 'missing' }
+    }
+    return matchScopedProject(this.client, query)
+  }
+
+  async select(chatId: string, query: string, notify: (text: string) => Promise<unknown>): Promise<RecentProject | null> {
+    let match: ProjectMatch
+    try {
+      match = await this.match(chatId, query)
+    } catch {
+      await notify('无法获取项目列表，请稍后重试 /projects。')
+      return null
+    }
+    if (match.project) return match.project
+    await notify(match.ambiguous ? formatAmbiguousProjectSelection(match.ambiguous) : projectMatchNotice(match))
+    return null
+  }
+}
 
 export type ProjectSelectionRoute = {
   kind: 'new' | 'picker_reply'
@@ -10,10 +97,12 @@ export type ProjectSelectionOutcome =
   | { kind: 'creation_failed' }
   | { kind: 'ambiguous'; projects: RecentProject[] }
   | { kind: 'not_found'; query: string }
+  | { kind: 'notice'; message: string }
   | { kind: 'error'; message: string }
 
 type ProjectSelectionControllerDeps = {
-  httpClient: Pick<AdapterHttpClient, 'listRecentProjects' | 'matchProject'>
+  httpClient: ProjectClient
+  picker?: ProjectPicker
   defaultWorkDir: string
   prepareNewSession: (chatId: string) => void | Promise<void>
   createSession: (chatId: string, workDir: string) => Promise<boolean>
@@ -67,34 +156,45 @@ export class ProjectSelectionController {
   constructor(private readonly deps: ProjectSelectionControllerDeps) {}
 
   async listProjects(chatId: string): Promise<RecentProject[]> {
-    const projects = await this.deps.httpClient.listRecentProjects()
+    this.clear(chatId)
+    const projects = this.deps.picker
+      ? (await this.deps.picker.list(chatId)).projects
+      : await this.deps.httpClient.listRecentProjects()
     if (projects.length > 0) this.router.markPickerShown(chatId)
     return projects
   }
 
   clear(chatId: string): void {
     this.router.clear(chatId)
+    this.deps.picker?.delete(chatId)
   }
 
   async handleInput(chatId: string, text: string): Promise<ProjectSelectionOutcome | null> {
     const route = this.router.route(chatId, text)
     if (!route) return null
 
-    await this.deps.prepareNewSession(chatId)
-    this.router.clear(chatId)
-
     if (!route.query) {
+      await this.deps.prepareNewSession(chatId)
+      this.clear(chatId)
       const created = await this.deps.createSession(chatId, this.deps.defaultWorkDir)
       return created ? { kind: 'created' } : { kind: 'creation_failed' }
     }
 
     try {
-      const { project, ambiguous } = await this.deps.httpClient.matchProject(route.query)
+      const picker = this.deps.picker
+      if (!picker) await this.deps.prepareNewSession(chatId)
+      const match = picker
+        ? await picker.match(chatId, route.query)
+        : await this.deps.httpClient.matchProject(route.query)
+      const { project, ambiguous } = match
       if (project) {
+        if (picker) await this.deps.prepareNewSession(chatId)
+        this.clear(chatId)
         const created = await this.deps.createSession(chatId, project.realPath)
         return created ? { kind: 'created', project } : { kind: 'creation_failed' }
       }
       if (ambiguous) return { kind: 'ambiguous', projects: ambiguous }
+      if (picker) return { kind: 'notice', message: projectMatchNotice(match) }
       return { kind: 'not_found', query: route.query }
     } catch (err) {
       return { kind: 'error', message: err instanceof Error ? err.message : String(err) }
@@ -117,6 +217,8 @@ export function formatProjectSelectionOutcome(outcome: ProjectSelectionOutcome):
         : '✅ 已新建会话，可以开始对话了。'
     case 'creation_failed':
       return null
+    case 'notice':
+      return outcome.message
     case 'ambiguous':
       return formatAmbiguousProjectSelection(outcome.projects)
     case 'not_found':

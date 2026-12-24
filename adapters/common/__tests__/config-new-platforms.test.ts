@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
+import * as adapterConfig from '../config.js'
 import { loadConfig, resolveAllowedProjectRoots } from '../config.js'
 import { isPaired, type ImPlatform } from '../pairing.js'
 
@@ -41,6 +42,44 @@ afterEach(() => {
 })
 
 describe('loadConfig for WeCom / QQ / Slack', () => {
+  it('does not bind an environment identity to a different stored account secret', () => {
+    writeConfig({ feishu: { appId: 'old', appSecret: 'fixture-secret' }, telegram: { botToken: '   ' } })
+    setEnv('FEISHU_APP_ID', 'new')
+    expect(loadConfig().feishu.appSecret).toBe('')
+    expect(loadConfig().telegram.botToken).toBe('')
+  })
+
+  it('selects only complete credentials and checks the explicitly selected WhatsApp root', () => {
+    const { getConfiguredAdapterPlatforms } = adapterConfig
+    const selected = path.join(tmpDir, 'other')
+    const auth = path.join(selected, 'whatsapp-auth', 'default')
+    fs.mkdirSync(auth, { recursive: true })
+    fs.writeFileSync(path.join(auth, 'creds.json'), '{}')
+    writeConfig({ telegram: { botToken: 'ambient-token' } })
+    const file = path.join(selected, 'adapters.json')
+    fs.writeFileSync(file, JSON.stringify({
+      telegram: { botToken: '****oken' }, wechat: { botToken: 'fixture' },
+      feishu: { appId: 'fixture', appSecret: '  ' }, dingtalk: { clientId: 'id' },
+      qq: { appId: 'id' }, wecom: { botId: 'id' }, slack: { botToken: 'fixture' },
+    }))
+    expect(getConfiguredAdapterPlatforms({ configDir: selected, env: {} })).toEqual(['whatsapp'])
+    const env = {
+      TELEGRAM_BOT_TOKEN: 'fixture', FEISHU_APP_ID: 'fixture', FEISHU_APP_SECRET: 'fixture',
+      WECHAT_ACCOUNT_ID: 'fixture', WECHAT_BOT_TOKEN: 'fixture',
+      DINGTALK_CLIENT_ID: 'fixture', DINGTALK_CLIENT_SECRET: 'fixture',
+      WECOM_BOT_ID: 'fixture', WECOM_BOT_SECRET: 'fixture',
+      QQ_APP_ID: 'fixture', QQ_APP_SECRET: 'fixture',
+      SLACK_BOT_TOKEN: 'fixture', SLACK_APP_TOKEN: 'fixture',
+    }
+    expect(getConfiguredAdapterPlatforms({ configDir: selected, env }).sort()).toEqual([
+      'dingtalk', 'feishu', 'qq', 'slack', 'telegram', 'wechat', 'wecom', 'whatsapp',
+    ])
+    fs.writeFileSync(file, JSON.stringify({ whatsapp: { authDir: path.join(tmpDir, 'external') } }))
+    expect(getConfiguredAdapterPlatforms({ configDir: selected, env: {} })).toEqual([])
+    fs.writeFileSync(file, '{')
+    expect(() => getConfiguredAdapterPlatforms({ configDir: selected, env: {} })).toThrow()
+  })
+
   it('reads credentials from the config file', () => {
     writeConfig({
       wecom: { botId: 'bot-1', secret: 'secret-1' },

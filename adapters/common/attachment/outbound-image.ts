@@ -1,6 +1,6 @@
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
-import { IMAGE_MAX_BYTES, checkAttachmentLimit } from './attachment-limits.js'
+import { FILE_MAX_BYTES, IMAGE_MAX_BYTES, checkAttachmentLimit } from './attachment-limits.js'
 import type { PendingUpload } from './attachment-types.js'
 
 export type SafeOutboundImage =
@@ -32,11 +32,21 @@ export async function loadSafeOutboundImage(
       : { ok: false, reason: exact.hint }
   }
 
+  return loadSafeOutboundFile(pending.source.path, sessionWorkDir, pending.source.mime ?? 'image/png', 'image')
+}
+
+export async function loadSafeOutboundFile(
+  filePath: string,
+  sessionWorkDir: string,
+  mime: string,
+  kind: 'image' | 'file' = 'file',
+): Promise<SafeOutboundImage> {
+  if (!sessionWorkDir) return { ok: false, reason: 'missing session work directory' }
   let canonicalRoot: string
   let canonicalFile: string
   try {
     canonicalRoot = await fs.realpath(sessionWorkDir)
-    canonicalFile = await fs.realpath(pending.source.path)
+    canonicalFile = await fs.realpath(filePath)
   } catch {
     return { ok: false, reason: 'image path does not exist' }
   }
@@ -46,14 +56,14 @@ export async function loadSafeOutboundImage(
     return { ok: false, reason: 'image path is outside the active session work directory' }
   }
 
-  const mime = pending.source.mime ?? 'image/png'
+  if (!(await fs.stat(canonicalFile)).isFile()) return { ok: false, reason: `${kind} path is not a regular file` }
   const file = await fs.open(canonicalFile, 'r')
   try {
     const stat = await file.stat()
     if (!stat.isFile()) {
       return { ok: false, reason: 'image path is not a regular file' }
     }
-    const preflight = checkAttachmentLimit('image', stat.size, mime)
+    const preflight = checkAttachmentLimit(kind, stat.size, mime)
     if (!preflight.ok) return { ok: false, reason: preflight.hint }
 
     const chunks: Buffer[] = []
@@ -62,9 +72,9 @@ export async function loadSafeOutboundImage(
     for await (const chunk of stream) {
       const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
       total += buffer.length
-      if (total > IMAGE_MAX_BYTES) {
+      if (total > (kind === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES)) {
         stream.destroy()
-        return { ok: false, reason: 'image exceeded the 10 MB limit while reading' }
+        return { ok: false, reason: `${kind} exceeded the ${kind === 'image' ? 10 : 30} MB limit while reading` }
       }
       chunks.push(buffer)
     }

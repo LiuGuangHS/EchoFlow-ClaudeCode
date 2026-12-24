@@ -1,9 +1,11 @@
 import crypto from 'node:crypto'
 import { AttachmentStore } from '../common/attachment/attachment-store.js'
 import type { LocalAttachment } from '../common/attachment/attachment-types.js'
-import type { WechatMessageItem } from './protocol.js'
+import { type WechatMessageItem, WECHAT_CDN, wechatCdnUrl } from './protocol.js'
+import { FILE_MAX_BYTES, IMAGE_MAX_BYTES, checkAttachmentLimit } from '../common/attachment/attachment-limits.js'
+import { readResponseBytes, withDeadline, type TransportOptions } from '../common/transport.js'
 
-type WechatMediaCandidate = {
+export type WechatMediaCandidate = {
   kind: 'image' | 'file'
   name: string
   mimeType?: string
@@ -12,47 +14,48 @@ type WechatMediaCandidate = {
   aesKey?: string
 }
 
-const DEFAULT_CDN_BASE_URL = 'https://findermp.video.qq.com/251/20304/stodownload'
-
-export function collectWechatMediaCandidates(items?: WechatMessageItem[]): WechatMediaCandidate[] {
+export function collectWechatMediaCandidates(items: WechatMessageItem[] = []): WechatMediaCandidate[] {
   const candidates: WechatMediaCandidate[] = []
-  for (const item of items ?? []) {
-    if (item.type === 2 && item.image_item?.media) {
-      const media = item.image_item.media
-      candidates.push({
-        kind: 'image',
-        name: `wechat-image-${item.msg_id ?? Date.now()}.jpg`,
-        mimeType: 'image/jpeg',
-        url: media.full_url || item.image_item.url,
-        encryptQueryParam: media.encrypt_query_param,
-        aesKey: item.image_item.aeskey
-          ? Buffer.from(item.image_item.aeskey, 'hex').toString('base64')
-          : media.aes_key,
-      })
-    } else if (item.type === 4 && item.file_item?.media) {
-      const media = item.file_item.media
-      candidates.push({
-        kind: 'file',
-        name: item.file_item.file_name || `wechat-file-${item.msg_id ?? Date.now()}`,
-        mimeType: inferMime(item.file_item.file_name),
-        url: media.full_url,
-        encryptQueryParam: media.encrypt_query_param,
-        aesKey: media.aes_key,
-      })
-    }
+  const seen = new Set<string>()
+  const quoted = items.flatMap(item => item.ref_msg?.message_item ?? [])
+  for (const item of [...items, ...quoted]) {
+    const image = item.type === 2 ? item.image_item : undefined
+    const file = item.type === 4 ? item.file_item : undefined
+    const video = item.type === 5 ? item.video_item : undefined
+    if (!image && !file && !video) continue
+    const media = image?.media ?? file?.media ?? video?.media ?? item.media ?? image?.thumb_media
+    const url = media?.full_url || image?.url
+    const handle = media?.encrypt_query_param
+    if (!url && !handle) continue
+    const id = JSON.stringify([item.type, handle || url])
+    if (seen.has(id)) continue
+    seen.add(id)
+    const suffix = item.msg_id ?? crypto.randomUUID()
+    const name = image ? `wechat-image-${suffix}.jpg` : video ? `wechat-video-${suffix}.mp4`
+      : file?.file_name || `wechat-file-${suffix}`
+    candidates.push({
+      kind: image ? 'image' : 'file',
+      name,
+      mimeType: image ? 'image/jpeg' : video ? 'video/mp4' : inferMime(name),
+      url,
+      encryptQueryParam: handle,
+      aesKey: image?.aeskey || media?.aes_key,
+    })
   }
   return candidates
 }
 
 export class WechatMediaService {
-  constructor(private readonly store: AttachmentStore) {}
+  constructor(private readonly store: AttachmentStore, private readonly options: TransportOptions = {}) {}
 
   async downloadCandidate(
     candidate: WechatMediaCandidate,
     sessionId: string,
   ): Promise<LocalAttachment> {
-    const encrypted = await fetchWechatMediaBytes(candidate)
+    const encrypted = await withDeadline('WeChat download', signal => fetchWechatMediaBytes(candidate, signal), this.options)
     const buffer = candidate.aesKey ? decryptAesEcb(encrypted, parseAesKey(candidate.aesKey)) : encrypted
+    const limit = checkAttachmentLimit(candidate.kind, buffer.byteLength, candidate.mimeType)
+    if (!limit.ok) throw Error(limit.hint)
     const target = this.store.resolvePath('wechat', sessionId, candidate.name)
     const path = await this.store.write(target, buffer)
     return {
@@ -66,22 +69,27 @@ export class WechatMediaService {
   }
 }
 
-async function fetchWechatMediaBytes(candidate: WechatMediaCandidate): Promise<Buffer> {
+async function fetchWechatMediaBytes(candidate: WechatMediaCandidate, signal: AbortSignal): Promise<Buffer> {
   const url = candidate.url || buildCdnDownloadUrl(candidate.encryptQueryParam)
   if (!url) throw new Error('WeChat media item is missing a download URL')
-  const resp = await fetch(url)
+  const resp = await fetch(wechatCdnUrl(url), { signal, redirect: 'error' })
   if (!resp.ok) {
+    void resp.body?.cancel().catch(() => {})
     throw new Error(`WeChat media download failed: ${resp.status} ${resp.statusText}`)
   }
-  return Buffer.from(await resp.arrayBuffer())
+  const limit = candidate.kind === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES
+  return readResponseBytes(resp, signal, limit + (candidate.aesKey ? 16 : 0))
 }
 
 function buildCdnDownloadUrl(encryptQueryParam?: string): string | null {
   if (!encryptQueryParam) return null
-  return `${DEFAULT_CDN_BASE_URL}?${encryptQueryParam}`
+  const url = new URL('download', WECHAT_CDN)
+  url.searchParams.set('encrypted_query_param', encryptQueryParam)
+  return url.toString()
 }
 
 function parseAesKey(aesKeyBase64: string): Buffer {
+  if (/^[0-9a-fA-F]{32}$/.test(aesKeyBase64)) return Buffer.from(aesKeyBase64, 'hex')
   const decoded = Buffer.from(aesKeyBase64, 'base64')
   if (decoded.length === 16) return decoded
   if (decoded.length === 32 && /^[0-9a-fA-F]{32}$/.test(decoded.toString('ascii'))) {

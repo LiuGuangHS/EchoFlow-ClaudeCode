@@ -440,6 +440,36 @@ for (const platform of platforms) {
       sendSpy.mockRestore()
     })
 
+    it('prompts once when the full approval follows a pending snapshot', async () => {
+      const adapter = adapterFor(platform)
+      const chatId = chatFor(platform)
+      const id = 'snapshot-prompt-' + platform
+      await send(platform, '/help')
+      const first = notices.length
+      await adapter.handleServerMessage(chatId, { type: 'permission_requests_snapshot', turnActive: true, toolRequestIds: [id] })
+      const request = { type: 'permission_request', requestId: id, toolName: 'Read', input: {} }
+      await adapter.handleServerMessage(chatId, request)
+      await adapter.handleServerMessage(chatId, request)
+      expect(notices.slice(first).filter(text => text.includes(id))).toHaveLength(1)
+      adapter.clearTransientChatState(chatId)
+    })
+
+    it('keeps the current binding when a project is out of scope or its number is invalid', async () => {
+      const adapter = adapterFor(platform)
+      const chatId = chatFor(platform)
+      const binding = adapter.sessionStore.get(chatId)
+      const outside = path.dirname(temporaryRoot)
+      await send(platform, '/new ' + outside)
+      expect(notices.at(-1)).toContain('当前 IM 访问范围')
+      expect(notices.at(-1)).not.toContain(outside)
+      expect(adapter.sessionStore.get(chatId)).toEqual(binding)
+      await send(platform, '/projects')
+      await send(platform, '99')
+      expect(notices.at(-1)).toContain('编号无效')
+      expect(adapter.sessionStore.get(chatId)).toEqual(binding)
+      await send(platform, '/cancel')
+    })
+
     it('invalidates history selection through project picking, new sessions and project cards', async () => {
       const adapter = adapterFor(platform)
       const chatId = chatFor(platform)
@@ -807,6 +837,22 @@ it('holds a lease before each legacy media download starts and refuses unpaired 
   expect(attachmentLeases).toHaveLength(before)
 })
 
+
+it('rejects a Feishu project card outside the current scope without resetting its chat', async () => {
+  const chatId = chatFor('feishu')
+  const previous = feishu.sessionStore.get(chatId)
+  const reset = spyOn(feishu.bridge, 'resetSession')
+  try {
+    const result = await feishu.handleCardAction({
+      operator: { open_id: 'fixture-user' }, context: { open_chat_id: chatId },
+      action: { value: { action: 'pick_project', realPath: path.dirname(temporaryRoot), projectName: 'forged' } },
+    })
+    expect(result.toast.content).toContain('当前 IM 访问范围')
+    expect(result.toast.content).not.toContain('forged')
+    expect(feishu.sessionStore.get(chatId)).toEqual(previous)
+    expect(reset).not.toHaveBeenCalled()
+  } finally { reset.mockRestore() }
+})
 
 it('serializes Feishu project cards after an in-flight history selection', async () => {
   const chatId = chatFor('feishu')

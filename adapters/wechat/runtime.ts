@@ -1,3 +1,4 @@
+import { ProjectPicker, formatProjectPicker } from '../common/project-selection-router.js'
 import { adapterMigrationLifecycle, registerAdapterShutdown } from '../common/migration-lifecycle.js'
 import * as path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -25,17 +26,23 @@ import { AttachmentStore } from '../common/attachment/attachment-store.js'
 import { checkAttachmentLimit } from '../common/attachment/attachment-limits.js'
 import { WechatTypingController } from './typing.js'
 import {
+  createWechatClientId,
   extractWechatText,
   getWechatConfig,
   getWechatUpdates,
   sendWechatTyping,
-  sendWechatText,
+  sendWechatItem,
+  uploadWechatItem,
+  type WechatMessageItem,
+  WechatApiRejection,
   WECHAT_DEFAULT_BASE_URL,
   type WechatMessage,
 } from './protocol.js'
 import { collectWechatMediaCandidates, WechatMediaService } from './media.js'
 
-const WECHAT_TEXT_LIMIT = 3500
+import { createBatch, describeDelivery, textItems, WechatDeliveryJournal, type WechatBatch } from './delivery.js'
+import { loadWechatUpload, WechatOutput } from './outbound.js'
+
 const GET_UPDATES_TIMEOUT_MS = 35_000
 
 const config = loadConfig()
@@ -47,18 +54,31 @@ if (!config.wechat.botToken || !config.wechat.accountId) {
 const baseUrl = config.wechat.baseUrl || WECHAT_DEFAULT_BASE_URL
 const accountId = config.wechat.accountId
 const botToken = config.wechat.botToken
-const bridge = new WsBridge(config.serverUrl, 'wechat')
+const journal = new WechatDeliveryJournal(accountId)
+const bridge = new WsBridge(config.serverUrl, 'wechat', undefined, {
+  onDisconnect(chatId) {
+    typingController.stop(chatId)
+    typingTickets.delete(chatId)
+    blockBuffers.get(chatId)?.reset()
+    blockBuffers.delete(chatId)
+    const state = getRuntimeState(chatId)
+    if (!state.pendingPermissionCount) state.state = 'idle'
+    state.verb = undefined
+  },
+})
 const dedup = new MessageDedup()
 const sessionStore = new SessionStore()
 const { httpClient, defaultWorkDir, enqueue } = createAdapterClient(config, config.wechat)
 const attachmentStore = new AttachmentStore()
 const media = new WechatMediaService(attachmentStore)
-const pendingProjectSelection = new Map<string, boolean>()
+const pendingProjectSelection = new ProjectPicker(httpClient)
 const runtimeStates = new Map<string, ChatRuntimeState>()
 const blockBuffers = new Map<string, MessageBuffer>()
 const contextTokens = new Map<string, string>()
 const typingTickets = new Map<string, string>()
 const pendingPermissions = new Map<string, Set<string>>()
+const permissionNotices = new Map<string, Map<string, WechatBatch>>()
+const sending = new Set<string>()
 const submittingPermissions = new Map<string, Set<string>>()
 const typingController = new WechatTypingController(sendTypingIndicator)
 
@@ -96,44 +116,156 @@ function getRuntimeState(chatId: string): ChatRuntimeState {
   return state
 }
 
-async function sendText(chatId: string, text: string): Promise<void> {
-  const chunks = splitMessage(text, WECHAT_TEXT_LIMIT)
+async function sendItem(chatId: string, clientId: string, item: WechatMessageItem, current = () => true): Promise<void> {
   const contextToken = contextTokens.get(chatId)
-  for (const chunk of chunks) {
-    try {
-      await sendWechatText({
-        baseUrl,
-        token: botToken,
-        to: chatId,
-        text: chunk,
-        contextToken,
-      })
-    } catch (err) {
-      if (!contextToken) throw err
-      console.warn('[WeChat] sendText with context token failed, retrying without context:', err instanceof Error ? err.message : err)
-      await sendWechatText({
-        baseUrl,
-        token: botToken,
-        to: chatId,
-        text: chunk,
-      })
-    }
+  const params = { baseUrl, token: botToken, to: chatId, clientId, item }
+  try {
+    await sendWechatItem({ ...params, contextToken })
+  } catch (err) {
+    if (!contextToken || !(err instanceof WechatApiRejection) || ![-14, 40001].includes(err.code)) throw err
+    if (!current()) return
+    if (contextTokens.get(chatId) === contextToken) contextTokens.delete(chatId)
+    await sendWechatItem(params)
   }
-  console.log(`[WeChat] Sent ${chunks.length} message chunk(s) to ${redactChatId(chatId)}`)
+}
+
+// Commands and delivery reports never replace the reply they describe.
+async function sendText(chatId: string, text: string): Promise<void> {
+  for (const chunk of splitMessage(text, 3500)) {
+    await sendItem(chatId, createWechatClientId(), { type: 1, text_item: { text: chunk } })
+  }
+}
+
+function sessionId(chatId: string): string | null {
+  return sessionStore.get(chatId)?.sessionId ?? null
+}
+
+async function deliverBatch(chatId: string, batch: WechatBatch, selected?: number, current = () => true): Promise<void> {
+  if (sending.has(batch.id) || batch.closed) return
+  sending.add(batch.id)
+  try {
+    for (const [index, item] of batch.items.entries()) {
+      if (selected !== undefined && selected !== index + 1) continue
+      if (!current() || batch.closed || batch.sessionId !== sessionId(chatId)) return
+      if (item.state === 'confirmed' || item.state === 'skipped') continue
+      if (item.state === 'unknown') {
+        if (batch.requestId) return
+        continue
+      }
+      const payload = item.payload
+      if (!payload) return
+      let message: WechatMessageItem
+      if (payload.kind === 'text') {
+        message = { type: 1, text_item: { text: payload.text } }
+      } else {
+        const upload = await loadWechatUpload(payload, sessionStore.get(chatId)?.workDir).catch(() => null)
+        if (!current()) return
+        if (!upload) {
+          item.state = 'skipped'
+          delete item.payload
+          journal.save(chatId, batch)
+          continue
+        }
+        try {
+          message = await uploadWechatItem({ baseUrl, token: botToken, to: chatId }, upload.kind, upload.name, upload.buffer)
+        } catch {
+          // Upload staging never sends a chat message.
+          item.state = 'rejected'
+          journal.save(chatId, batch)
+          continue
+        }
+      }
+      if (!current() || batch.closed || sessionId(chatId) !== batch.sessionId) return
+      // Commit the unknown outcome before calling sendmessage. A crash or a
+      // failed receipt write must never make this item look safe to replay.
+      item.state = 'unknown'
+      delete item.payload
+      journal.save(chatId, batch)
+      try {
+        await sendItem(chatId, item.clientId, message, current)
+        if (!current() || batch.closed) return
+        item.state = 'confirmed'
+      } catch (error) {
+        if (!current() || batch.closed) return
+        if (error instanceof WechatApiRejection) {
+          item.state = 'rejected'
+          item.payload = payload
+          journal.save(chatId, batch)
+        }
+        if (batch.requestId) throw error
+        continue
+      }
+      journal.save(chatId, batch)
+    }
+  } finally {
+    sending.delete(batch.id)
+  }
+}
+
+async function deliveryCommand(chatId: string, input: string): Promise<boolean> {
+  const match = /^\/(delivery|retry|channel)(?:\s+(.*))?$/i.exec(input)
+  if (!match) return false
+  const [id, number, extra] = (match[2] ?? '').split(/\s+/)
+  const batches = journal.list(chatId, sessionId(chatId))
+  let batch = id ? batches.find(entry => entry.id === id) : batches[0]
+  if (match[1]!.toLowerCase() === 'channel') {
+    const connection = bridge.isSessionOpen(chatId) ? '已连接' : '未连接'
+    await sendText(chatId, `微信通道在线，当前会话${connection}。待审批 ${pendingPermissions.get(chatId)?.size ?? 0} 项。\n` +
+      (batch ? describeDelivery(batch) : '暂无投递记录。'))
+    return true
+  }
+  if (!batch) {
+    await sendText(chatId, '当前会话暂无对应的投递记录。')
+    return true
+  }
+  if (match[1]!.toLowerCase() === 'retry') {
+    if (extra || (number && (!/^[1-9]\d*$/.test(number) || Number(number) > batch.items.length))) {
+      await sendText(chatId, '请发送 /retry <批次> [单项编号]，可用 /delivery 查询。')
+      return true
+    }
+    if (batch.requestId) {
+      const requestId = batch.requestId
+      const active = permissionNotices.get(chatId)?.get(requestId)
+      if (!active || active.id !== batch.id || !pendingPermissions.get(chatId)?.has(requestId) ||
+        submittingPermissions.get(chatId)?.has(requestId) || active.items.some(item => item.state === 'unknown')) {
+        await sendText(chatId, '审批投递状态待核对，请先查看当前会话。')
+        return true
+      }
+      batch = active
+    }
+    try {
+      await deliverBatch(chatId, batch, number ? Number(number) : undefined)
+    } catch {
+      // Re-read the persisted result, including a rejection or unknown send.
+    }
+    batch = journal.list(chatId, sessionId(chatId)).find(entry => entry.id === batch?.id)
+  }
+  await sendText(chatId, batch ? describeDelivery(batch) : '该批次已结束。')
+  return true
 }
 
 function getBlockBuffer(chatId: string): MessageBuffer {
-  let buffer = blockBuffers.get(chatId)
-  if (!buffer) {
-    buffer = new MessageBuffer(
-      async (text) => {
-        if (text.trim()) await sendText(chatId, text)
-      },
-      3000,
-      200,
-    )
-    blockBuffers.set(chatId, buffer)
-  }
+  const existing = blockBuffers.get(chatId)
+  if (existing) return existing
+  const output = new WechatOutput()
+  const batch = createBatch(sessionId(chatId), [])
+  const current = () => blockBuffers.get(chatId) === buffer
+  const buffer: MessageBuffer = new MessageBuffer(async (text, complete) => {
+    if (!current()) return
+    const additions = output.take(text, complete)
+    if (!additions.length) return
+    const first = batch.items.length
+    batch.items.push(...additions)
+    journal.save(chatId, batch)
+    // Later stream flushes must not implicitly retry an earlier rejected part.
+    for (let index = first; index < batch.items.length; index++) {
+      await deliverBatch(chatId, batch, index + 1, current)
+    }
+    if (current() && additions.some(item => item.state !== 'confirmed')) {
+      await sendText(chatId, describeDelivery(batch))
+    }
+  }, 3000, 200)
+  blockBuffers.set(chatId, buffer)
   return buffer
 }
 
@@ -192,6 +324,8 @@ function clearTransientChatState(chatId: string): void {
   blockBuffers.get(chatId)?.reset()
   blockBuffers.delete(chatId)
   pendingPermissions.delete(chatId)
+  for (const batch of permissionNotices.get(chatId)?.values() ?? []) journal.close(chatId, batch)
+  permissionNotices.delete(chatId)
   submittingPermissions.delete(chatId)
   typingController.stop(chatId)
   const runtime = getRuntimeState(chatId)
@@ -324,17 +458,8 @@ async function createSessionForChat(chatId: string, workDir: string): Promise<bo
 async function showProjectPicker(chatId: string): Promise<void> {
   sessionSelectionController.clear(chatId)
   try {
-    const projects = await httpClient.listRecentProjects()
-    if (projects.length === 0) {
-      await sendText(chatId, `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`)
-      return
-    }
-
-    const lines = projects.slice(0, 10).map((p, i) =>
-      `${i + 1}. ${p.projectName}${p.branch ? ` (${p.branch})` : ''}\n   ${p.realPath}`
-    )
-    pendingProjectSelection.set(chatId, true)
-    await sendText(chatId, `选择项目（回复编号）：\n\n${lines.join('\n\n')}\n\n下次可直接 /new <编号、名称或绝对路径> 快速新建会话`)
+    const scope = await pendingProjectSelection.list(chatId)
+    await sendText(chatId, formatProjectPicker(scope, defaultWorkDir))
   } catch (err) {
     await sendText(chatId, `无法获取项目列表: ${err instanceof Error ? err.message : String(err)}`)
   }
@@ -342,37 +467,23 @@ async function showProjectPicker(chatId: string): Promise<void> {
 
 async function startNewSession(chatId: string, query?: string): Promise<void> {
   sessionSelectionController.clear(chatId)
+  const project = query
+    ? await pendingProjectSelection.select(chatId, query, text => sendText(chatId, text))
+    : null
+  if (query && !project) return
+
   bridge.resetSession(chatId)
   sessionStore.delete(chatId)
   clearTransientChatState(chatId)
   pendingProjectSelection.delete(chatId)
 
-  if (query) {
-    try {
-      const { project, ambiguous } = await httpClient.matchProject(query)
-      if (project) {
-        const ok = await createSessionForChat(chatId, project.realPath)
-        if (ok) await sendText(chatId, `已新建会话：${project.projectName}${project.branch ? ` (${project.branch})` : ''}`)
-        return
-      }
-      if (ambiguous) {
-        const list = ambiguous.map((p, i) => `${i + 1}. ${p.projectName} - ${p.realPath}`).join('\n')
-        await sendText(chatId, `匹配到多个项目，请更精确：\n\n${list}`)
-        return
-      }
-      await sendText(chatId, `未找到匹配 "${query}" 的项目。发送 /projects 查看完整列表。`)
-    } catch (err) {
-      await sendText(chatId, err instanceof Error ? err.message : String(err))
-    }
-    return
-  }
-
-  const workDir = defaultWorkDir
-  if (workDir) {
-    const ok = await createSessionForChat(chatId, workDir)
-    if (ok) await sendText(chatId, '已新建会话，可以开始对话了。')
-  } else {
-    await showProjectPicker(chatId)
+  const workDir = project?.realPath ?? defaultWorkDir
+  if (!workDir) return showProjectPicker(chatId)
+  if (await createSessionForChat(chatId, workDir)) {
+    const message = project
+      ? `已新建会话：${project.projectName}${project.branch ? ` (${project.branch})` : ''}`
+      : '已新建会话，可以开始对话了。'
+    await sendText(chatId, message)
   }
 }
 
@@ -382,7 +493,14 @@ async function handleServerMessage(chatId: string, msg: ServerMessage): Promise<
   if (syncImPermissionState(chatId, msg, runtime, pendingPermissions, {
     submittingPermissions,
     requestSyncState: (id) => bridge.requestSyncState(id),
-    onSettled: (id) => { settled.push(id) },
+    onSettled: (id) => {
+      const notices = permissionNotices.get(chatId)
+      const batch = notices?.get(id)
+      if (batch) journal.close(chatId, batch)
+      notices?.delete(id)
+      if (!notices?.size) permissionNotices.delete(chatId)
+      settled.push(id)
+    },
   })) {
     if (msg.type === 'error') await sendText(chatId, msg.message)
     for (const id of settled) await sendText(chatId, `权限请求 ${id} 已不再等待确认。`)
@@ -427,17 +545,26 @@ async function handleServerMessage(chatId: string, msg: ServerMessage): Promise<
       typingController.start(chatId)
       break
     case 'permission_request': {
+      const { requestId } = msg
+      if (submittingPermissions.get(chatId)?.has(requestId)) break
+      // A snapshot establishes pending ownership, but says nothing about WeChat delivery.
+      const notices = permissionNotices.get(chatId) ?? new Map<string, WechatBatch>()
+      const session = sessionId(chatId)
+      const previous = notices.get(requestId) ?? journal.list(chatId, session).find(entry => entry.requestId === requestId)
+      const notice = previous ?? createBatch(session, textItems(
+        `${formatPermissionRequest(msg.toolName, msg.input, requestId)}\n\n${formatPermissionInstructions(requestId)}`,
+      ), requestId)
+      notices.set(requestId, notice)
+      permissionNotices.set(chatId, notices)
       const pending = pendingPermissions.get(chatId) ?? new Set<string>()
-      if (pending.has(msg.requestId)) break
-      pending.add(msg.requestId)
+      pending.add(requestId)
       pendingPermissions.set(chatId, pending)
       runtime.pendingPermissionCount = pending.size
       runtime.state = 'permission_pending'
       typingController.stop(chatId)
-      await sendText(
-        chatId,
-        `${formatPermissionRequest(msg.toolName, msg.input, msg.requestId)}\n\n${formatPermissionInstructions(msg.requestId)}`,
-      )
+      if (!previous) journal.save(chatId, notice)
+      await deliverBatch(chatId, notice, undefined, () =>
+        permissionNotices.get(chatId)?.get(requestId) === notice && !submittingPermissions.get(chatId)?.has(requestId))
       break
     }
     case 'message_complete': {
@@ -467,15 +594,15 @@ async function handleServerMessage(chatId: string, msg: ServerMessage): Promise<
 
 async function routeUserMessage(message: WechatMessage): Promise<void> {
   const chatId = message.from_user_id
-  if (!chatId) return
-  const messageKey = `${message.message_id ?? ''}:${message.seq ?? ''}:${message.create_time_ms ?? ''}`
+  if (!chatId || (message.to_user_id && message.to_user_id !== accountId) || message.message_type === 2) return
+  const messageKey = `${chatId}:${message.message_id ?? message.client_id ?? ''}:${message.seq ?? ''}:${message.create_time_ms ?? ''}`
   if (!dedup.tryRecord(messageKey)) return
   if (message.context_token) contextTokens.set(chatId, message.context_token)
 
   const text = extractWechatText(message.item_list).trim()
   const mediaCandidates = collectWechatMediaCandidates(message.item_list)
   if (!text && mediaCandidates.length === 0) return
-  console.log(`[WeChat] Received from ${redactChatId(chatId)}: ${text.slice(0, 80)}`)
+  console.log(`[WeChat] Received from ${redactChatId(chatId)}`)
 
   if (!isAllowedUser('wechat', chatId)) {
     const success = text
@@ -491,9 +618,11 @@ async function routeUserMessage(message: WechatMessage): Promise<void> {
   }
 
   enqueueWechat(chatId, async () => {
+    if (!isAllowedUser('wechat', chatId)) return
     const hasAttachments = mediaCandidates.length > 0
+    if (!hasAttachments && await deliveryCommand(chatId, text)) return
     if (!hasAttachments && (text === '/help' || text === '帮助')) {
-      await sendText(chatId, formatImHelp())
+      await sendText(chatId, formatImHelp() + '\n/channel 查看微信通道状态\n/delivery [批次] 查询投递\n/retry [批次] [编号] 补发明确未送达的内容')
       return
     }
     if (!hasAttachments && (text === '/status' || text === '状态')) {
@@ -515,8 +644,8 @@ async function routeUserMessage(message: WechatMessage): Promise<void> {
         await sendText(chatId, result.status === 'unavailable' ? SESSION_RECONNECT_NOTICE : formatImStatus(null))
         return
       }
-      bridge.sendStopGeneration(chatId)
-      await sendText(chatId, '已发送停止信号。')
+      const sent = bridge.sendStopGeneration(chatId)
+      await sendText(chatId, sent ? '已发送停止信号。' : '停止信号发送失败，请检查连接后重试。')
       return
     }
     if (!hasAttachments && (text === '/clear' || text === '清空')) {
@@ -551,10 +680,14 @@ async function routeUserMessage(message: WechatMessage): Promise<void> {
     const attachments = await collectAttachments(chatId, mediaCandidates)
     const effectiveText = text || (attachments.length > 0 ? '(用户发送了附件)' : '')
     if (!effectiveText && attachments.length === 0) return
-    typingController.start(chatId)
     const sent = bridge.sendUserMessage(chatId, effectiveText, attachments.length ? attachments : undefined)
-    if (sent) getRuntimeState(chatId).state = 'thinking'
-    if (!sent) await sendText(chatId, '消息发送失败，连接可能已断开。请发送 /new 重新开始。')
+    if (sent) {
+      typingController.start(chatId)
+      getRuntimeState(chatId).state = 'thinking'
+    } else {
+      typingController.stop(chatId)
+      await sendText(chatId, '消息发送失败，连接可能已断开。请发送 /new 重新开始。')
+    }
   })
 }
 
@@ -656,6 +789,8 @@ export function startWeChatAdapter(): void {
     stopPolling.abort()
     // Accepted commands may still need the bridge to finish writing their session binding.
     await Promise.allSettled([polling, ...inbound])
+    for (const buffer of blockBuffers.values()) buffer.reset()
+    blockBuffers.clear()
     typingController.destroy()
     bridge.destroy()
     dedup.destroy()

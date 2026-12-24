@@ -1,3 +1,4 @@
+import { ProjectPicker, formatProjectPicker } from '../common/project-selection-router.js'
 import { adapterMigrationLifecycle, registerAdapterShutdown } from '../common/migration-lifecycle.js'
 import { waitForWhatsAppCredsSave } from './session.js'
 /**
@@ -79,9 +80,10 @@ let shuttingDown = false
 const accumulatedText = new Map<string, string>()
 const accumulatedThinkingText = new Map<string, string>()
 const thinkingNotices = new Set<string>()
-const pendingProjectSelection = new Map<string, boolean>()
+const pendingProjectSelection = new ProjectPicker(httpClient)
 const runtimeStates = new Map<string, ChatRuntimeState>()
 const pendingPermissions = new Map<string, Set<string>>()
+const promptedPermissions = new Map<string, Set<string>>()
 const submittingPermissions = new Map<string, Set<string>>()
 const imageWatchers = new Map<string, ImageBlockWatcher>()
 
@@ -134,6 +136,7 @@ function clearTransientChatState(chatId: string): void {
   runtime.verb = undefined
   runtime.pendingPermissionCount = 0
   pendingPermissions.delete(chatId)
+  promptedPermissions.delete(chatId)
   submittingPermissions.delete(chatId)
   imageWatchers.delete(chatId)
 }
@@ -237,23 +240,8 @@ async function createSessionForChat(chatId: string, workDir: string): Promise<bo
 async function showProjectPicker(chatId: string): Promise<void> {
   sessionSelectionController.clear(chatId)
   try {
-    const projects = await httpClient.listRecentProjects()
-    if (projects.length === 0) {
-      await sendWhatsAppText(
-        chatId,
-        `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`,
-      )
-      return
-    }
-
-    const lines = projects.slice(0, 10).map((p, i) =>
-      `${i + 1}. ${p.projectName}${p.branch ? ` (${p.branch})` : ''}\n   ${p.realPath}`,
-    )
-    pendingProjectSelection.set(chatId, true)
-    await sendWhatsAppText(
-      chatId,
-      `选择项目（回复编号）：\n\n${lines.join('\n\n')}\n\n下次可直接 /new <编号、名称或绝对路径> 快速新建会话`,
-    )
+    const scope = await pendingProjectSelection.list(chatId)
+    await sendWhatsAppText(chatId, formatProjectPicker(scope, defaultWorkDir))
   } catch (err) {
     await sendWhatsAppText(chatId, `无法获取项目列表: ${err instanceof Error ? err.message : String(err)}`)
   }
@@ -289,7 +277,11 @@ async function handleServerMessage(chatId: string, msg: ServerMessage): Promise<
   if (syncImPermissionState(chatId, msg, runtime, pendingPermissions, {
     submittingPermissions,
     requestSyncState: (id) => bridge.requestSyncState(id),
-    onSettled: (id) => { settled.push(id) },
+    onSettled: (id) => {
+      promptedPermissions.get(chatId)?.delete(id)
+      if (!promptedPermissions.get(chatId)?.size) promptedPermissions.delete(chatId)
+      settled.push(id)
+    },
   })) {
     if (msg.type === 'error') await sendWhatsAppText(chatId, msg.message)
     for (const id of settled) await sendWhatsAppText(chatId, `权限请求 ${id} 已不再等待确认。`)
@@ -338,7 +330,10 @@ async function handleServerMessage(chatId: string, msg: ServerMessage): Promise<
 
     case 'permission_request': {
       const pending = pendingPermissions.get(chatId) ?? new Set<string>()
-      if (pending.has(msg.requestId)) break
+      const prompted = promptedPermissions.get(chatId) ?? new Set<string>()
+      if (prompted.has(msg.requestId) || submittingPermissions.get(chatId)?.has(msg.requestId)) break
+      prompted.add(msg.requestId)
+      promptedPermissions.set(chatId, prompted)
       pending.add(msg.requestId)
       pendingPermissions.set(chatId, pending)
       runtime.pendingPermissionCount = pending.size
@@ -392,6 +387,11 @@ async function handleServerMessage(chatId: string, msg: ServerMessage): Promise<
 
 async function startNewSession(chatId: string, query?: string): Promise<void> {
   sessionSelectionController.clear(chatId)
+  const project = query
+    ? await pendingProjectSelection.select(chatId, query, text => sendWhatsAppText(chatId, text))
+    : null
+  if (query && !project) return
+
   bridge.resetSession(chatId)
   sessionStore.delete(chatId)
   accumulatedText.delete(chatId)
@@ -399,37 +399,18 @@ async function startNewSession(chatId: string, query?: string): Promise<void> {
   thinkingNotices.delete(chatId)
   pendingProjectSelection.delete(chatId)
   pendingPermissions.delete(chatId)
+  promptedPermissions.delete(chatId)
   submittingPermissions.delete(chatId)
   runtimeStates.delete(chatId)
   imageWatchers.delete(chatId)
 
-  if (query) {
-    try {
-      const { project, ambiguous } = await httpClient.matchProject(query)
-      if (project) {
-        const ok = await createSessionForChat(chatId, project.realPath)
-        if (ok) {
-          await sendWhatsAppText(chatId, `已新建会话：${project.projectName}${project.branch ? ` (${project.branch})` : ''}`)
-        }
-        return
-      }
-      if (ambiguous) {
-        const list = ambiguous.map((p, i) => `${i + 1}. ${p.projectName} - ${p.realPath}`).join('\n')
-        await sendWhatsAppText(chatId, `匹配到多个项目，请更精确：\n\n${list}`)
-        return
-      }
-      await sendWhatsAppText(chatId, `未找到匹配 "${query}" 的项目。发送 /projects 查看完整列表。`)
-    } catch (err) {
-      await sendWhatsAppText(chatId, `错误: ${err instanceof Error ? err.message : String(err)}`)
-    }
-  } else {
-    const workDir = defaultWorkDir
-    if (workDir) {
-      const ok = await createSessionForChat(chatId, workDir)
-      if (ok) await sendWhatsAppText(chatId, '已新建会话，可以开始对话了。')
-    } else {
-      await showProjectPicker(chatId)
-    }
+  const workDir = project?.realPath ?? defaultWorkDir
+  if (!workDir) return showProjectPicker(chatId)
+  if (await createSessionForChat(chatId, workDir)) {
+    const message = project
+      ? `已新建会话：${project.projectName}${project.branch ? ` (${project.branch})` : ''}`
+      : '已新建会话，可以开始对话了。'
+    await sendWhatsAppText(chatId, message)
   }
 }
 
@@ -476,8 +457,8 @@ async function routeUserMessage(
         await sendWhatsAppText(chatId, result.status === 'unavailable' ? SESSION_RECONNECT_NOTICE : formatImStatus(null))
         return
       }
-      bridge.sendStopGeneration(chatId)
-      await sendWhatsAppText(chatId, '已发送停止信号。')
+      const sent = bridge.sendStopGeneration(chatId)
+      await sendWhatsAppText(chatId, sent ? '已发送停止信号。' : '停止信号发送失败，请检查连接后重试。')
       return
     }
     if (command === '/status') {

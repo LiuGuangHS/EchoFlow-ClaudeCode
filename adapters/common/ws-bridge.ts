@@ -73,6 +73,8 @@ type Session = {
   reconnectTimer: ReturnType<typeof setTimeout> | null
   /** Last traffic either way; heartbeats do not count. */
   lastActivityAt: number
+  lastInboundAt: number
+  closed: AbortController
   /** A user turn the server has not finished yet. */
   turnActive: boolean
   /**
@@ -101,6 +103,8 @@ export const IDLE_SESSION_RELEASE_MS = 30 * 60_000
 export type WsBridgeOptions = {
   idleReleaseMs?: number
   heartbeatIntervalMs?: number
+  heartbeatTimeoutMs?: number
+  onDisconnect?: (chatId: string) => void
   now?: () => number
 }
 
@@ -118,6 +122,8 @@ export class WsBridge {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private destroyed = false
   private readonly idleReleaseMs: number
+  private readonly heartbeatTimeoutMs: number
+  private readonly onDisconnect?: (chatId: string) => void
   private readonly now: () => number
 
   constructor(
@@ -130,12 +136,15 @@ export class WsBridge {
     this.platform = platform
     this.localAccessToken = localAccessToken?.trim() || null
     this.idleReleaseMs = options.idleReleaseMs ?? IDLE_SESSION_RELEASE_MS
+    this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? 3 * HEARTBEAT_INTERVAL_MS
+    this.onDisconnect = options.onDisconnect
     this.now = options.now ?? Date.now
     this.startHeartbeat(options.heartbeatIntervalMs ?? HEARTBEAT_INTERVAL_MS)
   }
 
   /** Connect to a session with a known sessionId. Returns false if already connected. */
   connectSession(chatId: string, sessionId: string): boolean {
+    if (this.destroyed) return false
     const existing = this.sessions.get(chatId)
     if (existing && existing.ws.readyState === WebSocket.OPEN) {
       return false
@@ -217,7 +226,7 @@ export class WsBridge {
     const session = this.sessions.get(chatId)
     if (session) {
       if (session.reconnectTimer) clearTimeout(session.reconnectTimer)
-      this.closeSocket(session.ws, 1000, 'session reset')
+      this.closeSocket(session, 1000, 'session reset')
       this.sessions.delete(chatId)
     }
     this.handlers.delete(chatId)
@@ -238,7 +247,7 @@ export class WsBridge {
     }
     for (const [, session] of this.sessions) {
       if (session.reconnectTimer) clearTimeout(session.reconnectTimer)
-      this.closeSocket(session.ws, 1000, 'bridge destroyed')
+      this.closeSocket(session, 1000, 'bridge destroyed')
     }
     this.sessions.clear()
     this.handlers.clear()
@@ -256,13 +265,14 @@ export class WsBridge {
     const carried = prev?.sessionId === sessionId ? prev : undefined
     const replyOwner = carried?.replyOwner ?? crypto.randomUUID()
     const ws = new WebSocket(url, {
+      handshakeTimeout: 10_000,
       headers: this.localAccessToken ? { 'x-echoflow-reply-owner': replyOwner } : undefined,
     })
 
     // Cancel any pending reconnect timer for this chatId
     if (prev) {
       if (prev.reconnectTimer) clearTimeout(prev.reconnectTimer)
-      this.closeSocket(prev.ws, 1000, 'session replaced')
+      this.closeSocket(prev, 1000, 'session replaced')
     }
 
     // A reconnect to the same session is not new activity; its snapshot on
@@ -274,6 +284,8 @@ export class WsBridge {
       reconnectAttempts: prev?.reconnectAttempts ?? 0,
       reconnectTimer: null,
       lastActivityAt: carried?.lastActivityAt ?? this.now(),
+      lastInboundAt: this.now(),
+      closed: new AbortController(),
       turnActive: carried?.turnActive ?? false,
       cliRunning: false,
       pendingRequests: carried?.pendingRequests ?? new Set(),
@@ -283,6 +295,7 @@ export class WsBridge {
 
     ws.on('open', () => {
       console.log(`[WsBridge] Connected: ${sessionId}`)
+      session.lastInboundAt = this.now()
       session.reconnectAttempts = 0
     })
 
@@ -295,8 +308,9 @@ export class WsBridge {
         return
       }
       if (!msg || typeof msg !== 'object' || Array.isArray(msg) || typeof msg.type !== 'string' || !validServerMessage(msg)) return
-      if (msg.type === 'pong') return
       if (this.sessions.get(chatId) !== session) return
+      session.lastInboundAt = this.now()
+      if (msg.type === 'pong') return
       this.trackInbound(session, msg)
       if (!this.handlers.has(chatId)) return
 
@@ -325,6 +339,8 @@ export class WsBridge {
     ws.on('close', (code, reason) => {
       console.log(`[WsBridge] Disconnected: ${sessionId} (${code}: ${reason})`)
       if (this.sessions.get(chatId) !== session) return
+      session.closed.abort()
+      this.onDisconnect?.(chatId)
       if (code === 1000) {
         if (session.reconnectTimer) clearTimeout(session.reconnectTimer)
         this.sessions.delete(chatId)
@@ -340,7 +356,9 @@ export class WsBridge {
     })
   }
 
-  private closeSocket(ws: WebSocket, code: number, reason: string): void {
+  private closeSocket(session: Session, code: number, reason: string): void {
+    session.closed.abort()
+    const ws = session.ws
     ws.removeAllListeners()
     if (ws.readyState === WebSocket.CLOSED) return
 
@@ -360,7 +378,7 @@ export class WsBridge {
   /** Wait until the WebSocket for chatId is open. Resolves false on timeout or error. */
   waitForOpen(chatId: string, timeoutMs = 10_000): Promise<boolean> {
     const session = this.sessions.get(chatId)
-    if (!session) return Promise.resolve(false)
+    if (!session || session.closed.signal.aborted) return Promise.resolve(false)
     if (session.ws.readyState === WebSocket.OPEN) return Promise.resolve(true)
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -375,7 +393,9 @@ export class WsBridge {
         session.ws.removeListener('open', onOpen)
         session.ws.removeListener('error', onError)
         session.ws.removeListener('close', onClose)
+        session.closed.signal.removeEventListener('abort', onClose)
       }
+      session.closed.signal.addEventListener('abort', onClose, { once: true })
       session.ws.once('open', onOpen)
       session.ws.once('error', onError)
       session.ws.once('close', onClose)
@@ -471,6 +491,7 @@ export class WsBridge {
       console.error(`[WsBridge] Max reconnect attempts reached for ${sessionId}, giving up`)
       this.sessions.delete(chatId)
       this.handlers.delete(chatId)
+      this.handlerChains.delete(chatId)
       return
     }
 
@@ -482,7 +503,7 @@ export class WsBridge {
     console.log(`[WsBridge] Reconnecting ${sessionId} in ${delay}ms (attempt ${session.reconnectAttempts}/${MAX_RECONNECT_ATTEMPTS})`)
     session.reconnectTimer = setTimeout(() => {
       if (this.destroyed) return
-      if (this.sessions.get(chatId)?.sessionId === sessionId) {
+      if (this.sessions.get(chatId) === session) {
         this.connect(chatId, sessionId)
       }
     }, delay)
@@ -493,7 +514,15 @@ export class WsBridge {
       this.releaseIdleSessions()
       for (const [, session] of this.sessions) {
         if (session.ws.readyState === WebSocket.OPEN) {
-          session.ws.send(JSON.stringify({ type: 'ping' }))
+          if (this.now() - session.lastInboundAt >= this.heartbeatTimeoutMs) {
+            session.ws.terminate()
+            continue
+          }
+          try {
+            session.ws.send(JSON.stringify({ type: 'ping' }))
+          } catch {
+            session.ws.terminate()
+          }
         }
       }
     }, intervalMs)

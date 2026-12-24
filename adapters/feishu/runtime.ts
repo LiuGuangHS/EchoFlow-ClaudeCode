@@ -32,6 +32,8 @@ import { createAdapterClient } from '../common/adapter-client.js'
 import {
   formatProjectSelectionOutcome,
   ProjectSelectionController,
+  ProjectPicker,
+  projectMatchNotice,
 } from '../common/project-selection-router.js'
 import { restoreStoredSessionBinding, SESSION_RECONNECT_NOTICE, type SessionRestoreResult } from '../common/session-recovery.js'
 import { isAllowedUser, tryPair } from '../common/pairing.js'
@@ -85,7 +87,9 @@ attachmentStore.gc().catch((err) => {
 
 // One streaming card lifecycle per chatId (CardKit main + patch fallback).
 const streamingCards = new Map<string, StreamingCard>()
+const projectPicker = new ProjectPicker(httpClient)
 const projectSelectionController = new ProjectSelectionController({
+  picker: projectPicker,
   httpClient,
   defaultWorkDir,
   prepareNewSession,
@@ -93,6 +97,7 @@ const projectSelectionController = new ProjectSelectionController({
 })
 const runtimeStates = new Map<string, ChatRuntimeState>()
 const pendingPermissions = new Map<string, Set<string>>()
+const promptedPermissions = new Map<string, Set<string>>()
 const submittingPermissions = new Map<string, Set<string>>()
 
 // Per-chat outbound watchers for Agent-produced markdown image references.
@@ -225,6 +230,7 @@ function clearTransientChatState(chatId: string): void {
   runtime.verb = undefined
   runtime.pendingPermissionCount = 0
   pendingPermissions.delete(chatId)
+  promptedPermissions.delete(chatId)
   submittingPermissions.delete(chatId)
 }
 
@@ -366,7 +372,7 @@ function prettyPath(realPath: string, maxLen = 64): string {
  *  Only 2 columns with one weighted + one auto means the weight distribution
  *  is trivial (auto takes its natural width, weighted takes the rest). This
  *  avoids the layout issues seen in 3-column attempts. */
-function buildProjectPickerCard(projects: RecentProject[]): Record<string, unknown> {
+function buildProjectPickerCard(projects: RecentProject[], scopeHint: string): Record<string, unknown> {
   const items = projects.slice(0, 10)
   const total = projects.length
   const subtitleText =
@@ -438,6 +444,7 @@ function buildProjectPickerCard(projects: RecentProject[]): Record<string, unkno
     body: {
       elements: [
         ...rows,
+        ...(scopeHint ? [{ tag: 'markdown', content: scopeHint }] : []),
         { tag: 'hr', margin: '14px 0 0 0' },
         {
           tag: 'markdown',
@@ -708,18 +715,19 @@ async function showProjectPicker(chatId: string): Promise<void> {
   sessionSelectionController.clear(chatId)
   try {
     const projects = await projectSelectionController.listProjects(chatId)
+    const scopeHint = projectPicker.notice(chatId)
     if (projects.length === 0) {
       await sendText(chatId,
-        `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`)
+        scopeHint || `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`)
       return
     }
-    const cardId = await sendCard(chatId, buildProjectPickerCard(projects))
+    const cardId = await sendCard(chatId, buildProjectPickerCard(projects, scopeHint))
     if (!cardId) {
       // Fallback to text picker if card delivery failed (permissions, etc.)
       const lines = projects.slice(0, 10).map((p, i) =>
         `${i + 1}. **${p.projectName}**${p.branch ? ` (${p.branch})` : ''}\n   ${p.realPath}`
       )
-      await sendText(chatId, `选择项目（回复编号）：\n\n${lines.join('\n\n')}\n\n💡 下次可直接 /new <编号、名称或绝对路径> 快速新建会话`)
+      await sendText(chatId, `选择项目（回复编号）：\n\n${lines.join('\n\n')}\n\n💡 下次可直接 /new <编号、名称或绝对路径> 快速新建会话${scopeHint ? `\n\n${scopeHint}` : ''}`)
     }
   } catch (err) {
     await sendText(chatId, `❌ 无法获取项目列表: ${err instanceof Error ? err.message : String(err)}`)
@@ -739,6 +747,7 @@ function prepareNewSession(chatId: string): void {
   imageWatchers.delete(chatId)
   uploadedImageKeys.delete(chatId)
   pendingPermissions.delete(chatId)
+  promptedPermissions.delete(chatId)
   submittingPermissions.delete(chatId)
   runtimeStates.delete(chatId)
 }
@@ -751,7 +760,11 @@ async function handleServerMessage(chatId: string, msg: ServerMessage): Promise<
   if (syncImPermissionState(chatId, msg, runtime, pendingPermissions, {
     submittingPermissions,
     requestSyncState: (id) => bridge.requestSyncState(id),
-    onSettled: (id) => { settled.push(id) },
+    onSettled: (id) => {
+      promptedPermissions.get(chatId)?.delete(id)
+      if (!promptedPermissions.get(chatId)?.size) promptedPermissions.delete(chatId)
+      settled.push(id)
+    },
   })) {
     if (msg.type === 'error') await sendText(chatId, msg.message)
     for (const id of settled) await sendText(chatId, `权限请求 ${id} 已不再等待确认。`)
@@ -845,7 +858,10 @@ async function handleServerMessage(chatId: string, msg: ServerMessage): Promise<
 
     case 'permission_request': {
       const pending = pendingPermissions.get(chatId) ?? new Set<string>()
-      if (pending.has(msg.requestId)) break
+      const prompted = promptedPermissions.get(chatId) ?? new Set<string>()
+      if (prompted.has(msg.requestId) || submittingPermissions.get(chatId)?.has(msg.requestId)) break
+      prompted.add(msg.requestId)
+      promptedPermissions.set(chatId, prompted)
       pending.add(msg.requestId)
       pendingPermissions.set(chatId, pending)
       runtime.pendingPermissionCount = pending.size
@@ -1046,8 +1062,8 @@ async function handleMessage(data: any): Promise<void> {
         await sendText(chatId, result.status === 'unavailable' ? SESSION_RECONNECT_NOTICE : formatImStatus(null))
         return
       }
-      bridge.sendStopGeneration(chatId)
-      await sendText(chatId, '⏹ 已发送停止信号。')
+      const sent = bridge.sendStopGeneration(chatId)
+      await sendText(chatId, sent ? '⏹ 已发送停止信号。' : '停止信号发送失败，请检查连接后重试。')
       return
     }
     if (!hasAttachments && (msgText === '/projects' || msgText === '项目列表')) {
@@ -1200,18 +1216,26 @@ async function handleCardAction(data: any): Promise<any> {
 
   if (action === 'pick_project') {
     const realPath = event.action?.value?.realPath
-    const projectName = event.action?.value?.projectName ?? realPath ?? '(unknown)'
-    if (!realPath) return
-
+    if (typeof realPath !== 'string' || !path.isAbsolute(realPath)) return
+    let toast = { type: 'warning', content: '该项目不可用，请发送 /projects 刷新列表。' }
     await enqueue(chatId, async () => {
+      if (!isAllowedUser('feishu', event.operator!.open_id!)) return
+      const match = await httpClient.matchProjectWithScope(realPath)
+      if (!match.project || match.project.realPath !== realPath) {
+        toast.content = projectMatchNotice(match)
+        return
+      }
+      const listed = await httpClient.listRecentProjects()
+      const selected = listed.find(project => project.realPath === realPath)
+      if (!selected) return
       projectSelectionController.clear(chatId)
-      // createSessionForChat handles its own error messaging on failure
-      const ok = await createSessionForChat(chatId, realPath)
+      const ok = await createSessionForChat(chatId, selected.realPath)
       if (ok) {
-        await sendText(chatId, `✅ 已新建会话：**${projectName}**`)
+        toast = { type: 'info', content: `📁 ${selected.projectName}` }
+        await sendText(chatId, `✅ 已新建会话：**${selected.projectName}**`)
       }
     })
-    return { toast: { type: 'info', content: `📁 ${projectName}` } }
+    return { toast }
   }
 }
 

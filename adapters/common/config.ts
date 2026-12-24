@@ -8,7 +8,7 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { getEchoFlowConfigDir } from '../../src/utils/echoFlowConfigRoot.js'
-import { resolveManagedStoragePath } from '../../src/utils/managedStoragePath.js'
+import { relocateManagedStoragePath, resolveManagedStoragePath } from '../../src/utils/managedStoragePath.js'
 
 export type PairedUser = {
   userId: string | number
@@ -171,24 +171,81 @@ export function validateStoredAdapterConfig(value: unknown): { whatsappAuthDir?:
   return { whatsappAuthDir: whatsapp?.authDir, whatsappAccountJid: whatsapp?.accountJid }
 }
 
-function getConfigPath(): string {
-  const configDir = getEchoFlowConfigDir()
-  return path.join(configDir, 'adapters.json')
+type ConfigSource = {
+  configDir?: string
+  env?: Readonly<Record<string, string | undefined>>
 }
 
-function loadFile(): Record<string, any> {
+function loadFile(root: string, strict: boolean): Record<string, any> {
+  const file = path.join(root, 'adapters.json')
   try {
-    return JSON.parse(fs.readFileSync(getConfigPath(), 'utf-8'))
-  } catch (err: any) {
-    if (err?.code !== 'ENOENT') {
-      console.warn(`[Config] Failed to parse ${getConfigPath()}, using defaults`)
+    const value = JSON.parse(fs.readFileSync(file, 'utf-8'))
+    if (!isRecord(value)) throw Error('Invalid adapter configuration')
+    if (strict) validateStoredAdapterConfig(value)
+    return value
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      if (strict) throw Error('Failed to read IM adapter configuration')
+      console.warn('[Config] Failed to parse adapters.json, using defaults')
     }
     return {}
   }
 }
 
+function credential(value: unknown): string {
+  const text = typeof value === 'string' ? value.trim() : ''
+  return text.startsWith('****') ? '' : text
+}
+
+// An identity selected by the launcher must not inherit another account's secret.
+function accountSecret(identity: unknown, storedIdentity: unknown, secret: unknown, storedSecret: unknown): string {
+  if (identity && credential(identity) !== credential(storedIdentity)) return credential(secret)
+  return credential(secret || storedSecret)
+}
+
+export const adapterCredentialFields = {
+  telegram: ['botToken'],
+  feishu: ['appId', 'appSecret'],
+  wechat: ['accountId', 'botToken'],
+  dingtalk: ['clientId', 'clientSecret'],
+  wecom: ['botId', 'secret'],
+  qq: ['appId', 'appSecret'],
+  slack: ['botToken', 'appToken'],
+} as const
+
+export type AdapterPlatform = keyof typeof platformSettings
+
+/** Read-only discovery for a launcher inspecting a specific storage binding. */
+export function getConfiguredAdapterPlatforms(options: ConfigSource = {}): AdapterPlatform[] {
+  const root = getEchoFlowConfigDir({ env: options.configDir ? { CLAUDE_CONFIG_DIR: options.configDir } : options.env })
+  const env = options.env ?? process.env
+  const file = loadFile(root, true)
+  const config = resolveConfig(file, env, root)
+  return (Object.keys(platformSettings) as AdapterPlatform[]).filter(platform => {
+    if (platform !== 'whatsapp') {
+      const values = config[platform] as unknown as Record<string, string>
+      return adapterCredentialFields[platform].every(key => Boolean(values[key]))
+    }
+    const selected = env.WHATSAPP_AUTH_DIR?.trim() || file.whatsapp?.authDir || ''
+    const directory = relocateManagedStoragePath(resolveWhatsAppAuthPath(selected, root), 'whatsapp.authDir', root)
+    if (!isPathWithinRoots(directory, [root])) return false
+    try {
+      const credentials = path.join(directory, 'creds.json')
+      return isPathWithinRoots(fs.realpathSync(directory), [fs.realpathSync(root)]) &&
+        fs.lstatSync(credentials).isFile()
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+      throw error
+    }
+  })
+}
+
 export function loadConfig(): AdapterConfig {
-  const file = loadFile()
+  const root = getEchoFlowConfigDir()
+  return resolveConfig(loadFile(root, false), process.env, root)
+}
+
+function resolveConfig(file: Record<string, any>, env: Readonly<Record<string, string | undefined>>, root: string): AdapterConfig {
   const tg = file.telegram ?? {}
   const fs_ = file.feishu ?? {}
   const wc = file.wechat ?? {}
@@ -199,10 +256,10 @@ export function loadConfig(): AdapterConfig {
   const slack = file.slack ?? {}
   const pairing = file.pairing ?? {}
   const fallbackWorkDir = resolveUserDefaultWorkDir()
-  const whatsappAuthDir = process.env.WHATSAPP_AUTH_DIR || wa.authDir || defaultWhatsAppAuthDir()
+  const whatsappAuthDir = env.WHATSAPP_AUTH_DIR?.trim() || wa.authDir || defaultWhatsAppAuthDir(root)
 
   return {
-    serverUrl: process.env.ADAPTER_SERVER_URL || file.serverUrl || 'ws://127.0.0.1:3456',
+    serverUrl: env.ADAPTER_SERVER_URL || file.serverUrl || 'ws://127.0.0.1:3456',
     defaultProjectDir: file.defaultProjectDir || '',
     pairing: {
       code: pairing.code ?? null,
@@ -213,18 +270,18 @@ export function loadConfig(): AdapterConfig {
     // resolveAllowedProjectRoots so this field keeps one meaning.
     allowedProjectRoots: readProjectRoots(file.allowedProjectRoots),
     telegram: {
-      botToken: process.env.TELEGRAM_BOT_TOKEN || tg.botToken || '',
+      botToken: credential(env.TELEGRAM_BOT_TOKEN || tg.botToken),
       allowedUsers: tg.allowedUsers ?? [],
       pairedUsers: tg.pairedUsers ?? [],
       defaultWorkDir: tg.defaultWorkDir || fallbackWorkDir,
       allowedProjectRoots: readProjectRoots(tg.allowedProjectRoots),
     },
     feishu: {
-      appId: process.env.FEISHU_APP_ID || fs_.appId || '',
-      appSecret: process.env.FEISHU_APP_SECRET || fs_.appSecret || '',
-      encryptKey: process.env.FEISHU_ENCRYPT_KEY || fs_.encryptKey || '',
-      verificationToken: process.env.FEISHU_VERIFICATION_TOKEN || fs_.verificationToken || '',
-      domain: (process.env.FEISHU_DOMAIN || fs_.domain) === 'lark' ? 'lark' : 'feishu',
+      appId: credential(env.FEISHU_APP_ID || fs_.appId),
+      appSecret: accountSecret(env.FEISHU_APP_ID, fs_.appId, env.FEISHU_APP_SECRET, fs_.appSecret),
+      encryptKey: env.FEISHU_ENCRYPT_KEY || fs_.encryptKey || '',
+      verificationToken: env.FEISHU_VERIFICATION_TOKEN || fs_.verificationToken || '',
+      domain: (env.FEISHU_DOMAIN || fs_.domain) === 'lark' ? 'lark' : 'feishu',
       allowedUsers: fs_.allowedUsers ?? [],
       pairedUsers: fs_.pairedUsers ?? [],
       defaultWorkDir: fs_.defaultWorkDir || fallbackWorkDir,
@@ -232,27 +289,27 @@ export function loadConfig(): AdapterConfig {
       allowedProjectRoots: readProjectRoots(fs_.allowedProjectRoots),
     },
     wechat: {
-      accountId: process.env.WECHAT_ACCOUNT_ID || wc.accountId || '',
-      botToken: process.env.WECHAT_BOT_TOKEN || wc.botToken || '',
-      baseUrl: process.env.WECHAT_BASE_URL || wc.baseUrl || 'https://ilinkai.weixin.qq.com',
-      userId: process.env.WECHAT_USER_ID || wc.userId || '',
+      accountId: credential(env.WECHAT_ACCOUNT_ID || wc.accountId),
+      botToken: accountSecret(env.WECHAT_ACCOUNT_ID, wc.accountId, env.WECHAT_BOT_TOKEN, wc.botToken),
+      baseUrl: env.WECHAT_BASE_URL || wc.baseUrl || 'https://ilinkai.weixin.qq.com',
+      userId: env.WECHAT_USER_ID || wc.userId || '',
       allowedUsers: wc.allowedUsers ?? [],
       pairedUsers: wc.pairedUsers ?? [],
       defaultWorkDir: wc.defaultWorkDir || fallbackWorkDir,
       allowedProjectRoots: readProjectRoots(wc.allowedProjectRoots),
     },
     dingtalk: {
-      clientId: process.env.DINGTALK_CLIENT_ID || dt.clientId || '',
-      clientSecret: process.env.DINGTALK_CLIENT_SECRET || dt.clientSecret || '',
+      clientId: credential(env.DINGTALK_CLIENT_ID || dt.clientId),
+      clientSecret: accountSecret(env.DINGTALK_CLIENT_ID, dt.clientId, env.DINGTALK_CLIENT_SECRET, dt.clientSecret),
       allowedUsers: dt.allowedUsers ?? [],
       pairedUsers: dt.pairedUsers ?? [],
       defaultWorkDir: dt.defaultWorkDir || fallbackWorkDir,
-      endpoint: process.env.DINGTALK_STREAM_ENDPOINT || dt.endpoint || 'https://api.dingtalk.com',
-      permissionCardTemplateId: process.env.DINGTALK_PERMISSION_CARD_TEMPLATE_ID || dt.permissionCardTemplateId || '',
+      endpoint: env.DINGTALK_STREAM_ENDPOINT || dt.endpoint || 'https://api.dingtalk.com',
+      permissionCardTemplateId: env.DINGTALK_PERMISSION_CARD_TEMPLATE_ID || dt.permissionCardTemplateId || '',
       allowedProjectRoots: readProjectRoots(dt.allowedProjectRoots),
     },
     whatsapp: {
-      accountJid: process.env.WHATSAPP_ACCOUNT_JID || wa.accountJid || '',
+      accountJid: env.WHATSAPP_ACCOUNT_JID || wa.accountJid || '',
       get authDir() {
         return resolveManagedStoragePath(resolveWhatsAppAuthPath(whatsappAuthDir), 'WHATSAPP_AUTH_DIR / whatsapp.authDir')
       },
@@ -262,24 +319,24 @@ export function loadConfig(): AdapterConfig {
       allowedProjectRoots: readProjectRoots(wa.allowedProjectRoots),
     },
     wecom: {
-      botId: process.env.WECOM_BOT_ID || wecom.botId || '',
-      secret: process.env.WECOM_BOT_SECRET || wecom.secret || '',
+      botId: credential(env.WECOM_BOT_ID || wecom.botId),
+      secret: accountSecret(env.WECOM_BOT_ID, wecom.botId, env.WECOM_BOT_SECRET, wecom.secret),
       allowedUsers: wecom.allowedUsers ?? [],
       pairedUsers: wecom.pairedUsers ?? [],
       defaultWorkDir: wecom.defaultWorkDir || fallbackWorkDir,
       allowedProjectRoots: readProjectRoots(wecom.allowedProjectRoots),
     },
     qq: {
-      appId: process.env.QQ_APP_ID || qq.appId || '',
-      appSecret: process.env.QQ_APP_SECRET || qq.appSecret || '',
+      appId: credential(env.QQ_APP_ID || qq.appId),
+      appSecret: accountSecret(env.QQ_APP_ID, qq.appId, env.QQ_APP_SECRET, qq.appSecret),
       allowedUsers: qq.allowedUsers ?? [],
       pairedUsers: qq.pairedUsers ?? [],
       defaultWorkDir: qq.defaultWorkDir || fallbackWorkDir,
       allowedProjectRoots: readProjectRoots(qq.allowedProjectRoots),
     },
     slack: {
-      botToken: process.env.SLACK_BOT_TOKEN || slack.botToken || '',
-      appToken: process.env.SLACK_APP_TOKEN || slack.appToken || '',
+      botToken: credential(env.SLACK_BOT_TOKEN || slack.botToken),
+      appToken: accountSecret(env.SLACK_BOT_TOKEN, slack.botToken, env.SLACK_APP_TOKEN, slack.appToken),
       allowedUsers: slack.allowedUsers ?? [],
       pairedUsers: slack.pairedUsers ?? [],
       defaultWorkDir: slack.defaultWorkDir || fallbackWorkDir,

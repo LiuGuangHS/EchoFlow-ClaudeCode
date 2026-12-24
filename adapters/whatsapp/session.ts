@@ -18,7 +18,11 @@ const LOGGED_OUT_STATUS = DisconnectReason?.loggedOut ?? 401
 const credsSaveQueues = new Map<string, Promise<void>>()
 
 export function hasWhatsAppAuth(authDir: string): boolean {
-  return fs.existsSync(resolveCredsPath(authDir))
+  try {
+    return fs.lstatSync(resolveCredsPath(authDir)).isFile()
+  } catch {
+    return false
+  }
 }
 
 export function clearWhatsAppAuth(authDir: string): void {

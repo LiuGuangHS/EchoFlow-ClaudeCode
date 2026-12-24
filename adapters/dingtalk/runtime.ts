@@ -26,6 +26,7 @@ import { createAdapterClient } from '../common/adapter-client.js'
 import {
   formatProjectSelectionOutcome,
   ProjectSelectionController,
+  ProjectPicker,
 } from '../common/project-selection-router.js'
 import { restoreStoredSessionBinding, SESSION_RECONNECT_NOTICE, type SessionRestoreResult } from '../common/session-recovery.js'
 import { isAllowedUser, tryPair } from '../common/pairing.js'
@@ -40,9 +41,11 @@ import {
   parseDingTalkPayload,
   type DingTalkRobotMessage,
 } from './helpers.js'
+import { withDeadline, readResponseBytes } from '../common/transport.js'
 import { DingTalkMediaService } from './media.js'
 import {
   DingTalkAiCardService,
+  getImCardRequestTimeoutMs,
   type DingTalkAiCardInstance,
   type DingTalkAiCardTarget,
 } from './ai-card.js'
@@ -69,7 +72,9 @@ const attachmentStore = new AttachmentStore()
 const media = new DingTalkMediaService(attachmentStore)
 const aiCards = new DingTalkAiCardService(getAccessToken, config.dingtalk.clientId)
 const sessionWebhooks = new Map<string, string>()
+const projectPicker = new ProjectPicker(httpClient)
 const projectSelectionController = new ProjectSelectionController({
+  picker: projectPicker,
   httpClient,
   defaultWorkDir,
   prepareNewSession,
@@ -121,21 +126,34 @@ function getRuntimeState(chatId: string): ChatRuntimeState {
   return state
 }
 
+async function postDingTalk(url: string, body: object, token?: string) {
+  return withDeadline('DingTalk request', async signal => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token ? { 'x-acs-dingtalk-access-token': token } : {}),
+      },
+      body: JSON.stringify(body),
+      signal,
+    })
+    const bytes = await readResponseBytes(response, signal, 128 * 1024)
+    let data: { accessToken?: string; expireIn?: number; errcode?: number; message?: string } | undefined
+    try { data = JSON.parse(bytes.toString('utf8')) } catch { /* Some webhook replies are empty. */ }
+    return { response, data }
+  }, { timeoutMs: getImCardRequestTimeoutMs() })
+}
+
 async function getAccessToken(): Promise<string> {
   const now = Date.now()
   if (accessTokenCache && accessTokenCache.expiresAt > now + 60_000) {
     return accessTokenCache.token
   }
 
-  const res = await fetch(`${DINGTALK_API}/v1.0/oauth2/accessToken`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      appKey: config.dingtalk.clientId,
-      appSecret: config.dingtalk.clientSecret,
-    }),
+  const { response: res, data } = await postDingTalk(`${DINGTALK_API}/v1.0/oauth2/accessToken`, {
+    appKey: config.dingtalk.clientId,
+    appSecret: config.dingtalk.clientSecret,
   })
-  const data = await res.json().catch(() => null) as { accessToken?: string; expireIn?: number; message?: string } | null
   if (!res.ok || !data?.accessToken) {
     throw new Error(data?.message || `accessToken request failed: ${res.status}`)
   }
@@ -158,23 +176,12 @@ async function sendText(chatId: string, text: string, options: { requireDelivery
 
   const token = await getAccessToken()
   for (const chunk of splitMessage(text, 3500)) {
-    const res = await fetch(sessionWebhook, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-acs-dingtalk-access-token': token,
-      },
-      body: JSON.stringify({
-        msgtype: 'markdown',
-        markdown: {
-          title: 'Claude Code',
-          text: chunk,
-        },
-      }),
-    })
-    if (!res.ok) {
-      const body = await res.text().catch(() => '')
-      const message = `[DingTalk] sendText failed: ${res.status} ${body}`
+    const { response, data } = await postDingTalk(sessionWebhook, {
+      msgtype: 'markdown',
+      markdown: { title: 'Claude Code', text: chunk },
+    }, token)
+    if (!response.ok || data?.errcode) {
+      const message = `[DingTalk] sendText failed: ${response.status} ${data?.errcode ?? ''}`
       if (options.requireDelivery) throw new Error(message)
       console.warn(message)
     }
@@ -348,11 +355,12 @@ async function showProjectPicker(chatId: string): Promise<void> {
   sessionSelectionController.clear(chatId)
   try {
     const projects = await projectSelectionController.listProjects(chatId)
+    const scopeHint = projectPicker.notice(chatId)
     if (projects.length === 0) {
-      await sendText(chatId, `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`)
+      await sendText(chatId, scopeHint || `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`)
       return
     }
-    await sendText(chatId, formatProjectList(projects))
+    await sendText(chatId, [formatProjectList(projects), scopeHint].filter(Boolean).join('\n\n'))
   } catch (err) {
     await sendText(chatId, `❌ 无法获取项目列表: ${err instanceof Error ? err.message : String(err)}`)
   }
@@ -522,8 +530,8 @@ async function routeUserMessage(chatId: string, text: string, attachmentsOrLoade
         await sendText(chatId, result.status === 'unavailable' ? SESSION_RECONNECT_NOTICE : formatImStatus(null))
         return
       }
-      bridge.sendStopGeneration(chatId)
-      await sendText(chatId, '⏹ 已发送停止信号。')
+      const sent = bridge.sendStopGeneration(chatId)
+      await sendText(chatId, sent ? '⏹ 已发送停止信号。' : '停止信号发送失败，请检查连接后重试。')
       return
     }
     if (!hasAttachments && (trimmed === '/projects' || trimmed === '项目列表')) {
@@ -658,6 +666,8 @@ async function start(): Promise<void> {
   } as any)
 
   registerAdapterShutdown(async () => {
+    for (const buffer of aiCardBuffers.values()) buffer.reset()
+    aiCardBuffers.clear()
     bridge.destroy()
     dedup.destroy()
     await client.disconnect()

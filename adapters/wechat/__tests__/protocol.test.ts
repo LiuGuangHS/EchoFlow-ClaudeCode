@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from 'bun:test'
 import { buildClientVersion, extractWechatText, getWechatUpdates, sendWechatText, sendWechatTyping } from '../protocol.js'
-import { collectWechatMediaCandidates } from '../media.js'
+import { collectWechatMediaCandidates, WechatMediaService } from '../media.js'
+import { AttachmentStore } from '../../common/attachment/attachment-store.js'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { createCipheriv } from 'node:crypto'
 
 const originalFetch = globalThis.fetch
 
@@ -9,6 +14,45 @@ afterEach(() => {
 })
 
 describe('WeChat protocol helpers', () => {
+  it('uses the encoded CDN parameter and the original media key for quoted images, videos and files', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'wechat-cdn-'))
+    try {
+      const key = Buffer.alloc(16, 12)
+      const cipher = createCipheriv('aes-128-ecb', key, null)
+      const encrypted = Buffer.concat([cipher.update('sample'), cipher.final()])
+      const media = { encrypt_query_param: 'abc+/=xyz', aes_key: key.toString('base64') }
+      const image = { type: 2, image_item: { media, aeskey: key.toString('hex') } }
+      const candidates = collectWechatMediaCandidates([
+        image, { type: 1, ref_msg: { message_item: image } }, { type: 5, video_item: { media } },
+        { type: 4, file_item: { media, file_name: 'sample.txt' } },
+      ])
+      expect(candidates.map(c => c.kind)).toEqual(['image', 'file', 'file'])
+      expect(collectWechatMediaCandidates([{ type: 1, ref_msg: { message_item: image } }])).toHaveLength(1)
+      globalThis.fetch = (async input => {
+        const url = new URL(String(input))
+        expect(url.origin + url.pathname).toBe('https://novac2c.cdn.weixin.qq.com/c2c/download')
+        expect(url.searchParams.get('encrypted_query_param')).toBe('abc+/=xyz')
+        return new Response(encrypted)
+      }) as typeof fetch
+      const service = new WechatMediaService(new AttachmentStore({ root }))
+      for (const candidate of candidates) expect((await service.downloadCandidate(candidate, 's')).buffer.toString()).toBe('sample')
+      await expect(service.downloadCandidate({ ...candidates[0]!, url: 'http://127.0.0.1/private' }, 's')).rejects.toThrow(/CDN/)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('cancels a stalled send receipt even after the HTTP headers arrived', async () => {
+    let cancelled = false
+    const body = new ReadableStream({
+      start(controller) { setTimeout(() => { if (!cancelled) controller.close() }, 150) },
+      cancel() { cancelled = true },
+    })
+    globalThis.fetch = (async () => new Response(body)) as unknown as typeof fetch
+    await expect(sendWechatText({ baseUrl: 'https://fixture.invalid', token: 'fixture', to: 'chat', text: 'test', timeoutMs: 20 }))
+      .rejects.toThrow(/timed out/i)
+    expect(cancelled).toBe(true)
+  })
   it('encodes iLink client versions like the OpenClaw Weixin plugin', () => {
     expect(buildClientVersion('2.1.7')).toBe((2 << 16) | (1 << 8) | 7)
     expect(buildClientVersion('1.0.11')).toBe(65547)

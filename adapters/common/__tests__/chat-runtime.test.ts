@@ -571,6 +571,23 @@ describe('ImChatRuntime session lifecycle', () => {
     expect(bridge.sent.map((item) => item.content)).toEqual(['first', 'second'])
   })
 
+  it('keeps a bound session when the chosen project is inaccessible', async () => {
+    const { runtime, sessionStore, httpClient, notices, bridge } = createRuntime()
+    await inbound(runtime, 'hello')
+    const previous = sessionStore.get(CHAT_ID)
+    Object.assign(httpClient, {
+      listRecentProjectsWithScope: async () => ({ projects: [{ realPath: tmpDir, projectName: 'visible' }], filteredCount: 1 }),
+      matchProjectWithScope: async () => ({ issue: 'outside' }),
+    })
+    await inbound(runtime, '/projects')
+    expect(notices.at(-1)).toContain('当前 IM 访问范围')
+    await inbound(runtime, '/new /private/target')
+    expect(notices.at(-1)).toContain('EchoFlow')
+    expect(notices.at(-1)).not.toContain('/private/target')
+    expect(sessionStore.get(CHAT_ID)).toEqual(previous)
+    expect(bridge.getSessionId(CHAT_ID)).toBe(previous!.sessionId)
+  })
+
   it('starts a fresh session for /new and drops the previous binding', async () => {
     const { runtime, httpClient, bridge, sessionStore } = createRuntime()
 
@@ -591,6 +608,19 @@ describe('ImChatRuntime session lifecycle', () => {
     await inbound(runtime, '/status')
 
     expect(notices[0]).toContain('当前没有活动会话')
+  })
+
+  it('reports a disconnected stop transport and prompts for a snapshot-restored approval only once', async () => {
+    const { runtime, bridge, notices } = createRuntime()
+    await inbound(runtime, 'first')
+    bridge.sendStopGeneration = () => false
+    await inbound(runtime, '/stop')
+    expect(notices.at(-1)).toContain('停止信号发送失败')
+    await runtime.handleServerMessage(CHAT_ID, { type: 'permission_requests_snapshot', toolRequestIds: ['p'], turnActive: true })
+    const request = { type: 'permission_request', requestId: 'p', toolName: 'Read', input: {} }
+    await runtime.handleServerMessage(CHAT_ID, request)
+    await runtime.handleServerMessage(CHAT_ID, request)
+    expect(notices.filter(text => text.includes('[p]'))).toHaveLength(1)
   })
 
   it('sends a stop signal for /stop once a session exists', async () => {

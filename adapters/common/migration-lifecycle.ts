@@ -1,5 +1,7 @@
 /** Shared maintenance boundary for sidecar-owned IM transports and disk writes. */
 export class AdapterMigrationLifecycle {
+  private readonly cancellation = new AbortController()
+  get signal(): AbortSignal { return this.cancellation.signal }
   private quiescing = false
   private pending = new Set<Promise<unknown>>()
   private shutdown = new Set<() => Promise<void> | void>()
@@ -22,6 +24,7 @@ export class AdapterMigrationLifecycle {
   quiesce(): Promise<void> {
     if (this.stopping) return this.stopping
     this.quiescing = true
+    this.cancellation.abort()
     this.stopping = this.drain()
     return this.stopping
   }

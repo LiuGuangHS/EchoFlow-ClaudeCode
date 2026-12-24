@@ -67,6 +67,27 @@ async function streamReply(
 }
 
 describe('TelegramStreamDelivery', () => {
+  it('releases a hung final edit without issuing a duplicate send and starts the next turn cleanly', async () => {
+    const fake = createFakeApi()
+    const edit = fake.api.editMessageText
+    let aborted = false
+    fake.api.editMessageText = async (_chat, _id, _text, _options, signal) => {
+      signal?.addEventListener('abort', () => { aborted = true })
+      return new Promise((_, reject) => {
+        const watchdog = setTimeout(() => reject(Error('fixture watchdog')), 300)
+        signal?.addEventListener('abort', () => clearTimeout(watchdog))
+      })
+    }
+    const delivery = new TelegramStreamDelivery(fake.api, { timeoutMs: 30 })
+    await expect(streamReply(delivery, '42', ['first'])).rejects.toThrow(/timed out/i)
+    expect(aborted).toBe(true)
+    expect(fake.sendAttempts).toEqual(['▍'])
+    expect(delivery.hasState('42')).toBe(false)
+    fake.api.editMessageText = edit
+    await streamReply(delivery, '42', ['second'])
+    expect(fake.editAttempts).toEqual(['second'])
+  }, 750)
+
   it('delivers the complete reply through the real stream transition', async () => {
     const fake = createFakeApi()
     const delivery = createDelivery(fake.api)

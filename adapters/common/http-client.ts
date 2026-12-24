@@ -70,6 +70,14 @@ export type SkillSummary = {
   pluginName?: string
 }
 
+export type ProjectScope = { projects: RecentProject[]; filteredCount: number }
+export type ProjectMatch = {
+  project?: RecentProject
+  ambiguous?: RecentProject[]
+  filteredCount?: number
+  issue?: 'outside' | 'invalid_index' | 'all_filtered' | 'missing'
+}
+
 export class AdapterHttpClient {
   readonly httpBaseUrl: string
   private readonly allowedProjectRoots: string[]
@@ -192,6 +200,10 @@ export class AdapterHttpClient {
   }
 
   async listRecentProjects(): Promise<RecentProject[]> {
+    return (await this.listRecentProjectsWithScope()).projects
+  }
+
+  async listRecentProjectsWithScope(): Promise<ProjectScope> {
     const { controller, timer } = this.createTimeoutController()
     try {
       const res = await this.request('/api/sessions/recent-projects', {
@@ -201,9 +213,19 @@ export class AdapterHttpClient {
         throw new Error(`Failed to list projects: ${res.statusText}`)
       }
       const data = (await res.json()) as { projects: RecentProject[] }
-      return data.projects.filter((project) =>
-        this.resolveAllowedProjectPath(project.realPath || project.projectPath),
-      )
+      const projects: RecentProject[] = []
+      let filteredCount = 0
+      for (const project of data.projects) {
+        const candidate = project.realPath || project.projectPath
+        const realPath = candidate && resolveExistingProjectPath(candidate)
+        if (!realPath) continue
+        if (isPathWithinAllowedRoots(realPath, this.allowedProjectRoots)) {
+          projects.push({ ...project, realPath })
+        } else {
+          filteredCount++
+        }
+      }
+      return { projects, filteredCount }
     } finally {
       clearTimeout(timer)
     }
@@ -214,10 +236,18 @@ export class AdapterHttpClient {
    * Returns { project, ambiguous[] } — ambiguous is set when multiple projects match.
    */
   async matchProject(query: string): Promise<{ project?: RecentProject; ambiguous?: RecentProject[] }> {
+    const { project, ambiguous } = await this.matchProjectWithScope(query)
+    if (project) return { project }
+    return ambiguous ? { ambiguous } : {}
+  }
+
+  async matchProjectWithScope(query: string): Promise<ProjectMatch> {
+    query = query.trim()
+    if (!query) return { issue: 'missing' }
     const resolvedDirectPath = resolveExistingProjectPath(query)
     if (resolvedDirectPath) {
       const directPath = this.resolveAllowedProjectPath(resolvedDirectPath)
-      if (!directPath) return {}
+      if (!directPath) return { issue: 'outside' }
 
       return {
         project: {
@@ -233,12 +263,15 @@ export class AdapterHttpClient {
       }
     }
 
-    const projects = await this.listRecentProjects()
+    if (path.isAbsolute(query) || query === '~' || query.startsWith('~/')) return { issue: 'missing' }
+    const { projects, filteredCount } = await this.listRecentProjectsWithScope()
+    if (!projects.length && filteredCount) return { issue: 'all_filtered', filteredCount }
 
-    // Try as 1-based index
-    const num = parseInt(query, 10)
-    if (!isNaN(num) && num >= 1 && num <= projects.length && String(num) === query.trim()) {
-      return { project: projects[num - 1] }
+    if (/^[+-]?\d+$/.test(query)) {
+      const num = Number(query)
+      return num >= 1 && num <= projects.length && String(num) === query
+        ? { project: projects[num - 1] }
+        : { issue: 'invalid_index', filteredCount }
     }
 
     const q = query.toLowerCase()
@@ -248,7 +281,7 @@ export class AdapterHttpClient {
     // more than one canonical project.
     const exact = projects.filter(p => p.projectName.toLowerCase() === q)
     if (exact.length === 1) return { project: exact[0] }
-    if (exact.length > 1) return { ambiguous: exact }
+    if (exact.length > 1) return { ambiguous: exact, filteredCount }
 
     // Fuzzy: name or path contains query
     const matches = projects.filter(p =>
@@ -256,9 +289,9 @@ export class AdapterHttpClient {
       p.realPath.toLowerCase().includes(q)
     )
     if (matches.length === 1) return { project: matches[0] }
-    if (matches.length > 1) return { ambiguous: matches }
+    if (matches.length > 1) return { ambiguous: matches, filteredCount }
 
-    return {}
+    return { issue: 'missing', filteredCount }
   }
 
   async getGitInfo(sessionId: string): Promise<GitInfo> {

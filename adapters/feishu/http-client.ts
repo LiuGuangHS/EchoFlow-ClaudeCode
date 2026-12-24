@@ -1,5 +1,9 @@
 import { defaultHttpInstance, type HttpInstance, type HttpRequestOptions } from '@larksuiteoapi/node-sdk'
 import { FeishuProxyAgent } from './proxy-agent.js'
+import { AsyncLocalStorage } from 'node:async_hooks'
+
+// The SDK's generated messageResource.get drops extra Axios options.
+export const feishuDownloadSignal = new AsyncLocalStorage<AbortSignal>()
 
 /** Keep the SDK's serializers, streams and response interceptors, while making
  * HTTPS proxy requests use CONNECT. Axios otherwise sends an absolute HTTPS
@@ -7,6 +11,13 @@ import { FeishuProxyAgent } from './proxy-agent.js'
 export function createFeishuHttpClient(): HttpInstance {
   // Resolve proxy/NO_PROXY for every request, including each redirect target.
   const request: HttpInstance['request'] = <T, R = T, D = unknown>(options: HttpRequestOptions<D>) => {
+    const download = feishuDownloadSignal.getStore()
+    if (download) {
+      download.throwIfAborted()
+      const existing = (options as { signal?: AbortSignal }).signal
+      options = Object.assign({}, options, { signal: existing ? AbortSignal.any([download, existing]) : download })
+    }
+    if (options.timeout === undefined) options = { ...options, timeout: 30_000 }
     const controller = new AbortController()
     const agent = new FeishuProxyAgent(options, controller)
     // These Axios cancellation options are accepted by the SDK at runtime even

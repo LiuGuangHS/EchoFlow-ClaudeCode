@@ -21,6 +21,18 @@ function makeTempAuthDir(): string {
 }
 
 describe('whatsapp session helpers', () => {
+  it('ignores a directory or alias in place of the credentials file', () => {
+    const authDir = makeTempAuthDir()
+    try {
+      const credentials = path.join(authDir, 'creds.json')
+      fs.mkdirSync(credentials)
+      expect(hasWhatsAppAuth(authDir)).toBe(false)
+      fs.rmdirSync(credentials)
+      fs.writeFileSync(path.join(authDir, 'other.json'), '{}')
+      fs.symlinkSync(path.join(authDir, 'other.json'), credentials)
+      expect(hasWhatsAppAuth(authDir)).toBe(false)
+    } finally { clearWhatsAppAuth(authDir) }
+  })
   it('detects and clears persisted auth credentials', () => {
     const authDir = makeTempAuthDir()
 

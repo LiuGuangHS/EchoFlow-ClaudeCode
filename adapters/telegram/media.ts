@@ -9,6 +9,8 @@
 import { InputFile, type Bot } from 'grammy'
 import { AttachmentStore } from '../common/attachment/attachment-store.js'
 import type { LocalAttachment } from '../common/attachment/attachment-types.js'
+import { FILE_MAX_BYTES, IMAGE_MAX_BYTES } from '../common/attachment/attachment-limits.js'
+import { readResponseBytes, withDeadline, type TransportOptions } from '../common/transport.js'
 
 function extOf(fileName?: string): string {
   if (!fileName) return ''
@@ -32,6 +34,7 @@ export class TelegramMediaService {
   constructor(
     private readonly bot: Bot,
     private readonly store: AttachmentStore,
+    private readonly options: TransportOptions = {},
   ) {}
 
   async downloadFile(
@@ -39,21 +42,25 @@ export class TelegramMediaService {
     sessionId: string,
     hint: DownloadHint = {},
   ): Promise<LocalAttachment> {
-    const file = await this.bot.api.getFile(fileId)
+    const file = await withDeadline('Telegram getFile', signal => this.bot.api.getFile(fileId, signal), this.options)
     if (!file.file_path) {
       throw new Error(`[TelegramMedia] getFile returned no file_path for ${fileId}`)
     }
     const token = (this.bot as unknown as { token: string }).token
     const url = `https://api.telegram.org/file/bot${token}/${file.file_path}`
-    const resp = await fetch(url)
-    if (!resp.ok) {
-      throw new Error(`[TelegramMedia] fetch failed: ${resp.status} ${resp.statusText}`)
-    }
-    const buffer = Buffer.from(await resp.arrayBuffer())
-    const mime = hint.mimeType ?? resp.headers.get('content-type') ?? undefined
     const fallbackName = file.file_path.split('/').pop() || fileId
     const name = hint.fileName ?? fallbackName
-    const kind = classifyKind(mime, name)
+    const { buffer, mime, kind } = await withDeadline('Telegram download', async signal => {
+      const resp = await fetch(url, { signal })
+      if (!resp.ok) {
+        void resp.body?.cancel().catch(() => {})
+        throw new Error(`[TelegramMedia] fetch failed: ${resp.status}`)
+      }
+      const mime = hint.mimeType ?? resp.headers.get('content-type')?.split(';')[0] ?? undefined
+      const kind = classifyKind(mime, name)
+      const buffer = await readResponseBytes(resp, signal, kind === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES)
+      return { buffer, mime, kind }
+    }, this.options)
     const target = this.store.resolvePath('telegram', sessionId, name)
     await this.store.write(target, buffer)
     return {
@@ -67,11 +74,12 @@ export class TelegramMediaService {
   }
 
   async sendPhoto(chatId: number, buffer: Buffer, caption?: string): Promise<void> {
-    await this.bot.api.sendPhoto(
+    await withDeadline('Telegram sendPhoto', signal => this.bot.api.sendPhoto(
       chatId,
       new InputFile(buffer),
       caption ? { caption } : undefined,
-    )
+      signal,
+    ), this.options)
   }
 
   async sendDocument(
@@ -80,10 +88,11 @@ export class TelegramMediaService {
     fileName: string,
     caption?: string,
   ): Promise<void> {
-    await this.bot.api.sendDocument(
+    await withDeadline('Telegram sendDocument', signal => this.bot.api.sendDocument(
       chatId,
       new InputFile(buffer, fileName),
       caption ? { caption } : undefined,
-    )
+      signal,
+    ), this.options)
   }
 }

@@ -1,4 +1,5 @@
 import { formatImHelp } from '../common/format.js'
+import { listProjectScope, scopeNotice } from '../common/project-selection-router.js'
 import { listProjectSessionHistory, restoreSelectedSession } from '../common/session-selection.js'
 import { SESSION_RECONNECT_NOTICE, type SessionRestoreResult } from '../common/session-recovery.js'
 import type { SessionEntry } from '../common/session-store.js'
@@ -592,15 +593,17 @@ export function createTelegramCommandController(deps: TelegramCommandControllerD
     deps.clearOtherSelections(chatId)
     pendingSelections.delete(chatId)
     try {
-      const projects = await deps.httpClient.listRecentProjects()
+      const scope = await listProjectScope(deps.httpClient)
+      const { projects } = scope
+      const hint = scopeNotice(scope)
       if (projects.length === 0) {
-        await deps.api.sendMessage(Number(chatId), '没有找到最近项目。请先发送 /new 创建会话。')
+        await deps.api.sendMessage(Number(chatId), hint || '没有找到最近项目。请先发送 /new 创建会话。')
         return
       }
 
       await sendSelection(chatId, {
         kind: 'resume_project',
-        title: '选择要恢复的项目：',
+        title: ['选择要恢复的项目：', hint].filter(Boolean).join('\n'),
         items: projects.map((project) => ({
           label: `${project.projectName}${project.branch ? ` (${project.branch})` : ''}`,
           value: project.realPath,
