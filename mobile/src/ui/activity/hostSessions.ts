@@ -1,4 +1,4 @@
-import type { ApiClient } from '../../core/client'
+import { ApiError, type ApiClient } from '../../core/client'
 import { groupDashboard, type MobileActivity } from '../../core/dashboard'
 import type { DashboardSnapshot } from '../../core/dashboardSync'
 import { sessionPath } from '../../core/operations'
@@ -39,11 +39,12 @@ export async function activeSessions(
   const summaries = await Promise.allSettled(
     ids.map((id) => client.get<Session>(`${sessionPath(id)}/summary`, { signal }))
   )
-  return ids.map((id, index) => {
+  return ids.flatMap((id, index) => {
     const result = summaries[index]
+    if (result?.status === 'rejected' && result.reason instanceof ApiError && result.reason.status === 404) return []
     return {
       id,
-      title: (result?.status === 'fulfilled' && result.value.title) || untitled,
+      title: (result?.status === 'fulfilled' && result.value.id === id && result.value.title) || untitled,
     }
   })
 }

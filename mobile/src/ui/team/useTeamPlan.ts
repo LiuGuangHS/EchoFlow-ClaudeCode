@@ -22,12 +22,14 @@ export function useTeamPlan({
   ready,
   signal,
   turnActive,
+  inspecting,
 }: {
   client: ApiClient | null
   sessionId: string
   ready: boolean
   signal?: string
   turnActive: boolean
+  inspecting?: boolean
 }) {
   const sync = useMemo(() => (client ? new TeamPlanSync(client, sessionId, newRequestId) : null), [client, sessionId])
   const snapshot = useSyncExternalStore(sync?.subscribe ?? idle, () => sync?.snapshot ?? EMPTY)
@@ -36,11 +38,15 @@ export function useTeamPlan({
     const controller = new AbortController()
     void sync.load(controller.signal)
     return () => controller.abort()
-  }, [sync, ready, signal, turnActive])
+  }, [sync, ready, signal, turnActive, inspecting])
   return {
     ...snapshot,
-    edit: (edit: TeamPlanEdit) => sync?.edit(edit) ?? Promise.resolve(false),
-    act: (action: TeamPlanAction, feedback?: string) => sync?.act(action, feedback) ?? Promise.resolve(false),
+    edit: (edit: TeamPlanEdit) => ready && sync?.snapshot === snapshot ? sync.edit(edit) : Promise.resolve(false),
+    act: (action: TeamPlanAction, feedback?: string) =>
+      ready && sync?.snapshot === snapshot ? sync.act(action, feedback) : Promise.resolve(false),
+    controlTeam: (action: 'pause' | 'resume', sessions?: string[]) =>
+      ready && sync ? sync.control(action, snapshot, sessions) : Promise.resolve(false),
+    reload: () => sync?.load(),
   }
 }
 export type TeamPlanController = ReturnType<typeof useTeamPlan>

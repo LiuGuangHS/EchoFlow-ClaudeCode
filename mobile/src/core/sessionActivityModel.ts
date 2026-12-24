@@ -95,6 +95,8 @@ export type TeamTask = {
 }
 export type TeamRow = {
   id: string
+  sessionId?: string
+  cwd?: string
   name: string
   /** 头像里的两个字母；队长是「队」。 */
   mark: string
@@ -320,6 +322,8 @@ export function teamModel(
     marks.add(mark)
     return {
       id: member.agentId,
+      ...(textOf(member.sessionId) && { sessionId: member.sessionId }),
+      ...(textOf(member.cwd) && { cwd: member.cwd }),
       name,
       mark,
       lead,

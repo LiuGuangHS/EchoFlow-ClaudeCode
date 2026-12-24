@@ -388,6 +388,212 @@ const assistantText = (transport: SessionTransport) =>
   transport.state.items.filter((item) => item.type === 'assistant').map((item) => item.text)
 
 describe('resuming against the real server layer', () => {
+  const request = { type: 'permission_request', requestId: 'r', toolName: 'Bash', input: {} }
+  const decision = { type: 'permission_response', requestId: 'r', allowed: true } as const
+  const pending = {
+    type: 'permission_requests_snapshot', toolRequestIds: ['r'], computerUseRequestIds: [], turnActive: true,
+  }
+
+  test.each(['lost', 'received', 'expired', 'uncertain'])('approval handoff checks the owner after exhausting resends (%s)', async outcome => {
+    const w = world()
+    const requestId = 'exhausted-' + outcome
+    const response = { ...decision, requestId }
+    try {
+      await w.ready()
+      w.emit({ ...request, requestId })
+      if (outcome === 'lost') w.emit({ ...request, requestId: 'second' })
+      await w.drain()
+      w.wires[0]!.lost = true
+      expect(w.transport.send(response)).toBe(true)
+      // A notification may also answer a queued request while the first card is mounted.
+      if (outcome === 'lost') expect(w.transport.send({ ...decision, requestId: 'second' })).toBe(true)
+      const originals = w.wires[0]!.sent.filter(text => JSON.parse(text).type === decision.type)
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        w.wires.at(-1)!.die()
+        w.timers.advance(500)
+        await flush()
+        const wire = w.wires.at(-1)!
+        wire.lost = attempt < 3 && !(attempt === 2 && outcome === 'received')
+        // Drop the ACK too, so only the next attach can establish receipt.
+        wire.pump(1)
+        if (attempt < 3) expect(wire.sent).toEqual(originals)
+      }
+      const last = w.wires.at(-1)!
+      expect(last.sent.map(text => JSON.parse(text).type)).toEqual(['sync_state'])
+      expect(w.transport.send(response)).toBe(false)
+      w.emit({ type: 'permission_requests_snapshot', computerUseRequestIds: [], turnActive: true })
+      await w.drain()
+      expect(w.transport.send(response)).toBe(false)
+      if (outcome === 'uncertain') {
+        w.emit({ type: 'error', code: 'PERMISSION_RESPONSE_UNCERTAIN', message: 'check',
+          permissionType: 'tool', requestId, approvalOutcome: 'uncertain' })
+      }
+      const toolRequestIds = outcome === 'expired' ? [] : [requestId]
+      if (outcome === 'lost') toolRequestIds.push('second')
+      w.emit({ ...pending, toolRequestIds })
+      await w.drain()
+      expect(w.transport.connection).toBe('ready')
+      expect(w.executed).toHaveLength(outcome === 'received' ? 1 : 0)
+      if (outcome === 'lost') {
+        expect(w.transport.state.error).toMatchObject({ requestId, permissionType: 'tool', approvalOutcome: 'rejected' })
+        expect(w.transport.send(response)).toBe(true)
+        expect(w.executed).toEqual([response])
+      } else {
+        expect(w.transport.state.error?.approvalOutcome).not.toBe('rejected')
+        expect(w.transport.send(response)).toBe(false)
+      }
+      w.emit({ ...pending, toolRequestIds: [], turnActive: false })
+      await w.drain()
+    } finally { w.transport.dispose() }
+  })
+
+  test.each(['before', 'after'])('approval handoff checks delivery when send throws %s the server receives it', async when => {
+    const w = world()
+    const otherPage = world()
+    try {
+      await w.ready()
+      await otherPage.ready()
+      w.emit(request)
+      otherPage.emit(request)
+      await w.drain()
+      await otherPage.drain()
+      const first = w.wires[0]!
+      const send = first.send
+      first.send = text => {
+        if (when === 'after') send(text)
+        throw new Error('connection lost')
+      }
+      expect(w.transport.send(decision)).toBe(false)
+      w.timers.advance(500)
+      await flush()
+      await w.drain()
+      expect(w.wires[1]!.sent.map(text => JSON.parse(text).type)).toEqual(['sync_state'])
+      expect(w.transport.send(decision)).toBe(false)
+      expect(otherPage.transport.send(decision)).toBe(false)
+      expect(w.executed).toHaveLength(when === 'before' ? 0 : 1)
+      w.emit(request)
+      w.emit(pending)
+      await w.drain()
+      expect(w.transport.send(decision)).toBe(when === 'before')
+      expect(w.executed).toEqual([decision])
+      w.emit({ type: 'permission_resolved', requestId: 'r', permissionType: 'tool' })
+      await w.drain()
+    } finally {
+      w.transport.dispose()
+      otherPage.transport.dispose()
+    }
+  })
+
+  test.each(['missing', 'uncertain'])('approval handoff queries once for a received command with %s outcome', async outcome => {
+    const w = world()
+    try {
+      await w.ready()
+      w.emit(request)
+      await w.drain()
+      expect(w.transport.send(decision)).toBe(true)
+      w.wires[0]!.die()
+      if (outcome === 'uncertain') {
+        w.emit({ type: 'error', code: 'PERMISSION_RESPONSE_UNCERTAIN', message: 'check', requestId: 'r',
+          permissionType: 'tool', approvalOutcome: 'uncertain' })
+      }
+      w.timers.advance(500)
+      await flush()
+      await w.drain()
+      expect(w.wires[1]!.sent.map(text => JSON.parse(text).type)).toEqual(['sync_state'])
+      w.emit({ ...pending, toolRequestIds: [], turnActive: false })
+      await w.drain()
+      expect(w.transport.connection).toBe('ready')
+      expect(w.transport.state.permissions).toEqual([])
+      expect(w.executed).toEqual([decision])
+    } finally { w.transport.dispose() }
+  })
+
+  test.each(['lost', 'accepted', 'acknowledged'])('approval handoff executes once when the first frame was %s', async delivery => {
+    const w = world()
+    try {
+      await w.ready()
+      w.emit(request)
+      await w.drain()
+      const first = w.wires[0]!
+      first.lost = delivery === 'lost'
+      expect(w.transport.send(decision)).toBe(true)
+      if (delivery === 'acknowledged') first.pump()
+      first.die()
+      // The computer replays the pending card while its owner is still processing a decision.
+      w.emit(request)
+      w.emit(pending)
+      w.timers.advance(500)
+      await flush()
+      await w.drain()
+      const resent = w.wires[1]!.sent.filter(text => JSON.parse(text).type === decision.type)
+      expect(resent).toEqual(delivery === 'lost' ? [first.sent.at(-1)!] : [])
+      expect(w.transport.connection).toBe('ready')
+      expect(w.transport.send({ ...decision, allowed: false })).toBe(false)
+      expect(w.executed).toEqual([decision])
+      w.emit({ type: 'permission_resolved', requestId: 'r', permissionType: 'tool', allowed: true })
+      await w.drain()
+      expect(w.transport.state.permissions).toEqual([])
+    } finally { w.transport.dispose() }
+  })
+
+  test.each(['resolved', 'expired', 'uncertain'])('approval handoff drops the queued response after %s despite a late card', async outcome => {
+    const w = world()
+    try {
+      await w.ready()
+      w.emit(request)
+      await w.drain()
+      w.wires[0]!.lost = true
+      expect(w.transport.send(decision)).toBe(true)
+      w.wires[0]!.die()
+      if (outcome === 'resolved') {
+        w.emit({ type: 'permission_resolved', requestId: 'r', permissionType: 'tool', allowed: false })
+      } else if (outcome === 'expired') {
+        w.emit({ ...pending, toolRequestIds: [], turnActive: false })
+      } else {
+        w.emit({ type: 'error', code: 'PERMISSION_RESPONSE_UNCERTAIN', message: 'check', requestId: 'r',
+          permissionType: 'tool', approvalOutcome: 'uncertain' })
+      }
+      w.emit(request)
+      w.timers.advance(500)
+      await flush()
+      await w.drain()
+      expect(w.executed).toEqual([])
+      expect(w.transport.send(decision)).toBe(false)
+      if (outcome === 'uncertain') {
+        expect(w.wires[1]!.sent.map(text => JSON.parse(text).type)).toEqual(['sync_state'])
+        w.emit({ ...pending, toolRequestIds: [], turnActive: false })
+        await w.drain()
+        expect(w.transport.connection).toBe('ready')
+      } else {
+        expect(w.transport.state.permissions).toEqual([])
+      }
+    } finally { w.transport.dispose() }
+  })
+
+  test('approval handoff only retries an explicit rejection on a new user decision', async () => {
+    const w = world()
+    try {
+      await w.ready()
+      w.emit(request)
+      await w.drain()
+      w.wires[0]!.lost = true
+      expect(w.transport.send(decision)).toBe(true)
+      w.wires[0]!.die()
+      w.emit({ type: 'error', code: 'MIGRATION_IN_PROGRESS', message: 'retry', requestId: 'r',
+        permissionType: 'tool', approvalOutcome: 'rejected' })
+      w.emit(request)
+      w.emit(pending)
+      w.timers.advance(500)
+      await flush()
+      await w.drain()
+      expect(w.executed).toEqual([])
+      expect(w.transport.send({ ...decision, allowed: false })).toBe(true)
+      expect(w.executed).toEqual([{ ...decision, allowed: false }])
+      w.emit({ type: 'permission_resolved', requestId: 'r', permissionType: 'tool' })
+      await w.drain()
+    } finally { w.transport.dispose() }
+  })
+
   test('a send that failed on the spot is reported as not retried, and is not resent after resuming', async () => {
     const w = world()
     await w.ready()

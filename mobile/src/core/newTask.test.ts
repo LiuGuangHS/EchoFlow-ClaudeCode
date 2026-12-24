@@ -16,6 +16,25 @@ const context: RepositoryContext = {
   branches: [{ name: 'main' }, { name: 'changed-on-desktop' }],
   dirty: true,
 }
+test('a refreshed launch cannot silently lose isolation or switch into an occupied checkout', () => {
+  for (const refreshed of [null, { ...context, state: 'not_git_repo' as const }]) {
+    expect(() => newTaskRepository(refreshed, null, true)).toThrow('Git')
+    expect(() => newTaskRepository(refreshed, 'main', false)).toThrow('Git')
+  }
+  const taken = { ...context, branches: [{ name: 'main', checkedOut: true }] }
+  expect(() => newTaskRepository(taken, 'main', false)).toThrow('工作树')
+  expect(newTaskRepository(taken, 'main', true)).toEqual({ branch: 'main', worktree: true })
+})
+
+test('recent and typed project paths share Windows drive and UNC identity without rewriting the API path', () => {
+  const projects = [
+    { realPath: 'C:\\Dev\\App', projectName: 'app' },
+    { realPath: 'c:/DEV/App/', projectName: 'duplicate' },
+    { realPath: '\\\\Nas\\Team\\Dev', projectName: 'team' },
+  ]
+  expect(projectChoices(projects, '//nas/team/dev')).toEqual([projects[0], projects[2]])
+  expect(targetSummary({ projects, path: 'c:/dev/app/', branch: null, worktree: false, repo: null }).name).toBe('app')
+})
 test('implicit checkout follows the actual desktop state without switching or breaking detached HEAD', () => {
   expect(newTaskRepository(context, null, false)).toBeUndefined()
   expect(

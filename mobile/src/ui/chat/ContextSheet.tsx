@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Pressable, View } from 'react-native'
+import type { ChatState } from '../../core/chat'
 import type { ApiClient } from '../../core/client'
-import { formatRate } from '../../core/streamRate'
+import { formatRate, formatTokenCount } from '../../core/streamRate'
 import type { TokenUsage } from '../../core/types'
 import { DetentSheet } from '../DetentSheet'
 import { Callout, Icon, Mono, Spinner, useColors } from '../kit'
@@ -10,20 +11,24 @@ import { Text } from '../Text'
 import {
   categoryRows,
   fetchContextInspection,
+  recentLatency,
   formatCacheHit,
   menuContextLine,
+  timingRows,
   usageRows,
+  withRuntimeUsage,
+  type InspectionResult,
   type ContextSnapshot,
   type ContextSummary,
   type ContextTone,
   type SessionUsageStats,
 } from './contextUsage'
 
-type Inspection = {
+type Inspection = InspectionResult & {
+  client?: Pick<ApiClient, 'get'>
   sessionId?: string
-  snapshot: ContextSnapshot | null
-  stats: SessionUsageStats | null
-  failed: boolean
+  runId?: string
+  refreshKey?: unknown
   /** 已经完成的那一次请求；和当前请求对不上就是还在读。 */
   settled?: object
 }
@@ -31,7 +36,7 @@ const empty: Inspection = { snapshot: null, stats: null, failed: false }
 
 /**
  * 按需读取电脑上的上下文快照：只在 `active` 为真时请求（菜单或底单打开），关掉就取消，
- * 后台不轮询。`refreshKey` 变化时重新读（传 `state.usage`，每轮结束都会换一个对象）。
+ * 后台不轮询。`refreshKey` 随每轮完成而变化，触发重新读取。
  * 失败时保留上一次读到的数字；换会话时清空。`client` 必须引用稳定，否则每次渲染都会重读。
  */
 export function useContextInspection(input: {
@@ -39,22 +44,27 @@ export function useContextInspection(input: {
   sessionId?: string
   active: boolean
   refreshKey?: unknown
+  runtimeUsage?: ChatState['runtimeUsage']
+  requestMetrics?: boolean
 }) {
-  const { client, sessionId, active, refreshKey } = input
+  const { client, sessionId, active, refreshKey, runtimeUsage } = input
+  const runId = runtimeUsage?.runId
   const [state, setState] = useState<Inspection>(empty)
   const [nonce, setNonce] = useState(0)
   // 每组触发条件对应一个新对象，完成时把它记下来，渲染时对比就知道是否还在读。
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const request = useMemo(() => ({}), [active, client, sessionId, refreshKey, nonce])
+  const request = useMemo(() => ({}), [active, client, sessionId, refreshKey, runId, nonce])
   useEffect(() => {
     if (!active || !client || !sessionId) return
     const controller = new AbortController()
-    void fetchContextInspection(client, sessionId, controller.signal).then((result) => {
+    void fetchContextInspection(client, sessionId, controller.signal, !!runId).then((result) => {
       if (controller.signal.aborted) return
       setState((current) => {
-        const same = current.sessionId === sessionId
+        const same = current.client === client && current.sessionId === sessionId &&
+          current.runId === runId && current.refreshKey === refreshKey
         return {
-          sessionId,
+          client, sessionId, runId, refreshKey,
+          runtimeUsage: result.runtimeUsage ?? (same && result.failed ? current.runtimeUsage : undefined),
           snapshot: result.snapshot ?? (same ? current.snapshot : null),
           stats: result.stats ?? (same ? current.stats : null),
           failed: result.failed,
@@ -63,9 +73,25 @@ export function useContextInspection(input: {
       })
     })
     return () => controller.abort()
-  }, [active, client, sessionId, request])
+  }, [active, client, sessionId, request, refreshKey, runId])
   const reload = useCallback(() => setNonce((value) => value + 1), [])
-  const current = state.sessionId === sessionId ? state : empty
+  const same = state.client === client && state.sessionId === sessionId && state.runId === runId && state.refreshKey === refreshKey
+  const current = withRuntimeUsage(same ? state : empty, runtimeUsage)
+  const needsMetrics = input.requestMetrics && active && state.settled === request && current.stats &&
+    !current.stats.latency && !current.runtimeUsage && !runId && !current.failed
+  useEffect(() => {
+    if (!needsMetrics || !client || !sessionId) return
+    const controller = new AbortController()
+    client.get('/api/sessions/' + encodeURIComponent(sessionId) + '/trajectory', { signal: controller.signal })
+      .then(page => {
+        if (controller.signal.aborted) return
+        const latency = recentLatency(page)
+        if (latency) setState(previous => previous.settled === request && previous.stats
+          ? { ...previous, stats: { ...previous.stats, latency } } : previous)
+      })
+      .catch(() => {}) // Older servers may have no trajectory endpoint.
+    return () => controller.abort()
+  }, [needsMetrics, client, sessionId, request])
   return {
     snapshot: current.snapshot,
     stats: current.stats,
@@ -150,6 +176,7 @@ export function ContextSheet({
   summary,
   modelLabel,
   usage,
+  timing,
   snapshot,
   stats,
   loading,
@@ -162,6 +189,7 @@ export function ContextSheet({
   modelLabel?: string
   /** `state.usage`：最近一轮结束时的用量。 */
   usage?: TokenUsage
+  timing?: ChatState['timing']
   snapshot?: ContextSnapshot | null
   stats?: SessionUsageStats | null
   loading?: boolean
@@ -170,8 +198,17 @@ export function ContextSheet({
 }) {
   const colors = useColors()
   const categories = categoryRows(snapshot)
-  const turn = usageRows(usage)
+  const turn = [...usageRows(usage), ...timingRows(timing, usage)]
+  const latency = stats?.latency
   const sessionRows = [
+    stats?.sessionUsage ? { key: 'input', label: '输入', value: formatTokenCount(stats.sessionUsage.inputTokens) } : null,
+    stats?.sessionUsage ? { key: 'output', label: '输出', value: formatTokenCount(stats.sessionUsage.outputTokens) } : null,
+    latency ? {
+      key: 'avg', label: `${latency.recent ? '最近' : '会话'} ${latency.count} 次请求平均首字等待`,
+      value: Math.round(latency.average) + ' ms',
+    } : null,
+    latency?.last !== undefined ? { key: 'last', label: '最近一次首字等待', value: Math.round(latency.last) + ' ms' } : null,
+    !latency && stats?.totalTtftMs ? { key: 'ttft', label: '首字等待合计', value: Math.round(stats.totalTtftMs) + ' ms' } : null,
     stats?.tokensPerSecond ? { key: 'speed', label: '生成速度', value: `${formatRate(stats.tokensPerSecond)} tok/s` } : null,
     stats?.cacheHitRate !== null && stats?.cacheHitRate !== undefined
       ? { key: 'cache', label: '缓存命中', value: formatCacheHit(stats.cacheHitRate) }

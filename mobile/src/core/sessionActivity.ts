@@ -89,7 +89,7 @@ export function useSessionActivity({
       client
         ? new ActivityStore({
             fetch: createActivityFetcher(client, sessionId),
-            send: (message) => sendToSession(sessionId, message),
+            send: (message) => sendToSession(host.id, sessionId, message),
           })
         : null,
     // 换电脑或换会话就换一个新的仓库，旧请求随之取消。

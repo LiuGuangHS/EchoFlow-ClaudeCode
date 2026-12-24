@@ -8,6 +8,7 @@ import type { ClientMessage } from '../../core/types'
  */
 export type QueuedMessage = {
   id: string
+  target?: string
   text: string
   attachments: ComposerAttachment[]
   team: boolean
@@ -102,6 +103,14 @@ export function withdrawQueuedComposer(
  */
 type Parked = { attachments: ComposerAttachment[]; team: boolean; references?: ComposerReference[] }
 const parked = new Map<string, Parked>()
+const lifetimes = new Map<string, AbortController>()
+
+/** Route cleanup may run after successful device removal. Old pages must not recreate drafts. */
+export function composerLifetime(hostId: string) {
+  const owner = lifetimes.get(hostId) ?? new AbortController()
+  lifetimes.set(hostId, owner)
+  return owner.signal
+}
 
 export function parkComposer(key: string, value: Parked) {
   if (!value.attachments.length && !value.team && !value.references?.length) parked.delete(key)
@@ -115,4 +124,10 @@ export function parkedComposer(key: string): Parked | undefined {
 
 export function clearParkedComposer(key: string) {
   parked.delete(key)
+}
+
+export function clearHostComposers(hostId: string) {
+  lifetimes.get(hostId)?.abort()
+  lifetimes.delete(hostId)
+  for (const key of parked.keys()) if (key.startsWith(hostId + ':')) parked.delete(key)
 }

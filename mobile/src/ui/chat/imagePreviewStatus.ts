@@ -6,6 +6,7 @@ export function useImagePreviewStatus(uri: string) {
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<{ uri: string; attempt: number; failed: boolean } | null>(null)
   useEffect(() => {
+    if (!uri) return
     let current = true
     const finish = (failed: boolean) => {
       if (!current) return

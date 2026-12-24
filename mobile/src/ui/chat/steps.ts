@@ -43,8 +43,7 @@ export type NamedToolImage = { image: ToolImage; name: string }
 /** 工具结果里的图片，名字取自读取的文件。 */
 export function stepImages(item: ChatItem): NamedToolImage[] {
   if (!item.images?.length) return []
-  const input = record(item.input)
-  const path = str(input?.file_path) ?? str(input?.path) ?? ''
+  const path = pathOf(item) ?? ''
   const base = path.split(/[\\/]/).filter(Boolean).pop()
   return item.images.map((image, index) => ({
     image,
@@ -56,6 +55,18 @@ const isStep = (item: ChatItem) => item.type === 'tool' || item.type === 'thinki
 
 const TASK_TOOLS = new Set(['TaskCreate', 'TaskUpdate', 'TaskList', 'TaskGet', 'TaskOutput', 'TaskStop'])
 
+// Older ACP hosts persisted native names. Translate only presentation, never a decision or wire input.
+const aliases = new Map([
+  ['view_file', 'Read'], ['read_file', 'Read'], ['run_command', 'Bash'],
+  ['replace_file_content', 'Edit'], ['multi_replace_file_content', 'MultiEdit'],
+  ['write_to_file', 'Write'], ['invoke_subagent', 'Agent'],
+  ['grep_search', 'Grep'], ['find_by_name', 'Glob'], ['list_dir', 'LS'],
+])
+export function stepName(item: ChatItem) {
+  const name = item.toolName ?? ''
+  return aliases.get(name) ?? name
+}
+
 const pathOf = (step: ChatItem) => {
   const input = stepInput(step)
   return str(input?.file_path) ?? str(input?.notebook_path) ?? str(input?.path)
@@ -64,7 +75,7 @@ const pathOf = (step: ChatItem) => {
 /** 一类工具的摘要：返回 [归类 key, 文案, 图标]。同一类里按文件去重计数。 */
 function classify(step: ChatItem): { key: string; icon: IconName; dedupe?: string } {
   if (step.type === 'thinking') return { key: 'thinking', icon: 'sparkle' }
-  const name = step.toolName ?? ''
+  const name = stepName(step)
   switch (name) {
     case 'Read':
     case 'NotebookRead':
@@ -365,7 +376,7 @@ function record(value: unknown): Record<string, unknown> | null {
 const str = (value: unknown) => (typeof value === 'string' ? value : undefined)
 
 /** 流式阶段只有部分 JSON；能解析就用，不能就当作还没有输入。 */
-export function stepInput(item: ChatItem): Record<string, unknown> | null {
+function rawStepInput(item: ChatItem): Record<string, unknown> | null {
   const input = record(item.input)
   if (input) return input
   if (!item.partialInput) return null
@@ -373,6 +384,37 @@ export function stepInput(item: ChatItem): Record<string, unknown> | null {
     return record(JSON.parse(item.partialInput))
   } catch {
     return null
+  }
+}
+
+function editFields(input: Record<string, unknown>) {
+  return {
+    old_string: input.old_string ?? input.TargetContent ?? input.Target,
+    new_string: input.new_string ?? input.ReplacementContent ?? input.Replacement,
+  }
+}
+
+export function stepInput(item: ChatItem): Record<string, unknown> | null {
+  const input = rawStepInput(item)
+  if (!input || !aliases.has(item.toolName ?? '')) return input
+  const file_path = input.file_path ?? input.TargetFile ?? input.AbsolutePath ?? input.Path ?? input.path
+  switch (stepName(item)) {
+    case 'Read': return { file_path }
+    case 'Write': return { file_path, content: input.content ?? input.CodeContent ?? input.Content }
+    case 'Edit': return { file_path, ...editFields(input) }
+    case 'MultiEdit': {
+      const chunks = input.edits ?? input.ReplacementChunks
+      return { file_path, edits: Array.isArray(chunks) ? chunks.map(record).filter(Boolean).map(chunk => editFields(chunk!)) : [] }
+    }
+    case 'Bash': return { command: input.command ?? input.CommandLine }
+    case 'Agent': return {
+      description: input.description ?? input.Role, subagent_type: input.subagent_type ?? input.TypeName,
+      prompt: input.prompt ?? input.Prompt,
+    }
+    case 'Glob':
+    case 'Grep': return { pattern: input.pattern ?? input.Pattern ?? input.Query, path: input.SearchPath }
+    case 'LS': return { path: input.DirectoryPath ?? file_path }
+    default: return input
   }
 }
 
@@ -400,7 +442,7 @@ export type StepLabel = {
 export function describeStep(item: ChatItem, workDir?: string | null): StepLabel {
   if (item.type === 'thinking') return { verb: '思考过程', mono: false }
   const input = stepInput(item)
-  const name = item.toolName ?? ''
+  const name = stepName(item)
   const path = str(input?.file_path) ?? str(input?.notebook_path) ?? str(input?.path)
   const file = path ? relativePath(path, workDir) : undefined
   switch (name) {
@@ -423,6 +465,8 @@ export function describeStep(item: ChatItem, workDir?: string | null): StepLabel
       return { verb: '搜索', object: str(input?.pattern), mono: true }
     case 'Glob':
       return { verb: '查找', object: str(input?.pattern), mono: true }
+    case 'LS':
+      return { verb: '列出目录', object: file, mono: true }
     case 'WebFetch':
       return { verb: '打开', object: str(input?.url), mono: true }
     case 'WebSearch':

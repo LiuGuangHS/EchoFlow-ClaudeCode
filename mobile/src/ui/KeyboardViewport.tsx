@@ -61,10 +61,15 @@ function IosKeyboardViewport({ style, ...props }: ViewProps) {
   const current = useRef(bottom)
 
   useEffect(() => {
+    let hidden = false
     const subscriptions = IOS_KEYBOARD_EVENTS.map((name) =>
       Keyboard.addListener(name, (event) => {
         const next = iosKeyboardInset(name, event, Dimensions.get('window').height)
-        if (next === null || next === current.current) return
+        if (next === null) return
+        // Some keyboards finish animating an earlier frame after the hide notification.
+        if (name.endsWith('Hide')) hidden = true
+        if (name.endsWith('Show')) hidden = false
+        if ((hidden && next > 0) || next === current.current) return
         current.current = next
         if (name.startsWith('keyboardWill')) Keyboard.scheduleLayoutAnimation(event)
         setBottom(next)

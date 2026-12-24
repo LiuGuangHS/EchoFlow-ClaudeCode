@@ -30,16 +30,20 @@ export function newTaskRepository(
   explicitBranch: string | null,
   worktree: boolean
 ): CreateSessionInput['repository'] {
-  if (!context || context.state === 'not_git_repo') return undefined
+  if (!context || context.state === 'not_git_repo') {
+    if (explicitBranch || worktree) throw new Error('Git 项目已变化，请重新选择目录和分支。')
+    return undefined
+  }
   if (context.state === 'missing_workdir')
     throw new Error('这个目录不存在，请检查电脑上的路径。')
   if (context.state !== 'ok')
     throw new Error(context.error || '暂时无法读取项目的 Git 状态，请重试。')
-  if (
-    explicitBranch &&
-    !context.branches.some((branch) => branch.name === explicitBranch)
-  )
-    throw new Error('选择的分支已不在电脑上，请重新选择。')
+  if (explicitBranch) {
+    const selected = context.branches.find(branch => branch.name === explicitBranch)
+    if (!selected) throw new Error('选择的分支已不在电脑上，请重新选择。')
+    if (selected.checkedOut && explicitBranch !== context.currentBranch && !worktree)
+      throw new Error('这个分支已被另一个工作树使用，请新开工作树或选择其他分支。')
+  }
   if (!worktree && !explicitBranch) return undefined
   return { ...(explicitBranch ? { branch: explicitBranch } : {}), worktree }
 }
@@ -47,14 +51,33 @@ export function newTaskRepository(
 export const projectNameFromPath = (path: string) =>
   path.split(/[\\/]/).filter(Boolean).at(-1) || path
 
+/** Only the comparison key is folded. A Windows drive root must keep its separator. */
+export function projectDirectory(path: string) {
+  if (/^\/+$/u.test(path)) return '/'
+  return /^[a-z]:[\\/]+$/i.test(path) ? path.slice(0, 3) : path.replace(/[\\/]+$/, '')
+}
+
+export function projectKey(path: string) {
+  const dir = projectDirectory(path)
+  if (!/^(?:[a-z]:[\\/]|[\\/]{2}[^\\/])/i.test(dir)) return dir
+  return dir.replace(/\\/g, '/').toLowerCase()
+}
+
 /** Recent projects, with a typed directory listed first when it is not one of them. */
 export function projectChoices(
   projects: RecentProject[],
   path: string
 ): RecentProject[] {
-  return !path || projects.some((project) => project.realPath === path)
-    ? projects
-    : [{ realPath: path, projectName: projectNameFromPath(path) }, ...projects]
+  const seen = new Set<string>()
+  const unique = projects.filter(project => {
+    const key = projectKey(project.realPath)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+  if (path && !seen.has(projectKey(path)))
+    return [{ realPath: path, projectName: projectNameFromPath(path) }, ...unique]
+  return unique.length === projects.length ? projects : unique
 }
 
 /** Display-only home abbreviation; the real path is still what the computer receives. */
@@ -79,7 +102,7 @@ export function targetSummary({
   worktree: boolean
 }): { name: string; branch?: string; status?: string; mode?: string } {
   const name = path
-    ? (projects.find((project) => project.realPath === path)?.projectName ??
+    ? (projects.find((project) => projectKey(project.realPath) === projectKey(path))?.projectName ??
       projectNameFromPath(path))
     : '电脑默认目录'
   if (repo?.state === 'ok') {

@@ -1,4 +1,5 @@
-import { memo, useMemo, useRef, useState, type ComponentRef } from 'react'
+import { memo, useContext, useMemo, useRef, useState, type ComponentRef } from 'react'
+import * as Native from 'react-native'
 import { Image, Keyboard, Platform, Pressable, ScrollView, View, type TextStyle } from 'react-native'
 import { Text } from './Text'
 import type { ChatItem } from '../core/types'
@@ -9,6 +10,7 @@ import {
   fitColumnWidths,
   MARKDOWN_EXPAND_LIMIT,
   MARKDOWN_LIMIT,
+  markdownTarget,
   naturalColumnWidths,
   parseInline,
   parseMarkdown,
@@ -19,6 +21,64 @@ import {
 import { ImagePreview } from './chat/ImagePreview'
 import { attachmentImageSelection, attachmentImageUri, type ImagePreviewSelection } from './chat/attachmentPreview'
 import { Glyph } from './compose/glyphs'
+import { ToolImageLoaderContext } from './chat/toolImageContext'
+import { ToolImageStrip } from './chat/ToolImages'
+import type { NamedToolImage } from './chat/steps'
+
+function InlineLink({ href, text }: { href: string; text: string }) {
+  const files = useContext(ToolImageLoaderContext)
+  const colors = useColors()
+  const [failed, setFailed] = useState(false)
+  const target = markdownTarget(href, files?.workDir)
+  if (!target || (target.kind === 'file' && !files)) return <Text>{text || href}</Text>
+  async function open() {
+    setFailed(false)
+    try {
+      if (target?.kind === 'file') files?.openFile(target.path)
+      else if (target?.kind === 'external') {
+        if (Platform.OS === 'web') {
+          if (/^mailto:/i.test(target.url)) window.location.assign(target.url)
+          else window.open(target.url, '_blank', 'noopener,noreferrer')
+        } else await Native.Linking.openURL(target.url)
+      }
+    } catch {
+      setFailed(true)
+    }
+  }
+  return (
+    <Text accessibilityRole="link" accessibilityHint={href} onPress={open}
+      style={{ color: colors.run, textDecorationLine: 'underline' }}>
+      {text || href}{failed ? '（打开失败，点按重试）' : ''}
+    </Text>
+  )
+}
+
+/** One bounded gallery for visible Markdown, excluding fenced code and third-party images. */
+function MarkdownImages({ blocks }: { blocks: MarkdownBlock[] }) {
+  const files = useContext(ToolImageLoaderContext)
+  if (!files) return null
+  const images = new Map<string, NamedToolImage>()
+  for (const block of blocks) {
+    if (block.type === 'code' || block.type === 'rule') continue
+    const lines = block.type === 'list' ? block.items.map(item => item.text)
+      : block.type === 'table' ? [...block.header, ...block.rows.flat()] : [block.text]
+    for (const line of lines) {
+      if (!line.includes('![')) continue
+      for (const part of parseInline(line)) {
+        if (part.type !== 'image') continue
+        const target = markdownTarget(part.href, files.workDir)
+        if (target?.kind !== 'file' || images.has(target.path)) continue
+        const format = /\.(png|jpe?g|gif|webp|apng|avif)$/i.exec(target.path)?.[1]?.toLowerCase()
+        if (!format) continue
+        images.set(target.path, {
+          name: part.text || target.path.split('/').pop()!,
+          image: { mimeType: 'image/' + (format === 'jpg' ? 'jpeg' : format), workspacePath: target.path },
+        })
+      }
+    }
+  }
+  return images.size ? <ToolImageStrip images={[...images.values()]} /> : null
+}
 
 function Inline({
   text,
@@ -34,6 +94,8 @@ function Inline({
       {parseInline(text).map((segment, index) =>
         segment.type === 'code' ? (
           <InlineCode key={index}>{segment.text}</InlineCode>
+        ) : segment.type === 'link' || segment.type === 'image' ? (
+          <InlineLink key={index} href={segment.href} text={segment.text} />
         ) : segment.type === 'bold' ? (
           <Text key={index} style={{ fontWeight: '600' }}>
             {segment.text}
@@ -211,6 +273,7 @@ export function Markdown({
         </Text>
       )}
       {shown.tail.map((block, index) => render(block, `t${tailStart + index}`))}
+      {text.includes('![') ? <MarkdownImages blocks={[...shown.head, ...shown.tail]} /> : null}
     </View>
   )
 }
@@ -278,9 +341,11 @@ function Attachments({ item }: { item: ChatItem }) {
 export const Message = memo(function Message({
   item,
   onLongPress,
+  browserActions,
 }: {
   item: ChatItem
   onLongPress?(item: ChatItem, layout: BubbleLayout): void
+  browserActions?: React.ReactNode
 }) {
   const colors = useColors()
   const bubble = useRef<ComponentRef<typeof View>>(null)
@@ -314,6 +379,12 @@ export const Message = memo(function Message({
             <UserBubble item={item} text={text} team={team} selectable={inlineSelectable} />
           </View>
         </Pressable>
+        {item.sessionReferences?.length ? (
+          <Text style={{ fontSize: 13, color: colors.ink3 }} selectable>
+            引用了 {item.sessionReferences.length} 个会话
+          </Text>
+        ) : null}
+        {browserActions}
         {item.pending ? (
           <Text style={{ fontSize: 12.5, lineHeight: 17, color: colors.ink3 }}>
             已发出，等待电脑处理

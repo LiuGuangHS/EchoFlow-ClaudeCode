@@ -6,28 +6,37 @@ import type { HistoryPage } from './types'
  * （包括往前翻过的页），再由传输层和电脑对齐，不用从最新一页重新翻起。
  */
 export function createHistoryCache(limit = 6) {
-  const pages = new Map<string, HistoryPage>()
+  const pages = new Map<string, { owner: symbol; page?: HistoryPage }>()
   return {
     store(hostId: string, sessionId: string): HistoryStore {
       const key = `${hostId}\n${sessionId}`
+      const owner = Symbol()
+      const touch = (page?: HistoryPage) => {
+        pages.delete(key)
+        pages.set(key, { owner, page })
+        for (const oldest of pages.keys()) {
+          if (pages.size <= limit) break
+          pages.delete(oldest)
+        }
+      }
+      touch(pages.get(key)?.page)
       return {
         read() {
-          const page = pages.get(key)
-          if (page) {
-            pages.delete(key)
-            pages.set(key, page)
-          }
-          return page
+          const current = pages.get(key)
+          if (current?.owner !== owner) return
+          touch(current.page)
+          return current.page
         },
         write(page) {
-          pages.delete(key)
-          pages.set(key, page)
-          for (const oldest of pages.keys()) {
-            if (pages.size <= limit) break
-            pages.delete(oldest)
-          }
+          if (pages.get(key)?.owner === owner) touch(page)
         },
       }
+    },
+    clear() {
+      for (const entry of pages.values()) entry.page = undefined
+    },
+    forgetHost(hostId: string) {
+      for (const key of pages.keys()) if (key.startsWith(hostId + '\n')) pages.delete(key)
     },
     forget(hostId: string, sessionId: string) {
       pages.delete(`${hostId}\n${sessionId}`)

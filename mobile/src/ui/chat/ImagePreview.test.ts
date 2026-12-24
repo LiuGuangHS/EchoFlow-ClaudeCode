@@ -17,10 +17,10 @@ function checkPreview(platform: 'web' | 'native') {
       },
       useEffect: () => {}, useMemo: fn => fn(), useCallback: fn => fn,
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({
+    mock.module('react-native', () => ({
       Image: 'Image', Modal: 'Modal', Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View',
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native-image-viewing'))}, () => ({ default: 'NativeImageView' }))
+    mock.module('react-native-image-viewing', () => ({ default: 'NativeImageView' }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('./ImagePreviewChrome'))}, () => ({
       ImagePreviewHeader: 'Header', ImagePreviewNavigation: 'Navigation', ImagePreviewError: 'Error', imagePreviewColors: { bg: '#000', ink: '#fff' },

@@ -1,5 +1,7 @@
 import type { ApiClient } from '../../core/client'
-import { formatTokenCount } from '../../core/streamRate'
+import type { ChatState } from '../../core/chat'
+import { readUsageFields, type UsageFields } from '../../core/chatRuntime'
+import { formatRate, formatTokenCount } from '../../core/streamRate'
 import type { TokenUsage } from '../../core/types'
 
 /**
@@ -23,6 +25,9 @@ export type ContextSnapshot = {
 }
 
 export type SessionUsageStats = {
+  sessionUsage?: UsageFields['sessionUsage']
+  totalTtftMs?: number
+  latency?: { count: number; average: number; last?: number; recent?: boolean }
   /** 输出 token ÷ 模型实际在跑的时间；没有 API 时长就是 null。 */
   tokensPerSecond: number | null
   /** 缓存命中率 0..1；还没发过提示就是 null。 */
@@ -41,6 +46,7 @@ export function parseContextInspection(raw: unknown): ContextSnapshot | null {
   const body = record(raw)
   if (!body) return null
   const live = record(body.context)
+  if (!live && body.runtimeUsage) return runtimeContext(readUsageFields(body.runtimeUsage))
   const estimate = record(body.contextEstimate)
   const source = live ?? estimate
   if (!source) return null
@@ -65,24 +71,90 @@ export function parseContextInspection(raw: unknown): ContextSnapshot | null {
   }
 }
 
+function runtimeContext({ contextUsed, contextSize }: UsageFields): ContextSnapshot | null {
+  if (contextUsed === undefined || !contextSize) return null
+  return { used: contextUsed, window: contextSize, categories: [], estimate: false }
+}
+
+function runtimeStats({ cost, sessionUsage }: UsageFields): SessionUsageStats | null {
+  if (!sessionUsage && !cost) return null
+  return {
+    tokensPerSecond: null, cacheHitRate: null, sessionUsage,
+    cost: cost ? String(cost.amount) + ' ' + cost.currency : undefined,
+  }
+}
+
 /** 取 `/inspection?usageOnly=1` 里的会话累计：生成速度、缓存命中、费用。 */
 export function parseSessionUsage(raw: unknown): SessionUsageStats | null {
-  const usage = record(record(raw)?.usage)
+  const body = record(raw)
+  if (body?.runtimeUsage) return runtimeStats(readUsageFields(body.runtimeUsage))
+  const usage = record(body?.usage)
   if (!usage) return null
   const input = count(usage.totalInputTokens) ?? 0
   const output = count(usage.totalOutputTokens) ?? 0
   const cacheRead = count(usage.totalCacheReadInputTokens) ?? 0
   const cacheWrite = count(usage.totalCacheCreationInputTokens) ?? 0
-  // 什么都还没产生时，任何一项都说不出真话。
-  if (input + output + cacheRead + cacheWrite === 0) return null
+  const samples = count(usage.totalTtftCount)
+  const totalTtftMs = count(usage.totalTtftDuration)
+  const latency = samples && Number.isSafeInteger(samples) && totalTtftMs !== undefined
+    ? { count: samples, average: totalTtftMs / samples, last: count(usage.lastTtftDuration) } : undefined
+  if (input + output + cacheRead + cacheWrite === 0 && !latency) return null
   const prompt = input + cacheRead + cacheWrite
   const apiMs = count(usage.totalAPIDuration) ?? 0
   const cost = typeof usage.costDisplay === 'string' && usage.costDisplay.trim() ? usage.costDisplay.trim() : undefined
   return {
     tokensPerSecond: apiMs > 0 && output > 0 ? output / (apiMs / 1000) : null,
     cacheHitRate: prompt > 0 ? cacheRead / prompt : null,
+    ...(totalTtftMs ? { totalTtftMs } : {}),
+    ...(latency ? { latency } : {}),
     cost,
   }
+}
+
+/** An older host can report per-request samples on the tail page but no session denominator. */
+export function recentLatency(raw: unknown): SessionUsageStats['latency'] {
+  const page = record(raw)
+  if (!Array.isArray(page?.rows)) return
+  const durations = new Map<string, number | undefined>()
+  const failed = new Set<string>()
+  for (const item of page.rows) {
+    const row = record(item)
+    const id = row?.requestId
+    if (row?.kind !== 'assistant' || typeof id !== 'string' || !id.trim()) continue
+    if (row.isError) failed.add(id)
+    durations.set(id, count(row.ttftMs) ?? durations.get(id))
+  }
+  if (Array.isArray(page.requestMetrics)) {
+    for (const item of page.requestMetrics) {
+      const metric = record(item)
+      const id = metric?.requestId
+      const value = count(metric?.ttftMs)
+      if (typeof id === 'string' && durations.has(id) && value !== undefined) durations.set(id, value)
+    }
+  }
+  const samples = [...durations].flatMap(([id, ms]) => ms !== undefined && !failed.has(id) ? [ms] : [])
+  if (!samples.length) return
+  const average = samples.reduce((sum, ms) => sum + ms, 0) / samples.length
+  if (Number.isFinite(average)) return { count: samples.length, average, last: samples.at(-1), recent: true }
+}
+
+export type InspectionResult = {
+  snapshot: ContextSnapshot | null
+  stats: SessionUsageStats | null
+  runtimeUsage?: UsageFields
+  failed: boolean
+}
+
+/** A late inspection can supply missing counters but cannot rewind a live context sample. */
+export function withRuntimeUsage(inspection: InspectionResult, live?: UsageFields): InspectionResult {
+  if (!live) return inspection
+  const saved = inspection.runtimeUsage
+  const usage = { ...saved, ...live }
+  if (saved?.usageUpdatedAt && saved.usageUpdatedAt > (live.usageUpdatedAt ?? 0) && live.usageUpdatedAt !== undefined) {
+    usage.contextUsed = saved.contextUsed
+    usage.contextSize = saved.contextSize
+  }
+  return { ...inspection, snapshot: runtimeContext(usage) ?? inspection.snapshot, stats: runtimeStats(usage) }
 }
 
 const inspectionPath = (sessionId: string, query: string) =>
@@ -92,16 +164,29 @@ const inspectionPath = (sessionId: string, query: string) =>
 export async function fetchContextInspection(
   client: Pick<ApiClient, 'get'>,
   sessionId: string,
-  signal?: AbortSignal
-): Promise<{ snapshot: ContextSnapshot | null; stats: SessionUsageStats | null; failed: boolean }> {
+  signal?: AbortSignal,
+  nativeRuntime = false
+): Promise<InspectionResult> {
+  const read = async (query: string, timeoutMs: number) => {
+    const body = record(await client.get<unknown>(inspectionPath(sessionId, query), { signal, timeoutMs }))
+    const id = record(body?.status)?.sessionId
+    if (id !== undefined && id !== sessionId) throw new Error('Wrong inspection session')
+    return body
+  }
+  const contextRequest = read('includeContext=1&contextOnly=1', 30_000)
   const [context, usage] = await Promise.allSettled([
     // 服务端给 CLI 的控制请求上限是 20 秒，客户端等得比它久一点才拿得到估算兜底。
-    client.get<unknown>(inspectionPath(sessionId, 'includeContext=1&contextOnly=1'), { signal, timeoutMs: 30_000 }),
-    client.get<unknown>(inspectionPath(sessionId, 'includeContext=0&usageOnly=1'), { signal, timeoutMs: 10_000 }),
+    contextRequest,
+    nativeRuntime ? contextRequest : read('includeContext=0&usageOnly=1', 10_000),
   ])
+  const contextBody = context.status === 'fulfilled' ? context.value : null
+  const usageBody = usage.status === 'fulfilled' ? usage.value : null
+  const runtime = contextBody?.runtimeUsage ?? usageBody?.runtimeUsage
+  const runtimeUsage = runtime ? readUsageFields(runtime) : undefined
   return {
-    snapshot: context.status === 'fulfilled' ? parseContextInspection(context.value) : null,
-    stats: usage.status === 'fulfilled' ? parseSessionUsage(usage.value) : null,
+    snapshot: parseContextInspection(contextBody) ?? (runtimeUsage ? runtimeContext(runtimeUsage) : null),
+    stats: runtimeUsage ? runtimeStats(runtimeUsage) : parseSessionUsage(usageBody),
+    ...(runtimeUsage ? { runtimeUsage } : {}),
     failed: context.status === 'rejected' && usage.status === 'rejected',
   }
 }
@@ -209,6 +294,16 @@ export function menuContextLine(modelLabel: string | undefined, summary: Context
 }
 
 export type UsageRow = { key: string; label: string; value: string }
+
+export function timingRows(timing: ChatState['timing'], usage?: TokenUsage): UsageRow[] {
+  const ttft = count(timing?.ttft_ms)
+  const decode = count(timing?.decode_ms)
+  const tokens = count(usage?.output_tokens)
+  const rows: UsageRow[] = []
+  if (ttft) rows.push({ key: 'ttft', label: '首字等待合计', value: Math.round(ttft) + ' ms' })
+  if (decode && tokens) rows.push({ key: 'decode', label: '解码速度', value: formatRate(tokens * 1000 / decode) + ' tok/s' })
+  return rows
+}
 
 /** 最近一轮的 token 明细：有哪个字段就显示哪个，没有的不编。 */
 export function usageRows(usage: TokenUsage | undefined): UsageRow[] {

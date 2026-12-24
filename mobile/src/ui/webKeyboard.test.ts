@@ -39,10 +39,24 @@ function page(height: number) {
   }
   const fire = (type: 'resize' | 'scroll') => viewport.dispatchEvent(new Event(type))
   const fireWindowScroll = () => events.dispatchEvent(new Event('scroll'))
-  return { win: win as ViewportWindow & typeof win, viewport, style, scrolls, fire, fireWindowScroll }
+  return { win: win as ViewportWindow & typeof win, viewport, style, scrolls, fire, fireWindowScroll, events }
 }
 
 describe('web viewport', () => {
+  test('focusout recovers a missed resize and detaches with the page', () => {
+    const { win, events, viewport, fire, style } = page(740)
+    const watcher = watchWebViewport(win)
+    viewport.height = 420
+    fire('resize')
+    win.document.activeElement = null
+    viewport.height = 740
+    events.dispatchEvent(new Event('focusout'))
+    expect(style.get(VIEWPORT_HEIGHT_VAR)).toBe('740px')
+    watcher.dispose()
+    viewport.height = 400
+    events.dispatchEvent(new Event('focusout'))
+    expect(style.get(VIEWPORT_HEIGHT_VAR)).toBe('740px')
+  })
   test('follows the iOS 26 Safari keyboard even after it shrinks innerHeight and pushes the page up', () => {
     // Recorded in iOS 26.5 Safari: focusing the composer shrinks the visible
     // area to 376, then Safari scrolls the page up by 338 and reports

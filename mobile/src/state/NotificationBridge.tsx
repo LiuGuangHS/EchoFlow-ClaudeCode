@@ -9,12 +9,13 @@ import { usePushRegistration } from './PushRegistrationContext'
 import { useApp } from './AppContext'
 import { usePreferences } from './PreferencesContext'
 import { useDashboard } from './DashboardContext'
-import { routeNotificationResponse } from '../core/notifications'
+import { notificationData, routeNotificationResponse, type NotificationRequestData } from '../core/notifications'
+import { addressNotice } from './hostAddress'
 import { NotificationFallback } from '../core/notificationFallback'
 
 /** System buttons always open the app and revalidate the exact pending request. */
 export function NotificationBridge() {
-  const { registry, ready } = useApp()
+  const { registry, ready, recoverAddress } = useApp()
   const navigation = useRootNavigationState()
   const {
     preferences,
@@ -25,6 +26,39 @@ export function NotificationBridge() {
   const push = usePushRegistration(snapshot?.hostId)
   const fallback = useRef(new NotificationFallback())
   const handled = useRef(new Set<string>())
+  const recovery = useRef(recoverAddress)
+  useEffect(() => { recovery.current = recoverAddress }, [recoverAddress])
+  useEffect(() => {
+    if (Platform.OS === 'web' || !ready) return
+    const lifetime = new AbortController()
+    const active = new Set<string>()
+    const receive = (request: NotificationRequestData) => {
+      const notice = addressNotice(notificationData(request))
+      if (!notice || !recovery.current || active.has(notice.addressProof) || lifetime.signal.aborted) return
+      active.add(notice.addressProof)
+      void recovery.current(notice, lifetime.signal)
+        .catch(() => {}) // A stale notice or locked credential store must not replace the saved host.
+        .finally(() => active.delete(notice.addressProof))
+    }
+    const presented = () => {
+      if (AppState.currentState !== 'active') return
+      void Notifications.getPresentedNotificationsAsync()
+        .then(entries => entries.forEach(entry => receive(entry.request)))
+        .catch(() => {})
+    }
+    const incoming = Notifications.addNotificationReceivedListener(item => receive(item.request))
+    const tapped = Notifications.addNotificationResponseReceivedListener(response => receive(response.notification.request))
+    const response = Notifications.getLastNotificationResponse()
+    if (response) receive(response.notification.request)
+    const listener = AppState.addEventListener('change', state => { if (state === 'active') presented() })
+    presented()
+    return () => {
+      lifetime.abort()
+      incoming.remove()
+      tapped.remove()
+      listener.remove()
+    }
+  }, [ready])
   useEffect(() => {
     if (Platform.OS === 'web') return
     Notifications.setNotificationHandler({
@@ -76,6 +110,10 @@ export function NotificationBridge() {
     const hostIds = new Set(registry.hosts.map((host) => host.id))
     function respond(response: Notifications.NotificationResponse | null) {
       if (!active || !response) return
+      if (notificationData(response.notification.request)?.eventType === 'host_address') {
+        Notifications.clearLastNotificationResponse()
+        return
+      }
       const routed = routeNotificationResponse(response, {
         ready: true,
         hostIds,

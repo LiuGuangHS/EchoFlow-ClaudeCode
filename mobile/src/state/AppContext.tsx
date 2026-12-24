@@ -17,6 +17,10 @@ import { BackgroundDuty } from './backgroundDuty'
 import { getDevicePushToken, getExpoPushToken } from './devicePushToken'
 import { createApiClient } from './api'
 import { hostLinks } from '../core/hostLink'
+import { sessionHistory } from '../core/historyCache'
+import { clearHostPendingTasks } from '../core/pendingTask'
+import { clearHostComposers } from '../ui/chat/queue'
+import { recoverHostAddress, type AddressNotice } from './hostAddress'
 import type { Host } from '../core/types'
 import { h5CredentialValue, resolveH5Session, type H5Storage } from '../core/h5Session'
 import { h5Location, isH5 } from './h5'
@@ -61,10 +65,15 @@ type AppContextValue = {
   add(host: Host, credential: string, signal?: AbortSignal): Promise<void>
   select(id: string): Promise<void>
   remove(id: string): Promise<void>
+  recoverAddress?(notice: AddressNotice, signal: AbortSignal): Promise<void>
 }
 const Context = createContext<AppContextValue | null>(null)
 
 export function AppProvider({ children }: React.PropsWithChildren) {
+  useEffect(() => {
+    const listener = AppState.addEventListener('memoryWarning', () => sessionHistory.clear())
+    return () => listener.remove()
+  }, [])
   return isH5 ? <H5AppProvider>{children}</H5AppProvider> : <NativeAppProvider>{children}</NativeAppProvider>
 }
 
@@ -77,6 +86,23 @@ function NativeAppProvider({ children }: React.PropsWithChildren) {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const [drafts] = useState(() => new Drafts())
+  const recoverAddress = useMemo(() => async (notice: AddressNotice, signal: AbortSignal) => {
+    const host = registry.hosts.find(item => item.id === notice.hostId)
+    if (!host || host.auth !== 'remote' || signal.aborted) return
+    const { fetch } = await import('expo/fetch')
+    const next = await recoverHostAddress(host, notice, repository, fetch, { signal })
+    if (!next) return
+    const updated = next.hosts.find(item => item.id === host.id)!
+    if (updated.url !== host.url) {
+      hostLinks.forget(host.id)
+      backgroundDuty.set(host.id, undefined)
+    }
+    setRegistry(current => ({
+      ...current,
+      hosts: current.hosts.map(item => item.id === updated.id &&
+        (item.addressUpdatedAt ?? 0) < updated.addressUpdatedAt! ? updated : item),
+    }))
+  }, [registry.hosts])
   useEffect(() => {
     repository
       .load()
@@ -108,6 +134,7 @@ function NativeAppProvider({ children }: React.PropsWithChildren) {
         error,
         drafts,
         credential: storedCredential,
+        recoverAddress,
         add: async (host, credential, signal) => {
           if (error) throw new Error(error)
           setRegistry(await repository.add(host, credential, signal))
@@ -120,16 +147,19 @@ function NativeAppProvider({ children }: React.PropsWithChildren) {
           const client = credential ? createApiClient(host, credential) : null
           // Not on unmount: Android unmounts React when the activity goes away,
           // exactly when the background connection has to keep running.
-          backgroundDuty.set(id, undefined)
-          void pushTokens.forget(id).catch(() => {})
           setRegistry(
             await pushRegistrations.removeHost(id, client, () =>
               repository.remove(id)
             )
           )
+          backgroundDuty.set(id, undefined)
+          void pushTokens.forget(id).catch(() => {})
           // The unregister request above may have created this computer's link.
           hostLinks.forget(id)
           drafts.removeHost(id)
+          sessionHistory.forgetHost(id)
+          clearHostPendingTasks(id)
+          clearHostComposers(id)
         },
       }}
     >

@@ -21,16 +21,16 @@ test.each(['ios', 'android'])('%s: short conversations keep both messages mounte
       useEffect: () => {},
       useEffectEvent: fn => fn,
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({
-      View: 'View', FlatList: 'FlatList', Platform: { OS: ${JSON.stringify(platform)} }, AppState: {},
+    mock.module('react-native', () => ({
+      Image: 'Image', TextInput: 'TextInput', View: 'View', FlatList: 'FlatList', Pressable: 'Pressable', ScrollView: 'ScrollView', Platform: { OS: ${JSON.stringify(platform)} }, AppState: {},
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native-safe-area-context'))}, () => ({ useSafeAreaInsets: () => ({ top: 44, bottom: 34 }) }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-router'))}, () => ({
+    mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 44, bottom: 34 }) }))
+    mock.module('expo-router', () => ({
       router: {}, useFocusEffect: () => {}, useLocalSearchParams: () => ({ id: 'fixture', host: 'fixture' }),
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-clipboard'))}, () => ({}))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-crypto'))}, () => ({ getRandomValues: array => array }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-network'))}, () => ({ addNetworkStateListener: () => ({ remove() {} }) }))
+    mock.module('expo-clipboard', () => ({}))
+    mock.module('expo-crypto', () => ({ getRandomValues: array => array }))
+    mock.module('expo-network', () => ({ addNetworkStateListener: () => ({ remove() {} }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../../state/api'))}, () => ({ hostLinkFor: () => undefined, nativeSocketFactory: () => ({}), watchDeviceNetwork: () => () => {} }))
     mock.module(${JSON.stringify(import.meta.resolve('../../state/AppContext'))}, () => ({
       useApp: () => ({ drafts: new Map() }), useConnection: () => ({ client: null, host: { name: 'Fixture' } }),
@@ -39,7 +39,7 @@ test.each(['ios', 'android'])('%s: short conversations keep both messages mounte
     mock.module(${JSON.stringify(import.meta.resolve('../../core/useComputerUse'))}, () => ({ useComputerUse: () => ({ enabled: false }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../../core/sessionActivity'))}, () => ({ teamMembersAllStopped: () => false, useSessionActivity: () => ({ runningCount: 0 }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
-      ...Object.fromEntries(['ActionMenu', 'Button', 'Callout', 'Card', 'FloatingButton', 'InlineError', 'Mono', 'NavBar', 'ScreenView', 'Spinner', 'Toast'].map(name => [name, name])),
+      ...Object.fromEntries(['ActionMenu', 'Button', 'Callout', 'Card', 'CodeBlock', 'DiffView', 'FloatingButton', 'InlineError', 'Mono', 'NavBar', 'ScreenView', 'Spinner', 'Toast', 'Icon', 'TextButton', 'Sheet'].map(name => [name, name])),
       goBack() {}, useColors: () => ({}),
     }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
@@ -51,7 +51,7 @@ test.each(['ios', 'android'])('%s: short conversations keep both messages mounte
       [${JSON.stringify(import.meta.resolve('../team/TeamPlanSheet'))}, ['TeamPlanSheet']],
       [${JSON.stringify(import.meta.resolve('../ChatComposer'))}, ['ChatComposer']],
       [${JSON.stringify(import.meta.resolve('../Message'))}, ['Message']],
-      [${JSON.stringify(import.meta.resolve('../compose/RunSheet'))}, ['RunSheet']],
+      [${JSON.stringify(import.meta.resolve('../compose/RunSheet'))}, ['RunSheet', 'AntigravitySheet']],
       [${JSON.stringify(import.meta.resolve('../activity/ActivityCapsule'))}, ['ActivityCapsule']],
       [${JSON.stringify(import.meta.resolve('../activity/ActivitySheet'))}, ['ActivitySheet']],
       [${JSON.stringify(import.meta.resolve('./StatusCaption'))}, ['StatusCaption']],
@@ -105,5 +105,5 @@ test.each(['ios', 'android'])('%s: short conversations keep both messages mounte
     assert.equal(list.maintainVisibleContentPosition, undefined, 'at latest, native inversion continues tracking newly appended content')
     assert.equal(list.keyboardShouldPersistTaps, 'handled', 'attachment preview must still receive taps while typing')
   `
-  execFileSync(process.execPath, ['-e', script], { stdio: ['ignore', 'pipe', 'inherit'] })
+  execFileSync(process.execPath, ['--no-env-file', '-e', script], { cwd: new URL('../../../', import.meta.url), stdio: ['ignore', 'pipe', 'inherit'] })
 })

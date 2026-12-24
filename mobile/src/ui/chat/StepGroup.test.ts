@@ -5,7 +5,7 @@ test('live tool groups show every step inline and keep the reader disclosure cho
   const script = `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({ Pressable: 'Pressable', View: 'View' }))
+    mock.module('react-native', () => ({ Pressable: 'Pressable', View: 'View' }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
       DiffView: 'DiffView', HaloDot: 'HaloDot', Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
@@ -89,6 +89,22 @@ test('live tool groups show every step inline and keep the reader disclosure cho
     assert.equal(disclosure(folded).props.accessibilityState.expanded, false)
     assert.equal(strips(folded).length, 1, 'a folded group keeps its images visible under the summary')
     assert.equal(strips(folded)[0].props.images[0].name, 'shot-final.png')
+    state = createChatState('legacy-acp')
+    for (const [toolName, input] of [
+      ['view_file', { AbsolutePath: '/repo/image.png' }],
+      ['replace_file_content', { TargetFile: '/repo/a.ts', TargetContent: 'old', ReplacementContent: 'new' }],
+      ['write_to_file', { TargetFile: '/repo/b.ts', CodeContent: 'write' }],
+      ['run_command', { CommandLine: 'bun test' }],
+      ['invoke_subagent', { Role: '核对者', Prompt: '核对' }],
+    ]) {
+      event({ type: 'tool_use_complete', toolName, input, toolUseId: toolName })
+      event({ type: 'tool_result', toolUseId: toolName, content: 'ok', isError: false })
+    }
+    ui = { expanded: new Set(), open: new Set(), closed: new Set(), revealed: new Set() }
+    const legacy = render({ ...group(), live: true })
+    for (const text of ['读取 image.png', '编辑 a.ts', '写入 b.ts', '运行 bun test', '子 Agent 核对者'])
+      assert.ok(labels(legacy).includes(text), text)
+    assert.deepEqual(group().segments.map(item => item.key), ['read', 'edit', 'write', 'run', 'agent'])
   `
   try {
     execFileSync(process.execPath, ['--no-env-file', '-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })

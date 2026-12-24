@@ -47,9 +47,9 @@ function runCase(body: string) {
     const AppState = { currentState: 'active', addEventListener: (_name, callback) => { appListeners.add(callback); return { remove: () => appListeners.delete(callback) } } }
     const emit = state => { AppState.currentState = state; appListeners.forEach(callback => callback(state)) }
     let platformOS = 'android'
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({ Platform: { get OS() { return platformOS } }, AppState }))
+    mock.module('react-native', () => ({ Platform: { get OS() { return platformOS } }, AppState }))
     let permission = true, tokenListener, permissionListener
-    mock.module(${JSON.stringify(import.meta.resolve('expo-notifications'))}, () => ({
+    mock.module('expo-notifications', () => ({
       getPermissionsAsync: async () => ({ granted: permission }),
       addPushTokenListener: listener => { tokenListener = listener; return { remove: () => { tokenListener = undefined } } },
     }))

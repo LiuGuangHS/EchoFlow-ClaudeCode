@@ -1,6 +1,7 @@
 import {
   displayPath,
   gitUnavailableReason,
+  projectKey,
   type RecentProject,
   type RepositoryContext,
 } from '../../core/newTask'
@@ -15,7 +16,7 @@ export function recentProjectRows(projects: RecentProject[], path: string) {
     realPath: project.realPath,
     name: project.projectName,
     detail: displayPath(project.realPath),
-    selected: project.realPath === path,
+    selected: projectKey(project.realPath) === projectKey(path),
   }))
 }
 

@@ -20,6 +20,11 @@ const planPayload = {
   requestId: 'pending-plan',
   eventType: 'decision',
 }
+test('a host address notice never turns into a chat or a permission response', () => {
+  const fields = { ...planPayload, eventType: 'host_address', addressProof: 'fixture' }
+  expect(notificationRequestTarget({ identifier: 'move', content: { data: fields } }, 'allow', new Set(['known-host']))).toBeNull()
+})
+
 test('direct APNs plan tap resolves the session from Expo iOS push trigger payload', () => {
   for (const data of [null, undefined, {}]) {
     expect(notificationRequestTarget({

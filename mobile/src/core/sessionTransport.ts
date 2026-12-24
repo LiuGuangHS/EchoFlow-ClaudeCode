@@ -1,7 +1,9 @@
 import { ApiError, type ApiClient } from './client'
+import { ApprovalHandoff, type ApprovalSubmission } from './approvalHandoff'
 import { buildSocketOptions } from './connection'
 import { validateEncodedMessageSize } from './chatComposer'
 import { resumeAction } from './resume'
+import { runtimeAllows, runtimeTarget } from './chatRuntime'
 import {
   CommandOutbox,
   MAX_COMMAND_RESENDS,
@@ -16,13 +18,14 @@ import {
   chatReducer,
   createChatState,
   mergeHistoryPages,
+  sameReferences,
   normalizeHistory,
   parseServerEvent,
   stitchLatestPage,
+  type ChatState,
 } from './chat'
 import type {
   ChatItem,
-  ChatState,
   ClientMessage,
   HistoryPage,
   ServerEvent,
@@ -39,6 +42,7 @@ export type ConnectionState =
   | 'pairing_required'
 /** 翻更早历史的结果：界面据此区分加载成功、到底、正在翻和暂时不可用。 */
 export type LoadOlderResult = 'loaded' | 'busy' | 'unavailable' | 'end'
+type RuntimeGuide = { runId: string; guideId: string; onRejected(): void }
 export type SocketLike = {
   readyState: number
   send(data: string): void
@@ -110,18 +114,6 @@ const defaultTimers: TransportTimers = {
   set: (callback, delay) => setTimeout(callback, delay),
   clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 }
-const startsTurn = (event: ServerEvent) =>
-  [
-    'content_start',
-    'content_delta',
-    'thinking',
-    'user_message_replay',
-    'permission_request',
-    'computer_use_permission_request',
-  ].includes(event.type) ||
-  (event.type === 'status' && event.state !== 'idle') ||
-  (event.type === 'session_state' && event.turnState === 'running') ||
-  (event.type === 'permission_requests_snapshot' && event.turnActive)
 
 /** A host-bound controller. It never retries a user command after a disconnect. */
 export class SessionTransport {
@@ -143,12 +135,14 @@ export class SessionTransport {
   #sessionSnapshotSeen = false
   #toolPermissionSnapshotSeen = false
   #computerUsePermissionSnapshotSeen = false
+  readonly #approvals: ApprovalHandoff
   #buffer: ServerEvent[] = []
   #pendingConfig?: Extract<
     ClientMessage,
-    { type: 'set_runtime_config' | 'set_permission_mode' }
+    { type: 'set_runtime_config' | 'set_permission_mode' | 'set_antigravity_config' }
   >
   #pendingBaseIds = new Set<string>()
+  #guide?: RuntimeGuide
   #turnBaseItems = new Map<string, ChatItem>()
   #preSubscribeHistory?: HistoryPage
   /** 订阅前那次读取已经接在已加载的历史后面（往后读），不用再拼接。 */
@@ -169,7 +163,8 @@ export class SessionTransport {
     lastSeq: number
     ackedSeq: number
     /** 续传接上后，补发到这一帧为止；之后才重发还没执行的命令。 */
-    replayUntil?: number
+    replay?: { until: number; cack: number; checkingApprovals: boolean }
+    failedApproval?: ApprovalSubmission
   }
   #streamsUnsupported = false
   #outbox = new CommandOutbox()
@@ -204,6 +199,7 @@ export class SessionTransport {
     this.#timers = options.timers ?? defaultTimers
     this.state = createChatState(options.sessionId)
     if (options.newStreamId) this.#stream = this.#freshStream()
+    this.#approvals = new ApprovalHandoff(options.client.host.id, options.sessionId)
   }
 
   start() {
@@ -234,6 +230,7 @@ export class SessionTransport {
     this.#disposed = true
     this.#generation++
     this.#cleanup()
+    this.#approvals.dispose()
     this.connection = 'offline'
     this.#holdGate(false)
   }
@@ -304,42 +301,27 @@ export class SessionTransport {
       (this.state.turnActive || pending || this.state.configPending)
     )
       return false
-    if (message.type === 'set_permission_mode' && this.state.configPending)
+    if (!runtimeAllows(this.state.antigravity, message)) return false
+    if ((message.type === 'set_permission_mode' || message.type === 'set_antigravity_config') && this.state.configPending)
       return false
     if (
       message.type === 'user_message' &&
-      (this.state.turnActive ||
+      (message.guideId !== undefined ||
+        this.state.turnActive ||
         pending ||
         this.state.configPending ||
         (!message.content.trim() && !message.attachments?.length))
     )
       return false
-    if (
-      message.type === 'permission_response' &&
-      !this.state.permissions.some((p) => p.requestId === message.requestId)
-    )
-      return false
-    if (
-      message.type === 'computer_use_permission_response' &&
-      !this.state.computerUsePermissions.some(
-        (p) => p.requestId === message.requestId
-      )
-    )
-      return false
-    if (
-      message.type === 'ask_user_question_activity' &&
-      !this.state.permissions.some(
-        (p) =>
-          p.requestId === message.requestId && p.toolName === 'AskUserQuestion'
-      )
-    )
-      return false
+    if (!this.#approvals.canSend(this.state, message)) return false
     const encoded = this.#encode(message)
     if (!encoded) return false
+    const submission = this.#approvals.submitted(message, encoded.cseq)
     try {
       this.#socket.send(encoded.text)
       if (
         message.type === 'set_runtime_config' ||
+        message.type === 'set_antigravity_config' ||
         message.type === 'set_permission_mode'
       ) {
         this.#pendingConfig = message
@@ -368,7 +350,8 @@ export class SessionTransport {
           ...appendPendingUserMessage(
             this.state,
             message.content,
-            message.attachments
+            message.attachments,
+            message.sessionReferences
           ),
           status: 'thinking',
           turnActive: true,
@@ -376,6 +359,7 @@ export class SessionTransport {
       }
       return true
     } catch {
+      if (submission && this.#stream && encoded.cseq !== undefined) this.#stream.failedApproval = submission
       this.#unsent(encoded)
       return false
     }
@@ -388,8 +372,13 @@ export class SessionTransport {
    * 服务端收到新消息会替换当前 activeTurn，若上一条还在写 SDK 之前，
    * 它会被静默丢掉，客户端却只看到一条已发送的乐观消息。
    */
-  steer(message: ClientMessage): boolean {
-    if (message.type !== 'user_message') return false
+  steer(message: ClientMessage, guide?: RuntimeGuide): boolean {
+    if (message.type !== 'user_message' || message.guideId !== undefined) return false
+    if (guide) {
+      if (this.state.antigravity?.state !== 'active' || this.state.runtimeUsage?.runId !== guide.runId ||
+          !/^[\w-]{1,128}$/.test(guide.guideId) || !runtimeAllows(this.state.antigravity, message) ||
+          this.state.items.some(item => item.guideId === guide.guideId)) return false
+    } else if (this.state.antigravity) return false
     if (
       this.#disposed ||
       this.connection !== 'ready' ||
@@ -411,17 +400,21 @@ export class SessionTransport {
       (!message.content.trim() && !message.attachments?.length)
     )
       return false
-    const encoded = this.#encode(message)
+    const encoded = this.#encode(guide ? { ...message, guideId: guide.guideId } : message)
     if (!encoded) return false
     try {
       this.#socket.send(encoded.text)
+      this.#guide = guide
+      this.#pendingBaseIds = new Set(this.state.items.map(item => item.id))
       // 先显示在消息流里；服务端回放同一段文字时会按 pending 匹配并确认，
       // 不会出现两条一样的消息。
       this.#publish(
         appendPendingUserMessage(
           this.state,
           message.content,
-          message.attachments
+          message.attachments,
+          message.sessionReferences,
+          guide?.guideId
         )
       )
       return true
@@ -578,6 +571,7 @@ export class SessionTransport {
     try {
       const stream = this.#streamsUnsupported ? undefined : this.#stream
       this.#awaitingAttach = !!stream
+      if (!this.#resuming) this.#approvals.beginStream()
       const socket = this.#createSocket(
         stream && {
           id: stream.id,
@@ -615,8 +609,10 @@ export class SessionTransport {
 
   /** 把一条连接设为会话正在用的那条。 */
   #bind(socket: SocketLike, generation: number) {
+    // 换路沿用同一代连接，旧路已排队的回调仍可能到达。
+    const current = () => this.#socket === socket && this.#valid(generation)
     socket.onopen = () => {
-      if (!this.#valid(generation)) return
+      if (!current()) return
       this.#timers.clear(this.#syncTimer)
       this.#syncTimer = this.#timers.set(() => {
         if (!this.#valid(generation) || this.connection === 'ready') return
@@ -636,9 +632,11 @@ export class SessionTransport {
       // The stream is already subscribed before taking its HTTP baseline.
       void this.#initialHistory(generation)
     }
-    socket.onmessage = ({ data }) => this.#receive(generation, data)
+    socket.onmessage = ({ data }) => {
+      if (current()) this.#receive(generation, data)
+    }
     socket.onclose = ({ code }) => {
-      if (!this.#valid(generation)) return
+      if (!current()) return
       // 换路时电脑把流交给了新连接，用 4000 关掉旧的：等新连接答复，不当断线。
       if (code === STREAM_SUPERSEDED && this.#migration) return
       this.#disconnect()
@@ -647,7 +645,7 @@ export class SessionTransport {
       if (code === 1006 || code === 1008) void this.#probeAuthorization()
     }
     socket.onerror = () => {
-      if (this.#valid(generation)) {
+      if (current()) {
         this.#disconnect()
         void this.#probeAuthorization()
       }
@@ -655,7 +653,6 @@ export class SessionTransport {
   }
 
   #receive(generation: number, data: unknown) {
-    if (!this.#valid(generation)) return
     // 任何一帧都说明连接还活着：大消息在慢网上排在 pong 前面时，不能算心跳超时。
     // 回前台的探活不在此列，它只认自己的 pong（见 #probe）。
     this.#awaitingPong = false
@@ -738,7 +735,7 @@ export class SessionTransport {
       // Keep uncertain local sends/partial output visible until server persistence catches up.
       const unfinished = this.state.items.filter(
         (item) =>
-          item.pending &&
+          (item.pending || (!!item.guideId && item.delivery === 'uncertain')) &&
           item.id.startsWith('live:') &&
           !items.some(
             (saved) =>
@@ -785,10 +782,18 @@ export class SessionTransport {
   }
 
   #applyEvent(event: ServerEvent) {
-    if (startsTurn(event) && !this.state.turnActive) {
-      this.#turnEpoch++
-      this.#captureTurnBaseline()
+    if (!this.#approvals.observe(event)) return
+    const guide = this.#guide
+    if (event.type === 'error' && event.guideId) {
+      if (event.guideId !== guide?.guideId) return
+      const next = chatReducer(this.state, event)
+      this.#guide = undefined
+      if (next === this.state) return
+      this.#publish(next)
+      if (!next.items.some(item => item.guideId === event.guideId)) guide.onRejected()
+      return
     }
+    if (event.type === 'user_message_replay' && event.guideId === guide?.guideId) this.#guide = undefined
     const pending = this.#pendingConfig
     const runtimeAck =
       pending?.type === 'set_runtime_config' &&
@@ -800,15 +805,36 @@ export class SessionTransport {
       pending?.type === 'set_permission_mode' &&
       event.type === 'permission_mode_changed' &&
       event.mode === pending.mode
-    if (runtimeAck || modeAck || event.type === 'error')
+    const wasActive = this.state.turnActive
+    let next = chatReducer(this.state, event)
+    const agyAck = event.type === 'antigravity_session' && next !== this.state &&
+      (event.configStatus === 'failed' || (pending?.type === 'set_antigravity_config' &&
+        (event.configStatus === 'deferred' ||
+          next.antigravity?.configuration?.[pending.key]?.current === pending.value)))
+    if (pending && (runtimeAck || modeAck || agyAck || runtimeTarget(next) !== runtimeTarget(this.state) ||
+        (event.type === 'error' && !event.requestId))) {
       this.#clearConfigPending()
-    this.#publish(chatReducer(this.state, event))
+      next = { ...next, configPending: false }
+    }
+    if (!wasActive && next.turnActive) {
+      this.#turnEpoch++
+      this.#captureTurnBaseline()
+    }
+    this.#publish(next)
     this.#collapseInitialOverlap()
     if (event.type === 'error' && event.requestId && event.permissionType && this.#socket?.readyState === 1) {
-      try { this.#socket.send(JSON.stringify({ type: 'sync_state' })) }
-      catch (error) { this.#report(error) }
+      if (this.#replaying()) {
+        // 补发里可能紧跟着终态或快照，收完再统一查询。
+        if (event.permissionType === 'tool') this.#toolPermissionSnapshotSeen = false
+      } else {
+        try { this.#socket.send(JSON.stringify({ type: 'sync_state' })) }
+        catch (error) { this.#report(error) }
+      }
     }
-    if (event.type === 'message_complete') this.#scheduleReconcile()
+    // A stopped turn can finish with idle alone after its final tool results are persisted.
+    if (event.type === 'message_complete' || (wasActive && event.type === 'status' && event.state === 'idle')) {
+      this.#scheduleReconcile()
+    }
   }
 
   #maybeReady() {
@@ -1313,7 +1339,7 @@ export class SessionTransport {
   }
   #encode(message: ClientMessage): { text: string; cseq?: number } | undefined {
     const frame: { text: string; cseq?: number } = this.#streamActive()
-      ? this.#outbox.encode(message) : { text: JSON.stringify(message) }
+      ? this.#outbox.encode(message, runtimeTarget(this.state)) : { text: JSON.stringify(message) }
     try {
       validateEncodedMessageSize(frame.text, this.#options.client.host.auth)
       return frame
@@ -1336,7 +1362,7 @@ export class SessionTransport {
   }
   /** 续传或换路接上后，补发还没收完：新命令不能抢在断线前没执行的命令前面。 */
   #replaying() {
-    return this.#stream?.replayUntil !== undefined
+    return this.#stream?.replay !== undefined
   }
   /** 离开或重新对齐前告诉电脑这条流不用再留（套接字已断就让它自己过期）。 */
   #endStream() {
@@ -1400,10 +1426,29 @@ export class SessionTransport {
     // 换路时旧连接可能已经收到比请求时更新的帧，补发里重复的按帧号丢掉。
     stream.lastSeq = Math.max(stream.lastSeq, attached.next - 1)
     stream.ackedSeq = attached.next - 1
-    stream.replayUntil = attached.last
+    stream.replay = { until: attached.last, cack: attached.cack, checkingApprovals: false }
+    // 收到命令不等于执行端已作出决定。补发里有待办快照时可以直接用它核对。
+    this.#toolPermissionSnapshotSeen = !this.#approvals.awaitingToolResult(this.state, attached.cack)
     this.#outbox.acknowledge(attached.cack)
     this.#finishReplay()
   }
+
+  #releaseExhaustedApproval(message: ClientMessage, cseq: number, cack: number) {
+    if (message.type !== 'permission_response' && message.type !== 'computer_use_permission_response') return
+    const kind = message.type === 'permission_response' ? 'tool' : 'computer_use'
+    const { requestId } = message
+    if (!this.#approvals.releaseUndelivered(kind, requestId, cseq, cack)) return
+    // 只有队首工具卡持有组件内的已提交状态，其他请求不能覆盖它的重试信号。
+    if (kind !== 'tool' || this.state.permissions[0]?.requestId !== requestId) return
+    this.#publish({
+      ...this.state,
+      error: {
+        code: 'APPROVAL_NOT_DELIVERED', message: '电脑未收到这次审批，请重新选择。',
+        requestId, permissionType: kind, approvalOutcome: 'rejected',
+      },
+    })
+  }
+
   /**
    * 补发收完后，把断线前发出、电脑还没执行的命令按原编号、原顺序再发一次（电脑会去重），
    * 之后才就绪、才放行新命令。补发里已经处理掉的决定（别的设备批了、超时了）不再发；
@@ -1412,22 +1457,56 @@ export class SessionTransport {
   #finishReplay() {
     const stream = this.#stream
     if (
-      !stream ||
-      stream.replayUntil === undefined ||
-      stream.lastSeq < stream.replayUntil ||
+      !stream?.replay ||
+      stream.lastSeq < stream.replay.until ||
       this.#socket?.readyState !== 1
     )
       return
-    stream.replayUntil = undefined
+    if (stream.replay.checkingApprovals && (!this.#toolPermissionSnapshotSeen || !this.#computerUsePermissionSnapshotSeen))
+      return
+    const queued = this.#outbox.unacknowledged(0)
+    if (!stream.replay.checkingApprovals) {
+      // Computer Use 超时可能只从电脑的待办表移除。写入抛错时也要等本次查询的快照。
+      const checkTools = stream.failedApproval?.kind === 'tool' ||
+        (!this.#toolPermissionSnapshotSeen && this.state.permissions.length > 0) ||
+        queued.some(item => item.resends >= MAX_COMMAND_RESENDS && item.message.type === 'permission_response' &&
+          this.#approvals.canSend(this.state, item.message, item.cseq))
+      const checkComputerUse = this.state.computerUsePermissions.length > 0
+      if (checkTools || checkComputerUse) {
+        stream.replay.checkingApprovals = true
+        this.#toolPermissionSnapshotSeen = !checkTools
+        this.#computerUsePermissionSnapshotSeen = !checkComputerUse
+        try { this.#socket.send(JSON.stringify({ type: 'sync_state' })) }
+        catch { this.#disconnect() }
+        return
+      }
+    }
+    const { cack } = stream.replay
+    const failed = stream.failedApproval
+    if (failed?.cseq !== undefined) this.#approvals.releaseUndelivered(failed.kind, failed.requestId, failed.cseq, cack)
+    stream.failedApproval = undefined
+    stream.replay = undefined
     let undelivered = false
-    for (const item of this.#outbox.unacknowledged(0)) {
-      if (!this.#stillWanted(item.message)) {
+    for (const item of queued) {
+      // A run can span several turns. Even an unacknowledged guide may already have missed its turn.
+      if (item.message.type === 'user_message' && item.message.guideId) {
+        this.#outbox.drop(item.cseq)
+        if (this.#guide?.guideId === item.message.guideId) undelivered = true
+        continue
+      }
+      if (item.target !== runtimeTarget(this.state) || !runtimeAllows(this.state.antigravity, item.message)) {
+        this.#outbox.drop(item.cseq)
+        if (item.message.type === 'user_message') undelivered = true
+        continue
+      }
+      if (!this.#approvals.canSend(this.state, item.message, item.cseq)) {
         this.#outbox.drop(item.cseq)
         continue
       }
       if (item.resends >= MAX_COMMAND_RESENDS) {
         this.#outbox.drop(item.cseq)
         if (item.message.type === 'user_message') undelivered = true
+        else this.#releaseExhaustedApproval(item.message, item.cseq, cack)
         continue
       }
       try {
@@ -1476,7 +1555,7 @@ export class SessionTransport {
       !this.#streamActive() ||
       !stream?.synced ||
       !stream.epoch ||
-      stream.replayUntil !== undefined ||
+      stream.replay !== undefined ||
       this.#socket?.readyState !== 1
     )
       return false
@@ -1554,13 +1633,6 @@ export class SessionTransport {
     this.#timers.clear(migration.timer)
     retire(migration.socket)
   }
-  #stillWanted(message: ClientMessage) {
-    if (message.type === 'permission_response' || message.type === 'ask_user_question_activity')
-      return this.state.permissions.some((item) => item.requestId === message.requestId)
-    if (message.type === 'computer_use_permission_response')
-      return this.state.computerUsePermissions.some((item) => item.requestId === message.requestId)
-    return true
-  }
   #report(error: unknown) {
     this.#options.onError(
       error instanceof Error ? error : new Error('会话同步失败')
@@ -1580,7 +1652,10 @@ function retire(socket: SocketLike) {
 function equivalent(a: ChatItem, b: ChatItem) {
   return (
     a.type === b.type &&
+    !(b.guideId && b.awaitingReplay) &&
+    (!a.sourceMessageId || !b.sourceMessageId || a.sourceMessageId === b.sourceMessageId) &&
     a.text === b.text &&
+    sameReferences(a.sessionReferences, b.sessionReferences) &&
     (a.type !== 'tool' || a.toolUseId === b.toolUseId) &&
     ((!a.attachments?.length && !b.attachments?.length) || sameMaterials(a, b))
   )
@@ -1611,6 +1686,8 @@ function endsWithItems(items: ChatItem[], suffix: ChatItem[]) {
 function compatiblePrefix(saved: ChatItem, live: ChatItem) {
   if (
     saved.type !== live.type ||
+    (saved.sourceMessageId && live.sourceMessageId && saved.sourceMessageId !== live.sourceMessageId) ||
+    !sameReferences(saved.sessionReferences, live.sessionReferences) ||
     (saved.type === 'tool' && saved.toolUseId !== live.toolUseId)
   )
     return false

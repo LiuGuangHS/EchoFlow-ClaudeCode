@@ -38,8 +38,8 @@ export type ViewportWindow = {
   scrollX: number
   scrollY: number
   scrollTo(x: number, y: number): void
-  addEventListener(type: 'scroll', listener: () => void): void
-  removeEventListener(type: 'scroll', listener: () => void): void
+  addEventListener(type: 'scroll' | 'focusout', listener: () => void): void
+  removeEventListener(type: 'scroll' | 'focusout', listener: () => void): void
 }
 
 /** 焦点在应用自己（index.html 的 #root）里，而不是挂在 body 上的弹层里。 */
@@ -75,6 +75,13 @@ export function watchWebViewport(win: ViewportWindow) {
   viewport?.addEventListener('resize', sync)
   viewport?.addEventListener('scroll', sync)
   win.addEventListener('scroll', sync)
+  let settled: ReturnType<typeof setTimeout> | undefined
+  const focusOut = () => {
+    sync()
+    clearTimeout(settled)
+    settled = setTimeout(sync, 350)
+  }
+  win.addEventListener('focusout', focusOut)
   sync()
   return {
     subscribe(listener: Listener) {
@@ -88,6 +95,8 @@ export function watchWebViewport(win: ViewportWindow) {
       viewport?.removeEventListener('resize', sync)
       viewport?.removeEventListener('scroll', sync)
       win.removeEventListener('scroll', sync)
+      win.removeEventListener('focusout', focusOut)
+      clearTimeout(settled)
       listeners.clear()
     },
   }

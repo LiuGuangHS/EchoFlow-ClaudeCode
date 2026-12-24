@@ -1,7 +1,8 @@
-import { useContext, useEffect, useMemo, useState } from 'react'
+import { useContext, useEffect, useState } from 'react'
 import { Image, Keyboard, Pressable, View } from 'react-native'
 import type { ToolImageVariant } from '../../core/client'
 import type { ToolImage } from '../../core/types'
+import type { ToolImageLoader } from '../../core/toolImages'
 import { Text } from '../Text'
 import { Icon, Spinner, useColors } from '../kit'
 import { ImagePreview } from './ImagePreview'
@@ -20,15 +21,15 @@ function tileWidth(image: ToolImage) {
 function useToolImageUri(image: ToolImage, variant: ToolImageVariant) {
   const loader = useContext(ToolImageLoaderContext)
   const ready = loader?.peek(image, variant)
-  const [loaded, setLoaded] = useState<{ key: string; uri?: string; failed: boolean }>()
+  const [loaded, setLoaded] = useState<{ key: string; loader: ToolImageLoader; uri?: string; failed: boolean }>()
   const [attempt, setAttempt] = useState(0)
-  const key = `${variant}\n${image.url ?? image.data?.length ?? ''}\n${attempt}`
+  const key = `${variant}\n${image.workspacePath ?? image.url ?? image.data?.length ?? ''}\n${attempt}`
   useEffect(() => {
     if (ready || !loader) return
     let live = true
     loader.load(image, variant).then(
-      (uri) => live && setLoaded({ key, uri, failed: false }),
-      () => live && setLoaded({ key, failed: true })
+      (uri) => live && setLoaded({ key, loader, uri, failed: false }),
+      () => live && setLoaded({ key, loader, failed: true })
     )
     return () => {
       live = false
@@ -36,7 +37,7 @@ function useToolImageUri(image: ToolImage, variant: ToolImageVariant) {
     // `key` covers the image identity, the variant and retries.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, ready, loader])
-  const current = loaded?.key === key ? loaded : undefined
+  const current = loaded?.key === key && loaded.loader === loader ? loaded : undefined
   return {
     uri: ready ?? current?.uri,
     // Without a connected computer there is nothing to download from.
@@ -87,67 +88,48 @@ function Tile({ image, label, onOpen }: { image: ToolImage; label: string; onOpe
 /** Thumbnails of tool-produced images (a Read of a screenshot), tap to view full screen. */
 export function ToolImageStrip({ images }: { images: NamedToolImage[] }) {
   const colors = useColors()
-  const [preview, setPreview] = useState<number | null>(null)
+  const loader = useContext(ToolImageLoaderContext)
+  const [preview, setPreview] = useState<{ loader: ToolImageLoader; images: NamedToolImage[]; index: number }>()
+  const open = (index: number) => {
+    if (loader) setPreview({ loader, images, index })
+  }
+  useEffect(() => () => setPreview(undefined), [loader])
   if (!images.length) return null
   const shown = images.slice(0, STRIP_LIMIT)
   const rest = images.length - shown.length
   return (
     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4, marginBottom: 6 }}>
       {shown.map(({ image, name }, index) => (
-        <Tile key={`${image.url ?? 'inline'}:${index}`} image={image} label={name} onOpen={() => setPreview(index)} />
+        <Tile key={`${image.workspacePath ?? image.url ?? 'inline'}:${index}`} image={image} label={name} onOpen={() => open(index)} />
       ))}
       {rest > 0 ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`查看其余 ${rest} 张图片`}
-          onPress={() => setPreview(STRIP_LIMIT)}
+          onPress={() => open(STRIP_LIMIT)}
           style={{ height: TILE_HEIGHT, minWidth: 64, borderRadius: 10, backgroundColor: colors.fill, alignItems: 'center', justifyContent: 'center' }}
         >
           <Text style={{ fontSize: 14, color: colors.ink2 }}>+{rest}</Text>
         </Pressable>
       ) : null}
-      {preview !== null ? (
-        <ToolImagePreview images={images} initialIndex={preview} onClose={() => setPreview(null)} />
+      {preview && preview.loader === loader ? (
+        <ToolImagePreview images={preview.images} initialIndex={preview.index} onClose={() => setPreview(undefined)} />
       ) : null}
     </View>
   )
 }
 
-/**
- * Opens on the thumbnail that is already on screen and swaps in each original
- * as it arrives, starting with the one that was tapped.
- */
+/** Keep stable gallery indices while loading only the selected original. */
 function ToolImagePreview({ images, initialIndex, onClose }: { images: NamedToolImage[]; initialIndex: number; onClose(): void }) {
   const loader = useContext(ToolImageLoaderContext)
-  const [originals, setOriginals] = useState<Record<number, string>>({})
-  useEffect(() => {
-    if (!loader) return
-    let live = true
-    const order = [initialIndex, ...images.map((_, index) => index).filter((index) => index !== initialIndex)]
-    void (async () => {
-      for (const index of order) {
-        try {
-          const uri = await loader.load(images[index]!.image, 'full')
-          if (!live) return
-          setOriginals((previous) => ({ ...previous, [index]: uri }))
-        } catch {
-          // The thumbnail stays; the viewer offers its own retry.
-        }
-      }
-    })()
-    return () => {
-      live = false
-    }
-  }, [images, initialIndex, loader])
-  const preview = useMemo(
-    () =>
-      images.flatMap(({ image, name }, index): PreviewImage[] => {
-        const uri = originals[index] ?? loader?.peek(image, 'full') ?? loader?.peek(image, 'thumb')
-        return uri ? [{ id: `${image.url ?? 'inline'}:${index}`, name, uri, attachmentIndex: index }] : []
-      }),
-    [images, loader, originals]
-  )
-  const start = Math.max(0, preview.findIndex((image) => image.attachmentIndex === initialIndex))
-  if (!preview.length) return null
-  return <ImagePreview images={preview} initialIndex={start} onClose={onClose} />
+  const [selected, setSelected] = useState(initialIndex)
+  const full = useToolImageUri(images[selected]!.image, 'full')
+  const preview = images.map(({ image, name }, index): PreviewImage => ({
+    id: `${image.workspacePath ?? image.url ?? 'inline'}:${index}`,
+    name,
+    uri: (selected === index ? full.uri : loader?.peek(image, 'full')) ?? loader?.peek(image, 'thumb') ?? '',
+    attachmentIndex: index,
+  }))
+  return <ImagePreview images={preview} initialIndex={initialIndex} onClose={onClose}
+    onIndexChange={setSelected} retryDownload={full.failed ? full.retry : undefined} />
 }

@@ -7,6 +7,12 @@ import {
 } from './preferences'
 
 describe('mobile preferences forward migration', () => {
+  test('screen wake stays opt-in on old phones and malformed changes leave the saved source intact', () => {
+    const previous = migratePreferences('{"version":1,"extra":2}')
+    expect(previous.keepAwake).toBe(false)
+    expect(migratePreferences(JSON.stringify({ ...previous, keepAwake: true }))).toMatchObject({ keepAwake: true, extra: 2 })
+    expect(() => migratePreferences('{"keepAwake":"true"}')).toThrow()
+  })
   test('upgrades initial settings without losing future fields or changing consent', () => {
     const migrated = migratePreferences(
       JSON.stringify({

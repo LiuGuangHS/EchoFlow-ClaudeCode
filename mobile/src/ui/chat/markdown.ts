@@ -259,17 +259,90 @@ export function fitColumnWidths(natural: number[], available: number): number[] 
   return roundToTotal(widths, available)
 }
 
-export type InlineSegment = { type: 'text' | 'bold' | 'code'; text: string }
+export type InlineSegment =
+  | { type: 'text' | 'bold' | 'code'; text: string }
+  | { type: 'link' | 'image'; text: string; href: string }
+
+/** Find the matching close, allowing paths with spaces in angle brackets and balanced URL parentheses. */
+function destination(text: string, start: number) {
+  const angle = text[start] === '<'
+  let depth = 0
+  for (let i = start; i < Math.min(start + 4096, text.length); i++) {
+    const char = text[i]
+    if (char === '\n' || char === '\r') return
+    if (angle) {
+      if (char === '>') {
+        if (text[i + 1] === ')' && i > start + 1) return { href: text.slice(start + 1, i), end: i + 2 }
+        return
+      }
+    } else if (char === '(') depth++
+    else if (char === ')' && depth-- === 0) {
+      const href = text.slice(start, i).trim()
+      if (href) return { href, end: i + 1 }
+      return
+    }
+  }
+}
 
 export function parseInline(text: string): InlineSegment[] {
-  return text
-    .split(/(\*\*[^*\n]+\*\*|`[^`\n]+`)/g)
-    .filter(Boolean)
-    .map((segment) =>
-      segment.startsWith('**') && segment.endsWith('**') && segment.length > 4
-        ? { type: 'bold', text: segment.slice(2, -2) }
-        : segment.startsWith('`') && segment.endsWith('`') && segment.length > 2
-          ? { type: 'code', text: segment.slice(1, -1) }
-          : { type: 'text', text: segment }
-    )
+  const parts: InlineSegment[] = []
+  const token = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|(!?)\[([^\[\]\n]*)\]\(/g
+  let cursor = 0
+  let match
+  while ((match = token.exec(text))) {
+    if (text[match.index - 1] === '\\') continue
+    let part: InlineSegment
+    if (match[1]) part = { type: 'code', text: match[1] }
+    else if (match[2]) part = { type: 'bold', text: match[2] }
+    else {
+      const link = destination(text, token.lastIndex)
+      if (!link) continue
+      part = { type: match[3] ? 'image' : 'link', text: match[4]!, href: link.href }
+      token.lastIndex = link.end
+    }
+    if (match.index > cursor) parts.push({ type: 'text', text: text.slice(cursor, match.index) })
+    parts.push(part)
+    cursor = token.lastIndex
+  }
+  if (cursor < text.length) parts.push({ type: 'text', text: text.slice(cursor) })
+  return parts
+}
+
+type Target = { kind: 'file'; path: string } | { kind: 'external'; url: string }
+
+/** File links are always opened with a session-relative path, never a phone filesystem URI. */
+export function markdownTarget(href: string, workDir?: string | null): Target | null {
+  if (!href || href.length > 4096 || /[\x00-\x1f\x7f]/.test(href)) return null
+  let path: string
+  try {
+    if (/^(?:https?:\/\/|mailto:)/i.test(href)) {
+      if (/%(?:0a|0d|00)/i.test(href) || href.includes('\\')) return null
+      const url = new URL(href)
+      if (url.username || url.password || (url.protocol === 'mailto:' && !url.pathname)) return null
+      return { kind: 'external', url: href }
+    }
+    path = decodeURIComponent(href.split(/[?#]/, 1)[0]!).replace(/\\/g, '/')
+  } catch {
+    return null
+  }
+  if (/^file:\/\/\//i.test(path)) path = path.slice(7).replace(/^\/(?=[a-z]:\/)/i, '')
+  if (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:\//i.test(path) && !/^[\w-]+\.\w+:\d+(?::\d+)?$/.test(path)) return null
+  path = path.replace(/:\d+(?::\d+)?$/, '')
+  if (/[\x00-\x1f\x7f]/.test(path) || path.startsWith('//') || path.split('/').includes('..')) return null
+  const root = workDir?.replace(/\\/g, '/').replace(/\/+$/, '')
+  if (path.startsWith('~/')) {
+    const home = root?.match(/^(?:\/(?:home|Users)|[a-z]:\/Users)\/[^/]+/i)?.[0]
+    if (!home) return null
+    path = home + path.slice(1)
+  }
+  if (path.startsWith('/') || /^[a-z]:\//i.test(path)) {
+    if (root === undefined || !workDir) return null
+    const prefix = root + '/'
+    const windows = /^[a-z]:\//i.test(prefix)
+    if (windows ? !path.toLowerCase().startsWith(prefix.toLowerCase()) : !path.startsWith(prefix)) return null
+    path = path.slice(prefix.length)
+  }
+  path = path.split('/').filter(part => part && part !== '.').join('/')
+  if (!path || path.includes(':') || path.startsWith('~')) return null
+  return { kind: 'file', path }
 }

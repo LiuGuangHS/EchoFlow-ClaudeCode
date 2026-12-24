@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { ApiError, type ApiClient } from './client'
+import { notificationPermissionResponse } from './chatActions'
+import { routeNotificationResponse } from './notifications'
 import {
   SessionTransport,
   type ConnectionState,
@@ -97,8 +99,8 @@ class FakeSocket implements SocketLike {
     this.frame(seq + 2, { type: 'session_state', turnState: 'idle', activeBackgroundTaskIds: [] })
     return seq + 3
   }
-  snapshots() {
-    this.receive({ type: 'connected', sessionId: 'session' })
+  snapshots(sessionId = 'session') {
+    this.receive({ type: 'connected', sessionId })
     this.receive({
       type: 'permission_requests_snapshot',
       toolRequestIds: [],
@@ -153,6 +155,8 @@ function harness(
     verify?: ApiClient['verify']
     gate?: { hold(): () => void }
     streams?: boolean
+    hostId?: string
+    sessionId?: string
   } = {}
 ) {
   let streamCount = 0
@@ -166,9 +170,9 @@ function harness(
   let historyCalls = 0
   const client = {
     host: {
-      id: 'a',
+      id: extra.hostId ?? 'a',
       name: 'A',
-      url: 'http://192.168.1.1:3456',
+      url: extra.hostId === 'b' ? 'http://192.168.1.2:3456' : 'http://192.168.1.1:3456',
       auth: 'lan' as const,
     },
     history: ((...args) => {
@@ -187,7 +191,7 @@ function harness(
   const transport = new SessionTransport({
     client,
     credential: 'fake-token',
-    sessionId: 'session',
+    sessionId: extra.sessionId ?? 'session',
     platform: 'native',
     timers,
     clock: () => timers.now + skew,
@@ -225,14 +229,492 @@ function harness(
       await flush()
       const socket = sockets.at(-1)!
       socket.open()
-      socket.snapshots()
+      socket.snapshots(extra.sessionId)
       await flush()
       return socket
     },
   }
 }
 
+const runtimeToolStart = {
+  type: 'runtime_turn',
+  runtime: {
+    sessionId: 'session', runId: 'run', turnId: 'turn', origin: 'user',
+    eventId: 'start', seq: 2, at: 100, source: 'engine', kind: 'tool.started',
+    toolCallId: 'native', toolUseId: 'tool', toolName: 'Check',
+  },
+} as const
+const toolUse = {
+  type: 'tool_use_complete', toolUseId: 'tool', toolName: 'Check', input: {},
+} as const
+const toolResult = {
+  type: 'tool_result', toolUseId: 'tool', content: 'done', isError: false,
+} as const
+const toolRequest = { type: 'permission_request', requestId: 'same', toolName: 'Read', input: {} } as const
+const allow = { type: 'permission_response', requestId: 'same', allowed: true } as const
+const emptyApprovals = {
+  type: 'permission_requests_snapshot' as const, toolRequestIds: [], computerUseRequestIds: [], turnActive: false,
+}
+const computerRequest: ServerEvent = {
+  type: 'computer_use_permission_request', requestId: 'same',
+  request: { requestId: 'same', reason: 'Check', apps: [], requestedFlags: {}, screenshotFiltering: 'native' },
+}
+const denyComputer: ClientMessage = {
+  type: 'computer_use_permission_response', requestId: 'same',
+  response: {
+    granted: [], denied: [], userConsented: false,
+    flags: { clipboardRead: false, clipboardWrite: false, systemKeyCombos: false },
+  },
+}
+
+describe('approval handoff', () => {
+  const rejected = {
+    type: 'error', code: 'MIGRATION_IN_PROGRESS', message: 'retry',
+    requestId: 'same', permissionType: 'tool', approvalOutcome: 'rejected',
+  } as const
+
+  test('a delayed opening snapshot cannot settle a later submission from another page', async () => {
+    const pendingHistory = deferred<HistoryPage>()
+    const sender = harness()
+    const opened = harness(async () => pendingHistory.promise)
+    try {
+      const first = await sender.ready()
+      const second = opened.sockets[0]!
+      second.open()
+      second.snapshots()
+      first.receive(toolRequest)
+      second.receive(toolRequest)
+      expect(sender.transport.send(allow)).toBe(true)
+      sender.transport.dispose()
+      pendingHistory.resolve(history())
+      await flush()
+      expect(opened.transport.connection).toBe('ready')
+      expect(opened.transport.state.permissions).toEqual([toolRequest])
+      expect(opened.transport.send(allow)).toBe(false)
+      second.receive(rejected)
+      expect(opened.transport.send(allow)).toBe(true)
+      second.receive(emptyApprovals)
+    } finally {
+      sender.transport.dispose()
+      opened.transport.dispose()
+    }
+  })
+
+  test('submission capacity never evicts unknown results and is reclaimed by the owner', async () => {
+    const open = () => harness(undefined, undefined, undefined, { hostId: 'capacity' })
+    const page = open()
+    const ids: string[] = []
+    try {
+      const socket = await page.ready()
+      for (let i = 0; i < 1100; i++) {
+        const requestId = 'waiting-' + i
+        socket.receive({ ...toolRequest, requestId })
+        if (!page.transport.send({ ...allow, requestId })) break
+        ids.push(requestId)
+      }
+      expect(ids.length).toBeGreaterThan(1)
+      expect(ids.length).toBeLessThan(1100)
+    } finally { page.transport.dispose() }
+
+    const reopened = open()
+    try {
+      await flush()
+      const socket = reopened.sockets[0]!
+      socket.open()
+      socket.receive({ type: 'connected', sessionId: 'session' })
+      socket.receive({ ...toolRequest, requestId: ids[0]! })
+      socket.receive(toolRequest)
+      socket.receive({ ...emptyApprovals, toolRequestIds: [...ids, 'same'], turnActive: true })
+      socket.receive({ type: 'session_state', turnState: 'running' })
+      await flush()
+      expect(reopened.transport.connection).toBe('ready')
+      expect(reopened.transport.send(allow)).toBe(false)
+      socket.receive({ type: 'permission_resolved', requestId: ids.at(-1)!, permissionType: 'tool' })
+      expect(reopened.transport.send({ ...allow, requestId: ids[0]! })).toBe(false)
+      expect(reopened.transport.send(allow)).toBe(true)
+      expect(socket.sent.slice(1)).toEqual([allow])
+    } finally {
+      reopened.sockets.at(-1)?.receive(emptyApprovals)
+      reopened.transport.dispose()
+    }
+  })
+
+  test.each(['submitted', 'uncertain'])('retains the %s decision when the last page disconnects and reopens', async outcome => {
+    const open = () => harness(undefined, undefined, undefined, { hostId: 'reopen-' + outcome })
+    const first = open()
+    try {
+      const socket = await first.ready()
+      socket.receive(toolRequest)
+      socket.receive(computerRequest)
+      expect(first.transport.send(allow)).toBe(true)
+      expect(first.transport.send(denyComputer)).toBe(true)
+      if (outcome === 'uncertain') socket.receive({ ...rejected, approvalOutcome: 'uncertain' })
+      socket.drop(1001)
+    } finally { first.transport.dispose() }
+
+    const reopened = open()
+    try {
+      await flush()
+      const socket = reopened.sockets[0]!
+      socket.open()
+      socket.receive({ type: 'connected', sessionId: 'session' })
+      socket.receive(toolRequest)
+      socket.receive(computerRequest)
+      socket.receive({ type: 'permission_requests_snapshot', toolRequestIds: ['same'], computerUseRequestIds: ['same'], turnActive: true })
+      socket.receive({ type: 'session_state', turnState: 'running' })
+      await flush()
+      expect(reopened.transport.connection).toBe('ready')
+      if (outcome === 'uncertain') socket.receive(rejected)
+      const notification = notificationPermissionResponse(reopened.transport.state, 'deny', 'same')
+      expect(reopened.transport.send(notification!)).toBe(false)
+      expect(reopened.transport.send(denyComputer)).toBe(false)
+      expect(socket.sent).toEqual([{ type: 'sync_state' }])
+      socket.receive({ type: 'permission_resolved', requestId: 'same', permissionType: 'tool' })
+      socket.receive(emptyApprovals)
+      socket.receive(toolRequest)
+      socket.receive(computerRequest)
+      expect(reopened.transport.state).toMatchObject({ permissions: [], computerUsePermissions: [] })
+    } finally { reopened.transport.dispose() }
+  })
+
+  test.each([0, 2])('a surviving page associates broadcast rejections after %i earlier retries by the closed page', async retries => {
+    const open = () => harness(undefined, undefined, undefined, { hostId: 'broadcast-' + retries })
+    const sender = open()
+    const survivor = open()
+    try {
+      const [a, b] = await Promise.all([sender.ready(), survivor.ready()])
+      a.receive(toolRequest)
+      b.receive(toolRequest)
+      expect(sender.transport.send(allow)).toBe(true)
+      for (let i = 0; i < retries; i++) {
+        a.receive(rejected)
+        expect(sender.transport.send(allow)).toBe(true)
+      }
+      sender.transport.dispose()
+      for (let i = 0; i < retries; i++) {
+        b.receive(rejected)
+        b.receive(toolRequest)
+        expect(survivor.transport.send(allow)).toBe(false)
+      }
+      b.receive(rejected)
+      expect(survivor.transport.state.error).toMatchObject({ requestId: 'same', approvalOutcome: 'rejected' })
+      expect(survivor.transport.send({ ...allow, allowed: false })).toBe(true)
+      expect(b.sent.filter(frame => frame.type === 'permission_response')).toEqual([{ ...allow, allowed: false }])
+      b.receive({ type: 'permission_resolved', requestId: 'same', permissionType: 'tool' })
+    } finally {
+      sender.transport.dispose()
+      survivor.transport.dispose()
+    }
+  })
+
+  test('a page retrying the decision ignores the previous rejection still on its own wire', async () => {
+    const open = () => harness(undefined, undefined, undefined, { hostId: 'reverse-order' })
+    const sender = open()
+    const retry = open()
+    try {
+      const [a, b] = await Promise.all([sender.ready(), retry.ready()])
+      a.receive(toolRequest)
+      b.receive(toolRequest)
+      expect(sender.transport.send(allow)).toBe(true)
+      a.receive(rejected)
+      expect(retry.transport.send(allow)).toBe(true)
+      b.receive(rejected)
+      expect(retry.transport.send(allow)).toBe(false)
+      expect(retry.transport.state.error).toBeUndefined()
+      b.receive(rejected)
+      expect(retry.transport.send(allow)).toBe(true)
+      a.receive(rejected)
+      expect(sender.transport.send(allow)).toBe(false)
+      b.receive({ type: 'permission_resolved', requestId: 'same', permissionType: 'tool' })
+    } finally {
+      sender.transport.dispose()
+      retry.transport.dispose()
+    }
+  })
+
+  test('a previous rejection still in transit from a desktop decision cannot release the first mobile submission', async () => {
+    const first = harness()
+    const second = harness()
+    try {
+      const [a, b] = await Promise.all([first.ready(), second.ready()])
+      a.receive(toolRequest)
+      b.receive(toolRequest)
+      a.receive(rejected)
+      expect(first.transport.send(allow)).toBe(true)
+      b.receive(rejected)
+      expect(second.transport.send(allow)).toBe(false)
+      expect(second.transport.state.error).toBeUndefined()
+      b.receive(rejected)
+      expect(second.transport.send(allow)).toBe(true)
+    } finally {
+      second.sockets.at(-1)?.receive(emptyApprovals)
+      first.transport.dispose()
+      second.transport.dispose()
+    }
+  })
+
+  test('a notification and an open page share one decision per host, session and approval type', async () => {
+    const page = harness()
+    const notification = harness()
+    const other = harness(undefined, undefined, undefined, { hostId: 'b' })
+    const child = harness(undefined, undefined, undefined, { sessionId: 'child' })
+    try {
+      const [first, opened, second, childSocket] = await Promise.all([
+        page.ready(), notification.ready(), other.ready(), child.ready(),
+      ])
+      expect(new URL(first.url).host).toBe(new URL(opened.url).host)
+      expect(new URL(second.url).host).not.toBe(new URL(opened.url).host)
+      expect(new URL(childSocket.url).pathname).not.toBe(new URL(opened.url).pathname)
+      for (const socket of [first, opened, second, childSocket]) socket.receive(toolRequest)
+      first.receive(computerRequest)
+      const data = { hostId: 'a', sessionId: 'session', requestId: 'same' }
+      expect(routeNotificationResponse({
+        notification: { request: { identifier: 'tap', content: { data } } }, actionIdentifier: 'allow',
+      }, {
+        ready: true, hostIds: new Set(['a', 'b']), handled: new Set(),
+        open: target => {
+          expect(target).toEqual({ ...data, action: 'allow' })
+          const response = notificationPermissionResponse(notification.transport.state, target.action, target.requestId)
+          expect(notification.transport.send(response!)).toBe(true)
+        },
+      })).toBe(true)
+      expect(page.transport.send({ ...allow, allowed: false })).toBe(false)
+      expect(page.transport.send(denyComputer)).toBe(true)
+      expect(page.transport.send(denyComputer)).toBe(false)
+      expect(other.transport.send(allow)).toBe(true)
+      expect(child.transport.send(allow)).toBe(true)
+      expect(first.sent.slice(1)).toEqual([denyComputer])
+      expect(opened.sent.slice(1)).toEqual([allow])
+      expect(second.sent.slice(1)).toEqual([allow])
+      expect(childSocket.sent.slice(1)).toEqual([allow])
+      for (const socket of [first, opened, second, childSocket]) socket.receive(emptyApprovals)
+    } finally {
+      for (const h of [page, notification, other, child]) h.transport.dispose()
+    }
+  })
+
+  test('a late rejection broadcast to another page cannot unlock the next submission', async () => {
+    const page = harness()
+    const other = harness()
+    try {
+      const [first, second] = await Promise.all([page.ready(), other.ready()])
+      first.receive(toolRequest)
+      second.receive(toolRequest)
+      expect(page.transport.send(allow)).toBe(true)
+      first.receive(rejected)
+      expect(page.transport.send({ ...allow, allowed: false })).toBe(true)
+      second.receive(rejected)
+      expect(other.transport.send(allow)).toBe(false)
+      expect(page.transport.send(allow)).toBe(false)
+      first.receive(emptyApprovals)
+    } finally {
+      page.transport.dispose()
+      other.transport.dispose()
+    }
+  })
+
+  test('a legacy resync keeps an uncertain approval locked while a worker can still ask again', async () => {
+    const h = harness()
+    try {
+      const first = await h.ready()
+      first.receive(toolRequest)
+      expect(h.transport.send(allow)).toBe(true)
+      first.receive({ type: 'error', code: 'UNKNOWN', message: 'check', requestId: 'same', permissionType: 'tool' })
+      h.transport.reconnect()
+      await flush()
+      const fresh = h.sockets.at(-1)!
+      fresh.open()
+      fresh.receive({ type: 'connected', sessionId: 'session' })
+      fresh.receive(toolRequest)
+      fresh.receive({ type: 'permission_requests_snapshot', toolRequestIds: ['same'], computerUseRequestIds: [], turnActive: true })
+      fresh.receive({ type: 'session_state', turnState: 'running' })
+      await flush()
+      expect(h.transport.connection).toBe('ready')
+      expect(h.transport.send(allow)).toBe(false)
+      fresh.receive({ ...toolRequest, requestId: 'worker' })
+      fresh.receive({ type: 'message_complete', usage: { input_tokens: 1, output_tokens: 1 } })
+      fresh.receive(toolRequest)
+      fresh.receive({ ...toolRequest, requestId: 'worker' })
+      expect(h.transport.send(allow)).toBe(false)
+      expect(h.transport.send({ ...allow, requestId: 'worker' })).toBe(true)
+      expect(fresh.sent.slice(1)).toEqual([{ ...allow, requestId: 'worker' }])
+      fresh.receive(emptyApprovals)
+    } finally { h.transport.dispose() }
+  })
+
+  test('a cancellation before the card also suppresses late question activity and errors', async () => {
+    const h = harness()
+    try {
+      const socket = await h.ready()
+      socket.receive({ type: 'permission_resolved', requestId: 'same', permissionType: 'tool' })
+      expect(h.transport.send({ type: 'set_permission_mode', mode: 'plan' })).toBe(true)
+      socket.receive({ ...toolRequest, toolName: 'AskUserQuestion' })
+      socket.receive({ type: 'error', code: 'OLD', message: 'old', requestId: 'same', permissionType: 'tool', approvalOutcome: 'rejected' })
+      expect(h.transport.send({ type: 'ask_user_question_activity', requestId: 'same' })).toBe(false)
+      expect(h.transport.state).toMatchObject({ permissions: [], configPending: true, turnActive: false })
+      expect(h.transport.state.error).toBeUndefined()
+      expect(socket.sent.map(message => message.type)).toEqual(['sync_state', 'set_permission_mode'])
+    } finally { h.transport.dispose() }
+  })
+})
+
 describe('session synchronization', () => {
+  test('a paired transport rejects unoffered persistent permission and sends an explicitly labelled rule once', async () => {
+    const h = harness()
+    try {
+      const socket = await h.ready()
+      const requestId = 'runtime:turn:projected'
+      const request = { type: 'permission_request', requestId, toolName: 'Bash', toolUseId: 'tool',
+        input: { command: 'pwd' } } as const
+      const response = { type: 'permission_response', allowed: true, rule: 'always', requestId } as const
+      socket.receive({ type: 'runtime_turn', runtime: { ...runtimeToolStart.runtime, kind: 'approval.requested',
+        requestId: 'projected', approval: { kind: 'tool', title: 'Bash', options: [
+          { id: 'yes', effect: 'allow-always', label: 'Always' },
+        ] } } })
+      socket.receive({ ...request, allowAlwaysLabel: null })
+      expect(h.transport.send(response)).toBe(false)
+      socket.receive({ ...request, allowAlwaysLabel: 'Always' })
+      expect(h.transport.send({ ...response, rule: undefined })).toBe(false)
+      expect(h.transport.send(response)).toBe(true)
+      expect(h.transport.send(response)).toBe(false)
+      socket.receive({ type: 'permission_resolved', permissionType: 'tool', requestId })
+      expect(h.transport.send(response)).toBe(false)
+      expect(socket.sent.slice(1)).toEqual([response])
+    } finally { h.transport.dispose() }
+  })
+
+  test('AGY settings require current options and permission, acknowledge deferred changes and expire with the run', async () => {
+    const h = harness()
+    try {
+      const socket = await h.ready()
+      type RuntimeSession = Extract<ServerEvent, { type: 'antigravity_session' }>
+      const configuration = {
+        revision: 'rev', permissionMode: 'default', permissionModes: ['default', 'plan'],
+        model: { current: 'a', options: [{ name: 'A', value: 'a' }, { name: 'B', value: 'b' }] },
+        effort: { current: 'low', options: [{ name: 'High', value: 'high' }] },
+      } satisfies NonNullable<RuntimeSession['snapshot']>['configuration']
+      const active = { type: 'antigravity_session', state: 'active', modelId: 'a', canConfigure: true,
+        snapshot: { runId: 'run', seq: 2, configuration } } satisfies RuntimeSession
+      const change = { type: 'set_antigravity_config', key: 'model', value: 'b', revision: 'rev' } as const
+      expect(h.transport.send(change)).toBe(false)
+      socket.receive({ ...active, canConfigure: false })
+      expect(h.transport.send(change)).toBe(false)
+      expect(h.transport.send({ type: 'set_permission_mode', mode: 'plan' })).toBe(false)
+      expect(h.transport.send({ type: 'set_runtime_config', providerId: null, modelId: 'other' })).toBe(false)
+      socket.receive(active)
+      expect(h.transport.send({ ...change, revision: 'stale' })).toBe(false)
+      expect(h.transport.send({ ...change, key: 'effort' })).toBe(false)
+      expect(h.transport.send({ type: 'set_permission_mode', mode: 'auto' })).toBe(false)
+      socket.receive({ type: 'status', state: 'thinking' })
+      expect(h.transport.steer({ type: 'user_message', content: 'steer' })).toBe(false)
+      expect(h.transport.send(change)).toBe(true)
+      expect(h.transport.send(change)).toBe(false)
+      socket.receive({ ...active, configStatus: 'applied' })
+      socket.receive({ ...active, snapshot: { ...active.snapshot, seq: 1 }, configStatus: 'failed' })
+      expect(h.transport.state.configPending).toBe(true)
+      socket.receive({ ...active, configStatus: 'deferred' })
+      expect(h.transport.state).toMatchObject({ configPending: false, antigravity: { configStatus: 'deferred' }, runtimeModelId: 'a' })
+      socket.receive({ ...active, modelId: 'b', configStatus: 'applied', snapshot: {
+        runId: 'run', seq: 3, configuration: { ...configuration, revision: 'rev2', model: { ...configuration.model, current: 'b' } },
+      } })
+      expect(h.transport.send(change)).toBe(false)
+      expect(h.transport.send({ type: 'set_permission_mode', mode: 'plan' })).toBe(true)
+      socket.receive({ type: 'antigravity_session', state: 'resume', configStatus: 'failed' })
+      expect(h.transport.state).toMatchObject({ configPending: false, antigravity: { canConfigure: false, state: 'resume' } })
+      socket.receive({ type: 'status', state: 'idle' })
+      expect(h.transport.send({ type: 'user_message', content: 'wait' })).toBe(false)
+      expect(socket.sent.slice(1)).toEqual([change, { type: 'set_permission_mode', mode: 'plan' }])
+    } finally { h.transport.dispose() }
+  })
+
+  test('AGY input respects negotiated image support and rejects device-local references before sending', async () => {
+    const h = harness()
+    try {
+      const socket = await h.ready()
+      const active = { type: 'antigravity_session', state: 'active', snapshot: { runId: 'run', seq: 1 } } as const
+      const image = { type: 'image', data: 'YWJj', mimeType: 'image/png' } as const
+      const input = { type: 'user_message' as const, content: 'view', attachments: [image] }
+      socket.receive(active)
+      expect(h.transport.send(input)).toBe(false)
+      socket.receive({ ...active, image: true })
+      expect(h.transport.send({ ...input, sessionReferences: [{ sessionId: 'other' }] })).toBe(false)
+      expect(h.transport.send({ ...input, attachments: [{ type: 'file', path: '/file' }] })).toBe(false)
+      expect(h.transport.send(input)).toBe(true)
+      expect(socket.sent.slice(1)).toEqual([input])
+    } finally { h.transport.dispose() }
+  })
+
+  test('missing turn usage clears the last reading and still refreshes context on each completion', async () => {
+    const h = harness()
+    const socket = await h.ready()
+    try {
+      socket.receive({ type: 'message_complete', usage: { input_tokens: 17, output_tokens: 3 } })
+      expect(h.transport.state.usage?.input_tokens).toBe(17)
+      const usage = { input_tokens: 0, output_tokens: 0 }
+      for (const revision of [2, 3]) {
+        socket.receive({ type: 'content_delta', text: 'done' })
+        socket.receive({ type: 'message_complete', usage, usageScope: 'unavailable' })
+        expect(h.transport.state.usage).toBeUndefined()
+        expect(h.transport.state.usageRevision).toBe(revision)
+      }
+      socket.receive({ type: 'message_complete', usage })
+      expect(h.transport.state.usage).toEqual(usage)
+    } finally { h.transport.dispose() }
+  })
+
+  test.each(['complete', 'stop'])('a phone observing a tool-only turn blocks sends and reconciles once on %s', async end => {
+    let saved = history()
+    const h = harness(async () => saved)
+    const socket = await h.ready()
+    try {
+      // The previous turn's live text is still waiting for its history refresh.
+      socket.receive({ type: 'content_delta', text: 'Previous answer' })
+      socket.receive({ type: 'message_complete', usage: { input_tokens: 1, output_tokens: 1 } })
+      socket.receive(runtimeToolStart)
+      socket.receive(toolUse)
+      expect(h.transport.state).toMatchObject({ turnActive: true, status: 'tool_executing' })
+      expect(h.transport.state.items.at(-1)).toMatchObject({ toolUseId: 'tool', pending: true })
+      expect(h.transport.send({ type: 'user_message', content: 'too early' })).toBe(false)
+      socket.receive(toolResult)
+      expect(h.transport.state.turnActive).toBe(true)
+      saved = history([
+        entry('previous', 'assistant', 'Previous answer'),
+        entry('prompt', 'user', 'Check it'),
+        entry('call', 'tool_use', [{ type: 'tool_use', id: 'tool', name: 'Check', input: {} }]),
+        entry('result', 'tool_result', [{ type: 'tool_result', tool_use_id: 'tool', content: 'done' }]),
+      ], 'v2')
+      if (end === 'complete') socket.receive({ type: 'message_complete', usage: { input_tokens: 0, output_tokens: 0 } })
+      socket.receive({ type: 'status', state: 'idle' })
+      h.timers.advance(100)
+      await flush()
+      expect(h.transport.state.items).toMatchObject([
+        { sourceMessageId: 'previous' },
+        { sourceMessageId: 'prompt' },
+        { sourceMessageId: 'call', toolUseId: 'tool', pending: false, text: 'done' },
+      ])
+      socket.receive(runtimeToolStart)
+      socket.receive(toolUse)
+      expect(h.transport.state).toMatchObject({ turnActive: false, status: 'idle' })
+      expect(h.transport.state.items).toHaveLength(3)
+    } finally { h.transport.dispose() }
+  })
+
+  test('late, background and unrelated tool frames do not start a foreground turn', async () => {
+    const h = harness()
+    const socket = await h.ready()
+    try {
+      for (const patch of [{ sessionId: 'other' }, { origin: 'engine' }, { toolUseId: '' }] as const) {
+        socket.frame(1, { type: 'runtime_turn', runtime: { ...runtimeToolStart.runtime, ...patch } })
+      }
+      socket.receive({ ...toolUse, toolUseId: 'child', parentToolUseId: 'agent' })
+      socket.receive(toolResult)
+      socket.receive(runtimeToolStart)
+      socket.receive(toolUse)
+      expect(h.transport.state).toMatchObject({ turnActive: false, status: 'idle' })
+      expect(h.transport.state.items.at(-1)).toMatchObject({ text: 'done', pending: false })
+    } finally { h.transport.dispose() }
+  })
+
   test('confirmed REST rename survives subsequent stream state and reconnect', async () => {
     const h = harness()
     const socket = await h.ready()
@@ -816,6 +1298,7 @@ describe('transport lifecycle and outbound commands', () => {
       })
     ).toBe(true)
     expect(h.transport.state.permissions).toHaveLength(1)
+    socket.receive(emptyApprovals)
     h.transport.dispose()
   })
 
@@ -828,6 +1311,7 @@ describe('transport lifecycle and outbound commands', () => {
     expect(h.transport.state.permissions.map(p => p.requestId)).toEqual(['rejected'])
     expect(h.transport.state.error).toMatchObject({ requestId: 'rejected', permissionType: 'tool' })
     expect(socket.sent.at(-1)).toMatchObject({ type: 'sync_state' })
+    socket.receive(emptyApprovals)
     h.transport.dispose()
   })
 
@@ -1527,6 +2011,123 @@ describe('resumable streams', () => {
     return { socket, next }
   }
 
+  test('a guide only belongs to its original turn, so a lost receipt never injects it into a later turn', async () => {
+    const h = harness(undefined, undefined, undefined, { streams: true })
+    try {
+      const { socket, next } = await readyStream(h)
+      socket.frame(next, { type: 'antigravity_session', state: 'active', snapshot: { runId: 'run', seq: 1 } })
+      socket.frame(next + 1, { type: 'status', state: 'thinking' })
+      const message = { type: 'user_message', content: 'wait' } as const
+      let returned = 0
+      expect(h.transport.steer(message, { runId: 'run', guideId: 'lost', onRejected() { returned++ } })).toBe(true)
+      socket.drop(1001)
+      h.timers.advance(500)
+      await flush()
+      const resumed = h.sockets.at(-1)!
+      resumed.open()
+      resumed.attach({ resumed: true, next: next + 2, last: next + 3 })
+      resumed.frame(next + 2, { type: 'status', state: 'idle' })
+      resumed.frame(next + 3, { type: 'status', state: 'thinking' })
+      expect(resumed.sent.some(m => m.type === 'user_message')).toBe(false)
+      expect(h.transport.state.items.at(-1)).toMatchObject({ text: 'wait', delivery: 'uncertain' })
+      expect(returned).toBe(0)
+    } finally { h.transport.dispose() }
+  })
+
+  test.each(['pending', 'expired'])('approval handoff checks for a silent computer-use timeout before replay (%s)', async outcome => {
+    const h = harness(undefined, undefined, undefined, { streams: true })
+    const pending = outcome === 'pending'
+    try {
+      const { socket, next } = await readyStream(h)
+      socket.frame(next, computerRequest)
+      expect(h.transport.send(denyComputer)).toBe(true)
+      socket.drop(1001)
+      h.timers.advance(500)
+      await flush()
+      const resumed = h.sockets.at(-1)!
+      resumed.open()
+      resumed.attach({ resumed: true, next: next + 1, last: next })
+      expect(resumed.sent).toEqual([{ type: 'sync_state' }])
+      expect(h.transport.send(denyComputer)).toBe(false)
+      resumed.frame(next + 1, { type: 'permission_requests_snapshot', toolRequestIds: [], turnActive: false })
+      expect(resumed.sent).toHaveLength(1)
+      resumed.frame(next + 2, { type: 'permission_requests_snapshot', computerUseRequestIds: pending ? ['same'] : [], turnActive: false })
+      expect(h.transport.connection).toBe('ready')
+      expect(resumed.sent.slice(1)).toEqual(pending ? [socket.sent.at(-1)!] : [])
+      resumed.frame(next + 3, computerRequest)
+      expect(h.transport.state.computerUsePermissions).toHaveLength(pending ? 1 : 0)
+      expect(h.transport.send(denyComputer)).toBe(false)
+      resumed.frame(next + 4, emptyApprovals)
+    } finally { h.transport.dispose() }
+  })
+
+  test('approval handoff can resume after another drop during the computer-use check', async () => {
+    const h = harness(undefined, undefined, undefined, { streams: true })
+    try {
+      const { socket, next } = await readyStream(h)
+      socket.frame(next, computerRequest)
+      socket.drop(1001)
+      h.timers.advance(500)
+      await flush()
+      const resumed = h.sockets.at(-1)!
+      resumed.open()
+      resumed.attach({ resumed: true, next: next + 1, last: next })
+      resumed.drop(1001)
+      h.timers.advance(1000)
+      await flush()
+      const latest = h.sockets.at(-1)!
+      latest.open()
+      latest.attach({ resumed: true, next: next + 1, last: next + 1 })
+      latest.frame(next + 1, { type: 'permission_resolved', permissionType: 'computer_use', requestId: 'same' })
+      expect(h.transport.state.computerUsePermissions).toEqual([])
+      expect(h.transport.connection).toBe('ready')
+    } finally { h.transport.dispose() }
+  })
+
+  test('approval handoff ignores callbacks already queued on the retired route', async () => {
+    const h = harness(undefined, undefined, undefined, { streams: true })
+    try {
+      const { socket, next } = await readyStream(h)
+      const delayedMessage = socket.onmessage!
+      const delayedClose = socket.onclose!
+      h.transport.migrate()
+      const moved = h.sockets.at(-1)!
+      moved.open()
+      moved.attach({ resumed: true, next, last: next - 1 })
+      delayedMessage({ data: JSON.stringify({ seq: next, ...toolRequest }) })
+      delayedClose({ code: 4000 })
+      expect(h.transport.connection).toBe('ready')
+      expect(h.transport.state.permissions).toEqual([])
+      moved.frame(next, { ...toolRequest, requestId: 'current' })
+      expect(h.transport.send({ ...allow, requestId: 'current' })).toBe(true)
+      moved.frame(next + 1, emptyApprovals)
+    } finally { h.transport.dispose() }
+  })
+
+  test('a stopped ACP tool stays settled when its frames replay on resume', async () => {
+    const h = harness(undefined, undefined, undefined, { streams: true })
+    const { socket, next } = await readyStream(h)
+    try {
+      socket.frame(next, runtimeToolStart)
+      socket.frame(next + 1, toolUse)
+      socket.frame(next + 2, { type: 'status', state: 'idle' })
+      socket.drop(1001)
+      h.timers.advance(500)
+      await flush()
+      const resumed = h.sockets.at(-1)!
+      resumed.open()
+      resumed.attach({ resumed: true, next: next + 3, last: next + 4 })
+      resumed.frame(next + 3, runtimeToolStart)
+      resumed.frame(next + 4, toolUse)
+      expect(h.transport.connection).toBe('ready')
+      expect(h.transport.state).toMatchObject({ turnActive: false, status: 'idle' })
+      expect(h.transport.state.items).toMatchObject([{ toolUseId: 'tool', pending: false }])
+      resumed.frame(next + 5, { ...toolResult, isError: true })
+      expect(h.transport.state.turnActive).toBe(false)
+      expect(h.transport.state.items).toMatchObject([{ text: 'done', isError: true, pending: false }])
+    } finally { h.transport.dispose() }
+  })
+
   test('checks the numbered command before sending and drops rejected frames from the replay queue', async () => {
     const h = harness(undefined, undefined, undefined, { streams: true })
     const { socket, next } = await readyStream(h)
@@ -1629,6 +2230,7 @@ describe('resumable streams', () => {
     expect(second.sent).toEqual([])
     second.frame(next + 1, { type: 'status', state: 'permission_pending' })
     expect(second.sent).toEqual([{ cseq: 1, type: 'permission_response', requestId: 'r1', allowed: true }])
+    second.frame(next + 2, emptyApprovals)
     h.transport.dispose()
   })
 
@@ -1754,11 +2356,12 @@ describe('resumable streams', () => {
     expect(h.transport.send({ type: 'stop_generation' })).toBe(true)
     expect(moved.sent.at(-1)).toEqual({ cseq: 2, type: 'stop_generation' })
     expect(h.connections.slice(before)).toEqual([])
+    moved.frame(next + 2, emptyApprovals)
     // A replay that never finishes does not block commands forever.
     h.transport.migrate()
     const stalled = h.sockets.at(-1)!
     stalled.open()
-    stalled.attach({ resumed: true, next: next + 2, last: next + 5 })
+    stalled.attach({ resumed: true, next: next + 3, last: next + 6 })
     expect(h.transport.send({ type: 'stop_generation' })).toBe(false)
     h.timers.advance(15_000)
     expect(h.transport.connection).toBe('reconnecting')
@@ -1924,6 +2527,46 @@ describe('resumable streams', () => {
 })
 
 describe('steering a running turn', () => {
+  test('AGY guides use an explicit run and receipt, preserve an active turn on refusal, and only restore one draft', async () => {
+    const h = harness()
+    try {
+      const socket = await h.ready()
+      const message = { type: 'user_message', content: 'same' } as const
+      let returned = 0
+      const guide = { runId: 'current', guideId: 'mobile-1', onRejected() { returned++ } }
+      const refusal = { type: 'error', message: 'Busy', code: 'RUNTIME_BUSY', guideId: guide.guideId } as const
+      socket.receive({ type: 'status', state: 'thinking' })
+      expect(h.transport.steer(message, guide)).toBe(false)
+      socket.receive({ type: 'antigravity_session', state: 'active', snapshot: { runId: 'current', seq: 1 } })
+      expect(h.transport.steer(message, { ...guide, runId: 'stale' })).toBe(false)
+      expect(h.transport.steer({ ...message, sessionReferences: [{ sessionId: 'other' }] }, guide)).toBe(false)
+      expect(h.transport.steer(message, guide)).toBe(true)
+      expect(socket.sent.at(-1)).toEqual({ ...message, guideId: 'mobile-1' })
+      expect(h.transport.steer(message, guide)).toBe(false)
+      socket.receive({ type: 'user_message_replay', messageUuid: 'theirs', guideId: 'desktop', content: 'same' })
+      socket.receive({ ...refusal, guideId: 'desktop' })
+      expect(h.transport.state.items.find(i => i.guideId === 'mobile-1')?.pending).toBe(true)
+      expect(returned).toBe(0)
+      socket.receive(refusal)
+      socket.receive(refusal)
+      expect(returned).toBe(1)
+      expect(h.transport.state.turnActive).toBe(true)
+      expect(h.transport.state.items.map(i => i.sourceMessageId)).toEqual(['theirs'])
+      const guideId = 'mobile-2'
+      expect(h.transport.steer(message, { ...guide, guideId })).toBe(true)
+      socket.receive({ type: 'message_complete', usage: { input_tokens: 1, output_tokens: 1 } })
+      expect(h.transport.state.items.at(-1)).toMatchObject({ delivery: 'uncertain', pending: false })
+      const replay = { type: 'user_message_replay', content: 'same', messageUuid: 'mine', guideId } as const
+      socket.receive(replay)
+      socket.receive(replay)
+      socket.receive({ ...refusal, guideId })
+      expect(returned).toBe(1)
+      expect(h.transport.state.turnActive).toBe(false)
+      expect(h.transport.state.items.map(i => i.sourceMessageId)).toEqual(['theirs', 'mine'])
+      expect(h.transport.state.items.at(-1)?.delivery).toBe('confirmed')
+    } finally { h.transport.dispose() }
+  })
+
   test('guides a queued message into the active turn and dedupes the replay', async () => {
     const h = harness()
     const socket = await h.ready()

@@ -1,0 +1,13 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <provider
+      android:name="com.echoflow.code.update.UpdateFileProvider"
+      android:authorities="${applicationId}.android-update"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/echoflow_update_paths" />
+    </provider>
+  </application>
+</manifest>

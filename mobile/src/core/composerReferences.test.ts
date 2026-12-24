@@ -1,13 +1,37 @@
 import { parseUserMessageSegments } from '../../../src/shared/userMessageCapabilities'
 import { describe, expect, test } from 'bun:test'
 import type { ApiClient } from './client'
-import { candidateTypeLabel, composerTrigger, filterComposerCandidates, insertComposerCandidate, loadComposerCandidates, mergeComposerReferences, serializeComposer, type ComposerReference } from './composerReferences'
+import {
+  candidateTypeLabel, composerTrigger, filterComposerCandidates, insertComposerCandidate, loadComposerCandidates,
+  loadSessionChoices, mergeComposerReferences, serializeComposer, sessionTargets, type ComposerReference,
+} from './composerReferences'
 import { buildComposerMessage } from './chatComposer'
 import { clearPendingTask, peekPendingTask, pendingTaskDraft, putPendingTask } from './pendingTask'
 
 const skill: ComposerReference = { kind: 'skill', id: 'project:review', name: 'review', displayName: '代码审查', description: '检查代码', modelText: 'Use the Skill tool with skill: "review" for this request.' }
 
 describe('native composer references', () => {
+  test('recent session choices respect the runtime ID contract and are only searchable after @', async () => {
+    const signal = new AbortController().signal
+    const client = { host: { id: 'paired' }, get: async () => ({ sessions: [
+      { id: 'self' }, { id: '../tmp' }, null, { id: 12 }, { id: 'a#b' }, { id: ' ' },
+      { id: 'other_1', title: '可引用', workDir: '/dir' }, { id: 'other_1' },
+    ] }) } as unknown as ApiClient
+    const choices = await loadSessionChoices(client, 'self', signal)
+    expect(choices.map(ref => ref.id)).toEqual(['other_1'])
+    expect(sessionTargets(choices, 'paired', 'self')).toEqual([{ sessionId: 'other_1' }])
+    expect(() => sessionTargets([{ ...choices[0]!, id: '../tmp' }], 'paired')).toThrow()
+    expect(() => sessionTargets(choices, 'wrong')).toThrow()
+    expect(() => sessionTargets(choices, 'paired', 'other_1')).toThrow()
+    expect(() => sessionTargets(Array.from({ length: 21 }, (_, i) => ({
+      ...choices[0]!, id: 's' + i,
+    })), 'paired')).toThrow()
+    const rows = choices.map(reference => ({ name: reference.id, description: reference.description, reference }))
+    expect(filterComposerCandidates(rows, composerTrigger('/dir', 4))).toEqual([])
+    expect(filterComposerCandidates(rows, composerTrigger('@dir', 4))).toEqual(rows)
+    const invalid = { get: async () => ({ sessions: {} }) } as unknown as ApiClient
+    await expect(loadSessionChoices(invalid, 'self', signal)).rejects.toThrow('会话列表')
+  })
   test('triggers at the caret without treating email addresses, paths or ranges as commands', () => {
     expect(composerTrigger('请用 @rev 检查', 7)).toEqual({ start: 3, end: 7, kind: '@', query: 'rev' })
     expect(composerTrigger('hello /com rest', 10)).toEqual({ start: 6, end: 10, kind: '/', query: 'com' })

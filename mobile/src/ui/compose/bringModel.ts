@@ -188,6 +188,8 @@ export function connectorBringItems(connectors: Connector[], existing: BringItem
   const sections = connectorSections(connectors)
   const plugins = existing.filter((item) => item.reference?.kind === 'plugin')
   const title = (connector: Connector) => connector.displayName || connector.id
+  const describe = (connector: Connector, description = connector.description ?? '') =>
+    connector.custom ? ['自定义连接器', description].filter(Boolean).join(' · ') : description
   const result: BringItem[] = []
   for (const connector of sections.connected) {
     const plugin = plugins.find((item) => item.reference?.id === connector.pluginId)
@@ -197,7 +199,7 @@ export function connectorBringItems(connectors: Connector[], existing: BringItem
         group: 'connector',
         iconId: connector.id,
         token: title(connector),
-        description: plugin.description || connector.description || '',
+        description: describe(connector, plugin.description || connector.description),
         section: 'connected',
         dot: 'ok',
       })
@@ -208,7 +210,7 @@ export function connectorBringItems(connectors: Connector[], existing: BringItem
         iconId: connector.id,
         token: title(connector),
         name: title(connector),
-        description: connector.description ?? '',
+        description: describe(connector),
         section: 'connected',
         dot: 'ok',
         unavailable: '在电脑上管理',
@@ -225,7 +227,7 @@ export function connectorBringItems(connectors: Connector[], existing: BringItem
       iconId: connector.id,
       token: title(connector),
       name: title(connector),
-      description: failed ? '连接出错' : '需要登录授权',
+      description: describe(connector, failed ? '连接出错' : '需要登录授权'),
       section: 'attention',
       dot: 'attn',
       unavailable: failed ? '需处理' : '需授权',
@@ -239,7 +241,7 @@ export function connectorBringItems(connectors: Connector[], existing: BringItem
     iconId: connector.id,
     token: title(connector),
     name: title(connector),
-    description: connector.description ?? '',
+    description: describe(connector),
     section,
     unavailable: connector.installed ? '在电脑上管理' : connectorOnComputer,
     tone: 'muted',
@@ -464,7 +466,7 @@ export function applyBringSelection(input: {
 /* ───────────── 最近用过 ───────────── */
 
 export function toRecent(item: BringItem): Omit<RecentItem, 'usedAt'> {
-  const kind: RecentKind = item.reference
+  const kind: RecentKind = item.reference && item.reference.kind !== 'session'
     ? item.reference.kind
     : item.group === 'agent'
       ? 'agent'

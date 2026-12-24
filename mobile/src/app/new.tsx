@@ -1,10 +1,10 @@
-import { clearParkedComposer, parkComposer, parkedComposer } from '../ui/chat/queue'
+import { clearParkedComposer, composerLifetime, parkComposer, parkedComposer } from '../ui/chat/queue'
 import { ChatComposer } from '../ui/ChatComposer'
 import { RunSheet } from '../ui/compose/RunSheet'
 import { runCapsule } from '../ui/compose/runLogic'
 import { useComputerUse } from '../core/useComputerUse'
 import { WherePage } from '../ui/newtask/WherePage'
-import { serializeComposer, type ComposerReference } from '../core/composerReferences'
+import { serializeComposer, sessionTargets, type ComposerReference } from '../core/composerReferences'
 import { KeyboardViewport } from '../ui/KeyboardViewport'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
@@ -18,6 +18,7 @@ import { Text } from '../ui/Text'
 import { useApp, useConnection } from '../state/AppContext'
 import type { PermissionMode, RuntimeConfig } from '../core/types'
 import { FocusedRequests } from '../core/focusedRequests'
+import { ApiError, type ApiClient } from '../core/client'
 import {
   newTaskRepository,
   projectChoices,
@@ -44,6 +45,18 @@ import { simulatedPhoneChrome } from '../ui/webChrome'
 const repositoryUrl = (path: string) =>
   `/api/sessions/repository-context?workDir=${encodeURIComponent(path)}`
 
+async function checkRepository(client: ApiClient, path: string, signal: AbortSignal) {
+  if (!path) return null
+  try {
+    return await client.get<RepositoryContext>(repositoryUrl(path), { signal })
+  } catch (error) {
+    if (error instanceof ApiError && [404, 405].includes(error.status)) return null
+    throw error
+  }
+}
+
+const unconfirmed = '任务创建结果尚未确认，请先核对这台电脑的最近会话。'
+
 export default function NewSession() {
   const { host: hostId, dir } = useLocalSearchParams<{
     host?: string
@@ -60,6 +73,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
   const { drafts } = useApp()
   const colors = useColors()
   const draftKey = `${hostId}:new`
+  const [draftOwner] = useState(() => composerLifetime(hostId))
   const [content, setContent] = useState(drafts.get(draftKey) ?? '')
   const [parked] = useState(() => parkedComposer(draftKey))
   const [references, setReferences] = useState<ComposerReference[]>(parked?.references ?? [])
@@ -80,23 +94,31 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
   const [runOpen, setRunOpen] = useState(false)
   const computer = useComputerUse(client)
   const [creation] = useState(() => new FocusedRequests())
+  const owner = useRef(client)
+  const creating = useRef<'checking' | 'posting' | 'unknown' | undefined>(undefined)
   // A directory passed from the home filter is an explicit choice, like picking one here.
   const submitted = useRef(false)
   const leaving = useRef({ attachments, references, team })
   useEffect(() => { leaving.current = { attachments, references, team } }, [attachments, references, team])
   useEffect(() => {
     clearParkedComposer(draftKey)
-    return () => { if (!submitted.current) parkComposer(draftKey, leaving.current) }
-  }, [draftKey])
+    return () => { if (!submitted.current && !draftOwner.aborted) parkComposer(draftKey, leaving.current) }
+  }, [draftKey, draftOwner])
   const touchedPath = useRef(Boolean(initialDir))
   const touchedRuntime = useRef(false)
   const touchedMode = useRef(false)
   useFocusEffect(
     useCallback(() => {
+      owner.current = client
       creation.focus()
+      if (creating.current === 'unknown') setError(unconfirmed)
+      creating.current = undefined
       setBusy(false)
-      return () => creation.blur()
-    }, [creation])
+      return () => {
+        creation.blur()
+        if (creating.current === 'posting' && !submitted.current) creating.current = 'unknown'
+      }
+    }, [creation, client])
   )
   useEffect(() => {
     if (!client) return
@@ -154,12 +176,11 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
     const controller = new AbortController()
     const timer = setTimeout(() => {
       if (path.trim() && client)
-        client
-          .get<RepositoryContext>(repositoryUrl(path.trim()), {
-            signal: controller.signal,
-          })
+        checkRepository(client, path.trim(), controller.signal)
           .then((value) => {
-            if (!controller.signal.aborted) setRepo(value)
+            if (!controller.signal.aborted) setRepo(value ?? {
+              state: 'error', currentBranch: null, branches: [], error: '电脑端暂不支持选择分支和工作树。',
+            })
           })
           .catch((e) => {
             if (!controller.signal.aborted)
@@ -196,36 +217,44 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
     if (mode === 'plan') changeMode('default')
   }
   function changeContent(value: string) {
+    if (draftOwner.aborted) return
     setContent(value)
     drafts.set(draftKey, value)
   }
   async function create() {
     if (
       !client ||
+      client !== owner.current ||
+      client.host.id !== hostId ||
+      draftOwner.aborted ||
+      creating.current ||
+      submitted.current ||
       busy ||
       (!content.trim() && !attachments.length && !references.length)
     )
       return
     const request = creation.begin()
     if (!request) return
+    creating.current = 'checking'
     setBusy(true)
     setError('')
     try {
-      const message = buildComposerMessage(serializeComposer(content, references), attachments, teamOn)
+      const message = buildComposerMessage(serializeComposer(content, references), attachments, teamOn, sessionTargets(references, hostId))
       validateMessageSize(message, client.host.auth)
       // Refresh at submission: a checkout may have changed while this draft was open.
-      const context = path.trim()
-        ? await client.get<RepositoryContext>(repositoryUrl(path.trim()))
-        : null
-      if (!request.isCurrent()) return
+      const context = await checkRepository(client, path.trim(), request.signal)
+      if (!request.isCurrent() || draftOwner.aborted) return
+      if (!context && (branch || worktree)) throw new Error('电脑端暂不支持选择分支和工作树，请更新电脑端。')
       const repository = newTaskRepository(context, branch, worktree)
+      creating.current = 'posting'
       const result = await client.createSession({
         workDir: path.trim() || undefined,
         ...(lean ? { agentProfile: profile } : {}),
         permissionMode: mode,
         ...(repository ? { repository } : {}),
       })
-      if (!request.isCurrent()) return
+      if (!request.isCurrent() || draftOwner.aborted) return
+      if (typeof result?.sessionId !== 'string' || !result.sessionId.trim()) throw new Error(unconfirmed)
       // The team block travels inside the content; the chat page sends it unchanged.
       putPendingTask(client.host.id, result.sessionId, {
         content: message.content,
@@ -242,9 +271,14 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
         params: { id: result.sessionId, host: client.host.id },
       })
     } catch (e) {
-      if (request.isCurrent()) setError(errorText(e))
+      if (!request.isCurrent()) return
+      const unknown = creating.current === 'posting' && (!(e instanceof ApiError) || !e.status || e.status >= 500)
+      setError(unknown ? unconfirmed : errorText(e))
     } finally {
-      if (request.isCurrent()) setBusy(false)
+      if (request.isCurrent()) {
+        creating.current = undefined
+        setBusy(submitted.current)
+      }
     }
   }
   const target = targetSummary({ path, projects, repo, branch, worktree })

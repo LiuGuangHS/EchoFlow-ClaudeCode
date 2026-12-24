@@ -10,6 +10,43 @@ import type { RuntimeConfig } from './types'
 
 export type { TeamPlanMember, TeamPlanRecord, TeamPlanRuntime, TeamPlanTask }
 export type TeamPlanAction = 'approve' | 'return' | 'cancel' | 'retry' | 'end'
+export type TeamControl = {
+  revision: number
+  state: 'running' | 'paused' | 'pausing' | 'resuming' | 'partial'
+  members: {
+    id: string
+    sessionId: string
+    name: string
+    state: string
+    requestIds: string[]
+    selectable: boolean
+    runtime?: TeamPlanRuntime
+  }[]
+}
+export type TeamView = { plan: TeamPlanRecord | null; control?: TeamControl }
+
+export function teamControlView(view: TeamView) {
+  const control = view.control
+  if (view.plan?.state !== 'running' || !control || !Number.isSafeInteger(control.revision) ||
+      control.revision < 0 || !['running', 'paused', 'pausing', 'resuming', 'partial'].includes(control.state) ||
+      !Array.isArray(control.members) || !control.members.length) return
+  const ids = new Set<string>()
+  for (const member of control.members) {
+    if (!member || ![member.id, member.name, member.sessionId, member.state].every(field => typeof field === 'string' && field.trim()) ||
+        !Array.isArray(member.requestIds) || member.requestIds.some(id => typeof id !== 'string' || !id.trim()) ||
+        ids.has(member.sessionId)) return
+    ids.add(member.sessionId)
+  }
+  return control
+}
+
+export const resumableMember = (member: TeamControl['members'][number]) =>
+  member.selectable === true && !member.requestIds.length && (member.state === 'paused' || member.state === 'start_failed')
+
+export function canPauseTeam(control: TeamControl) {
+  return (control.state === 'running' || control.state === 'partial') &&
+    control.members.some(member => member.state === 'running' || member.state === 'idle')
+}
 export type TeamPlanEdit = {
   members?: { id: string; agentType?: string; runtime?: TeamPlanRuntime }[]
   tasks?: { id: string; ownerId: string }[]
@@ -127,12 +164,23 @@ function identity(plan: TeamPlanRecord) {
 const planPath = (plan: TeamPlanRecord) => `/api/teams/${encodeURIComponent(plan.teamName)}/plan`
 type PlanClient = Pick<ApiClient, 'get' | 'patch' | 'post'>
 
-export async function loadTeamPlan(client: PlanClient, sessionId: string, signal?: AbortSignal) {
-  const { plan } = await client.get<{ plan: TeamPlanRecord | null }>(
+export function loadTeamView(client: PlanClient, sessionId: string, signal?: AbortSignal) {
+  return client.get<TeamView>(
     `/api/teams/session/${encodeURIComponent(sessionId)}/plan`,
     { signal }
   )
-  return plan
+}
+
+export async function loadTeamPlan(client: PlanClient, sessionId: string, signal?: AbortSignal) {
+  return (await loadTeamView(client, sessionId, signal)).plan
+}
+
+export function controlTeam(client: PlanClient, plan: TeamPlanRecord, control: TeamControl,
+  action: 'pause' | 'resume', requestId: string, members: { id: string; sessionId: string }[]) {
+  return client.post<TeamView>(planPath(plan) + '/' + action, {
+    ...identity(plan), controlRevision: control.revision, requestId,
+    ...(action === 'resume' ? { members } : {}),
+  })
 }
 
 /** 只发真正改了的字段；服务端按 revision 拒绝过期的改动。 */
@@ -161,7 +209,7 @@ export async function actOnTeamPlan(
 
 /** 同一份方案、同一版本上的同一操作复用 requestId，重试时服务端按幂等处理，不会启动两次。 */
 export function actionKey(plan: TeamPlanRecord, action: TeamPlanAction) {
-  return `${plan.planId}:${plan.revision}:${action}`
+  return JSON.stringify([plan.incarnationId, plan.planId, plan.revision, action])
 }
 
 /**
@@ -169,7 +217,8 @@ export function actionKey(plan: TeamPlanRecord, action: TeamPlanAction) {
  * 否则改完模型后迟到的一次读取会把界面拨回改之前。
  */
 export function newerTeamPlan(current: TeamPlanRecord | null, next: TeamPlanRecord | null) {
-  if (current && next && current.planId === next.planId && next.revision < current.revision) return current
+  if (current && next && current.planId === next.planId && current.incarnationId === next.incarnationId &&
+      next.revision < current.revision) return current
   return next
 }
 

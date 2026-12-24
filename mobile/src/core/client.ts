@@ -34,6 +34,7 @@ export type FetchResponse = {
   url: string
   redirected: boolean
   text(): Promise<string>
+  body?: ReadableStream<Uint8Array> | null
   /** Binary bodies (tool images). Expo's fetch and the web fetch provide both. */
   arrayBuffer?(): Promise<ArrayBuffer>
   /** The body as base64, when it already arrived that way (the direct path): no decode and re-encode. */
@@ -59,6 +60,8 @@ export type FetchAdapter = (
 export type FetchCredentials = 'omit' | 'same-origin'
 export type ApiClientOptions = {
   fetch?: FetchAdapter
+  /** Browser events need a streaming response. The direct tunnel buffers complete bodies. */
+  streamFetch?: FetchAdapter
   credentials?: FetchCredentials
   /** Until the computer answers (response headers). */
   timeoutMs?: number
@@ -78,6 +81,7 @@ export class ApiClient {
   readonly host: Host
   #credential: string
   #fetch: FetchAdapter
+  #streamFetch: FetchAdapter
   #timeoutMs: number
   #bodyTimeoutMs: number
   #credentials: FetchCredentials
@@ -88,6 +92,7 @@ export class ApiClient {
     })
     this.#credential = credential
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis)
+    this.#streamFetch = options.streamFetch ?? this.#fetch
     this.#timeoutMs = options.timeoutMs ?? 15000
     this.#bodyTimeoutMs = options.bodyTimeoutMs ?? BODY_TIMEOUT_MS
     this.#credentials = options.credentials ?? 'omit'
@@ -143,6 +148,17 @@ export class ApiClient {
     })
   }
 
+  async events(path: string, signal: AbortSignal, read: (body: ReadableStream<Uint8Array>) => Promise<void>) {
+    return this.#send(path, { signal }, 'text/event-stream', async (response) => {
+      if (response.status !== 200 || !response.body ||
+          response.headers?.get('content-type')?.split(';')[0]?.trim() !== 'text/event-stream') {
+        void response.body?.cancel().catch(() => {})
+        throw new ApiError('这台电脑没有提供浏览器实况', response.status, 'STREAM_UNAVAILABLE')
+      }
+      return read(response.body)
+    })
+  }
+
   async #send<T>(
     path: string,
     options: RequestOptions,
@@ -177,7 +193,9 @@ export class ApiClient {
     try {
       if (controller.signal.aborted)
         throw new ApiError('请求已取消', 0, 'ABORTED')
-      const response = await this.#fetch(url.toString(), {
+      const streaming = accept === 'text/event-stream'
+      const fetchResponse = streaming ? this.#streamFetch : this.#fetch
+      const response = await fetchResponse(url.toString(), {
         method: options.method ?? 'GET',
         headers: {
           Accept: accept,
@@ -205,15 +223,17 @@ export class ApiClient {
         response.redirected ||
         (response.url && new URL(response.url).origin !== this.host.url) ||
         (response.status >= 300 && response.status < 400)
-      )
+      ) {
+        void response.body?.cancel().catch(() => {})
         throw new ApiError(
           '服务器重定向已被拒绝',
           response.status,
           'REDIRECT_BLOCKED'
         )
+      }
       // The computer answered; from here a slow link only needs more time.
       clearTimeout(timer)
-      timer = setTimeout(expire('body'), Math.max(timeoutMs, this.#bodyTimeoutMs))
+      if (!streaming) timer = setTimeout(expire('body'), Math.max(timeoutMs, this.#bodyTimeoutMs))
       return await read(response)
     } catch (error) {
       if (timedOut === 'headers')
@@ -265,6 +285,8 @@ export class ApiClient {
       '/api/public-access/session',
       options
     )
+    if (typeof session?.authenticated !== 'boolean')
+      throw new ApiError('电脑返回了无效的配对状态，请重试。', 0, 'INVALID_RESPONSE')
     if (!session.authenticated)
       throw new ApiError('需要重新配对这台电脑', 401, 'PAIRING_REQUIRED')
     return { ok: true }

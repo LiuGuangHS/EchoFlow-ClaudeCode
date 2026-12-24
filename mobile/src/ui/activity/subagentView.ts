@@ -46,11 +46,11 @@ export function subagentRunView(
 
 export type SubagentHeader = {
   title: string
-  status: BackgroundTask['status']
+  status: BackgroundTask['status'] | 'unknown'
   startedAt?: number
 }
 
-const known = ['running', 'completed', 'failed', 'stopped'] as const
+const known = ['running', 'completed', 'failed', 'stopped', 'unknown'] as const
 
 /** 页眉：名称取任务说明，状态以后台任务列表为准，列表里找不到时退回 transcript 自带的状态。 */
 export function subagentHeader(

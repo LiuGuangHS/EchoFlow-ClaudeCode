@@ -11,7 +11,11 @@ export type PreviewImage = {
 
 export type ImagePreviewSelection = { images: PreviewImage[]; initialIndex: number }
 
-export type ImagePreviewProps = ImagePreviewSelection & { onClose(): void }
+export type ImagePreviewProps = ImagePreviewSelection & {
+  onClose(): void
+  onIndexChange?(index: number): void
+  retryDownload?(): void
+}
 
 /** Picked files have a local URI; replayed messages keep the uploaded bytes. */
 export function attachmentImageUri(attachment: PreviewAttachment): string | undefined {

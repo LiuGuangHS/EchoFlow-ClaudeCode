@@ -13,6 +13,7 @@ import {
   outputTail,
   stepImages,
   stepInput,
+  stepName,
   type ChatRow,
   type NamedToolImage,
   type StepState,
@@ -208,10 +209,17 @@ function StepDetail({ item, state }: { item: ChatItem; state: StepState }) {
       </Text>
     )
   const input = stepInput(item)
-  const name = item.toolName ?? ''
+  const name = stepName(item)
   const output = outputTail(item.text ?? '')
   const empty =
     state === 'running' ? '正在运行…' : state === 'missing' ? '没有拿到结果' : '（没有输出）'
+  if (name === 'AskUserQuestion' && output.text && !item.isError) {
+    return (
+      <Text selectable style={{ fontSize: 14, lineHeight: 21, color: colors.ink, paddingHorizontal: 12, paddingBottom: 12 }}>
+        <Omitted count={output.omitted} />{output.text}
+      </Text>
+    )
+  }
   if (name === 'Bash' || name === 'PowerShell') {
     const command = typeof input?.command === 'string' ? input.command : ''
     return (

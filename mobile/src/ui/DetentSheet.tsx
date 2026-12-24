@@ -19,6 +19,7 @@ import { detentHeight, settleDetent, sheetAvailable, type Detent } from './deten
 export type DetentSheetProps = PropsWithChildren<{
   visible: boolean
   onClose(): void
+  onDismiss?(): void
   title?: string
   left?: ReactNode
   right?: ReactNode
@@ -60,7 +61,7 @@ export function DetentSheet(props: DetentSheetProps) {
     if (props.dismissable !== false) props.onClose()
   }
   return (
-    <Modal visible={props.visible} transparent animationType="slide" onRequestClose={close} statusBarTranslucent>
+    <Modal visible={props.visible} transparent animationType="slide" onRequestClose={close} onDismiss={props.onDismiss} statusBarTranslucent>
       <KeyboardViewport style={{ flex: 1 }}>
         <Pressable
           accessibilityRole="button"

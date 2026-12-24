@@ -18,15 +18,16 @@ function checkEntryPoint(entry: 'composer' | 'message') {
       },
       useEffect: () => {}, useMemo: fn => fn(), useRef: value => ({ current: value }),
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({
+    mock.module('react-native', () => ({
       Image: 'Image', Keyboard: { dismiss: () => dismissed++ }, Linking: {}, Platform: { OS: 'ios' },
       Pressable: 'Pressable', ScrollView: 'ScrollView', TextInput: 'TextInput', View: 'View',
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native-safe-area-context'))}, () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 12 }) }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-linear-gradient'))}, () => ({ LinearGradient: 'LinearGradient' }))
+    mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 12 }) }))
+    mock.module('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
       Callout: 'Callout', CodeBlock: 'CodeBlock', Icon: 'Icon', InlineCode: 'InlineCode', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
+      Sheet: 'Sheet', Card: 'Card', Button: 'Button', TextButton: 'TextButton',
     }))
     mock.module(${JSON.stringify(import.meta.resolve('../theme'))}, () => ({ errorText: String }))
     mock.module(${JSON.stringify(import.meta.resolve('../chatMaterials'))}, () => ({ pickChatMaterial: async () => [] }))

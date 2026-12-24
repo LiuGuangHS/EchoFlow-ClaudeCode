@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Pressable, View } from 'react-native'
 import { Text } from '../Text'
 import { DetentSheet } from '../DetentSheet'
@@ -6,7 +6,8 @@ import { Button, Callout, Footnote, Icon, InlineError, Segmented, Spinner, useCo
 import { Glyph } from './glyphs'
 import { EffortSlider } from './EffortSlider'
 import type { ApiClient } from '../../core/client'
-import type { PermissionMode, RuntimeConfig } from '../../core/types'
+import type { ClientMessage, PermissionMode, RuntimeConfig } from '../../core/types'
+import type { AntigravityView } from '../../core/chatRuntime'
 import { currentModelEfforts, effortUnavailableReason } from '../../core/runtimeCatalog'
 import { modes, profileDescription, profileName } from '../modes'
 import { RuntimeSheet, useRuntimeChoice, type Model } from '../RuntimePicker'
@@ -45,7 +46,7 @@ function Tag({ text, tone }: { text: string; tone: 'attn' | 'err' }) {
 }
 
 function ModeRow({ id, title, description, selected, disabled, onPress }: {
-  id: PermissionMode
+  id?: PermissionMode
   title: string
   description: string
   selected: boolean
@@ -94,9 +95,91 @@ function ModeRow({ id, title, description, selected, disabled, onPress }: {
           {id === 'auto' ? <Tag text="需同意" tone="attn" /> : null}
           {danger ? <Tag text="有风险" tone="err" /> : null}
         </View>
-        <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>{disabled ?? description}</Text>
+        {disabled || description ? <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>{disabled ?? description}</Text> : null}
       </View>
     </Pressable>
+  )
+}
+
+type RuntimeChange = Extract<ClientMessage, { type: 'set_permission_mode' | 'set_antigravity_config' }>
+
+export function AntigravitySheet({ visible, onClose, view, model, mode, workDir, blocked, error, onChange }: {
+  visible: boolean
+  onClose(): void
+  view: AntigravityView
+  model?: string
+  mode?: PermissionMode
+  workDir?: string
+  blocked?: string
+  error?: string
+  onChange(message: RuntimeChange): void
+}) {
+  const config = view.configuration
+  const reason = blocked || (!view.canConfigure ? '请在电脑上更改' : undefined)
+  const selection = useMemo(() => Symbol(), [view, visible, reason, mode, workDir])
+  const current = useRef<symbol | undefined>(undefined)
+  useEffect(() => {
+    if (visible && !reason) current.current = selection
+    return () => { current.current = undefined }
+  }, [selection, visible, reason])
+  function chooseMode(next: PermissionMode) {
+    if (current.current !== selection || !config?.permissionModes.some(item => item === next)) return
+    let confirmed = false
+    const apply = () => {
+      if (confirmed || current.current !== selection) return
+      confirmed = true
+      onChange({ type: 'set_permission_mode', mode: next })
+    }
+    const action = modeChange(next, mode)
+    if (action === 'apply') apply()
+    if (action !== 'confirm') return
+    const copy = modeConfirmation(next === 'auto' ? 'auto' : 'bypassPermissions', workDir)
+    Alert.alert(copy.title, copy.message, [
+      { text: '取消', style: 'cancel' },
+      { text: copy.confirm, style: copy.destructive ? 'destructive' : 'default', onPress: apply },
+    ])
+  }
+  return (
+    <DetentSheet visible={visible} onClose={onClose} title="Antigravity" initialDetent="full"
+      footer={<Button title="完成" size="lg" onPress={onClose} />}>
+      {view.state === 'resume' ? <Callout>请在电脑上恢复这个会话。</Callout> : null}
+      {view.configStatus === 'deferred' ? <Callout>本轮结束后应用新配置。</Callout> : null}
+      {view.configStatus === 'failed' ? <Callout tone="error">电脑未能应用配置，请核对当前选项。</Callout> : null}
+      {error ? <InlineError text={error} /> : null}
+      {(['model', 'effort'] as const).map(key => {
+        const choice = config?.[key]
+        const value = choice?.current ?? (key === 'model' ? model : undefined)
+        if (!value) return null
+        const label = key === 'model' ? '模型' : '思考强度'
+        const options = view.canConfigure ? choice?.options ?? [] : []
+        return (
+          <Section key={key} title={label}>
+            <View accessibilityRole="radiogroup" accessibilityLabel={label}>
+              {!options.some(option => option.value === value) ? (
+                <Footnote>{choice?.options.find(option => option.value === value)?.name ?? value}</Footnote>
+              ) : null}
+              {options.map(option => (
+                <ModeRow key={option.value} title={option.name} description={option.description ?? ''}
+                  selected={option.value === value} disabled={reason}
+                  onPress={() => {
+                    if (current.current === selection && config && option.value !== value)
+                      onChange({ type: 'set_antigravity_config', key, value: option.value, revision: config.revision })
+                  }} />
+              ))}
+            </View>
+          </Section>
+        )
+      })}
+      {mode || config?.permissionModes.length ? (
+        <Section title="权限">
+          {modes.filter(item => item.id === mode || (view.canConfigure &&
+            config?.permissionModes.some(value => value === item.id))).map(item => (
+            <ModeRow key={item.id} {...item} selected={item.id === mode} disabled={reason} onPress={() => chooseMode(item.id)} />
+          ))}
+        </Section>
+      ) : null}
+      {reason ? <Footnote>{reason}</Footnote> : null}
+    </DetentSheet>
   )
 }
 

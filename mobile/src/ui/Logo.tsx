@@ -1,9 +1,8 @@
 import { Image } from 'react-native'
 
 /**
- * EchoFlow Code 的自有标志：与 app.json 的 icon / adaptiveIcon.foregroundImage /
- * favicon 引用同一份 `assets/icon.png`（蓝云 + `</>`），不再内联上游旧标志
- * 的双 C 路径。图标自带配色、透明底，深浅主题下都能显示；按正方形渲染避免拉伸。
+ * EchoFlow Code 的自有标志：assets/icon.png 由仓库根目录的
+ * brand/echoflow-logo.svg 生成，供 app.json 与移动端界面共同使用。图标自带配色，按正方形渲染避免拉伸。
  */
 // Metro 会把这个 require 编成打包资源 id。bun 测试通过 mock.module 替换该路径，
 // 因此测试进程不会去解析 PNG 字节。

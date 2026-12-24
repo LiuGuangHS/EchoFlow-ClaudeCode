@@ -13,6 +13,18 @@ import type { HistoryEntry, HistoryPage, ServerEvent } from './types'
 const run = (events: ServerEvent[], state = createChatState('session')) =>
   events.reduce(chatReducer, state)
 
+test('a replay with the same text but different session references cannot confirm a pending send', () => {
+  const refs = [{ sessionId: 'a' }]
+  const local = appendPendingUserMessage(createChatState('session'), 'Review', undefined, refs)
+  const other = chatReducer(local, { type: 'user_message_replay', content: 'Review', sessionReferences: [{ sessionId: 'b' }] })
+  expect(other.items).toHaveLength(2)
+  expect(other.items[0]).toMatchObject({ pending: true, sessionReferences: refs })
+  const confirmed = chatReducer(other, { type: 'user_message_replay', content: 'Review', sessionReferences: refs, messageUuid: 'user-uuid' })
+  expect(confirmed.items[0]).toMatchObject({ sourceMessageId: 'user-uuid', pending: false, sessionReferences: refs })
+  expect(normalizeHistory([{ id: 'one', type: 'user', content: 'Review', timestamp: '', sessionReferences: refs }])[0])
+    .toMatchObject({ sessionReferences: refs })
+})
+
 test('desktop upload replay confirms the existing mobile bubble and retains image bytes', () => {
   const attachment = { type: 'image' as const, name: 'photo.png', data: 'aGk=', mimeType: 'image/png' }
   const pending = appendPendingUserMessage(createChatState('session'), 'Read this.', [attachment])
@@ -54,6 +66,24 @@ const page = (
 })
 
 describe('real WebSocket event state transitions', () => {
+  test('approval handoff rejects empty or conflicting request identities before reconciliation', () => {
+    const request = { requestId: 'other', apps: [], reason: 'test', requestedFlags: {}, screenshotFiltering: 'native' }
+    expect(parseServerEvent({ type: 'computer_use_permission_request', requestId: 'one', request })).toBeNull()
+    expect(parseServerEvent({ type: 'permission_request', requestId: '', toolName: 'Read', input: {} })).toBeNull()
+    expect(parseServerEvent({ type: 'permission_resolved', requestId: ' ', permissionType: 'tool' })).toBeNull()
+    expect(parseServerEvent({ type: 'permission_resolved', requestId: 'one', permissionType: 'tool', allowed: 'false' })).toBeNull()
+    expect(parseServerEvent({
+      type: 'permission_requests_snapshot', toolRequestIds: [''], computerUseRequestIds: [], turnActive: false,
+    })).toBeNull()
+  })
+
+  test('approval handoff refreshes the active card in place while a second request waits', () => {
+    const first = { type: 'permission_request', requestId: 'first', toolName: 'AskUserQuestion', input: {} } as const
+    const second = { ...first, requestId: 'second', toolName: 'Read' }
+    const refreshed = { ...first, autoAnswerDeadline: null }
+    expect(run([first, second, refreshed]).permissions).toEqual([refreshed, second])
+  })
+
   test('an updated real question deadline replaces the pending request without fabricating duration', () => {
     const question = {
       type: 'permission_request' as const,
@@ -525,6 +555,32 @@ describe('real WebSocket event state transitions', () => {
 })
 
 describe('paged transcript normalization', () => {
+  test('worker questions show the selected answers and their source, excluding other tool metadata', () => {
+    const question = { question: 'Which scope?' }
+    const ask = entry('question', 'assistant', [{ type: 'tool_use', id: 'q', name: 'AskUserQuestion', input: { questions: [question] } }])
+    const output = { type: 'tool_result', tool_use_id: 'q', content: 'legacy answer summary' }
+    const answers = {
+      questions: [question], answers: { 'Which scope?': 'Local', unrelated: 'hidden' },
+      selectionSource: 'automatic', internal: 'private',
+    }
+    const history = { ...entry('answer', 'user', [output]), toolUseResult: answers }
+    const item = normalizeHistory([ask, history])[0]!
+    expect(item.text).toContain('AI 代答')
+    expect(item.text).toContain('Which scope?')
+    expect(item.text).toContain('Local')
+    expect(JSON.stringify(item)).not.toMatch(/hidden|private/)
+    expect(normalizeHistory([ask, { ...history, content: [output, { ...output, tool_use_id: 'other' }] }])[0]?.text)
+      .toBe('legacy answer summary')
+    expect(normalizeHistory([ask, { ...history, content: [{ ...output, is_error: true }] }])[0]?.text)
+      .toBe('legacy answer summary')
+    const live = run([
+      { type: 'tool_use_complete', toolUseId: 'q', toolName: 'AskUserQuestion', input: { questions: [question] } },
+      { type: 'tool_result', toolUseId: 'q', content: answers, isError: false },
+    ]).items[0]!
+    expect(live.text).toBe(item.text)
+    expect(JSON.stringify(live)).not.toMatch(/hidden|private/)
+  })
+
   test('normalizes real tool entries and preserves text roles, deduplicating record IDs', () => {
     const entries = [
       entry('u', 'user', 'Read file'),
@@ -601,6 +657,12 @@ describe('paged transcript normalization', () => {
       mergeHistoryPages(current, page([one], null, 'changed-version'))
     ).toThrow('HISTORY_PAGE_STALE')
     expect(current.messages).toHaveLength(1)
+  })
+
+  test('an older overlap cannot replace the completed transcript from the tail', () => {
+    const current = page([entry('two', 'assistant', 'complete')], 'cursor')
+    const older = page([entry('one', 'user', 'go'), entry('two', 'assistant', 'partial')], null)
+    expect(mergeHistoryPages(current, older).messages.at(-1)?.content).toEqual(current.messages[0]!.content)
   })
 
   test('truncated or omitted history is never marked complete', () => {

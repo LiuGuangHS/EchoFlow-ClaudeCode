@@ -3,20 +3,17 @@ import type { DashboardFailure } from '../../core/dashboardSync'
 import type { ScheduledTask } from '../../core/operations'
 import type { Host, Session } from '../../core/types'
 import { nextRunAt } from '../../core/schedulesView'
+import { projectDirectory, projectKey, projectNameFromPath } from '../../core/newTask'
 
 /* ───────────── 项目 ───────────── */
 
 export type Project = { key: string; name: string; dir: string }
 
-function trimSlashes(path: string) {
-  return path.replace(/[\\/]+$/, '')
-}
-
 /** 项目 = 仓库根（worktree 会话归到原仓库），没有时退回工作目录。 */
 export function projectOf(session: Session): Project | null {
-  const dir = trimSlashes(session.projectRoot || session.workDir || '')
-  const name = dir.split(/[\\/]/).filter(Boolean).pop()
-  return name ? { key: dir, name, dir } : null
+  const dir = projectDirectory(session.projectRoot || session.workDir || '')
+  const name = projectNameFromPath(dir)
+  return name ? { key: projectKey(dir), name, dir } : null
 }
 
 /** 按最近活动排序的项目列表（行已按 modifiedAt 倒序）。 */

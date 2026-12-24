@@ -83,6 +83,7 @@ export function createApiClient(host: Host, credential: string) {
   const link = hostLinkFor(host, credential)
   return new ApiClient(host, credential, {
     fetch: link?.fetch ?? cloudflareFetch,
+    streamFetch: cloudflareFetch,
     credentials: fetchCredentials,
   })
 }

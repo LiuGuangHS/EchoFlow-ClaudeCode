@@ -1,5 +1,4 @@
 import { execFileSync } from 'node:child_process'
-import { createHash } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -10,9 +9,8 @@ const logoPath = join(here, 'Logo.tsx')
 const iconPath = join(here, '..', '..', 'assets', 'icon.png')
 const iconIosPath = join(here, '..', '..', 'assets', 'icon-ios.png')
 
-// v0.7.4 self-owned icon (blue cloud + </>). The upstream "cc-haha" flat CC
-// mark that HEAD substituted is 51a86c68187aac4e0e324a13dab1a2ec.
-const SELF_OWNED_MD5 = '6d108fa79ff29faf644e19fe5687595f'
+const sourceSvgPath = join(here, '..', '..', '..', 'brand', 'echoflow-logo.svg')
+const desktopIconPath = join(here, '..', '..', '..', 'desktop', 'public', 'app-icon.png')
 
 // Follow the repo's isolated-mock convention: mock.module is process-global in
 // bun, so the render assertion runs in a child process (see ProfileContent.test.ts).
@@ -43,7 +41,7 @@ test('mobile Logo renders the self-owned app-icon asset, not the inline upstream
 
 test('Logo references the self-owned icon asset that actually ships', () => {
   const src = readFileSync(logoPath, 'utf8')
-  // Real asset reference — the same icon.png app.json ships (not inline paths).
+  // Real raster derivative of the source SVG, shared by app.json and the app UI.
   expect(src).toContain("require('../../assets/icon.png')")
   // The upstream CC geometry must not be inlined any more.
   expect(src).not.toContain('437.75 695.01')
@@ -52,15 +50,15 @@ test('Logo references the self-owned icon asset that actually ships', () => {
   expect(existsSync(iconPath)).toBe(true)
   const bytes = readFileSync(iconPath)
   expect(bytes.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-  // The upstream flat CC icon was only ~35 KB; the self-owned cloud mark is a
-  // detailed 1024px raster. Guards against re-substituting the upstream image.
+  // The shared app icon is a 1024px raster derived from the canonical SVG.
   expect(bytes.length).toBeGreaterThan(100_000)
 })
 
 test('app.json icons are the self-owned artwork, with an opaque iOS derivative', () => {
-  // Byte-level guard: never re-substitute the upstream flat CC icon as our own.
-  const md5 = createHash('md5').update(readFileSync(iconPath)).digest('hex')
-  expect(md5).toBe(SELF_OWNED_MD5)
+  const sourceSvg = readFileSync(sourceSvgPath, 'utf8')
+  expect(sourceSvg).toContain('<linearGradient id="cloud"')
+  expect(sourceSvg).toContain('M192 199L135 248L192 297')
+  expect(readFileSync(iconPath)).toEqual(readFileSync(desktopIconPath))
 
   // iOS app icons must be opaque (no alpha channel). Derived by flattening the
   // self-owned source, not by guessing a shape.

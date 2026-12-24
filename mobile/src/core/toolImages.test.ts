@@ -23,6 +23,39 @@ function fakeClient(fail = new Set<string>()) {
 }
 
 describe('tool image loader', () => {
+  test('workspace previews share one authenticated file read, refuse cross-session tool URLs and invalid content', async () => {
+    const calls: string[] = []
+    const client = {
+      async get<T>(url: string) {
+        calls.push(url)
+        return { state: 'ok', previewType: 'image', dataUrl: url.endsWith('svg')
+          ? 'data:image/svg+xml;base64,PHN2Zz4=' : 'data:image/png;base64,aGk=' } as T
+      },
+      async image() { throw new Error('unexpected image route') },
+    }
+    const loader = createToolImageLoader(client, 'id#1')
+    const image = { mimeType: 'image/png', workspacePath: 'a/中 文.png' }
+    const results = await Promise.all([loader.load(image, 'thumb'), loader.load(image, 'full')])
+    expect(results).toEqual(['data:image/png;base64,aGk=', 'data:image/png;base64,aGk='])
+    expect(calls).toEqual(['/api/sessions/id%231/workspace/file?path=a%2F%E4%B8%AD%20%E6%96%87.png'])
+    expect(loader.peek(image, 'full')).toBe(results[0]!)
+    await expect(loader.load(ref(1), 'full')).rejects.toThrow('会话')
+    await expect(loader.load({ ...image, workspacePath: '../bad' }, 'thumb')).rejects.toThrow('地址')
+    await expect(loader.load({ ...image, workspacePath: 'bad.svg' }, 'thumb')).rejects.toThrow('图片')
+    expect(calls).toHaveLength(2)
+  })
+
+  test('clearing the active conversation aborts a pending download', async () => {
+    let active: AbortSignal | undefined
+    const loader = createToolImageLoader({
+      image: async (_, __, options) => { active = options?.signal; return 'fixture' },
+    })
+    const loading = loader.load(ref(1), 'thumb')
+    loader.clear()
+    expect(active?.aborted).toBe(true)
+    await loading
+    expect(loader.peek(ref(1), 'thumb')).toBeUndefined()
+  })
   test('draws inline images from older computers without a request', async () => {
     const fake = fakeClient()
     const loader = createToolImageLoader(fake.client)
@@ -71,4 +104,14 @@ describe('tool image loader', () => {
     expect(loader.peek(ref(4), 'full')).toBeDefined()
     expect(loader.peek(ref(2), 'full')).toBeDefined()
   })
+})
+test('a late image from before a memory warning cannot repopulate the cache', async () => {
+  let release!: (value: string) => void
+  const loader = createToolImageLoader({ image: () => new Promise<string>(resolve => { release = resolve }) })
+  const image = { mimeType: 'image/jpeg', url: '/api/sessions/one/tool-images/img/1' }
+  const download = loader.load(image, 'full')
+  loader.clear()
+  release('memory-only')
+  expect(await download).toBe('memory-only')
+  expect(loader.peek(image, 'full')).toBeUndefined()
 })

@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { ComposerCandidate, ComposerReference } from '../../core/composerReferences'
 import type { RecentItem } from '../../core/recentSkills'
-import type { Connector } from '../../core/connectors'
+import { normalizeConnectors, type Connector } from '../../core/connectors'
 import {
   agentBringItems,
   assembleBringItems,
@@ -52,6 +52,24 @@ const items = candidateBringItems(candidates, { lean: false })
 const find = (key: string) => items.find((item) => item.key === key)!
 
 describe('catalog to items', () => {
+  test('custom connectors are identifiable without exposing setup or inventing a connected plugin', () => {
+    const id = 'custom-' + 'a'.repeat(24)
+    const item = { id, supported: true, installed: true, pluginId: 'office-' + id + '@market', displayName: 'Internal' }
+    const catalog = normalizeConnectors({ items: [
+      { ...item, connection: 'connected', custom: { endpoint: 'https://example.test/private' }, apiKey: 'hidden' },
+      { ...item, id: 'custom-' + 'b'.repeat(24), connection: 'needs-auth' },
+      { ...item, id: 'custom-short', connection: 'disconnected' },
+    ] })!
+    const [connected, attention, other] = connectorBringItems(catalog, [])
+    expect(connected?.description).toContain('自定义')
+    expect(connected?.reference).toBeUndefined()
+    expect(connected?.unavailable).toBeTruthy()
+    expect(attention?.description).toContain('自定义')
+    expect(attention?.unavailable).toBe('需授权')
+    expect(other?.description).not.toContain('自定义')
+    expect(JSON.stringify(catalog)).not.toMatch(/private|hidden/)
+  })
+
   test('skills and commands are separate groups; a plugin that brings an MCP server is a connector', () => {
     expect(items.map((item) => [item.key, item.group])).toEqual([
       ['ref:skill:cr', 'skill'],

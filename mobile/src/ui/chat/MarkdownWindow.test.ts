@@ -21,11 +21,11 @@ function run(body: string, texts: Record<string, string> = {}) {
       },
       useMemo: fn => fn(), useRef: initial => ({ current: initial }),
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({
+    mock.module('react-native', () => ({
       Image: 'Image', Keyboard: {}, Modal: 'Modal', Platform: { OS: 'android' }, Pressable: 'Pressable', ScrollView: 'ScrollView', View: 'View',
       useWindowDimensions: () => ({ width: 412, height: 915 }),
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native-safe-area-context'))}, () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 16 }) }))
+    mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 24, bottom: 16 }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
       Callout: 'Callout', CodeBlock: 'CodeBlock', Icon: 'Icon', InlineCode: 'InlineCode', Spinner: 'Spinner', useColors: () => ({}),

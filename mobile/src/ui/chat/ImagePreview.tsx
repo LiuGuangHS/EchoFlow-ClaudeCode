@@ -5,7 +5,7 @@ import { ImagePreviewError, ImagePreviewHeader, ImagePreviewNavigation, imagePre
 import type { ImagePreviewProps } from './attachmentPreview'
 
 /** Browser preview. Native builds select ImagePreview.native.tsx instead. */
-export function ImagePreview({ images, initialIndex, onClose }: ImagePreviewProps) {
+export function ImagePreview({ images, initialIndex, onClose, onIndexChange, retryDownload }: ImagePreviewProps) {
   const [index, setIndex] = useState(initialIndex)
   const [zoom, setZoom] = useState(1)
   const [failed, setFailed] = useState(false)
@@ -23,6 +23,7 @@ export function ImagePreview({ images, initialIndex, onClose }: ImagePreviewProp
   function select(next: number) {
     if (next < 0 || next >= images.length) return
     setIndex(next)
+    onIndexChange?.(next)
     setZoom(1)
     setFailed(false)
     setAttempt(0)
@@ -32,7 +33,9 @@ export function ImagePreview({ images, initialIndex, onClose }: ImagePreviewProp
       <View accessibilityViewIsModal style={{ flex: 1, backgroundColor: colors.bg }}>
         <ImagePreviewHeader image={image} index={index} count={images.length} onClose={onClose} />
         <View style={{ flex: 1, minHeight: 0 }} onLayout={(event) => setStage(event.nativeEvent.layout)}>
-          {failed ? <ImagePreviewError onRetry={() => { setFailed(false); setAttempt((value) => value + 1) }} /> : (
+          {retryDownload ? <ImagePreviewError onRetry={retryDownload} /> : !image.uri ? (
+            <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>正在读取图片…</Text>
+          ) : failed ? <ImagePreviewError onRetry={() => { setFailed(false); setAttempt((value) => value + 1) }} /> : (
             <ScrollView horizontal key={`${index}:${attempt}`} contentContainerStyle={{ minWidth: '100%' }} showsHorizontalScrollIndicator={zoom > 1}>
               <ScrollView style={{ width: stage.width * zoom, height: stage.height }} contentContainerStyle={{ minHeight: '100%' }} showsVerticalScrollIndicator={zoom > 1}>
                 <Image accessibilityLabel={image.name} source={{ uri: image.uri }} resizeMode="contain" onError={() => setFailed(true)} style={{ width: stage.width * zoom, height: stage.height * zoom }} />

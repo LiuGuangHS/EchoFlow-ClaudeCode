@@ -1,11 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState } from 'react'
+import { useFocusEffect } from 'expo-router'
 import { FlatList, Pressable, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Svg, { Path, Rect } from 'react-native-svg'
 import { useConnection } from '../../state/AppContext'
-import { sendToSession } from '../../core/sessionSender'
+import { captureSessionSender } from '../../core/sessionSender'
 import {
   loadSubagentRun,
+  loadWorkflowAgent,
+  subagentTask,
   sessionPath,
   type BackgroundSnapshot,
   type BackgroundTask,
@@ -24,6 +27,8 @@ import {
 } from '../kit'
 import { Text } from '../Text'
 import { Message } from '../Message'
+import { ToolImageLoaderContext } from '../chat/toolImageContext'
+import { useRunImages } from '../chat/useSessionImages'
 import { StepGroup, TurnFold, type StepContext, type StepUi } from '../chat/StepGroup'
 import { StatusCaption } from '../chat/StatusCaption'
 import { toggleGroupOpen, visibleChatRows, type ChatRow } from '../chat/steps'
@@ -35,7 +40,15 @@ import { useNow } from './useNow'
 const REFRESH_MS = 2000
 const STOP_TIMEOUT_MS = 15_000
 
-type Loaded = { output: SubagentOutput; task?: BackgroundTask }
+type Loaded = {
+  client: NonNullable<ReturnType<typeof useConnection>['client']>
+  sessionId: string
+  taskId?: string
+  toolUseId?: string
+  agentId?: string
+  output: SubagentOutput
+  task?: BackgroundTask
+}
 
 const toggle = (set: ReadonlySet<string>, key: string) => {
   const next = new Set(set)
@@ -113,19 +126,25 @@ export function SubagentRun({
   sessionId,
   taskId,
   toolUseId,
+  agentId,
 }: {
   hostId: string
   sessionId: string
   taskId?: string
-  toolUseId: string
+  toolUseId?: string
+  agentId?: string
 }) {
   const colors = useColors()
   const { client, error: connectionError } = useConnection(hostId)
+  const images = useRunImages(client, sessionId)
   const [running, setRunning] = useState(true)
   const resource = useFocusedResource<Loaded>(
     useCallback(
       async (signal: AbortSignal) => {
         if (!client) throw new Error('正在连接电脑')
+        const source = { client, sessionId, toolUseId, taskId, agentId }
+        if (agentId) return { ...source, output: await loadWorkflowAgent(client, sessionId, agentId, signal) }
+        if (!toolUseId) throw new Error('子 Agent 标识无效')
         // 运行状态和耗时来自后台任务列表；列表读不到时只显示 transcript。
         const [output, snapshot] = await Promise.all([
           loadSubagentRun(client, sessionId, toolUseId, taskId, signal),
@@ -133,65 +152,72 @@ export function SubagentRun({
             .get<BackgroundSnapshot>(`${sessionPath(sessionId)}/background-tasks`, { signal })
             .catch(() => null),
         ])
-        const task = snapshot?.tasks.find(
-          (item) => (taskId && item.taskId === taskId) || item.toolUseId === toolUseId
-        )
-        return { output, task }
+        const task = subagentTask(snapshot?.tasks ?? [], toolUseId, taskId ?? output.taskId)
+        return { ...source, output, task }
       },
-      [client, sessionId, taskId, toolUseId]
+      [client, sessionId, taskId, toolUseId, agentId]
     ),
     running ? REFRESH_MS : 0
   )
-  const header = subagentHeader(resource.value?.task, resource.value?.output ?? null)
+  const result = resource.value?.client === client && resource.value.sessionId === sessionId &&
+    resource.value.taskId === taskId && resource.value.toolUseId === toolUseId &&
+    resource.value.agentId === agentId ? resource.value : null
+  const task = result?.task
+  const header = subagentHeader(task, result?.output ?? null)
   const live = header.status === 'running'
   // 轮询间隔跟随运行状态：结束后停止刷新。
-  if (resource.value && live !== running) setRunning(live)
+  const poll = !result || live || header.status === 'unknown'
+  if (poll !== running) setRunning(poll)
   const now = useNow(live)
-  const view = subagentRunView(resource.value?.output ?? null, live)
+  const view = subagentRunView(result?.output ?? null, live)
   const [ui, setUi] = useState<StepUi>({ expanded: new Set(), open: new Set(), closed: new Set(), revealed: new Set() })
   const context: StepContext = {
-    workDir: undefined,
+    workDir: images?.workDir ?? undefined,
     waiting: new Set(),
     background: new Set(),
     turnActive: live,
   }
-  const [confirm, setConfirm] = useState(false)
+  const canStop = client?.host.id === hostId && !resource.error && !agentId && task?.status === 'running' && !task.stopping &&
+    task.toolUseId === toolUseId && (!taskId || task.taskId === taskId)
+  const attempt = useMemo(() => canStop && task?.taskId ? { id: task.taskId } : null,
+    [canStop, hostId, sessionId, client, task?.taskId, task?.startedAt, toolUseId])
+  const [confirm, setConfirm] = useState<{ attempt: NonNullable<typeof attempt>; send: ReturnType<typeof captureSessionSender> } | null>(null)
   const [stopping, setStopping] = useState(false)
   const [stopError, setStopError] = useState('')
   const stopTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const liveRef = useRef(live)
-  useEffect(() => {
-    liveRef.current = live
-  })
-  useEffect(
-    () => () => {
+  const active = useRef<typeof attempt>(null)
+  useFocusEffect(useCallback(() => {
+    active.current = attempt
+    setConfirm(null)
+    setStopping(false)
+    setStopError('')
+    return () => {
+      active.current = null
       if (stopTimer.current) clearTimeout(stopTimer.current)
-    },
-    []
-  )
+      stopTimer.current = null
+    }
+  }, [attempt]))
   const stop = () => {
-    setConfirm(false)
-    const id = resource.value?.task?.taskId ?? taskId
-    if (!id) return
-    if (!sendToSession(sessionId, { type: 'stop_background_task', taskId: id })) {
+    if (!attempt || confirm?.attempt !== attempt || active.current !== attempt || stopTimer.current) return
+    setConfirm(null)
+    if (!confirm.send({ type: 'stop_background_task', taskId: attempt.id })) {
       setStopError('连接已断开，请回到会话重新连接后再停止。')
       return
     }
     setStopError('')
     setStopping(true)
-    if (stopTimer.current) clearTimeout(stopTimer.current)
     stopTimer.current = setTimeout(() => {
+      stopTimer.current = null
       setStopping(false)
-      // 已经停下就不用报错。
-      if (liveRef.current) setStopError('电脑没有回应停止请求，稍后刷新看看状态。')
+      setStopError('电脑没有回应停止请求，稍后刷新看看状态。')
     }, STOP_TIMEOUT_MS)
     void resource.refresh()
   }
-  const stoppingNow = stopping && live
+  const stoppingNow = (stopping || !!task?.stopping) && live
   const rows = visibleChatRows(view.rows, ui.open)
   const list = useRef<FlatList<ChatRow>>(null)
   const stick = useRef(true)
-  const status = stoppingNow ? '停止中' : agentStatusText(header.status)
+  const status = stoppingNow ? '停止中' : agentStatusText(result && !resource.error ? header.status : 'unknown')
   const statusColor =
     header.status === 'running'
       ? colors.run
@@ -202,6 +228,7 @@ export function SubagentRun({
           : colors.ink3
   const time = live ? clock(header.startedAt, now) : ''
   return (
+    <ToolImageLoaderContext.Provider value={images}>
     <ScreenView>
       <NavBar
         title={header.title}
@@ -214,13 +241,13 @@ export function SubagentRun({
           </View>
         }
         right={
-          live ? (
+          attempt && client ? (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`停止 ${header.title}`}
               accessibilityState={{ disabled: stoppingNow, busy: stoppingNow }}
               disabled={stoppingNow}
-              onPress={() => setConfirm(true)}
+              onPress={() => setConfirm({ attempt, send: captureSessionSender(client.host, sessionId) })}
               style={({ pressed }) => ({ height: 44, justifyContent: 'center', opacity: stoppingNow ? 0.5 : pressed ? 0.6 : 1 })}
             >
               <View
@@ -244,9 +271,9 @@ export function SubagentRun({
         }
       />
       <View style={{ paddingHorizontal: 16 }}>
-        <InlineError text={stopError || connectionError || (resource.value ? '' : resource.error)} />
+        <InlineError text={stopError || connectionError || resource.error} />
       </View>
-      {resource.loading && !resource.value ? (
+      {resource.loading && !result ? (
         <Loading />
       ) : (
         <FlatList
@@ -274,6 +301,7 @@ export function SubagentRun({
           renderItem={({ item: row }) =>
             row.kind === 'turn' ? (
               <TurnFold
+                images={row.images}
                 label={row.label}
                 open={ui.open.has(row.key)}
                 onToggle={() => setUi((value) => ({ ...value, open: toggle(value.open, row.key) }))}
@@ -300,15 +328,16 @@ export function SubagentRun({
       )}
       <ReadOnlyBar />
       <ConfirmSheet
-        visible={confirm}
+        visible={!!confirm && confirm.attempt === attempt}
         title="停止这个子 Agent？"
         subject={header.title}
         detail="已修改的文件会保留，尚未完成的输出可能不完整。"
         confirmTitle="确认停止"
         destructive
         onConfirm={stop}
-        onClose={() => setConfirm(false)}
+        onClose={() => setConfirm(null)}
       />
     </ScreenView>
+    </ToolImageLoaderContext.Provider>
   )
 }

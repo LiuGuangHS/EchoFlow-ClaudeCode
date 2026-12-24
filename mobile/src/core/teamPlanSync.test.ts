@@ -45,6 +45,76 @@ function harness(replies: Reply[]) {
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
 
 describe('team plan sync', () => {
+  test('a late write response cannot resurrect a deleted plan or replace a new team', async () => {
+    for (const next of [null, plan({ planId: 'replacement', incarnationId: 'new-team' })]) {
+      let finish!: (value: TeamPlanRecord) => void
+      const slow = new Promise<TeamPlanRecord>(resolve => { finish = resolve })
+      const { sync } = harness([plan(), slow, next])
+      await sync.load()
+      const action = sync.act('approve')
+      await sync.load()
+      finish(plan({ state: 'launching', revision: 3 }))
+      expect(await action).toBe(false)
+      expect(sync.snapshot.plan).toEqual(next)
+      expect(sync.snapshot.pending).toBeNull()
+    }
+  })
+
+  test('cross-session and explicitly deleted reviews cannot remain actionable', async () => {
+    const { sync } = harness([plan({ sessionId: 'other' }), plan(), new ApiError('gone', 404, 'NOT_FOUND')])
+    await sync.load()
+    expect(sync.snapshot.plan).toBeNull()
+    await sync.load()
+    expect(sync.snapshot.plan?.state).toBe('review_pending')
+    await sync.load()
+    expect(sync.snapshot.plan).toBeNull()
+  })
+
+  test('team control binds both revisions, exact eligible workers, pending state and retry identity', async () => {
+    const running = plan({ state: 'running' })
+    const members = [
+      { id: 'm1', sessionId: 'worker-1', name: 'builder', state: 'paused', selectable: true, requestIds: [] },
+      { id: 'm2', sessionId: 'worker-2', name: 'qa', state: 'waiting_approval', selectable: true, requestIds: ['req'] },
+    ]
+    const statuses = [
+      { revision: 0, state: 'running', members: [{ ...members[0], state: 'idle', selectable: false }] },
+      { revision: 1, state: 'partial', members },
+      { revision: 2, state: 'running', members: [{ ...members[0], state: 'running', selectable: false }] },
+    ]
+    const posts: Call[] = []
+    let ids = 0
+    let read = 0
+    const sync = new TeamPlanSync({
+      get: async () => ({ plan: running, control: statuses[read] }),
+      post: async (path: string, body: Record<string, unknown>) => {
+        posts.push({ path, method: 'POST', body })
+        if (posts.length === 2) throw new ApiError('timeout', 0, 'TIMEOUT')
+        read++
+        return { plan: running, control: statuses[read] }
+      },
+    } as never, 'session-1', () => 'control-' + ++ids)
+    await sync.load()
+    const old = sync.snapshot
+    const pausing = sync.control('pause', old)
+    expect(await sync.control('pause', old)).toBe(false)
+    expect(await pausing).toBe(true)
+    expect(posts[0]?.path).toBe('/api/teams/taskboard/plan/pause')
+    expect(posts[0]?.body).toEqual({ sessionId: 'session-1', planId: 'plan-1', incarnationId: 'inc-1',
+      expectedRevision: 2, controlRevision: 0, requestId: 'control-1' })
+    expect(await sync.control('pause', old)).toBe(false)
+    expect(await sync.control('resume', sync.snapshot, ['worker-2'])).toBe(false)
+    expect(await sync.control('resume', sync.snapshot, ['worker-1', 'worker-1'])).toBe(false)
+    expect(posts).toHaveLength(1)
+    expect(await sync.control('resume', sync.snapshot, ['worker-1'])).toBe(false)
+    expect(await sync.control('resume', sync.snapshot, ['worker-1'])).toBe(true)
+    expect(posts[1]?.path).toBe('/api/teams/taskboard/plan/resume')
+    expect(posts[2]?.body).toEqual(posts[1]?.body)
+    expect(posts[2]?.body).toMatchObject({ controlRevision: 1, members: [{ id: 'm1', sessionId: 'worker-1' }] })
+    expect(sync.snapshot.control?.revision).toBe(2)
+    read = 1
+    await sync.load()
+    expect(sync.snapshot.control?.revision).toBe(2)
+  })
   test('a retried approval reuses its request id so the computer cannot launch the team twice', async () => {
     const { sync, calls } = harness([plan(), new ApiError('无法连接服务器', 0, 'NETWORK_ERROR'), plan({ state: 'running', revision: 3 })])
     await sync.load()

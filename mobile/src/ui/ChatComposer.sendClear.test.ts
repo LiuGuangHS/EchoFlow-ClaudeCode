@@ -42,14 +42,14 @@ test('on Android the keyboard racing the send can neither drop a key nor put the
     }
     mock.module(${JSON.stringify(import.meta.resolve('react'))}, () => ({ ...React, default: React, useState, useRef, useEffect }))
     const Platform = { OS: 'android' }
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({
+    mock.module('react-native', () => ({
       Image: 'Image', Keyboard: { dismiss() {}, addListener: () => ({ remove() {} }) }, Linking: { openSettings: async () => {} },
       Platform, Pressable: 'Pressable', ScrollView: 'ScrollView', TextInput: 'TextInput', View: 'View',
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native-safe-area-context'))}, () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 34 }) }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-linear-gradient'))}, () => ({ LinearGradient: 'LinearGradient' }))
+    mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 34 }) }))
+    mock.module('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
     mock.module(${JSON.stringify(import.meta.resolve('./Text'))}, () => ({ Text: 'Text' }))
-    mock.module(${JSON.stringify(import.meta.resolve('./kit'))}, () => ({ Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}) }))
+    mock.module(${JSON.stringify(import.meta.resolve('./kit'))}, () => ({ Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', TextButton: 'TextButton', Button: 'Button', Sheet: 'Sheet', Card: 'Card', Callout: 'Callout', useColors: () => ({}) }))
     mock.module(${JSON.stringify(import.meta.resolve('./theme'))}, () => ({ errorText: String }))
     mock.module(${JSON.stringify(import.meta.resolve('./chatMaterials'))}, () => ({ pickChatMaterial: async () => [] }))
     mock.module(${JSON.stringify(import.meta.resolve('./compose/BringSheet'))}, () => ({ BringSheet: 'BringSheet' }))

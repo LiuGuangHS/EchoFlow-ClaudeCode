@@ -75,6 +75,7 @@ export class HostLink {
   }
 
   fetch: FetchAdapter = async (input, init) => {
+    if (this.#disposed) throw new ApiError('电脑连接已更换', 0, 'ABORTED')
     const tunnel = this.#tunnel
     if (!tunnel || tunnel.closed) {
       this.#schedule()
@@ -85,12 +86,13 @@ export class HostLink {
       return await tunnel.fetch(input, init)
     } catch (error) {
       // 直连在答复头到之前断了：GET 没有副作用，改走 Cloudflare 再试；别的请求不重发。
-      if (init.signal.aborted || (init.method !== 'GET' && init.method !== 'HEAD')) throw error
+      if (this.#disposed || init.signal.aborted || (init.method !== 'GET' && init.method !== 'HEAD')) throw error
       return this.options.cfFetch(input, init)
     }
   }
 
   socketFactory: SocketFactory = (options) => {
+    if (this.#disposed) throw new ApiError('电脑连接已更换', 0, 'ABORTED')
     const tunnel = this.#tunnel
     if (tunnel && !tunnel.closed) return tunnel.socket(options.url, options.headers)
     this.#schedule()
@@ -231,29 +233,33 @@ export class HostLink {
 }
 
 /** 每台电脑一个连接路径，聊天页和 HTTP 共用。 */
-const links = new Map<string, HostLink>()
+const links = new Map<string, { host: Host; link: HostLink }>()
+function matchingLink(host: Host) {
+  const entry = links.get(host.id)
+  if (entry && entry.host.url === host.url && entry.host.auth === host.auth) return entry.link
+}
 /** 释放一台电脑的连接路径：关掉直连，之后回前台、切网也不再替它发信令。 */
 function forget(id: string) {
-  links.get(id)?.dispose()
+  links.get(id)?.link.dispose()
   links.delete(id)
 }
 export const hostLinks = {
   /** 凭据换了（重新配对）就换一个新的，旧的随之释放。 */
   for(host: Host, credential: string, factory: () => HostLink) {
     const key = host.id
-    let link = links.get(key)
+    let link = matchingLink(host)
     if (!link || link.credential !== credential) {
-      link?.dispose()
+      forget(key)
       link = factory()
-      links.set(key, link)
+      links.set(key, { host, link })
     }
     return link
   },
   get(host: Host) {
-    return links.get(host.id)
+    return matchingLink(host)
   },
   all() {
-    return [...links.values()]
+    return [...links.values()].map(entry => entry.link)
   },
   forget,
   /** 只留登记表里还在的电脑；删掉的电脑不再协商直连。 */

@@ -22,6 +22,7 @@ export type Connector = {
   installed?: boolean
   enabled?: boolean
   accountLabel?: string
+  custom?: boolean
   /** 正在安装或授权中：只有「有没有」有意义。 */
   operation?: { kind?: string; phase?: string }
 }
@@ -70,6 +71,7 @@ export function normalizeConnectors(value: unknown): Connector[] | null {
         : undefined
     connectors.push({
       id,
+      ...(raw.source === 'custom' || /^custom-[a-f0-9]{24}$/.test(id) ? { custom: true } : {}),
       displayName: text(raw.displayName) ?? nativeNames[id]?.name,
       description: text(raw.description) ?? nativeNames[id]?.description,
       category: text(raw.category),

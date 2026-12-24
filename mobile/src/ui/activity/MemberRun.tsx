@@ -1,12 +1,18 @@
-import { useCallback, useRef, useState } from 'react'
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { FlatList, View } from 'react-native'
+import { useFocusEffect } from 'expo-router'
+import type { ApiClient } from '../../core/client'
 import { useConnection } from '../../state/AppContext'
+import { memberQuestion, sessionDecisions, watchSessionDecisions } from '../../core/sessionSender'
+import { Approval } from '../Approval'
 import { teamModel, type TeamRow } from '../../core/sessionActivityModel'
 import type { HistoryEntry } from '../../core/types'
 import { useFocusedResource } from '../../core/useFocusedResource'
 import { EmptyState, Footnote, InlineError, Loading, NavBar, ScreenView, Spinner, useColors } from '../kit'
 import { Text } from '../Text'
 import { Message } from '../Message'
+import { ToolImageLoaderContext } from '../chat/toolImageContext'
+import { useRunImages } from '../chat/useSessionImages'
 import { StepGroup, TurnFold, type StepContext, type StepUi } from '../chat/StepGroup'
 import { StatusCaption } from '../chat/StatusCaption'
 import { toggleGroupOpen, visibleChatRows, type ChatRow } from '../chat/steps'
@@ -18,7 +24,15 @@ import { teammateLabel } from '../../core/teammateEnvelope'
 
 const REFRESH_MS = 2500
 
-type Loaded = { member: TeamRow | null; messages: HistoryEntry[]; ended: boolean }
+type Loaded = {
+  client: ApiClient
+  sessionId: string
+  agentId: string
+  member: TeamRow | null
+  incarnationId?: string
+  messages: HistoryEntry[]
+  ended: boolean
+}
 
 const toggle = (set: ReadonlySet<string>, key: string) => {
   const next = new Set(set)
@@ -33,6 +47,11 @@ const toggle = (set: ReadonlySet<string>, key: string) => {
 export function MemberRun({ hostId, sessionId, agentId }: { hostId: string; sessionId: string; agentId: string }) {
   const colors = useColors()
   const { client, error: connectionError } = useConnection(hostId)
+  const decisions = useSyncExternalStore(
+    useCallback(listener => watchSessionDecisions(hostId, sessionId, listener), [hostId, sessionId]),
+    () => sessionDecisions(hostId, sessionId),
+    () => undefined
+  )
   const [live, setLive] = useState(true)
   const resource = useFocusedResource<Loaded>(
     useCallback(
@@ -43,25 +62,38 @@ export function MemberRun({ hostId, sessionId, agentId }: { hostId: string; sess
         const ended = !teamModel(timeline)
         const team = teamModel(timeline, [], { ended: true })
         const member = team?.members.find((row) => row.id === agentId) ?? null
-        if (!team || !member) return { member: null, messages: [], ended: true }
-        return { member, messages: await loadMemberHistory(client, team, agentId, signal), ended }
+        const source = { client, sessionId, agentId }
+        if (!team || !member) return { ...source, member: null, messages: [], ended: true }
+        return { ...source, member, incarnationId: team.incarnationId, messages: await loadMemberHistory(client, team, agentId, signal), ended }
       },
       [client, sessionId, agentId]
     ),
     live ? REFRESH_MS : 0
   )
-  const member = resource.value?.member ?? null
+  const loaded = resource.value?.client === client && resource.value.sessionId === sessionId &&
+    resource.value.agentId === agentId ? resource.value : null
+  const member = loaded?.member ?? null
+  const images = useRunImages(client, sessionId, member)
+  const eligible = client && decisions?.host === client.host && !loaded?.ended && member && member.state !== '已退出'
+    ? member.sessionId : undefined
+  const question = useMemo(() => memberQuestion(decisions, loaded?.incarnationId, eligible),
+    [decisions, loaded?.incarnationId, eligible])
+  const focused = useRef<typeof question>(undefined)
+  useFocusEffect(useCallback(() => {
+    focused.current = question
+    return () => { focused.current = undefined }
+  }, [question]))
   // 团队结束或成员退出后不再刷新。
-  const stillLive = !resource.value || (!resource.value.ended && !!member && member.state !== '已退出')
+  const stillLive = !loaded || (!loaded.ended && !!member && member.state !== '已退出')
   if (stillLive !== live) setLive(stillLive)
   const working = member?.tone === 'run'
-  const view = subagentRunView(resource.value ? { messages: resource.value.messages } : null, working, { teammates: 'show' })
+  const view = subagentRunView(loaded ? { messages: loaded.messages } : null, working, { teammates: 'show' })
   const [ui, setUi] = useState<StepUi>({ expanded: new Set(), open: new Set(), closed: new Set(), revealed: new Set() })
-  const context: StepContext = { workDir: undefined, waiting: new Set(), background: new Set(), turnActive: working }
+  const context: StepContext = { workDir: member?.cwd, waiting: new Set(), background: new Set(), turnActive: working }
   const rows = visibleChatRows(view.rows, ui.open)
   const list = useRef<FlatList<ChatRow>>(null)
   const stick = useRef(true)
-  if (resource.value && !member)
+  if (loaded && !member)
     return (
       <ScreenView>
         <NavBar title="团队成员" />
@@ -69,6 +101,7 @@ export function MemberRun({ hostId, sessionId, agentId }: { hostId: string; sess
       </ScreenView>
     )
   return (
+    <ToolImageLoaderContext.Provider value={images}>
     <ScreenView>
       <NavBar
         title={member?.name ?? '团队成员'}
@@ -85,9 +118,9 @@ export function MemberRun({ hostId, sessionId, agentId }: { hostId: string; sess
         }
       />
       <View style={{ paddingHorizontal: 16 }}>
-        <InlineError text={connectionError || (resource.value ? '' : resource.error)} />
+        <InlineError text={connectionError || (loaded ? '' : resource.error)} />
       </View>
-      {resource.loading && !resource.value ? (
+      {resource.loading && !loaded ? (
         <Loading />
       ) : (
         <FlatList
@@ -119,6 +152,7 @@ export function MemberRun({ hostId, sessionId, agentId }: { hostId: string; sess
           renderItem={({ item: row }) =>
             row.kind === 'turn' ? (
               <TurnFold
+                images={row.images}
                 label={row.label}
                 open={ui.open.has(row.key)}
                 onToggle={() => setUi((value) => ({ ...value, open: toggle(value.open, row.key) }))}
@@ -145,7 +179,11 @@ export function MemberRun({ hostId, sessionId, agentId }: { hostId: string; sess
           }
         />
       )}
-      <ReadOnlyBar />
+      {question ? (
+        <Approval key={question.request.requestId} {...question} client={client}
+          send={message => focused.current === question && question.send(message)} />
+      ) : <ReadOnlyBar />}
     </ScreenView>
+    </ToolImageLoaderContext.Provider>
   )
 }

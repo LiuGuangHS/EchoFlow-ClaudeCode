@@ -59,6 +59,9 @@ describe('subagentRunView 归一化成和主对话一致的时间线', () => {
 })
 
 describe('subagentHeader', () => {
+  test('电脑明确标注的未知状态不能显示为已完成', () => {
+    expect(subagentHeader(undefined, { status: 'unknown' }).status).toBe('unknown')
+  })
   test('名称取任务说明；状态以后台任务列表为准，找不到时退回 transcript 的状态', () => {
     expect(
       subagentHeader({ taskId: 't', status: 'running', description: ' explorer ', startedAt: '2026-10-25T10:00:00.000Z' }, { status: 'completed' })

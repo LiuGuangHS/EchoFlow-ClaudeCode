@@ -215,6 +215,7 @@ export function EditResendSheet({
   onChange,
   removed,
   busy,
+  submitted,
   disabled,
   disabledReason,
   error,
@@ -226,11 +227,21 @@ export function EditResendSheet({
   onChange(value: string): void
   removed: number
   busy: boolean
+  submitted?: boolean
   disabled: boolean
   disabledReason?: string
   error?: string
   onConfirm(): void
 }) {
+  if (submitted) {
+    return (
+      <Sheet visible={visible} onClose={onClose} title="编辑后重新发送">
+        {error ? <InlineError text={error} /> : <Footnote>已回退，正在同步会话。同步完成后将发送修改内容。</Footnote>}
+        <Text selectable>{value}</Text>
+        <Button title={error ? '关闭' : '取消发送'} variant="secondary" onPress={onClose} />
+      </Sheet>
+    )
+  }
   return (
     <Sheet visible={visible} onClose={onClose} dismissable={!busy}>
       <SheetHeading title="编辑后重新发送" detail="回退到这条消息，电脑上的文件不动。" />

@@ -59,35 +59,41 @@ export async function loadDashboardSnapshot(
     '/api/sessions/mobile-status',
     { signal }
   )
-  const missing = [
-    ...new Set(
-      status.sessions
-        .filter(
-          (item) =>
-            ['running', 'waiting'].includes(item.activityState) &&
-            !sessions.has(item.id)
-        )
-        .map((item) => item.id)
-    ),
-  ]
-  for (const id of missing) {
-    // A session can move between offset pages while its task is running. The
-    // summary endpoint resolves its real metadata without loading its transcript.
-    const session = await client.get<Session>(
-      `/api/sessions/${encodeURIComponent(id)}/summary`,
-      { signal }
-    )
-    if (session.id !== id)
-      throw new ApiError('电脑返回的任务信息不匹配', 0, 'INVALID_RESPONSE')
-    sessions.set(id, session)
-  }
+  const activity = await reconcileActivity(client, signal, sessions, status.sessions)
   return {
     hostId: client.host.id,
     sessions: [...sessions.values()],
-    activity: status.sessions,
+    activity,
     total: Math.max(total, sessions.size),
     checkedAt,
   }
+}
+
+async function reconcileActivity(
+  client: DashboardClient,
+  signal: AbortSignal,
+  sessions: Map<string, Session>,
+  activity: MobileActivity[],
+  plansOnly = false,
+) {
+  if (!Array.isArray(activity)) throw new ApiError('电脑返回的任务状态无效', 0, 'INVALID_RESPONSE')
+  const deleted = new Set<string>()
+  for (const { id, activityState, decision } of activity) {
+    if (sessions.has(id) || deleted.has(id) || (plansOnly && decision !== 'team_plan') ||
+        (activityState !== 'running' && activityState !== 'waiting')) continue
+    try {
+      const session = await client.get<Session>(`/api/sessions/${encodeURIComponent(id)}/summary`, { signal })
+      if (session.id !== id) throw new ApiError('电脑返回的任务信息不匹配', 0, 'INVALID_RESPONSE')
+      sessions.set(id, session)
+    } catch (error) {
+      // A team review may outlive its session. Legacy hosts also use an untyped
+      // 404 for a missing summary endpoint, which cannot settle a running task.
+      if (!(error instanceof ApiError) || error.status !== 404 ||
+          (decision !== 'team_plan' && error.code !== 'NOT_FOUND')) throw error
+      deleted.add(id)
+    }
+  }
+  return deleted.size ? activity.filter(item => !deleted.has(item.id)) : activity
 }
 
 /**
@@ -105,9 +111,14 @@ export async function loadDashboardActivity(
     '/api/sessions/mobile-status',
     { signal }
   )
-  if (!Array.isArray(status.sessions))
-    throw new ApiError('电脑返回的任务状态无效', 0, 'INVALID_RESPONSE')
-  return { ...previous, activity: status.sessions, checkedAt }
+  if (previous.hostId !== client.host.id) throw new ApiError('电脑已切换', 0, 'INVALID_RESPONSE')
+  const sessions = new Map(previous.sessions.map(session => [session.id, session]))
+  const activity = await reconcileActivity(client, signal, sessions, status.sessions, true)
+  return {
+    ...previous, activity, checkedAt,
+    sessions: sessions.size === previous.sessions.length ? previous.sessions : [...sessions.values()],
+    total: Math.max(previous.total, sessions.size),
+  }
 }
 
 /** full：会话列表和运行状态；activity：只刷新运行状态（聊天页）。 */

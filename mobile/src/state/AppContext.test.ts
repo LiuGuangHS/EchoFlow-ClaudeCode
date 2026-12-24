@@ -46,7 +46,7 @@ function runCase(body: string) {
     const listeners = new Set()
     const AppState = { currentState: 'active', addEventListener: (_name, listener) => { listeners.add(listener); return { remove: () => listeners.delete(listener) } } }
     const emit = state => { AppState.currentState = state; [...listeners].forEach(listener => listener(state)) }
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({ Platform: { OS: 'ios' }, AppState }))
+    mock.module('react-native', () => ({ Platform: { OS: 'ios' }, AppState }))
     const hostA = { id: 'fixture-a', name: 'Fixture A', url: 'https://a.fixture.invalid', auth: 'remote' }
     const hostB = { id: 'fixture-b', name: 'Fixture B', url: 'http://127.0.0.1:3456', auth: 'lan' }
     const metadata = new Map([['cc-haha.hosts', JSON.stringify({ version: 1, hosts: [hostA, hostB], selectedId: hostA.id })]])
@@ -54,17 +54,17 @@ function runCase(body: string) {
     const originalMetadata = metadata.get('cc-haha.hosts')
     const reads = [], writes = []
     let read = async key => secrets.get(key) ?? null
-    mock.module(${JSON.stringify(import.meta.resolve('@react-native-async-storage/async-storage'))}, () => ({ default: {
+    mock.module('@react-native-async-storage/async-storage', () => ({ default: {
       getItem: async key => metadata.get(key) ?? null,
       setItem: async (key, value) => { writes.push(['metadata-set', key]); metadata.set(key, value) },
       removeItem: async key => { writes.push(['metadata-remove', key]); metadata.delete(key) },
     } }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-secure-store'))}, () => ({
+    mock.module('expo-secure-store', () => ({
       getItemAsync: async key => { reads.push(key); return read(key) },
       setItemAsync: async (key, value) => { writes.push(['secret-set', key]); secrets.set(key, value) },
       deleteItemAsync: async key => { writes.push(['secret-remove', key]); secrets.delete(key) },
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-crypto'))}, () => ({ getRandomBytes: () => new Uint8Array(16) }))
+    mock.module('expo-crypto', () => ({ getRandomBytes: () => new Uint8Array(16) }))
     mock.module(${JSON.stringify(import.meta.resolve('../../modules/cchaha-duty'))}, () => ({ default: null }))
     mock.module(${JSON.stringify(import.meta.resolve('./pushRegistrations'))}, () => ({ PushRegistrationCoordinator: class {} }))
     mock.module(${JSON.stringify(import.meta.resolve('./pushProvider'))}, () => ({ PushTokens: class {} }))

@@ -24,6 +24,8 @@ export type Host = Readonly<{
   name: string
   url: string
   auth: 'lan' | 'remote'
+  /** Monotonic issue time of the last authenticated address notice, in milliseconds. */
+  addressUpdatedAt?: number
   /**
    * The H5 page's own computer (never stored). The browser already loaded the
    * page from this origin, so its cookie or loopback authentication can be used
@@ -62,6 +64,7 @@ export type CreateSessionInput = {
 }
 export type HistoryEntry = {
   id: string
+  sessionReferences?: { sessionId: string }[]
   type: 'user' | 'assistant' | 'system' | 'tool_use' | 'tool_result'
   content: unknown
   timestamp: string
@@ -108,6 +111,7 @@ export type ComputerUsePermissionRequest = Extract<
 >
 export type ChatItem = {
   id: string
+  sessionReferences?: { sessionId: string }[]
   /** Durable transcript record id; live stream ids must never be used for branch/rewind. */
   sourceMessageId?: string
   /** Complete text-only user record, safe to use for rewind/edit; absent for mixed material. */
@@ -126,6 +130,8 @@ export type ChatItem = {
   isError?: boolean
   pending?: boolean
   delivery?: 'pending' | 'confirmed' | 'uncertain'
+  /** AGY guide receipts are identified across devices, even when the text is identical. */
+  guideId?: string
   /**
    * 本地已发出、还在等服务端回放的用户消息。回合可能先结束（pending 被清掉），
    * 回放随后才到；保留这个标记才能对上原来那条，而不是再追加一个重复气泡。
@@ -142,6 +148,8 @@ export type ChatItem = {
  */
 export type ToolImage = {
   mimeType: string
+  /** Markdown workspace image. Relative to the current session only. */
+  workspacePath?: string
   /** 电脑上的读取地址（/api/sessions/:id/tool-images/...）。 */
   url?: string
   /** 旧版电脑内联的 base64。 */
@@ -191,6 +199,8 @@ export type ChatState = {
   runtime?: RuntimeConfig
   permissionMode?: PermissionMode
   usage?: TokenUsage
+  /** 每次回合结束都刷新上下文，即使引擎连续多轮没有提供单轮用量。 */
+  usageRevision?: number
   error?: Omit<Extract<ServerMessage, { type: 'error' }>, 'type'>
   title?: string
   /** 电脑推来的团队方案变化（planId:revision:state）；变了就重新读取方案。 */

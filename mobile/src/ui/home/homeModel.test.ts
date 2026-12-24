@@ -61,6 +61,17 @@ const waiting = (extra: Partial<MobileActivity>): MobileActivity => ({
   ...extra,
 })
 
+test('Windows and UNC project grouping folds case, retains the latest real path and distinguishes POSIX case', () => {
+  const rows = ['D:\\Dev\\App', 'd:/dev/app/', '\\\\NAS\\Share\\App', '//nas/share/app', '/Users/App', '/Users/app']
+    .map((path, index) => row(session(String(index), path)))
+  expect(projectsOf(rows).map(p => [p.dir, p.count])).toEqual([
+    ['D:\\Dev\\App', 2], ['\\\\NAS\\Share\\App', 2], ['/Users/App', 1], ['/Users/app', 1],
+  ])
+  expect(projectOf(session('root', 'D:\\'))?.dir).toBe('D:\\')
+  expect(projectOf(session('unix', '/'))).toEqual({ key: '/', name: '/', dir: '/' })
+  expect(inProject(rows[1]!, projectOf(rows[0]!.session)!.key)).toBe(true)
+})
+
 test('projects group worktree sessions under their repository and keep recency order', () => {
   const rows = [
     row(session('a', '/Users/me/porthole/')),

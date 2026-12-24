@@ -8,6 +8,8 @@ import {
   latestRuns,
   listCheckpoints,
   loadSubagentRun,
+  loadWorkflowAgent,
+  subagentTask,
   loadTaskOutput,
   parseDiff,
   rewind,
@@ -71,6 +73,36 @@ test('checkpoint APIs bind to host, exact message and explicit rewind mode', asy
     dryRun: false,
   })
   expect(canRestoreCode(undefined)).toBe(false)
+})
+
+test('a completed task cannot be revived by a late progress frame or an unrelated child', () => {
+  const tasks = [{ taskId: 'a', status: 'completed' as const, toolUseId: 'tool', result: 'complete' }]
+  expect(activityFromEvent(tasks, { type: 'system_notification', subtype: 'task_progress', data: { task_id: 'a' } })).toBe(tasks)
+  expect(activityFromEvent(tasks, { type: 'system_notification', subtype: 'task_started', data: { task_id: 'x', ownerAgentId: 'child' } })).toBe(tasks)
+})
+
+test('subagent stop identity never falls back from a requested task to another run of the same tool', () => {
+  const old = { taskId: 'old', toolUseId: 'tool', status: 'running' as const }
+  const next = { ...old, taskId: 'new' }
+  expect(subagentTask([old, next], 'tool', 'new')).toBe(next)
+  expect(subagentTask([old], 'tool', 'new')).toBeUndefined()
+  expect(subagentTask([old, next], 'tool')).toBeUndefined()
+  expect(subagentTask([old], 'tool')).toBe(old)
+})
+
+test('workflow transcripts use the session by-agent route and validate both returned identities', async () => {
+  const seen: string[] = []
+  const client = { get: async (path: string) => {
+    seen.push(path)
+    return { sessionId: 'session', agentId: 'child-1', status: 'completed', messages: [] }
+  } } as never
+  const signal = new AbortController().signal
+  expect((await loadWorkflowAgent(client, 'session', 'child-1', signal)).status).toBe('completed')
+  await expect(loadWorkflowAgent(client, 'session', '../unsafe', signal)).rejects.toThrow()
+  await expect(loadWorkflowAgent(client, 'other', 'child-1', signal)).rejects.toThrow()
+  await expect(loadWorkflowAgent(client, 'session', 'child-2', signal)).rejects.toThrow()
+  expect(seen).toEqual(['/api/sessions/session/subagents/by-agent/child-1',
+    '/api/sessions/other/subagents/by-agent/child-1', '/api/sessions/session/subagents/by-agent/child-2'])
 })
 
 test('activity ownership and terminal events never fabricate completed output', () => {
@@ -205,4 +237,13 @@ test('subagent run reads the by-tool transcript with escaped IDs; taskId is opti
     'http://192.168.1.2:3456/api/sessions/session%2Fa/subagents/by-tool/tool%2Fa?taskId=task%3Fb',
     'http://192.168.1.2:3456/api/sessions/session%2Fa/subagents/by-tool/tool%2Fa',
   ])
+})
+
+test('a by-tool response for a different parent, tool call or attempt cannot be displayed as the current run', async () => {
+  const signal = new AbortController().signal
+  const result = { sessionId: 's', toolUseId: 'tool', taskId: 'attempt', messages: [], status: 'running' }
+  for (const field of ['sessionId', 'toolUseId', 'taskId']) {
+    const client = { get: async () => ({ ...result, [field]: 'other' }) } as never
+    await expect(loadSubagentRun(client, 's', 'tool', 'attempt', signal)).rejects.toThrow('不匹配')
+  }
 })

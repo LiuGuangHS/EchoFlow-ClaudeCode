@@ -21,19 +21,19 @@ test('the real chat page keeps the composer and Stop while a team plan waits, po
       useRef(initial) { const id = cursor++; if (!(id in slots)) slots[id] = { current: initial === null ? native : initial }; return slots[id] },
       useMemo: fn => fn(), useCallback: fn => fn, useEffect: () => {}, useEffectEvent: fn => fn,
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({ View: 'View', FlatList: 'FlatList', Platform: { OS: 'ios' }, AppState: {} }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native-safe-area-context'))}, () => ({ useSafeAreaInsets: () => ({ top: 44, bottom: 34 }) }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-router'))}, () => ({ router: {}, useFocusEffect: () => {}, useLocalSearchParams: () => ({ id: 'team-review', host: 'fixture' }) }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-clipboard'))}, () => ({}))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-crypto'))}, () => ({ getRandomValues: array => array, randomUUID: () => 'fixture-uuid' }))
-    mock.module(${JSON.stringify(import.meta.resolve('expo-network'))}, () => ({ addNetworkStateListener: () => ({ remove() {} }) }))
+    mock.module('react-native', () => ({ View: 'View', Image: 'Image', TextInput: 'TextInput', Pressable: 'Pressable', ScrollView: 'ScrollView', FlatList: 'FlatList', Platform: { OS: 'ios' }, AppState: {} }))
+    mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 44, bottom: 34 }) }))
+    mock.module('expo-router', () => ({ router: {}, useFocusEffect: () => {}, useLocalSearchParams: () => ({ id: 'team-review', host: 'fixture' }) }))
+    mock.module('expo-clipboard', () => ({}))
+    mock.module('expo-crypto', () => ({ getRandomValues: array => array, randomUUID: () => 'fixture-uuid' }))
+    mock.module('expo-network', () => ({ addNetworkStateListener: () => ({ remove() {} }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../../state/api'))}, () => ({ hostLinkFor: () => undefined, nativeSocketFactory: () => ({}), watchDeviceNetwork: () => () => {} }))
     mock.module(${JSON.stringify(import.meta.resolve('../../state/AppContext'))}, () => ({ useApp: () => ({ drafts: new Map() }), useConnection: () => ({ client: null, host: { name: 'Fixture', auth: 'lan' } }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../../state/DashboardContext'))}, () => ({ useDashboard: () => ({ snapshot: null }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../../core/useComputerUse'))}, () => ({ useComputerUse: () => ({ enabled: true }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../../core/sessionActivity'))}, () => ({ teamMembersAllStopped: () => membersStopped, useSessionActivity: () => ({ runningCount: 0 }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
-      ...Object.fromEntries(['ActionMenu', 'Button', 'Callout', 'Card', 'FloatingButton', 'InlineError', 'Mono', 'NavBar', 'ScreenView', 'Spinner', 'Toast'].map(name => [name, name])),
+      ...Object.fromEntries(['ActionMenu', 'Button', 'Callout', 'Card', 'FloatingButton', 'InlineError', 'Mono', 'NavBar', 'ScreenView', 'Spinner', 'Toast', 'Icon', 'Sheet', 'TextButton', 'CodeBlock', 'DiffView'].map(name => [name, name])),
       goBack() {}, useColors: () => ({}),
     }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
@@ -45,7 +45,7 @@ test('the real chat page keeps the composer and Stop while a team plan waits, po
       [${JSON.stringify(import.meta.resolve('./TeamPlanSheet'))}, ['TeamPlanSheet']],
       [${JSON.stringify(import.meta.resolve('../ChatComposer'))}, ['ChatComposer']],
       [${JSON.stringify(import.meta.resolve('../Message'))}, ['Message']],
-      [${JSON.stringify(import.meta.resolve('../compose/RunSheet'))}, ['RunSheet']],
+      [${JSON.stringify(import.meta.resolve('../compose/RunSheet'))}, ['RunSheet', 'AntigravitySheet']],
       [${JSON.stringify(import.meta.resolve('../activity/ActivityCapsule'))}, ['ActivityCapsule']],
       [${JSON.stringify(import.meta.resolve('../activity/ActivitySheet'))}, ['ActivitySheet']],
       [${JSON.stringify(import.meta.resolve('../chat/StatusCaption'))}, ['StatusCaption']],

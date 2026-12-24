@@ -4,9 +4,9 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { LinearGradient } from 'expo-linear-gradient'
 import { Text } from './Text'
 import type { ApiClient } from '../core/client'
-import { formatBytes, type ComposerAttachment } from '../core/chatComposer'
+import { formatBytes, type ComposerAttachment, type SkillCommand } from '../core/chatComposer'
 import { pickChatMaterial } from './chatMaterials'
-import { Icon, Mono, Spinner, useColors } from './kit'
+import { Icon, Mono, Spinner, TextButton, useColors } from './kit'
 import { errorText } from './theme'
 import type { RuntimeConfig } from '../core/types'
 import {
@@ -15,11 +15,14 @@ import {
   filterComposerCandidates,
   insertComposerCandidate,
   loadComposerCandidates,
+  loadSessionChoices,
   mergeComposerReferences,
+  sessionTargets,
   type ComposerCandidate,
   type ComposerReference,
 } from '../core/composerReferences'
 import { BringSheet, type MaterialKind } from './compose/BringSheet'
+import { DraftTools, type DraftTool } from './compose/DraftTools'
 import { Glyph } from './compose/glyphs'
 import type { ComputerUse } from '../core/useComputerUse'
 import { isComputerUseReference, withComputerUseReference } from '../core/computerUse'
@@ -48,18 +51,17 @@ function useKeyboardVisible() {
   const [visible, setVisible] = useState(false)
   useEffect(() => {
     if (Platform.OS === 'web') return subscribeWebKeyboard(setVisible)
-    const show = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
-      () => setVisible(true)
-    )
-    const hide = Keyboard.addListener(
-      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
-      () => setVisible(false)
-    )
-    return () => {
-      show.remove()
-      hide.remove()
+    const subscriptions = [
+      Keyboard.addListener('keyboardDidShow', () => setVisible(true)),
+      Keyboard.addListener('keyboardDidHide', () => setVisible(false)),
+    ]
+    if (Platform.OS === 'ios') {
+      subscriptions.push(
+        Keyboard.addListener('keyboardWillShow', () => setVisible(true)),
+        Keyboard.addListener('keyboardWillHide', () => setVisible(false))
+      )
     }
+    return () => subscriptions.forEach(item => item.remove())
   }, [])
   return visible
 }
@@ -212,7 +214,7 @@ function CandidateCard({
             const token = `${reference ? '@' : '/'}${reference?.displayName || candidate.name}`
             return (
               <Pressable
-                key={`${candidate.kind}:${candidate.name}`}
+                key={reference ? reference.kind + ':' + reference.id : 'command:' + candidate.name}
                 accessibilityRole="button"
                 accessibilityLabel={`使用 ${token}，${candidate.description}，${candidateTypeLabel(candidate)}`}
                 accessibilityState={{ selected: active }}
@@ -242,7 +244,7 @@ function CandidateCard({
             )
           })
         ) : (
-          <Text style={{ padding: 14, color: colors.ink3 }}>没有匹配的技能或命令</Text>
+          <Text style={{ padding: 14, color: colors.ink3 }}>没有匹配项</Text>
         )}
       </ScrollView>
     </View>
@@ -294,6 +296,13 @@ function RunPill({ run, onPress }: { run: ChatComposerRun; onPress(): void }) {
 
 export type ChatComposerRun = RunCapsule
 
+type Catalog = {
+  client: ApiClient
+  scope: string
+  entries: ComposerCandidate[]
+  error?: string
+}
+
 /**
  * 新任务和追问共用的输入框：输入区在上，下面一行 ＋（带什么）…… 运行胶囊（怎么跑）+ 发送。
  * 已选的技能、团队、电脑和材料缩略图是输入区里的小胶囊。底部带一段向上渐隐，
@@ -304,6 +313,8 @@ export function ChatComposer({
   sessionId,
   workDir,
   runtime,
+  runtimeCommands,
+  runtimeImage,
   draft,
   onDraft,
   references,
@@ -321,6 +332,7 @@ export function ChatComposer({
   disabled,
   run,
   onOpenRun,
+  onBrowser,
   onSend,
   onStop,
   onError,
@@ -332,6 +344,8 @@ export function ChatComposer({
   sessionId?: string
   workDir?: string
   runtime?: RuntimeConfig
+  runtimeCommands?: SkillCommand[]
+  runtimeImage?: boolean
   draft: string
   onDraft(value: string): void
   references: ComposerReference[]
@@ -351,6 +365,7 @@ export function ChatComposer({
   disabled: boolean
   run: ChatComposerRun
   onOpenRun(): void
+  onBrowser?(): void
   /** Returns true when the page took the draft and is clearing it. */
   onSend(): boolean | void
   /** 运行中且输入框是空的，发送位变成停止键。 */
@@ -368,6 +383,8 @@ export function ChatComposer({
   const keyboard = useKeyboardVisible()
   const input = useRef<ComponentRef<typeof TextInput>>(null)
   const [bringOpen, setBringOpen] = useState(false)
+  const [tool, setTool] = useState<DraftTool>()
+  const [undo, setUndo] = useState<{ tool: DraftTool; result: string }>()
   const [selection, setSelection] = useState({ start: draft.length, end: draft.length })
   // 网页版只在输入框自己挪光标（插入候选、语音、底单）时才把光标交给输入框：
   // 打字时每次都设光标，浏览器会打断拼音等输入法的组合输入。原生端照常受控。
@@ -389,10 +406,10 @@ export function ChatComposer({
   const unrendered = useRef<string | null>(null)
   const sendWhenRendered = useRef(false)
   const sent = useRef<string | null>(null)
-  const [candidates, setCandidates] = useState<ComposerCandidate[]>([])
-  const [catalogError, setCatalogError] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [catalog, setCatalog] = useState<Catalog>()
+  const [sessions, setSessions] = useState<Catalog>()
   const [picking, setPicking] = useState<MaterialKind | null>(null)
+  const picker = useRef<{ attempt?: object; active: boolean }>({ active: true })
   const [preview, setPreview] = useState<ImagePreviewSelection | null>(null)
   const voiceCanSend = !disabled && (!busy || queueing)
   const voice = useVoiceDictation({
@@ -409,24 +426,52 @@ export function ChatComposer({
     onSubmit: onSend,
     focus: () => requestAnimationFrame(() => input.current?.focus()),
   })
-  const referenceState = useRef({ references, onReferences })
-  useEffect(() => {
-    referenceState.current = { references, onReferences }
-  }, [references, onReferences])
   const trigger = composerTrigger(draft, selection.start, selection.end)
-  const showCandidates = !voice.live && !bringOpen && !disabled && !!trigger
+  const showCandidates = !voice.live && !bringOpen && !tool && !disabled && !!trigger
   const needsCatalog = bringOpen || showCandidates
   const providerId = runtime?.providerId
   const hasRuntime = !!runtime
+  const scope = JSON.stringify([sessionId, workDir, providerId, runtime?.modelId, hasRuntime, lean, runtimeCommands !== undefined])
+  const currentTool = tool?.client === client && tool?.scope === scope && tool.draft === draft && !disabled ? tool : undefined
+  const canUndo = !!undo && undo.tool.client === client && undo.tool.scope === scope && undo.result === draft
   useEffect(() => {
-    if (!client || !needsCatalog) return
+    if (tool && !currentTool) setTool(undefined)
+    if (undo && !canUndo) setUndo(undefined)
+  }, [tool, currentTool, undo, canUndo])
+  const loaded = catalog?.client === client && catalog?.scope === scope ? catalog : undefined
+  const candidates = runtimeCommands ?? loaded?.entries ?? []
+  const catalogError = runtimeCommands === undefined ? loaded?.error ?? '' : ''
+  const loading = !!client && needsCatalog && runtimeCommands === undefined && !loaded
+  const lookup = !!client && showCandidates && trigger.kind === '@' && runtimeCommands === undefined
+  const choices = lookup && sessions?.client === client && sessions.scope === scope ? sessions : undefined
+  const matches = filterComposerCandidates(choices ? [...candidates, ...choices.entries] : candidates, trigger)
+  const afterBring = useRef<{ open?: () => void }>({})
+  const referenceState = useRef({ references, onReferences, client, scope, runtimeCommands, currentTool, draft, undo,
+    disabled, attachments, onAttachments, selection, showCandidates, choices, loaded })
+  useEffect(() => {
+    referenceState.current = { references, onReferences, client, scope, runtimeCommands, currentTool, draft, undo,
+      disabled, attachments, onAttachments, selection, showCandidates, choices, loaded }
+    return () => { referenceState.current.currentTool = undefined }
+  }, [references, onReferences, client, scope, runtimeCommands, currentTool, draft, undo, disabled, attachments, onAttachments,
+    selection, showCandidates, choices, loaded])
+  useEffect(() => {
+    const owner = picker.current
+    owner.active = true
+    setPicking(null)
+    return () => {
+      owner.active = false
+      owner.attempt = undefined
+    }
+  }, [client, scope, runtimeImage])
+  function currentCatalog() {
+    const current = referenceState.current
+    return picker.current.active && current.client === client && current.scope === scope && current.runtimeCommands === runtimeCommands
+  }
+  useEffect(() => {
+    if (!client || !needsCatalog || runtimeCommands !== undefined) return
     const controller = new AbortController()
     queueMicrotask(() => {
-      if (!controller.signal.aborted) {
-        setLoading(true)
-        setCatalogError('')
-        setCandidates([])
-      }
+      if (!controller.signal.aborted) setCatalog(undefined)
     })
     loadComposerCandidates(
       client,
@@ -434,16 +479,31 @@ export function ChatComposer({
       controller.signal
     )
       .then((value) => {
-        if (!controller.signal.aborted) setCandidates(value)
+        if (!controller.signal.aborted) setCatalog({ client, scope, entries: value })
       })
       .catch((e) => {
-        if (!controller.signal.aborted) setCatalogError(errorText(e))
-      })
-      .finally(() => {
-        if (!controller.signal.aborted) setLoading(false)
+        if (!controller.signal.aborted) setCatalog({ client, scope, entries: [], error: errorText(e) })
       })
     return () => controller.abort()
-  }, [client, sessionId, workDir, providerId, hasRuntime, lean, needsCatalog])
+  }, [client, sessionId, workDir, providerId, hasRuntime, lean, needsCatalog, runtimeCommands, scope])
+  useEffect(() => {
+    if (!client || !lookup) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void loadSessionChoices(client, sessionId, signal).then(rows => {
+      if (signal.aborted) return
+      const entries = rows.map(reference => ({
+        kind: reference.kind, name: reference.id, description: reference.description, reference,
+      }))
+      setSessions({ client, scope, entries })
+    }).catch(error => {
+      if (!signal.aborted) setSessions({ client, scope, entries: [], error: errorText(error) })
+    })
+    return () => {
+      controller.abort()
+      setSessions(undefined)
+    }
+  }, [client, sessionId, scope, lookup])
 
   const hasContent = !!draft.trim() || attachments.length > 0 || references.length > 0
   const slot = sendSlot({
@@ -457,24 +517,52 @@ export function ChatComposer({
     starting: !sessionId,
   })
 
+  function addReference(reference: ComposerReference) {
+    const current = referenceState.current
+    const next = mergeComposerReferences(current.references, [reference])
+    if (reference.kind === 'session') {
+      if (!client || reference.hostId !== client.host.id || runtimeCommands !== undefined) return false
+      try {
+        sessionTargets(next, client.host.id, sessionId)
+      } catch (error) {
+        onError(errorText(error))
+        return false
+      }
+    }
+    current.onReferences(next)
+    return true
+  }
   function choose(candidate: ComposerCandidate) {
-    const next = insertComposerCandidate(draft, showCandidates ? trigger : null, candidate)
+    const current = referenceState.current
+    if (!currentCatalog() || current.disabled || !showCandidates || (unrendered.current ?? current.draft) !== draft ||
+        (unrendered.current === null && (!current.showCandidates || current.selection !== selection))) return
+    if (candidate.reference?.kind === 'session') {
+      if (!choices || current.choices !== choices || !choices.entries.includes(candidate)) return
+    } else if (current.loaded !== loaded) return
+    if (candidate.reference && !addReference(candidate.reference)) return
+    const next = insertComposerCandidate(draft, trigger, candidate)
     onDraft(next.text)
-    if (candidate.reference) onReferences(mergeComposerReferences(references, [candidate.reference]))
     moveCaret(next.cursor)
     requestAnimationFrame(() => input.current?.focus())
   }
   async function pick(kind: MaterialKind) {
-    if (picking) return
+    if (picker.current.attempt || !currentCatalog() || referenceState.current.disabled) return
+    const attempt = {}
+    picker.current.attempt = attempt
     setPicking(kind)
     try {
       const next = await pickChatMaterial(kind)
-      onAttachments([...attachments, ...next])
-      if (next.length) setBringOpen(false)
+      if (picker.current.attempt !== attempt || !next.length) return
+      const current = referenceState.current
+      current.onAttachments([...current.attachments, ...next])
+      setBringOpen(false)
     } catch (e) {
-      onError(errorText(e))
+      if (picker.current.attempt === attempt) onError(errorText(e))
     } finally {
-      setPicking(null)
+      if (picker.current.attempt === attempt) {
+        picker.current.attempt = undefined
+        setPicking(null)
+      }
     }
   }
   function press() {
@@ -485,7 +573,7 @@ export function ChatComposer({
     }
     sendWhenRendered.current = false
     if (slot.kind === 'stop') return onStop?.()
-    if (runShortcut(draft, references.length > 0 || attachments.length > 0)) {
+    if (runtimeCommands === undefined && runShortcut(draft, references.length > 0 || attachments.length > 0)) {
       onDraft('')
       onOpenRun()
       return
@@ -519,7 +607,36 @@ export function ChatComposer({
   }, [draft])
   function openBring() {
     input.current?.blur()
+    afterBring.current.open = undefined
     setBringOpen(true)
+  }
+  function leaveBring(open: () => void) {
+    if (!currentCatalog()) return
+    setBringOpen(false)
+    if (Platform.OS === 'ios' && bringOpen) afterBring.current.open = open
+    else open()
+  }
+  function openTool(kind: DraftTool['kind']) {
+    if (!client || disabled) return
+    leaveBring(() => {
+      const current = referenceState.current
+      if (currentCatalog() && !current.disabled && current.draft === draft) {
+        setTool({ kind, client, scope, draft, target: sessionId ? undefined : runtime })
+      }
+    })
+  }
+  function closeTool() {
+    const current = referenceState.current
+    if (!currentTool || current.currentTool !== currentTool || current.draft !== draft || !currentCatalog()) return false
+    current.currentTool = undefined
+    setTool(undefined)
+    return true
+  }
+  function replaceDraft(value: string) {
+    onDraft(value)
+    moveCaret(value.length)
+    setBringOpen(false)
+    setTool(undefined)
   }
 
   const chips = attachments.length > 0 || references.length > 0 || team
@@ -547,9 +664,9 @@ export function ChatComposer({
       ) : null}
       {showCandidates ? (
         <CandidateCard
-          candidates={filterComposerCandidates(candidates, trigger)}
-          loading={loading}
-          error={catalogError}
+          candidates={matches}
+          loading={!matches.length && (loading || (lookup && !choices))}
+          error={matches.length ? '' : catalogError || choices?.error || ''}
           references={references}
           onChoose={choose}
         />
@@ -587,7 +704,8 @@ export function ChatComposer({
               <Pill
                 key={`${reference.kind}:${reference.id}`}
                 label={isComputerUseReference(reference) ? '操作电脑' : `@${reference.displayName || reference.name}`}
-                accessibilityLabel={isComputerUseReference(reference) ? '移除 操作电脑' : `移除技能 ${reference.displayName || reference.name}`}
+                accessibilityLabel={isComputerUseReference(reference) ? '移除 操作电脑' :
+                  (reference.kind === 'session' ? '移除会话 ' : '移除技能 ') + (reference.displayName || reference.name)}
                 onPress={() =>
                   onReferences(references.filter((value) => value.kind !== reference.kind || value.id !== reference.id))
                 }
@@ -645,6 +763,7 @@ export function ChatComposer({
             display: voice.live ? 'none' : 'flex',
             minHeight: 44,
             maxHeight: 136,
+            height: Platform.OS === 'ios' && !draft ? 44 : undefined,
             paddingHorizontal: 10,
             paddingTop: 10,
             paddingBottom: 10,
@@ -711,15 +830,42 @@ export function ChatComposer({
         </View>}
       </View>
       <BringSheet
+        key={JSON.stringify([client?.host.id, scope, runtimeCommands?.map(item => item.name)])}
         visible={bringOpen}
         onClose={() => setBringOpen(false)}
+        onDismiss={() => {
+          const { open } = afterBring.current
+          afterBring.current.open = undefined
+          open?.()
+        }}
         client={client}
         workDir={workDir}
-        lean={lean}
+        lean={lean || runtimeCommands !== undefined}
+        images={runtimeImage}
         candidates={candidates}
         loading={loading}
         error={catalogError}
-        references={references}
+        references={references.filter(ref => ref.kind !== 'session')}
+        actions={
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 16, paddingTop: 6 }}>
+            {client && !disabled && runtimeCommands === undefined ? (
+              <TextButton title="引用会话" onPress={() => openTool('sessions')} />
+            ) : null}
+            {onBrowser ? <TextButton title="浏览器" onPress={() => leaveBring(() => {
+              if (currentCatalog()) onBrowser()
+            })} /> : null}
+            {client && !disabled && !!draft.trim() ? (
+              <TextButton title="优化草稿" onPress={() => openTool('optimize')} />
+            ) : null}
+            {canUndo && !disabled ? (
+              <TextButton title="还原原稿" onPress={() => {
+                const current = referenceState.current
+                if (currentCatalog() && !current.disabled && current.undo === undo && current.draft === undo.result)
+                  replaceDraft(undo.tool.draft)
+              }} />
+            ) : null}
+          </View>
+        }
         draft={draft}
         picking={picking}
         onPick={(kind) => void pick(kind)}
@@ -727,17 +873,30 @@ export function ChatComposer({
         onTeam={onTeam}
         computer={computer}
         onComputerSelected={(value) => {
+          if (!currentCatalog()) return
           const current = referenceState.current
           current.onReferences(withComputerUseReference(current.references, value))
         }}
         onApply={(next) => {
+          if (!currentCatalog()) return
           onDraft(next.draft)
-          onReferences(next.references)
+          onReferences(mergeComposerReferences(next.references, references.filter(ref => ref.kind === 'session')))
           moveCaret(next.draft.length)
           setBringOpen(false)
           requestAnimationFrame(() => input.current?.focus())
         }}
       />
+      {currentTool ? (
+        <DraftTools tool={currentTool} sessionId={sessionId} onClose={closeTool}
+          onSelect={ref => {
+            if (closeTool() && ref.kind === 'session') addReference(ref)
+          }}
+          onApply={result => {
+            if (!closeTool()) return
+            setUndo({ tool: currentTool, result })
+            replaceDraft(result)
+          }} />
+      ) : null}
       {preview ? <ImagePreview {...preview} onClose={() => setPreview(null)} /> : null}
     </View>
   )

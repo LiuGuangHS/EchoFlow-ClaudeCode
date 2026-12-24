@@ -61,6 +61,23 @@ function setup(options: { available?: boolean; status?: number; offerStatus?: nu
 }
 
 describe('connection path to a remote computer', () => {
+  test('changing the paired origin releases the old link, including delayed sends from its previous page', async () => {
+    const first = setup()
+    const next = setup()
+    const moved = { ...host, url: 'https://new.example.test' }
+    try {
+      hostLinks.for(host, 'native_fixture', () => first.link)
+      expect(hostLinks.get(moved)).toBeUndefined()
+      expect(hostLinks.get({ ...host, auth: 'lan' })).toBeUndefined()
+      expect(hostLinks.for(moved, 'native_fixture', () => next.link)).toBe(next.link)
+      expect(hostLinks.get(host)).toBeUndefined()
+      await expect(first.link.fetch(host.url + '/api/sessions', init('POST'))).rejects.toThrow()
+      expect(() => first.link.socketFactory({ url: 'wss://desk.example.test/ws/stale' })).toThrow()
+      expect(first.cf).toHaveLength(0)
+    } finally {
+      hostLinks.forget(host.id)
+    }
+  })
   test('without native WebRTC everything stays on Cloudflare', async () => {
     const f = setup({ rtc: false })
     await f.link.fetch('https://desk.example.test/api/sessions', init())

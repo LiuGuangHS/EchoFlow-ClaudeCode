@@ -29,7 +29,8 @@
         "backgroundColor": "#FFFFFF"
       },
       "permissions": [
-        "CAMERA"
+        "CAMERA",
+        "android.permission.REQUEST_INSTALL_PACKAGES"
       ]
     },
     "web": {

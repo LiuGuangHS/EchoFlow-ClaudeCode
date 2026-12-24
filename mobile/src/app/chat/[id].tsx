@@ -1,7 +1,8 @@
-import { serializeComposer, type ComposerReference } from '../../core/composerReferences'
+import { runtimeCatalog, serializeComposer, sessionTargets, type ComposerReference } from '../../core/composerReferences'
+import { runtimeAllows, runtimeInputError, runtimeTarget } from '../../core/chatRuntime'
 import { KeyboardViewport } from '../../ui/KeyboardViewport'
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
-import { AppState, FlatList, Platform, View, type NativeScrollEvent } from 'react-native'
+import { AppState, FlatList, Platform, Pressable, View, type NativeScrollEvent } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import * as Clipboard from 'expo-clipboard'
@@ -10,8 +11,9 @@ import { Text } from '../../ui/Text'
 import { useApp, useConnection } from '../../state/AppContext'
 import { isH5, reconnectH5 } from '../../state/h5'
 import { useDashboard } from '../../state/DashboardContext'
-import { createChatState } from '../../core/chat'
+import { createChatState, type ChatState } from '../../core/chat'
 import { ChatRecovery } from '../../core/chatRecovery'
+import type { ApiClient } from '../../core/client'
 import {
   buildComposerMessage,
   persistedMessageId,
@@ -19,11 +21,17 @@ import {
   visibleMessageText,
   type ComposerAttachment,
 } from '../../core/chatComposer'
-import { notificationPermissionResponse, runtimeMatches } from '../../core/chatActions'
+import {
+  acceptsRuntimeResponse,
+  isRuntimeRequest,
+  notificationPermissionResponse,
+  runtimeChoices,
+  runtimeMatches,
+} from '../../core/chatActions'
 import { clearPendingTask, peekPendingTask, pendingTaskDraft } from '../../core/pendingTask'
 import { SessionTransport, type ConnectionState, type SocketLike } from '../../core/sessionTransport'
 import { sessionHistory } from '../../core/historyCache'
-import { isAppForeground } from '../../core/appVisibility'
+import { foregroundTransitions } from '../../core/appVisibility'
 import { foregroundGate } from '../../core/foregroundGate'
 import { newStreamId } from '../../core/resumableStream'
 import type { LinkPath } from '../../core/hostLink'
@@ -36,16 +44,17 @@ import {
   type BackgroundTask,
   type Checkpoint,
 } from '../../core/operations'
-import type { ChatItem, ChatState, ClientMessage, PermissionMode, Session } from '../../core/types'
+import type { ChatItem, ClientMessage, PermissionMode, Session } from '../../core/types'
 import { Approval } from '../../ui/Approval'
 import { teamLaunchNotice, teamPlanSurface, teamRuntime } from '../../core/teamPlan'
 import { useTeamPlan } from '../../ui/team/useTeamPlan'
 import { TeamPlanCard } from '../../ui/team/TeamPlanCard'
 import { TeamPlanSheet } from '../../ui/team/TeamPlanSheet'
+import { TeamControlSheet } from '../../ui/team/TeamControlSheet'
 import { ChatComposer } from '../../ui/ChatComposer'
 import { Message, type BubbleLayout } from '../../ui/Message'
 import { type Model } from '../../ui/RuntimePicker'
-import { RunSheet } from '../../ui/compose/RunSheet'
+import { AntigravitySheet, RunSheet } from '../../ui/compose/RunSheet'
 import { nextChosenModel, runCapsule } from '../../ui/compose/runLogic'
 import { useComputerUse } from '../../core/useComputerUse'
 import { teamMembersAllStopped, useSessionActivity } from '../../core/sessionActivity'
@@ -55,6 +64,10 @@ import { ActivitySheet } from '../../ui/activity/ActivitySheet'
 import { useNow } from '../../ui/activity/useNow'
 import { StatusCaption } from '../../ui/chat/StatusCaption'
 import { ContextMenuHeader, ContextSheet, useContextInspection } from '../../ui/chat/ContextSheet'
+import { GitSheet, useChatGit, WorkflowSheet } from '../../ui/chat/ChatDetails'
+import { BrowserSheet } from '../../ui/chat/BrowserSheet'
+import { browserKey } from '../../core/browserUse'
+import { RuntimeToolDecision } from '../../ui/chat/RuntimeToolDecision'
 import { contextSummary } from '../../ui/chat/contextUsage'
 import { turnOutputTokens } from '../../core/streamRate'
 import { currentStepLabel, pendingStepLabel } from '../../ui/chat/captionModel'
@@ -66,6 +79,7 @@ import {
   Callout,
   Card,
   FloatingButton,
+  Icon,
   InlineError,
   Mono,
   NavBar,
@@ -80,13 +94,14 @@ import { errorText } from '../../ui/theme'
 import { buildChatRows, toggleGroupOpen, visibleChatRows, type ChatRow } from '../../ui/chat/steps'
 import { StepGroup, TurnFold, type StepContext, type StepUi } from '../../ui/chat/StepGroup'
 import { ToolImageLoaderContext } from '../../ui/chat/toolImageContext'
-import { createToolImageLoader } from '../../core/toolImages'
+import { useSessionImages } from '../../ui/chat/useSessionImages'
 import { QueuedMessages } from '../../ui/chat/QueuedMessages'
 import { OlderHistoryStatus } from '../../ui/chat/OlderHistoryStatus'
 import { shouldPrefetchOlder } from '../../ui/chat/olderHistory'
 import {
   canFlushQueue,
   clearParkedComposer,
+  composerLifetime,
   parkedComposer,
   queuePauseReason,
   withdrawQueuedComposer,
@@ -114,10 +129,16 @@ import {
 import { showsReconnectBanner, useConnectionNotice } from '../../ui/chat/connectionNotice'
 import { simulatedPhoneChrome } from '../../ui/webChrome'
 
-type Panel = 'menu' | 'rename' | 'delete' | 'run' | 'stop' | 'select' | 'edit' | 'activity' | 'context' | null
+type Panel = 'menu' | 'rename' | 'delete' | 'run' | 'stop' | 'select' | 'edit' | 'activity' | 'context' | 'workflows' | 'git' | 'browser' | 'team' | null
 type RewindPreview = {
   target: { targetUserMessageId: string }
-  conversation: { messagesRemoved: number }
+  conversation: { messagesRemoved: number; removedMessageIds?: string[] }
+}
+type EditPreview = RewindPreview & {
+  sessionReferences?: ChatItem['sessionReferences']
+  client: ApiClient
+  expectedContent: string
+  submitted?: boolean
 }
 /** 离最新处（倒置列表的起点）不到这么远就算停在最新处。 */
 const LATEST_SLOP = 120
@@ -145,7 +166,7 @@ export default function Chat() {
       key={`${hostId}:${id}`}
       id={id}
       hostId={hostId}
-      notificationAction={notificationAction}
+      notificationAction={host ? notificationAction : undefined}
       notificationRequestId={requestId}
     />
   )
@@ -163,18 +184,18 @@ function ChatSession({
   notificationRequestId?: string
 }) {
   const { client, host, credential, error: connectionError } = useConnection(hostId)
-  // 工具结果里的图片按引用下载，缓存跟着这台电脑的连接走。
-  const toolImages = useMemo(() => (client ? createToolImageLoader(client) : null), [client])
   const { drafts } = useApp()
   const colors = useColors()
   const insets = useSafeAreaInsets()
   const draftKey = `${hostId}:${id}`
+  const [draftOwner] = useState(() => composerLifetime(hostId))
+  const deleted = useRef(false)
   const [initialTask] = useState(() => peekPendingTask(hostId, id))
   const handoff = useRef<{
     task: typeof initialTask
     phase: 'initial' | 'config' | 'done' | 'failed'
-    /** 编辑重发前输入框里没发出的内容，发送成功后还回去。 */
-    restore?: { text: string; attachments: ComposerAttachment[]; references?: ComposerReference[] }
+    /** 编辑只使用独立弹层，保留输入框里的原草稿和材料。 */
+    edit?: EditPreview
   }>({
     task: initialTask,
     phase: 'initial',
@@ -196,17 +217,20 @@ function ChatSession({
   const focused = useRef(false)
   // 在模型弹层里选过的模型：用它的显示名和上下文大小，其余时候只有模型 id。
   const [chosenModel, setChosenModel] = useState<Model | null>(null)
-  const [state, setState] = useState<ChatState>(() => createChatState(id))
+  const [loaded, setState] = useState<ChatState & { owner?: ApiClient; taskNotifications?: unknown[] }>(() => createChatState(id))
+  const state = loaded.owner && loaded.owner !== client ? createChatState(id) : loaded
   const [connection, setConnection] = useState<ConnectionState>('connecting')
   // 真正和电脑对齐（读过历史）的次数：续传、换路接回不变，分支和检查点只跟它重读。
   const [syncEpoch, setSyncEpoch] = useState(0)
   // 连着失败的建连次数：两次就不再等满十秒才提示。
   const [failures, setFailures] = useState(0)
   const [session, setSession] = useState<Session | null>(null)
+  const toolImages = useSessionImages(client, id, session?.workDir)
   const [error, setError] = useState('')
   const [recoveryError, setRecoveryError] = useState('')
   const [notice, setNotice] = useState('')
   const [panel, setPanel] = useState<Panel>(null)
+  const [browserSelection, setBrowserSelection] = useState<string>()
   const [sheetError, setSheetError] = useState('')
   const [titleDraft, setTitleDraft] = useState('')
   const [working, setWorking] = useState(false)
@@ -214,7 +238,9 @@ function ChatSession({
   const [menuBusy, setMenuBusy] = useState<'edit' | 'fork' | null>(null)
   const [selectText, setSelectText] = useState('')
   const [editText, setEditText] = useState('')
-  const [rewindPreview, setRewindPreview] = useState<RewindPreview | null>(null)
+  const [rewindPreview, setRewindPreview] = useState<EditPreview | null>(null)
+  // 每次预览只能提交一次，旧的点击回调也不能再次回退。
+  const activeEdit = useRef<EditPreview | undefined>(undefined)
   const [revision, setRevision] = useState(0)
   const [hasOlder, setHasOlder] = useState(false)
   const [loadingOlder, setLoadingOlder] = useState(false)
@@ -222,7 +248,7 @@ function ChatSession({
   const [awayFromLatest, setAwayFromLatest] = useState(false)
   // 停在最新处附近：这时不开「保持阅读位置」，新内容由倒置列表自然贴底。
   const [atLatest, setAtLatest] = useState(true)
-  const [branch, setBranch] = useState<string | null>(null)
+  const [submission, setSubmission] = useState<{ requestId: string; error?: ChatState['error'] }>()
   const [checkpoints, setCheckpoints] = useState<Checkpoint[]>([])
   const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTask[]>([])
   const [ui, setUi] = useState<StepUi>(() => ({ expanded: new Set(), open: new Set(), closed: new Set(), revealed: new Set() }))
@@ -321,7 +347,13 @@ function ChatSession({
           : (link?.socketFactory ?? nativeSocketFactory)(options),
       onState: (value) => {
         if (alive) {
-          setState(value)
+          setState({ ...value, owner: client, taskNotifications: channel.historyPage?.taskNotifications })
+          setSubmission(previous => {
+            if (!previous || !value.permissions.some(p => p.requestId === previous.requestId)) return undefined
+            const error = value.error
+            return error !== previous.error && error?.permissionType === 'tool' &&
+              error.requestId === previous.requestId && error.approvalOutcome === 'rejected' ? undefined : previous
+          })
           setHasOlder(Boolean(channel.historyPage?.page?.nextCursor))
           trackTurn(value)
         }
@@ -344,6 +376,9 @@ function ChatSession({
       },
       onError: (value) => {
         if (alive) {
+          if (handoff.current.edit && handoff.current.phase === 'initial') {
+            setSheetError('回退后同步失败，修改内容未发送。请复制保存后核对会话。')
+          }
           handoff.current.phase = 'failed'
           recovery.onTransportError(value)
         }
@@ -352,13 +387,12 @@ function ChatSession({
     transport.current = channel
     recovery.start()
     channel.start()
-    let hiddenAt: number | undefined
+    const transition = foregroundTransitions(AppState.currentState)
+    let hiddenAt = AppState.currentState === 'background' ? Date.now() : undefined
     const listener = AppState.addEventListener('change', (value) => {
-      if (!isAppForeground(value)) {
-        hiddenAt ??= Date.now()
-        return
-      }
-      if (value !== 'active') return
+      const change = transition(value)
+      if (change === 'left') hiddenAt = Date.now()
+      if (!alive || change !== 'returned') return
       // 离开多久都先探活；连接还活着就接着用，不拆掉重来。
       channel.resume(hiddenAt)
       hiddenAt = undefined
@@ -372,7 +406,9 @@ function ChatSession({
       if (path !== 'cf') channel.migrate()
     })
     // 换了网络：不等心跳漏掉，马上探一次。
-    const stopNetwork = watchDeviceNetwork(() => channel.resume())
+    const stopNetwork = watchDeviceNetwork(() => {
+      if (alive && hiddenAt === undefined) channel.resume()
+    })
     return () => {
       alive = false
       recovery.dispose()
@@ -385,6 +421,28 @@ function ChatSession({
   }, [client, credential, hostId, id, revision])
 
   const ready = connection === 'ready'
+  const agy = state.antigravity
+  const target = runtimeTarget(state)
+  const [discovery, setDiscovery] = useState<{
+    client: ApiClient
+    owner: ChatState['runtimeCommands']
+    commands: NonNullable<ChatState['runtimeCommands']>
+  }>()
+  const commandOwner = agy?.needsCommands ? state.runtimeCommands : undefined
+  useEffect(() => {
+    if (!ready || !client || !commandOwner) return
+    const controller = new AbortController()
+    client.get<{ commands: ChatState['runtimeCommands'] }>(sessionPath(id) + '/slash-commands', { signal: controller.signal })
+      .then(({ commands }) => {
+        if (!controller.signal.aborted && Array.isArray(commands) &&
+            transport.current?.state.runtimeCommands === commandOwner)
+          setDiscovery({ client, owner: commandOwner, commands: runtimeCatalog(commands) })
+      })
+      .catch(() => {}) // Keep the runtime's empty catalog until the next snapshot.
+    return () => controller.abort()
+  }, [ready, client, id, commandOwner])
+  const runtimeCommands = commandOwner && discovery?.client === client && discovery.owner === commandOwner
+    ? discovery.commands : state.runtimeCommands
   const connectionNotice = useConnectionNotice(connection, failures)
   const busy =
     state.turnActive ||
@@ -397,6 +455,14 @@ function ChatSession({
     session?.workDirExists === false
   const lean = session?.agentProfile === 'lean'
   const approval = state.permissions[0]
+  const choices = approval && runtimeChoices(state, approval)
+  // The shared question form submits answers or declines. Only mount it for a matching offer.
+  const runtimeCard = approval && isRuntimeRequest(approval) &&
+    !(choices?.kind === 'user-input' && choices.allow && choices.deny)
+  const uncertain = approval && state.error?.permissionType === 'tool' &&
+    state.error.requestId === approval.requestId && state.error.approvalOutcome === 'uncertain'
+  const approvalWaiting = uncertain ? '审批结果待确认，请同步会话。'
+    : approval && submission?.requestId === approval.requestId ? '已提交，等待电脑确认。' : undefined
   const pendingUser = state.items.some((item) => item.type === 'user' && item.pending)
   const waitingForDecision =
     state.permissions.length > 0 || state.computerUsePermissions.length > 0
@@ -416,7 +482,7 @@ function ChatSession({
   const queuePaused = queue.length ? queuePauseReason(queueGate) : ''
   const flushQueue = useEffectEvent(() => {
     const next = queue[0]
-    if (!next || !canFlushQueue(queueGate, focused.current)) return
+    if (!next || next.target !== target || !canFlushQueue(queueGate, focused.current)) return
     if (dispatch(next.message, () => {})) {
       setQueue((items) => items.filter((item) => item.id !== next.id))
       showLatest()
@@ -432,6 +498,7 @@ function ChatSession({
     }
   }, [
     queue,
+    target,
     ready,
     state.turnActive,
     waitingForDecision,
@@ -448,6 +515,7 @@ function ChatSession({
     clearParkedComposer(draftKey)
   }, [draftKey])
   const restoreQueue = useCallback((current: ComposerQueueState, ids?: string[]) => {
+    if (draftOwner.aborted || deleted.current) return
     const restored = withdrawQueuedComposer(draftKey, current, drafts, ids)
     // 先同步 ref 和内存草稿，停止后紧接着离开也不会丢稿或重复归还附件。
     leaving.current = restored
@@ -458,7 +526,12 @@ function ChatSession({
       setTeam(restored.team)
       setReferences(restored.references ?? [])
     }
-  }, [draftKey, drafts])
+  }, [draftKey, drafts, draftOwner])
+  useEffect(() => {
+    if (!queue.some(item => item.target !== target)) return
+    restoreQueue({ queue, draft, attachments, team, references })
+    setNotice('会话运行环境已变化，排队消息已退回输入框。')
+  }, [target, queue, draft, attachments, team, references, restoreQueue])
   useFocusEffect(
     useCallback(() => {
       focused.current = true
@@ -471,7 +544,7 @@ function ChatSession({
   )
   function sendQueuedNow(itemId: string) {
     const item = queue.find((value) => value.id === itemId)
-    if (!item || !ready || state.turnActive || waitingForDecision || pendingUser) return
+    if (!item || item.target !== target || !ready || state.turnActive || waitingForDecision || pendingUser) return
     if (dispatch(item.message)) {
       setQueue((items) => items.filter((value) => value.id !== itemId))
       showLatest()
@@ -479,14 +552,29 @@ function ChatSession({
   }
   /** 立即把排队消息插进正在运行的一轮；这一轮刚好结束时退回普通发送。 */
   function guideQueued(itemId: string) {
-    const item = queue.find((value) => value.id === itemId)
-    if (!item) return
-    if (transport.current?.steer(item.message)) {
+    const item = leaving.current.queue.find(value => value.id === itemId)
+    const channel = transport.current
+    if (!focused.current || !item || item.target !== target || !channel ||
+        runtimeTarget(channel.state) !== target || draftOwner.aborted || deleted.current) return
+    const runId = state.runtimeUsage?.runId
+    if (agy && (!runId || agy.state !== 'active')) return
+    const guide = agy && runId ? {
+      runId,
+      guideId: newStreamId(Platform.OS === 'web' ? globalThis.crypto : { getRandomValues }),
+      onRejected() {
+        if (transport.current !== channel || draftOwner.aborted || deleted.current) return
+        const current = leaving.current
+        restoreQueue({ ...current, queue: [item, ...current.queue.filter(entry => entry !== item)] }, [item.id])
+        showNotice('电脑未接受这次引导，消息已退回输入框。')
+      },
+    } : undefined
+    if (channel.steer(item.message, guide)) {
+      leaving.current = { ...leaving.current, queue: leaving.current.queue.filter(entry => entry !== item) }
       setQueue((items) => items.filter((value) => value.id !== itemId))
       showLatest()
       return
     }
-    if (!state.turnActive && dispatch(item.message)) {
+    if (!guide && !state.turnActive && dispatch(item.message)) {
       setQueue((items) => items.filter((value) => value.id !== itemId))
       showLatest()
       return
@@ -496,8 +584,9 @@ function ChatSession({
   function withdrawQueued(ids?: string[]) {
     restoreQueue({ queue, draft, attachments, team, references }, ids)
   }
-  const runtime =
-    state.runtime ??
+  const runtime = agy
+    ? { providerId: null, modelId: state.runtimeModelId ?? 'Antigravity', effortLevel: agy.configuration?.effort?.current }
+    : state.runtime ??
     (session?.runtimeModelId
       ? {
           providerId: session.runtimeProviderId ?? null,
@@ -505,23 +594,41 @@ function ChatSession({
           effortLevel: session.effortLevel,
         }
       : undefined)
-  const knownModel = chosenModel && chosenModel.id === runtime?.modelId ? chosenModel : null
-  const modelLabel = runtime ? knownModel?.name || runtime.modelId : '选择模型'
-  const permissionMode = state.permissionMode ?? session?.permissionMode
+  const knownModel = !agy && chosenModel && chosenModel.id === runtime?.modelId ? chosenModel : null
+  const modelLabel = runtime ? agy?.configuration?.model?.options.find(option => option.value === runtime.modelId)?.name ||
+    knownModel?.name || runtime.modelId : '选择模型'
+  const permissionMode = state.permissionMode ?? (agy ? undefined : session?.permissionMode)
   const backgroundCount = state.backgroundTaskIds.length
   const title = state.title || session?.title || '会话'
   const computer = useComputerUse(client)
   const sendRaw = useCallback((message: ClientMessage) => transport.current?.send(message) ?? false, [])
-  useEffect(() => registerSessionSender(id, sendRaw), [id, sendRaw])
+  const registration = useRef<ReturnType<typeof registerSessionSender> | undefined>(undefined)
+  useEffect(() => {
+    const registered = registerSessionSender(hostId, id, sendRaw, request =>
+      transport.current?.state.permissions.includes(request) === true, client?.host)
+    registration.current = registered
+    return () => {
+      registered()
+      registration.current = undefined
+    }
+  }, [hostId, id, sendRaw, client])
   // 队长提交团队后只有人确认才会开工：手机上也要能处理。和桌面端一样放在输入框上方，
   // 不占输入框——追加成员时原有成员还在跑，用户仍要能停止、能和队长说话。
   const teamPlan = useTeamPlan({
     client,
     sessionId: id,
     ready,
-    signal: state.teamPlanSignal,
+    signal: JSON.stringify([state.teamPlanSignal, state.permissions.map(item => item.requestId)]),
+    inspecting: panel === 'team',
     turnActive: state.turnActive,
   })
+  useEffect(() => {
+    const incarnationId = teamPlan.plan?.incarnationId
+    const members = teamPlan.control?.members
+    registration.current?.publish(client && incarnationId && members && state.permissions.length ? {
+      host: client.host, incarnationId, members, requests: state.permissions, ready, error: state.error,
+    } : undefined)
+  }, [client, hostId, id, sendRaw, teamPlan.plan, teamPlan.control, state.permissions, state.error, ready])
   const teamSurface = teamPlanSurface(teamPlan.plan)
   // 每份新提交的方案从底部自动弹出一次；关掉后从卡片再打开。开关放在页面上，
   // 卡片随输入框或审批切换重挂载时不会把它关掉或重复弹出。
@@ -564,19 +671,7 @@ function ChatSession({
     (teamPlan.plan?.state === 'launching' || teamPlan.plan?.state === 'running') &&
     !teamMembersAllStopped(activity.team)
 
-  // 分支只用于副标题与菜单；取不到就只显示项目名。只在真正和电脑重新对齐后重读：
-  // 续传、换到直连这类接回不读历史，也不该在回前台时顺带多发一个请求。
-  useEffect(() => {
-    if (!client || !syncEpoch) return
-    const controller = new AbortController()
-    client
-      .get<{ branch: string | null }>(`${sessionPath(id)}/git-info`, { signal: controller.signal })
-      .then((value) => {
-        if (!controller.signal.aborted) setBranch(value.branch ?? null)
-      })
-      .catch(() => {})
-    return () => controller.abort()
-  }, [client, id, syncEpoch])
+  const { branch, git, reload: reloadGit } = useChatGit({ client, sessionId: id, syncEpoch, details: panel === 'git' })
 
   // 本轮改动卡和菜单里的文件数都来自最新一轮检查点；运行中不读，一轮结束或重新对齐后再读。
   const hasItems = state.items.length > 0
@@ -611,7 +706,7 @@ function ChatSession({
   const deliverPendingTask = useEffectEvent(() => {
     const value = handoff.current
     if (
-      !value.task ||
+      !value.task || draftOwner.aborted || deleted.current ||
       value.phase === 'done' ||
       value.phase === 'failed' ||
       !ready ||
@@ -619,9 +714,15 @@ function ChatSession({
       state.configPending
     )
       return
-    if (busy || workspaceMissing) {
+    const edit = value.edit
+    const staleEdit = edit && (
+      client !== edit.client || session.id !== id ||
+      state.items.some(item => persistedMessageId(item) === edit.target.targetUserMessageId)
+    )
+    if (busy || workspaceMissing || staleEdit || (agy && !edit)) {
       value.phase = 'failed'
-      setNotice('首条任务留在输入框里了，确认会话状态后再发送。')
+      if (edit) setSheetError('会话或回退目标已变化，修改内容未发送。请复制保存后核对会话。')
+      else setNotice('首条任务留在输入框里了，确认会话状态后再发送。')
       return
     }
     try {
@@ -639,26 +740,29 @@ function ChatSession({
         }
         return
       }
-      const message = buildComposerMessage(value.task.content, value.task.attachments, false)
+      const message = buildComposerMessage(value.task.content, value.task.attachments, false,
+        edit?.sessionReferences ?? sessionTargets(value.task.references, hostId, id))
       validateMessageSize(message, host?.auth ?? 'lan')
       value.phase = 'done'
-      if (transport.current?.send(message)) {
-        clearPendingTask(hostId, id)
-        // 团队只对首条生效；编辑重发时把之前没发出的输入框内容还回去。
-        setTeam(false)
-        const restore = value.restore
-        setDraft(restore?.text ?? '')
-        setReferences(restore?.references ?? [])
-        setAttachments(restore?.attachments ?? [])
-        if (restore?.text) drafts.set(draftKey, restore.text)
-        else drafts.delete(draftKey)
-      } else {
-        value.phase = 'failed'
-        setError('首条任务没发出去，确认连接后手动发送。')
+      if (!transport.current?.send(message)) {
+        throw new Error(edit ? '回退后未能发送，请复制修改内容并核对会话。' : '首条任务没发出去，确认连接后手动发送。')
       }
+      if (edit) {
+        handoff.current = { task: undefined, phase: 'done' }
+        setPanel(null)
+        setRewindPreview(null)
+        return
+      }
+      clearPendingTask(hostId, id)
+      setTeam(false)
+      setDraft('')
+      setReferences([])
+      setAttachments([])
+      drafts.delete(draftKey)
     } catch (e) {
       value.phase = 'failed'
-      setError(errorText(e))
+      if (edit) setSheetError(errorText(e))
+      else setError(errorText(e))
     }
   })
   useEffect(() => {
@@ -672,7 +776,7 @@ function ChatSession({
   }, [ready, session, busy, workspaceMissing, state.configPending, state.runtime])
 
   const respondToNotification = useEffectEvent(() => {
-    if (!ready || !notificationAction || !notificationRequestId) return
+    if (!ready || !notificationAction || !notificationRequestId || client?.host.id !== hostId) return
     const key = `${notificationRequestId}:${notificationAction}`
     if (notificationSeen.current.has(key)) return
     notificationSeen.current.add(key)
@@ -681,13 +785,7 @@ function ChatSession({
       setNotice('这条审批已经处理过，或者需要在会话里作答，请核对当前状态。')
       return
     }
-    if (transport.current?.send(response))
-      setNotice(
-        notificationAction === 'allow'
-          ? '已提交这一次允许，等电脑确认。'
-          : '已提交这一次拒绝，等电脑确认。'
-      )
-    else setError('通知里的操作没发出去，请在当前审批里重试。')
+    if (dispatch(response)) setSubmission({ requestId: response.requestId, error: state.error })
   })
   useEffect(() => {
     let active = true
@@ -703,6 +801,11 @@ function ChatSession({
   function dispatch(message: ClientMessage, report: (message: string) => void = setError) {
     report('')
     try {
+      const live = transport.current?.state
+      if (live && runtimeTarget(live) !== target) {
+        report('会话运行环境已变化，请核对后重试。')
+        return false
+      }
       const sent = transport.current?.send(message) ?? false
       if (!sent) report('操作还没发出。等会话同步完成，或核对当前任务状态。')
       return sent
@@ -711,7 +814,27 @@ function ChatSession({
       return false
     }
   }
-  const send = (message: ClientMessage) => dispatch(message)
+  // A callback from a dismissed card must not apply to a refreshed payload or a replacement stream.
+  const send = (message: ClientMessage) => {
+    const live = transport.current?.state
+    if (message.type === 'permission_response' || message.type === 'ask_user_question_activity') {
+      if (!approval || approvalWaiting || approval.requestId !== message.requestId || live?.permissions[0] !== approval) return false
+      if (message.type === 'permission_response' && isRuntimeRequest(approval) &&
+          !acceptsRuntimeResponse(live, approval, message)) return false
+    }
+    if (message.type === 'computer_use_permission_response') {
+      const request = state.computerUsePermissions.find(item => item.requestId === message.requestId)
+      if (!request || !live?.computerUsePermissions.includes(request)) return false
+    }
+    return dispatch(message)
+  }
+
+  function respondToRuntime(action: 'allow' | 'deny' | 'always') {
+    const response = action === 'always' && approval && choices?.alwaysLabel
+      ? { type: 'permission_response' as const, requestId: approval.requestId, allowed: true, rule: 'always' }
+      : notificationPermissionResponse(state, action, approval?.requestId)
+    if (response && send(response)) setSubmission({ requestId: response.requestId, error: state.error })
+  }
   /** 往前翻一批（两页）；in-flight 只认 ref，避免重复请求。更早的内容接在倒置列表末尾（画面顶部），阅读位置不动。 */
   function loadOlderBatch() {
     if (olderInFlight.current) return
@@ -806,6 +929,7 @@ function ChatSession({
   /** iOS 不能在一个弹层收起的同时弹出另一个，先收起再打开。 */
   function openPanel(next: Exclude<Panel, null>) {
     setSheetError('')
+    if (next === 'browser') setBrowserSelection(undefined)
     const covered = panel !== null || selected !== null
     setSelected(null)
     if (Platform.OS === 'ios' && covered) {
@@ -816,7 +940,13 @@ function ChatSession({
     } else setPanel(next)
   }
   const closePanel = () => {
-    if (!working) setPanel(null)
+    if (working) return
+    if (panel === 'edit') {
+      activeEdit.current = undefined
+      if (handoff.current.edit) handoff.current = { task: undefined, phase: 'done' }
+      setRewindPreview(null)
+    }
+    setPanel(null)
   }
   const openRoute = (pathname: '/changes') =>
     router.push({ pathname, params: { id, host: hostId } })
@@ -825,9 +955,12 @@ function ChatSession({
 
   /** Returns true when the draft was sent or queued (and is being cleared). */
   function submit(): boolean {
-    if (workspaceMissing) return false
+    if (workspaceMissing || draftOwner.aborted || deleted.current) return false
     try {
-      const message = buildComposerMessage(serializeComposer(draft, references), attachments, team)
+      if (agy && (references.length || team)) throw new Error('请移除引用和团队选项，再发送给 Antigravity。')
+      const message = buildComposerMessage(serializeComposer(draft, references), attachments, team, sessionTargets(references, hostId, id))
+      const blocked = runtimeInputError(agy, message)
+      if (blocked) throw new Error(blocked)
       validateMessageSize(message, host?.auth ?? 'lan')
       if (busy) {
         if (approval) return false
@@ -835,6 +968,7 @@ function ChatSession({
           ...items,
           {
             id: `queued-${++queueSeq.current}`,
+            target,
             text: draft.trim(),
             attachments,
             team,
@@ -893,6 +1027,12 @@ function ChatSession({
     setSheetError('')
     try {
       await client.delete(`/api/sessions/${encodeURIComponent(id)}`)
+      if (draftOwner.aborted) return
+      deleted.current = true
+      drafts.delete(draftKey)
+      clearParkedComposer(draftKey)
+      sessionHistory.forget(hostId, id)
+      clearPendingTask(hostId, id)
       if (mounted.current) {
         setPanel(null)
         goBack()
@@ -927,16 +1067,23 @@ function ChatSession({
   }
   async function previewEdit(item: ChatItem) {
     const targetUserMessageId = persistedMessageId(item)
-    if (!client || !targetUserMessageId || busy || working || menuBusy) return
+    const expectedContent = item.editableText
+    if (!client || !targetUserMessageId || expectedContent === undefined || busy || working || menuBusy) return
     setMenuBusy('edit')
     try {
       const preview = await client.post<RewindPreview>(
-        `/api/sessions/${encodeURIComponent(id)}/rewind`,
-        { targetUserMessageId, dryRun: true, mode: 'conversation' }
+        `${sessionPath(id)}/rewind`,
+        { targetUserMessageId, expectedContent, dryRun: true, mode: 'conversation' }
       )
+      if (preview?.target?.targetUserMessageId !== targetUserMessageId ||
+          !Number.isSafeInteger(preview.conversation?.messagesRemoved) || preview.conversation.messagesRemoved < 1) {
+        throw new Error('回退目标已变化，请刷新会话。')
+      }
       if (mounted.current) {
-        setRewindPreview(preview)
-        setEditText(visibleMessageText(item.editableText ?? item.text))
+        const edit = { ...preview, expectedContent, client, sessionReferences: item.sessionReferences }
+        activeEdit.current = edit
+        setRewindPreview(edit)
+        setEditText(visibleMessageText(expectedContent))
         openPanel('edit')
       }
     } catch (e) {
@@ -948,33 +1095,54 @@ function ChatSession({
       if (mounted.current) setMenuBusy(null)
     }
   }
+  function editBlockedReason() {
+    if (!rewindPreview || rewindPreview.submitted) return
+    if (!ready || !client) return '连接后才能回退。'
+    if (busy || state.configPending) return '请等待当前操作完成后再回退。'
+    if (workspaceMissing) return '工作目录不可用，暂时无法重新发送。'
+    if (client !== rewindPreview.client || !state.items.some(item =>
+      persistedMessageId(item) === rewindPreview.target.targetUserMessageId &&
+      item.editableText === rewindPreview.expectedContent
+    )) return '回退目标已变化，请重新选择消息。'
+  }
+  const editBlocked = editBlockedReason()
   async function resendEdit() {
-    if (!client || !rewindPreview || !editText.trim() || busy || working) return
+    if (!client || !rewindPreview || activeEdit.current !== rewindPreview || editBlocked || working) return
+    const content = editText.trim()
+    try {
+      validateMessageSize(buildComposerMessage(content, [], false, rewindPreview.sessionReferences), client.host.auth)
+    } catch (error) {
+      setSheetError(errorText(error))
+      return
+    }
+    const channel = transport.current
+    const { targetUserMessageId } = rewindPreview.target
+    activeEdit.current = undefined
     setWorking(true)
     setSheetError('')
     try {
-      await client.post(`/api/sessions/${encodeURIComponent(id)}/rewind`, {
-        targetUserMessageId: rewindPreview.target.targetUserMessageId,
+      const result = await client.post<RewindPreview & { mode: string }>(`${sessionPath(id)}/rewind`, {
+        targetUserMessageId,
+        expectedContent: rewindPreview.expectedContent,
         mode: 'conversation',
       })
       if (!mounted.current) return
-      // A new controller must hydrate the truncated transcript before this intentional resend.
-      handoff.current = {
-        task: { content: editText.trim(), attachments: [] },
-        phase: 'initial',
-        ...(draft.trim() || attachments.length || references.length ? { restore: { text: draft, attachments, references } } : {}),
+      const removed = result?.conversation?.removedMessageIds
+      if (channel !== transport.current || result?.target?.targetUserMessageId !== targetUserMessageId ||
+          result.mode !== 'conversation' || !Number.isSafeInteger(result.conversation?.messagesRemoved) ||
+          result.conversation.messagesRemoved < 1 || (removed !== undefined && removed[0] !== targetUserMessageId)) {
+        throw new Error('回退回执与当前会话不匹配')
       }
-      setReferences([])
-      setDraft(editText.trim())
-      setAttachments([])
-      drafts.set(draftKey, editText.trim())
-      setPanel(null)
-      reloadSession()
-      setNotice('已回退对话，正在重新同步并发送修改后的消息。')
+      handoff.current = { task: { content, attachments: [] }, phase: 'initial', edit: rewindPreview }
     } catch (e) {
-      if (mounted.current) setSheetError(errorText(e))
+      // HTTP 回退不受 WebSocket cseq 保护。只重读历史，不重试回退或推测应当补发。
+      if (mounted.current) setSheetError(`${errorText(e)}。未确认回退，修改内容未发送。请复制保存后核对历史。`)
     } finally {
-      if (mounted.current) setWorking(false)
+      if (mounted.current) {
+        setRewindPreview({ ...rewindPreview, submitted: true })
+        setWorking(false)
+        if (channel === transport.current) reloadSession()
+      }
     }
   }
   /** 会话记录在别处被改写（回退）后，丢掉本地状态、重新连接并读取历史。 */
@@ -1053,10 +1221,28 @@ function ChatSession({
     []
   )
   const longPress = useCallback((item: ChatItem, layout: BubbleLayout) => setSelected({ item, layout }), [])
+  const messageTabs = useMemo(() => {
+    const byMessage = new Map<string, NonNullable<ChatState['browserTabs']>>()
+    for (const tab of state.browserTabs ?? []) {
+      if (tab.sessionId !== id) continue
+      const group = byMessage.get(tab.messageId) ?? []
+      group.push(tab)
+      byMessage.set(tab.messageId, group)
+    }
+    return byMessage
+  }, [state.browserTabs, id])
   const renderRow = useCallback(
     ({ item: row }: { item: ChatRow }) =>
       row.kind === 'message' ? (
-        <Message item={row.item} onLongPress={longPress} />
+        <Message item={row.item} onLongPress={longPress}
+          browserActions={row.item.type === 'user' && row.item.sourceMessageId ? messageTabs.get(row.item.sourceMessageId)?.map(tab => (
+            <Button key={browserKey(tab)} variant="secondary" icon="globe"
+              title={[tab.state === 'closed' ? '浏览器回放' : '浏览器实况', tab.origin].filter(Boolean).join(' · ')}
+              onPress={() => {
+                setBrowserSelection(browserKey(tab))
+                setPanel('browser')
+              }} />
+          )) : null} />
       ) : row.kind === 'turn' ? (
         <TurnFold label={row.label} images={row.images} open={ui.open.has(row.key)} onToggle={() => toggleOpen(row.key)} />
       ) : (
@@ -1069,7 +1255,7 @@ function ChatSession({
           onReveal={reveal}
         />
       ),
-    [longPress, stepContext, ui, toggleStep, toggleOpen, reveal]
+    [longPress, stepContext, ui, toggleStep, toggleOpen, reveal, messageTabs]
   )
 
   // 一轮结束：不在运行、最后一条不是用户消息（长的一轮里用户消息可能还在更早的分页里）。
@@ -1104,7 +1290,20 @@ function ChatSession({
         : recoveryError
           ? { tone: 'error', text: recoveryError, action: 'retry' }
           : null
+  const liveTabs = state.browserTabs?.filter(tab => tab.state !== 'closed')
   const noticeArea = [
+    agy?.state === 'resume' ? (
+      <Callout key="resume">请先在电脑上恢复 Antigravity 会话。</Callout>
+    ) : null,
+    agy?.configStatus === 'deferred' ? (
+      <Callout key="deferred">本轮结束后应用新配置。</Callout>
+    ) : null,
+    agy?.configStatus === 'failed' ? <Callout key="config" tone="error">配置未能在电脑上生效。</Callout> : null,
+    ready && liveTabs?.length ? (
+      <Button key="browser" variant="secondary" icon="globe"
+        title={liveTabs.some(tab => tab.state === 'paused') ? '浏览器 · 人工接管中' : '查看浏览器实况'}
+        onPress={() => openPanel('browser')} />
+    ) : null,
     connectionProblem ? (
       <Callout key="connection" tone={connectionProblem.tone}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
@@ -1139,6 +1338,9 @@ function ChatSession({
       </Callout>
     ) : null,
     error ? <InlineError key="error" text={error} /> : null,
+    approval && !runtimeCard && approvalWaiting ? (
+      <Callout key="approval-feedback" tone="info">{approvalWaiting}</Callout>
+    ) : null,
     notice ? (
       <Callout key="notice" tone="info">
         {notice}
@@ -1148,6 +1350,10 @@ function ChatSession({
       <Callout key="config" tone="info">
         正在等电脑确认新的运行配置…
       </Callout>
+    ) : null,
+    teamPlan.control?.state === 'partial' || teamPlan.control?.state === 'paused' ? (
+      <Button key="team-control" title={teamPlan.control.state === 'paused' ? '团队已暂停 · 选择成员恢复' : '核对团队成员状态'}
+        variant="secondary" onPress={() => openPanel('team')} />
     ) : null,
     teamPlan.plan && teamSurface ? (
       <TeamPlanCard
@@ -1178,7 +1384,9 @@ function ChatSession({
     client,
     sessionId: id,
     active: panel === 'menu' || panel === 'context',
-    refreshKey: state.usage,
+    requestMetrics: panel === 'context',
+    refreshKey: state.usageRevision,
+    runtimeUsage: state.runtimeUsage,
   })
   const usageSummary = contextSummary({
     snapshot: insight.snapshot,
@@ -1202,7 +1410,7 @@ function ChatSession({
       onWithdraw={(itemId) => withdrawQueued([itemId])}
       onSendNow={sendQueuedNow}
       onGuide={guideQueued}
-      guiding={state.turnActive}
+      guiding={state.turnActive && (!agy || (agy.state === 'active' && !!state.runtimeUsage?.runId))}
       guideDisabled={
         !ready ||
         queueGate.pendingUser ||
@@ -1262,6 +1470,20 @@ function ChatSession({
       onPress: () => openFiles('changed'),
     },
     { key: 'files', label: '文件', icon: 'folder', onPress: () => openFiles('all') },
+    {
+      key: 'browser', label: '浏览器实况与回放', icon: 'globe',
+      count: liveTabs?.length || undefined, onPress: () => openPanel('browser'),
+    },
+    {
+      key: 'workflows',
+      label: state.runtimePlan?.length ? '计划与工作流' : '工作流',
+      icon: 'list-checks',
+      count: state.workflowRuns?.filter(run => run.status === 'running').length || undefined,
+      onPress: () => openPanel('workflows'),
+    },
+    ...(teamPlan.plan?.state === 'running' ? [{
+      key: 'team', label: '团队与任务', icon: 'list-checks' as const, onPress: () => openPanel('team'),
+    }] : []),
     {
       key: 'activity',
       label: '运行中',
@@ -1513,21 +1735,36 @@ function ChatSession({
                 {caption}
               </View>
             ) : null}
-            <Approval
-              key={approval.requestId}
-              request={approval}
-              client={client}
-              runtime={runtime}
-              ready={ready}
-              send={send}
-              serverError={state.error}
-              position={{ index: 1, total: state.permissions.length }}
-              onStop={() => openPanel('stop')}
-              workDir={session?.workDir ?? undefined}
-            />
+            {runtimeCard ? (
+              <RuntimeToolDecision
+                request={approval}
+                choices={choices?.kind === 'tool' ? choices : undefined}
+                waiting={approvalWaiting}
+                ready={ready}
+                total={state.permissions.length}
+                respond={respondToRuntime}
+                onStop={() => openPanel('stop')}
+              />
+            ) : (
+              <Approval
+                key={approval.requestId}
+                request={approval}
+                client={client}
+                runtime={runtime}
+                ready={ready && !approvalWaiting}
+                send={send}
+                serverError={state.error}
+                position={{ index: 1, total: state.permissions.length }}
+                onStop={() => openPanel('stop')}
+                workDir={session?.workDir ?? undefined}
+              />
+            )}
           </>
         ) : (
           <ChatComposer
+            runtimeCommands={runtimeCommands}
+            runtimeImage={agy?.image}
+            onBrowser={() => openPanel('browser')}
             client={client}
             sessionId={id}
             workDir={session?.workDir ?? undefined}
@@ -1536,6 +1773,7 @@ function ChatSession({
             onReferences={setReferences}
             draft={draft}
             onDraft={(value) => {
+              if (draftOwner.aborted || deleted.current) return
               setDraft(value)
               drafts.set(draftKey, value)
             }}
@@ -1553,13 +1791,13 @@ function ChatSession({
             busy={busy}
             background={teamWorking}
             queueing={busy}
-            disabled={!ready || state.configPending || workspaceMissing || working}
+            disabled={!ready || state.configPending || workspaceMissing || working || agy?.state === 'resume'}
             run={runCapsule({
               mode: permissionMode,
               model: runtime ? modelLabel : undefined,
               effort: runtime?.effortLevel,
               disabled: !ready || state.configPending || workspaceMissing,
-              locked: busy,
+              locked: busy && !agy,
             })}
             onOpenRun={() => openPanel('run')}
             onSend={submit}
@@ -1589,9 +1827,18 @@ function ChatSession({
         items={menuItems}
         header={
           <>
-            <Mono numberOfLines={1} ellipsizeMode="middle" style={{ fontSize: 12.5, color: colors.ink3 }}>
-              {[displayPath(session?.workDir) || '默认目录', branch].filter(Boolean).join(' · ')}
-            </Mono>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={['查看 Git、PR 和 CI', branch, displayPath(session?.workDir)].filter(Boolean).join('，')}
+              onPress={() => openPanel('git')}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 44 }}
+            >
+              <Icon name="git-branch" size={16} color={colors.ink3} />
+              <Mono numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, fontSize: 12.5, color: colors.ink3 }}>
+                {[displayPath(session?.workDir) || '默认目录', branch].filter(Boolean).join(' · ')}
+              </Mono>
+              <Icon name="chevron-right" size={14} color={colors.chevron} />
+            </Pressable>
             {linkPath ? (
               <Text style={{ fontSize: 12, color: colors.ink3 }}>
                 {`连接：${linkPathLabels[linkPath]}`}
@@ -1605,12 +1852,40 @@ function ChatSession({
           </>
         }
       />
+      {panel === 'git' ? (
+        <GitSheet client={client} sessionId={id} git={client ? git : { state: 'error' }} reload={reloadGit} onClose={closePanel} />
+      ) : null}
+      {panel === 'team' ? (
+        <TeamControlSheet key={JSON.stringify([teamPlan.plan?.incarnationId, teamPlan.plan?.planId, teamPlan.plan?.revision, teamPlan.control?.revision])}
+          team={teamPlan} ready={ready} onClose={closePanel} />
+      ) : null}
+      {panel === 'browser' ? (
+        <BrowserSheet client={client} tabs={state.browserTabs} ready={ready} initialKey={browserSelection} onClose={closePanel}
+          onSync={reconnect} onStop={() => openPanel('stop')} />
+      ) : null}
+      {panel === 'workflows' ? (
+        <WorkflowSheet
+          client={client}
+          sessionId={id}
+          syncEpoch={syncEpoch}
+          backgroundKey={backgroundKey}
+          runs={state.workflowRuns}
+          notifications={loaded.owner === client ? loaded.taskNotifications : undefined}
+          plan={state.runtimePlan}
+          onAgent={agentId => {
+            closePanel()
+            router.push({ pathname: '/subagent', params: { id, host: hostId, agentId } })
+          }}
+          onClose={closePanel}
+        />
+      ) : null}
       <ContextSheet
         visible={panel === 'context'}
         onClose={closePanel}
         summary={usageSummary}
         modelLabel={runtime ? modelLabel : undefined}
         usage={state.usage}
+        timing={state.timing}
         snapshot={insight.snapshot}
         stats={insight.stats}
         loading={insight.loading}
@@ -1692,7 +1967,19 @@ function ChatSession({
           }
         }}
       />
-      <RunSheet
+      {agy ? <AntigravitySheet
+        visible={panel === 'run'}
+        onClose={closePanel}
+        view={agy}
+        mode={state.permissionMode}
+        model={state.runtimeModelId}
+        workDir={session?.workDir ?? undefined}
+        blocked={!ready || workspaceMissing ? '请等待会话恢复' : state.configPending ? '等待电脑确认' : undefined}
+        error={sheetError}
+        onChange={message => {
+          if (transport.current?.state.antigravity === agy && runtimeAllows(agy, message)) dispatch(message, setSheetError)
+        }}
+      /> : <RunSheet
         visible={panel === 'run'}
         onClose={closePanel}
         client={client}
@@ -1721,7 +2008,7 @@ function ChatSession({
         }
         error={sheetError}
         workDir={session?.workDir ?? undefined}
-      />
+      />}
       <SelectTextSheet
         visible={panel === 'select'}
         onClose={closePanel}
@@ -1738,8 +2025,9 @@ function ChatSession({
         onChange={setEditText}
         removed={rewindPreview?.conversation.messagesRemoved ?? 0}
         busy={working}
-        disabled={busy}
-        disabledReason={busy ? '这一轮结束后才能回退。' : undefined}
+        disabled={!!editBlocked || !!rewindPreview?.submitted}
+        submitted={rewindPreview?.submitted}
+        disabledReason={editBlocked}
         error={sheetError}
         onConfirm={() => void resendEdit()}
       />

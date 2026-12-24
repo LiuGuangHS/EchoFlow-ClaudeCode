@@ -1,5 +1,19 @@
 import type { AttachmentRef } from '../../../src/server/ws/events'
-import type { ChatItem, ClientMessage, Host } from './types'
+import type { ApiClient } from './client'
+import { validSessionTarget } from './composerReferences'
+import type { ChatItem, ClientMessage, Host, RuntimeConfig } from './types'
+
+/** Existing sessions use their established binding. A new draft uses the selected provider and model. */
+export async function optimizeDraft(client: Pick<ApiClient, 'post'>, text: string, signal: AbortSignal,
+  sessionId?: string, target?: Pick<RuntimeConfig, 'providerId' | 'modelId'>) {
+  if (!text.trim() || text.length > 64_000) throw new Error('请输入 1 到 64000 个字符的草稿。')
+  const path = sessionId ? '/' + encodeURIComponent(sessionId) : ''
+  const body = target && !sessionId ? { text, providerId: target.providerId, modelId: target.modelId } : { text }
+  const result = await client.post<{ text: string }>('/api/sessions' + path + '/optimize-draft', body,
+    { signal, timeoutMs: 125_000 })
+  if (typeof result?.text !== 'string' || !result.text.trim()) throw new Error('电脑没有返回可用的草稿。')
+  return result.text
+}
 
 export type ComposerAttachment = AttachmentRef & {
   id: string
@@ -106,13 +120,17 @@ export function restoreFileReferences(text: string): {
 export function buildComposerMessage(
   text: string,
   attachments: ComposerAttachment[],
-  team: boolean
+  team: boolean,
+  sessionReferences?: ChatItem['sessionReferences']
 ): Extract<ClientMessage, { type: 'user_message' }> {
   const content = text.trim()
   if (!content && !attachments.length)
     throw new Error('请先写下消息或添加材料。')
+  if (sessionReferences && (sessionReferences.length > 20 || sessionReferences.some(ref => !validSessionTarget(ref?.sessionId))))
+    throw new Error('引用会话无效，请重新选择。')
   return {
     type: 'user_message',
+    ...(sessionReferences?.length ? { sessionReferences: sessionReferences.map(({ sessionId }) => ({ sessionId })) } : {}),
     content: team ? `${teamBlock}${content ? `\n\n${content}` : ''}` : content,
     ...(attachments.length
       ? {

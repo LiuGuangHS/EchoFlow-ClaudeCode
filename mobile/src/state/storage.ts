@@ -11,6 +11,12 @@ const key = 'cc-haha.hosts'
 const empty = (): Registry => ({ version: 1, hosts: [], selectedId: null })
 const credentialKey = (id: string) => `cc-haha.host.${id}`
 
+function safeMetadata(value: Record<string, unknown>) {
+  const fields = { ...value }
+  for (const field of ['token', 'credential', 'pairSecret', 'claimSecret', 'h5Token', 'page']) delete fields[field]
+  return fields
+}
+
 export class Drafts {
   private values = new Map<string, string>()
   get(key: string) {
@@ -50,7 +56,11 @@ export function migrateRegistry(raw: string | null): Registry {
       throw new Error('主机列表格式无效，原始数据已保留')
     ids.add(item.id)
     const auth = item.auth as Host['auth']
+    if (value.version === 1 && item.addressUpdatedAt !== undefined &&
+        (!Number.isSafeInteger(item.addressUpdatedAt) || Number(item.addressUpdatedAt) <= 0))
+      throw new Error('电脑地址更新时间无效，原始数据已保留')
     return {
+      ...(value.version === 1 ? safeMetadata(item) : {}),
       id: item.id,
       name: item.name,
       url: normalizeHostUrl(item.url, auth),
@@ -58,6 +68,7 @@ export function migrateRegistry(raw: string | null): Registry {
     }
   })
   return {
+    ...(value.version === 1 ? safeMetadata(value) : {}),
     version: 1,
     hosts,
     selectedId: ids.has(value.selectedId)
@@ -100,8 +111,8 @@ export class HostRepository {
         throw new Error('主机标识已存在')
       const next = migrateRegistry(
         JSON.stringify({
-          version: 1,
-          hosts: [...registry.hosts, host],
+          ...registry,
+          hosts: [...registry.hosts, { id: host.id, name: host.name, url: host.url, auth: host.auth }],
           selectedId: host.id,
         })
       )
@@ -121,6 +132,22 @@ export class HostRepository {
       return next
     })
   }
+  /** Only called after the device-bound notice and the new session have both been verified. */
+  move(id: string, credential: string, address: { url: string; issuedAt: number }) {
+    return this.transaction(async () => {
+      const next = migrateRegistry(await this.metadata.getItem(key))
+      const index = next.hosts.findIndex(host => host.id === id)
+      const host = next.hosts[index]
+      if (host?.auth !== 'remote' || !Number.isSafeInteger(address.issuedAt) ||
+          address.issuedAt <= (host.addressUpdatedAt ?? 0) || !credential ||
+          await this.credential(id) !== credential) return
+      next.hosts[index] = {
+        ...host, url: normalizeHostUrl(address.url, 'remote'), addressUpdatedAt: address.issuedAt,
+      }
+      await this.metadata.setItem(key, JSON.stringify(next))
+      return next
+    })
+  }
   select(id: string) {
     return this.transaction(async () => {
       const next = migrateRegistry(await this.metadata.getItem(key))
@@ -136,7 +163,7 @@ export class HostRepository {
       const current = migrateRegistry(await this.metadata.getItem(key))
       const hosts = current.hosts.filter((host) => host.id !== id)
       const next: Registry = {
-        version: 1,
+        ...current,
         hosts,
         selectedId:
           current.selectedId === id

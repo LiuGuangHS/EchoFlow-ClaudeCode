@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { phoneScreen } from './test/phoneScreen'
 import {
   IOS_KEYBOARD_EVENTS,
   iosKeyboardInset,
@@ -54,6 +55,36 @@ function replay(steps: Step[]): number {
 }
 
 describe('iOS keyboard inset', () => {
+  test('the mounted viewport ignores old third-party frames during and after collapse until the next show', () => {
+    phoneScreen(`
+      const keyboard = new Map()
+      mock.module('react-native', () => ({
+        View: 'View', Platform: { OS: 'ios' }, Dimensions: { get: () => ({ height: 874 }) },
+        Keyboard: { metrics() {}, scheduleLayoutAnimation() {}, addListener(name, fn) {
+          keyboard.set(name, fn)
+          return { remove() { keyboard.delete(name) } }
+        } },
+      }))
+      const { KeyboardViewport } = require('./src/ui/KeyboardViewport')
+      const page = screen(KeyboardViewport({}).type)
+      const bottom = () => page.render().props.style[1].paddingBottom
+      const fire = (name, h) => keyboard.get('keyboard' + name)({ endCoordinates: { screenY: 874 - h, height: h } })
+      assert.equal(bottom(), 0)
+      fire('WillShow', 330)
+      fire('DidChangeFrame', 370)
+      assert.equal(bottom(), 370)
+      fire('WillHide', 370)
+      fire('WillChangeFrame', 370)
+      assert.equal(bottom(), 0)
+      fire('DidHide', 0)
+      fire('DidChangeFrame', 370)
+      assert.equal(bottom(), 0)
+      fire('DidShow', 320)
+      assert.equal(bottom(), 320)
+      page.dispose()
+      assert.equal(keyboard.size, 0)
+    `)
+  })
   test('settles on the keyboard frame after an input method returns from its dictation app', () => {
     // Back from the dictation app the keyboard first reappears at a transitional
     // height, then shrinks without another WillShow.

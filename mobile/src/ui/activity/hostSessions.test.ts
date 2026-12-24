@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { ApiError } from '../../core/client'
 import type { DashboardSnapshot } from '../../core/dashboardSync'
 import type { MobileActivity } from '../../core/dashboard'
 import type { Session } from '../../core/types'
@@ -40,6 +41,15 @@ test('uses the dashboard snapshot: waiting first, then running, idle excluded', 
     { id: 'wait', title: '未命名会话' },
     { id: 'run', title: '扫码配对' },
   ])
+})
+
+test('a confirmed 404 removes only the deleted session and a timeout remains pending', async () => {
+  const api = { async get<T>(path: string): Promise<T> {
+    if (path.endsWith('mobile-status')) return { sessions: [activity('gone', 'waiting'), activity('slow', 'running')] } as T
+    if (path.includes('/gone/')) throw new ApiError('gone', 404)
+    throw new ApiError('slow', 0, 'TIMEOUT')
+  } }
+  expect(await activeSessions(api, null)).toEqual([{ id: 'slow', title: '未命名会话' }])
 })
 
 test('without a snapshot it reads mobile-status and tolerates a missing summary', async () => {

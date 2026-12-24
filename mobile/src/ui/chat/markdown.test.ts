@@ -3,6 +3,7 @@ import {
   fitColumnWidths,
   MARKDOWN_LIMIT,
   naturalColumnWidths,
+  markdownTarget,
   parseInline,
   parseMarkdown,
   TABLE_MAX_COLUMN,
@@ -14,6 +15,37 @@ import {
 import { fileChange } from './changes'
 
 describe('chat markdown', () => {
+  test('image and link targets preserve spaces and parentheses, and skip code and escaped labels', () => {
+    expect(parseInline('![图](<fig 1.png>) [文件](src/demo.ts#L2)')).toEqual([
+      { type: 'image', text: '图', href: 'fig 1.png' },
+      { type: 'text', text: ' ' },
+      { type: 'link', text: '文件', href: 'src/demo.ts#L2' },
+    ])
+    expect(parseInline('[x](https://example.org/a(b(c)).png)')).toEqual([
+      { type: 'link', text: 'x', href: 'https://example.org/a(b(c)).png' },
+    ])
+    expect(parseInline('`![code](a.png)` \\[no](b) [late](a').map(part => part.type)).toEqual(['code', 'text'])
+    expect(parseInline('!'.repeat(100) + '[](/x.png)').at(-1)?.type).toBe('image')
+  })
+
+  test('only addresses the active workspace, including literal POSIX and Windows home and file links', () => {
+    const root = '/home/dev/project'
+    for (const href of ['assets/a%20b.png', './assets/a b.png', '~/project/assets/a b.png',
+      '/home/dev/project/assets/a b.png#L5', 'file:///home/dev/project/assets/a%20b.png']) {
+      expect(markdownTarget(href, root)).toEqual({ kind: 'file', path: 'assets/a b.png' })
+    }
+    expect(markdownTarget('C:\\DEV\\repo\\src\\main.ts:12:4', 'c:/dev/repo/')).toEqual({ kind: 'file', path: 'src/main.ts' })
+    expect(markdownTarget('file:///C:/dev/repo/x.png', 'C:\\Dev\\Repo')).toEqual({ kind: 'file', path: 'x.png' })
+    expect(markdownTarget('~/repo/src/x.ts', 'C:\\Users\\me\\repo')).toEqual({ kind: 'file', path: 'src/x.ts' })
+    for (const href of ['../x', '%2e%2E/x', 'a/..%5cx', 'file://other/path', '/home/dev/project2/a', '~/outside/x',
+      'file:///etc/passwd', '//example.org/dir', '\\\\share\\other', 'a%00b', 'javascript:1', 'data:image/png,foo',
+      'https://name:password@example.org', 'mailto:x@y?subject=x%0d%0aCc:other']) {
+      expect(markdownTarget(href, root)).toBeNull()
+    }
+    for (const url of ['https://example.org/a?q=1#x', 'mailto:test@example.org']) {
+      expect(markdownTarget(url)).toEqual({ kind: 'external', url })
+    }
+  })
   test('splits paragraphs, lists, headings, quotes, rules and fenced code', () => {
     const blocks = parseMarkdown(
       [

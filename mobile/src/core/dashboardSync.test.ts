@@ -196,6 +196,24 @@ test('moving offset rows are deduplicated and missing active IDs use metadata-on
   expect(paths.some((path) => path.includes('/messages'))).toBe(false)
 })
 
+test('a deleted team plan cannot poison unrelated activity or reappear in a lightweight refresh', async () => {
+  const events = [
+    { id: 'old', decision: 'team_plan', activityState: 'waiting' },
+    { id: 'live', activityState: 'running' },
+  ]
+  const api = client(path => {
+    if (path.endsWith('mobile-status')) return { sessions: events }
+    if (path.endsWith('old/summary')) throw new ApiError('deleted', 404)
+    return { sessions: [session('live')], total: 1 }
+  })
+  const signal = new AbortController().signal
+  const initial = await loadDashboardSnapshot(api, signal)
+  expect(initial.activity.map(item => item.id)).toEqual(['live'])
+  const { loadDashboardActivity } = await import('./dashboardSync')
+  const next = await loadDashboardActivity(api, signal, () => 1, initial)
+  expect(next.activity.map(item => item.id)).toEqual(['live'])
+})
+
 test('failed active-summary reads reject the snapshot instead of presenting a complete fresh dashboard', async () => {
   await expect(
     loadDashboardSnapshot(

@@ -154,24 +154,29 @@ function notificationRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-export function notificationRequestTarget(
-  request: NotificationRequestData,
-  action: string,
-  hostIds: Set<string>
-): NotificationTarget | null {
+export function notificationData(request: NotificationRequestData) {
   const data = request.content.data
   // Expo 58 iOS exposes direct APNs custom fields in trigger.payload; content.data
   // only contains userInfo.body. Local/Expo/FCM data remains authoritative when set.
   if (data != null && (!notificationRecord(data) || Object.keys(data).length))
-    return notificationRecord(data) ? notificationTarget(data, action, hostIds) : null
+    return notificationRecord(data) ? data : null
   const trigger = request.trigger
   if (
     notificationRecord(trigger) &&
     trigger.type === 'push' &&
     notificationRecord(trigger.payload)
   )
-    return notificationTarget(trigger.payload, action, hostIds)
+    return trigger.payload
   return null
+}
+
+export function notificationRequestTarget(
+  request: NotificationRequestData,
+  action: string,
+  hostIds: Set<string>
+): NotificationTarget | null {
+  const data = notificationData(request)
+  return data ? notificationTarget(data, action, hostIds) : null
 }
 
 export function routeNotificationResponse(
@@ -197,6 +202,7 @@ export function routeNotificationResponse(
   if (!target) return false
   options.open(target)
   options.handled.add(key)
+  if (options.handled.size > 256) options.handled.delete(options.handled.values().next().value!)
   return true
 }
 
@@ -206,6 +212,7 @@ export function notificationTarget(
   hostIds: Set<string>
 ): NotificationTarget | null {
   if (
+    data.eventType === 'host_address' ||
     typeof data.hostId !== 'string' ||
     !hostIds.has(data.hostId) ||
     typeof data.sessionId !== 'string' ||

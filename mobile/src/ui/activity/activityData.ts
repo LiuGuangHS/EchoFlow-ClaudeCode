@@ -15,6 +15,8 @@ export type TaskInfo = {
 }
 export type TeamMember = {
   agentId: string
+  sessionId?: string
+  cwd?: string
   name: string
   agentType?: string
   model?: string

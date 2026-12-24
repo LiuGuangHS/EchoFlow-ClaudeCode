@@ -32,7 +32,8 @@ export function capsuleLabel(input: CapsuleInput) {
 }
 
 /** 子 Agent / 团队 / 命令状态的文字和颜色语义。 */
-export function agentStatusText(status: 'running' | 'completed' | 'failed' | 'stopped') {
+export function agentStatusText(status: 'running' | 'completed' | 'failed' | 'stopped' | 'unknown') {
+  if (status === 'unknown') return '状态待核实'
   return status === 'running'
     ? '运行中'
     : status === 'completed'

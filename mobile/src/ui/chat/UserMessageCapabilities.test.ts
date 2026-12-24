@@ -9,10 +9,10 @@ test('sent capabilities precede the user text with the same colored badges after
     mock.module(${JSON.stringify(import.meta.resolve('react'))}, () => ({
       ...React, memo: fn => fn, useMemo: fn => fn(), useState: initial => [typeof initial === 'function' ? initial() : initial, () => {}], useRef: current => ({ current }),
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({ View: 'View', Text: 'Text', Image: 'Image', ScrollView: 'ScrollView', Pressable: 'Pressable', Keyboard: {}, Platform: { OS: 'ios' } }))
+    mock.module('react-native', () => ({ View: 'View', Text: 'Text', Image: 'Image', ScrollView: 'ScrollView', Pressable: 'Pressable', Keyboard: {}, Platform: { OS: 'ios' } }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
-      Callout: 'Callout', CodeBlock: 'CodeBlock', InlineCode: 'InlineCode', Icon: 'Icon',
+      Callout: 'Callout', CodeBlock: 'CodeBlock', InlineCode: 'InlineCode', Icon: 'Icon', Spinner: 'Spinner',
       useColors: () => ({ bubble: 'bubble', ink: 'ink', fill: 'neutral-fill', ink2: 'secondary-ink', run: 'capability-ink', runTint: 'capability-fill' }),
     }))
     mock.module(${JSON.stringify(import.meta.resolve('../compose/glyphs'))}, () => ({ Glyph: 'Glyph' }))

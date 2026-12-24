@@ -258,6 +258,39 @@ describe('host registry migration', () => {
 })
 
 describe('host repository isolation and transactions', () => {
+  test('current host metadata and other fields survive select/add/remove without accepting page auth', async () => {
+    const previous = { ...hostB, future: { hint: 1 }, page: true, token: 'do-not-copy', addressUpdatedAt: 200 }
+    const { repository, metadata } = setup(JSON.stringify({ version: 1, hosts: [previous], selectedId: hostB.id, extra: 42 }))
+    await repository.select(hostB.id)
+    await repository.add(hostA, tokenA)
+    await repository.remove(hostA.id)
+    expect(persisted(metadata)).toEqual({
+      version: 1, hosts: [{ ...hostB, future: { hint: 1 }, addressUpdatedAt: 200 }], selectedId: hostB.id, extra: 42,
+    })
+  })
+
+  test('out-of-order verified addresses, deletion, credential rotation and write failure are reconciled under the host lock', async () => {
+    const { repository, metadata } = setup()
+    await repository.add(hostB, tokenB)
+    await repository.add(hostA, tokenA)
+    const moved = { url: 'https://new.example.test', issuedAt: 200 }
+    metadata.failNext('setItem', 'cannot write')
+    await expect(repository.move(hostB.id, tokenB, moved)).rejects.toThrow('cannot write')
+    expect(persisted(metadata).hosts[0]).toEqual(hostB)
+    const [latest, stale] = await Promise.all([
+      repository.move(hostB.id, tokenB, moved),
+      repository.move(hostB.id, tokenB, { url: hostB.url, issuedAt: 100 }),
+    ])
+    expect(latest?.selectedId).toBe(hostA.id)
+    expect(stale).toBeUndefined()
+    expect(await repository.move(hostA.id, tokenA, moved)).toBeUndefined()
+    expect((await repository.load()).hosts[0]).toEqual({ ...hostB, url: moved.url, addressUpdatedAt: 200 })
+    await repository.remove(hostB.id)
+    expect(await repository.move(hostB.id, tokenB, moved)).toBeUndefined()
+    await repository.add(hostB, 'replacement')
+    expect(await repository.move(hostB.id, tokenB, moved)).toBeUndefined()
+    expect(persisted(metadata).hosts[1]).toEqual(hostB)
+  })
   test('A and B credentials stay separate and are absent from every metadata write', async () => {
     const { repository, metadata, secrets } = setup()
     const taintedHost = {

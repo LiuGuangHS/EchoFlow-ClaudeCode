@@ -144,8 +144,22 @@ export type TaskOutput =
   | { kind: 'notice'; text: string }
 export const isAgent = (task: BackgroundTask) =>
   task.taskType === 'local_agent' || task.taskType === 'remote_agent'
+
+export function subagentTask(tasks: BackgroundTask[], toolUseId: string, taskId?: string) {
+  const matching = tasks.filter(item => item.toolUseId === toolUseId && (!taskId || item.taskId === taskId))
+  return matching.length === 1 ? matching[0] : undefined
+}
+
+export async function loadWorkflowAgent(client: Pick<ApiClient, 'get'>, sessionId: string, agentId: string, signal: AbortSignal) {
+  if (!/^[\w-]{1,256}$/.test(agentId)) throw new Error('工作流成员标识无效')
+  const output = await client.get<SubagentOutput & { sessionId: string; agentId: string }>(
+    sessionPath(sessionId) + '/subagents/by-agent/' + encodeURIComponent(agentId), { signal })
+  if (output?.sessionId !== sessionId || output.agentId !== agentId || !Array.isArray(output.messages))
+    throw new Error('工作流成员记录与当前会话不匹配')
+  return output
+}
 /** 子 Agent 的只读 transcript；taskId 用来在同一个 toolUseId 下区分多次运行。 */
-export function loadSubagentRun(
+export async function loadSubagentRun(
   client: ApiClient,
   sessionId: string,
   toolUseId: string,
@@ -153,10 +167,16 @@ export function loadSubagentRun(
   signal: AbortSignal
 ) {
   const query = taskId ? `?taskId=${encodeURIComponent(taskId)}` : ''
-  return client.get<SubagentOutput>(
+  const result = await client.get<SubagentOutput & { sessionId?: string; toolUseId?: string; taskId?: string }>(
     `${sessionPath(sessionId)}/subagents/by-tool/${encodeURIComponent(toolUseId)}${query}`,
     { signal }
   )
+  // Older hosts omit run identifiers. When supplied they must match the requested attempt.
+  if (!result || (result.sessionId !== undefined && result.sessionId !== sessionId) ||
+      (result.toolUseId !== undefined && result.toolUseId !== toolUseId) ||
+      (taskId && result.taskId !== undefined && result.taskId !== taskId))
+    throw new Error('子 Agent 记录与当前任务不匹配')
+  return result
 }
 export async function loadTaskOutput(
   client: ApiClient,
@@ -204,11 +224,12 @@ export function activityFromEvent(
   const data = value.data as Record<string, unknown>
   if (
     typeof data.task_id !== 'string' ||
-    data.owner_agent_id ||
+    data.owner_agent_id || data.ownerAgentId ||
     data.task_type === 'in_process_teammate'
   )
     return tasks
   const existing = tasks.find((task) => task.taskId === data.task_id)
+  if (existing && existing.status !== 'running' && value.subtype !== 'task_notification') return tasks
   const status =
     value.subtype === 'task_started' || value.subtype === 'task_progress'
       ? 'running'
@@ -217,6 +238,7 @@ export function activityFromEvent(
         : data.status
   if (!['running', 'completed', 'failed', 'stopped'].includes(String(status)))
     return tasks
+  if (status === 'running' && existing && existing.status !== 'running') return tasks
   const task: BackgroundTask = {
     ...existing,
     taskId: data.task_id,

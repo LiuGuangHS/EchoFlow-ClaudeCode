@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { RefreshControl, ScrollView, View } from 'react-native'
+import { Pressable, RefreshControl, ScrollView, View } from 'react-native'
 import { router } from 'expo-router'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Text } from '../ui/Text'
@@ -36,6 +36,8 @@ import {
   SectionTitle,
 } from '../ui/home/LightRows'
 import { useBackgroundCounts } from '../ui/home/useBackgroundCounts'
+import { useHomeGit } from '../ui/home/useHomeGit'
+import { GitSheet } from '../ui/chat/ChatDetails'
 
 const projectPage = 6
 const offlineRecent = 5
@@ -44,8 +46,9 @@ export default function Home() {
   const colors = useColors()
   const insets = useSafeAreaInsets()
   const { ready, error: storageError } = useApp()
-  const { host, error: credentialError, credentialIssue } = useConnection()
-  const { snapshot, loading, fresh, error, failure, refresh } = useDashboard()
+  const { host, client, error: credentialError, credentialIssue } = useConnection()
+  const { snapshot: latest, loading, fresh, error, failure, refresh } = useDashboard()
+  const snapshot = latest?.hostId === host?.id ? latest : null
   const [searching, setSearching] = useState(false)
   // 状态筛选、项目展开都只在内存里，并且跟着电脑走：换电脑后回到默认。
   const [view, setView] = useState<{
@@ -79,6 +82,10 @@ export default function Home() {
   const recent = useMemo(() => recentRows(rows), [rows])
   const groups = useMemo(() => projectGroups(rows, expanded, new Set(recent)), [rows, expanded, recent])
   const loose = useMemo(() => looseRows(rows, new Set(recent)), [rows, recent])
+  const git = useHomeGit(
+    link === 'online' && !searching && snapshot && snapshot.hostId === client?.host.id ? client : null,
+    [...recent, ...groups.flatMap(group => group.expanded ? group.rows.slice(0, shown[group.key] ?? projectPage) : [])]
+  )
   const background = useBackgroundCounts(
     grouped.running.map((row) => row.session.id),
     link === 'online' && !searching
@@ -177,7 +184,7 @@ export default function Home() {
           }}
           refreshControl={
             host ? (
-              <RefreshControl refreshing={loading} onRefresh={refresh} tintColor={colors.ink3} />
+              <RefreshControl refreshing={loading} onRefresh={() => { refresh(); git.refresh() }} tintColor={colors.ink3} />
             ) : undefined
           }
         >
@@ -261,6 +268,19 @@ export default function Home() {
                           }
                           onNewTask={() => newTask(group.dir)}
                         />
+                        {git.groups.get(group.key)?.map(branch => (
+                          <Pressable key={branch.dir} onPress={() => git.open(branch)} accessibilityRole="button"
+                            accessibilityLabel={`${group.name}，${branch.tree ? '工作树' : 'Git'}，${branch.label}，查看 Git 详情`}
+                            style={({ pressed }) => ({
+                              flexDirection: 'row', minHeight: 44, paddingLeft: 34, gap: 8,
+                              alignItems: 'center', opacity: pressed ? 0.6 : 1,
+                            })}>
+                            <Icon name={branch.tree ? 'git-fork' : 'git-branch'} size={16} color={colors.ink2} />
+                            <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: colors.ink2 }}>
+                              {branch.tree ? '工作树 · ' : ''}{branch.label}
+                            </Text>
+                          </Pressable>
+                        ))}
                         {group.expanded && group.expandable ? (
                           <>
                             {group.rows.slice(0, limit).map((row) => (
@@ -304,6 +324,7 @@ export default function Home() {
         {host ? (
           <FloatingComposer disabled={!canStart} onPress={() => newTask()} />
         ) : null}
+        {git.sheet ? <GitSheet {...git.sheet} /> : null}
       </ScreenView>
     </View>
   )

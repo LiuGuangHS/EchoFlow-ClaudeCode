@@ -27,7 +27,7 @@ test('image probes ignore stale callbacks, do not loop and can retry a timeout o
         }
       },
     }))
-    mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({
+    mock.module('react-native', () => ({
       Image: { getSize: (uri, ok, failed) => { if (uri === 'throws') throw Error('unreadable'); loads.push({ uri, ok, failed }) } },
     }))
     const { useImagePreviewStatus } = require(${JSON.stringify(import.meta.resolve('./imagePreviewStatus'))})

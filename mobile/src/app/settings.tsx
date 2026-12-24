@@ -1,6 +1,6 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Linking, Platform, ScrollView, View } from 'react-native'
-import { router } from 'expo-router'
+import { router, useFocusEffect } from 'expo-router'
 import Constants from 'expo-constants'
 import { isH5 } from '../state/h5'
 import { pushTokens, useApp, useConnection } from '../state/AppContext'
@@ -69,7 +69,7 @@ const platform = Platform.OS === 'ios' ? 'ios' : 'android'
 export default function Settings() {
   const colors = useColors()
   const { appearance, setAppearance } = useTheme()
-  const { preferences, update, error: preferenceError } = usePreferences()
+  const { preferences, update, error: preferenceError, awakeIssue } = usePreferences()
   const { registry } = useApp()
   const { host, client } = useConnection()
   const push = usePushRegistration(host?.id)
@@ -81,6 +81,16 @@ export default function Settings() {
   const [notifyError, setNotifyError] = useState('')
   const [appearanceError, setAppearanceError] = useState('')
   const [linkError, setLinkError] = useState('')
+  const [available, setAvailable] = useState<string>()
+  useFocusEffect(useCallback(() => {
+    if (Platform.OS !== 'android' || isH5) return
+    let active = true
+    void import('../../modules/echoflow-android-update').then(module => module.androidUpdateNotice())
+      .then(apk => {
+        if (active) setAvailable(apk && versionLabel(apk.version, String(apk.versionCode)))
+      }).catch(() => { if (active) setAvailable(undefined) })
+    return () => { active = false }
+  }, []))
   const [quietOpen, setQuietOpen] = useState(0)
   const [quietVisible, setQuietVisible] = useState(false)
   const { decisions, completed, errors } = preferences.notifications
@@ -300,6 +310,19 @@ export default function Settings() {
           }}
         />
         <InlineError text={appearanceError} style={{ marginTop: 8 }} />
+        <SectionHeader title="显示" />
+        <Group>
+          <ListRowWithSwitch
+            first title="屏幕常亮"
+            detail={Platform.OS === 'web' ? '页面在前台时保持亮屏，需浏览器支持' : '使用 App 时保持亮屏，切到后台后恢复自动锁屏'}
+            value={preferences.keepAwake}
+            onChange={keepAwake => {
+              setAppearanceError('')
+              void update({ keepAwake }).catch(e => setAppearanceError(errorText(e)))
+            }}
+          />
+        </Group>
+        <InlineError text={awakeIssue} style={{ marginTop: 8 }} />
 
         {isH5 ? null : (
           <>
@@ -408,6 +431,12 @@ export default function Settings() {
             }
           />
           <Separator />
+          {Platform.OS === 'android' && !isH5 && (
+            <>
+              <ListRow title="检查应用更新" value={available} chevron onPress={() => router.push('/android-update')} />
+              <Separator />
+            </>
+          )}
           <LinkRow title="使用指南" onPress={() => void open(aboutLinks.guide)} />
           <Separator />
           <LinkRow title="反馈问题" onPress={() => void open(aboutLinks.issues)} />

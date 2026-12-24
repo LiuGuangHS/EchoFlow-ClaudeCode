@@ -392,6 +392,7 @@ type Page = 'root' | BringGroup
 export function BringSheet({
   visible,
   onClose,
+  onDismiss,
   client,
   workDir,
   lean,
@@ -407,9 +408,14 @@ export function BringSheet({
   onTeam,
   computer,
   onComputerSelected,
+  actions,
+  images = true,
 }: {
+  images?: boolean
+  actions?: React.ReactNode
   visible: boolean
   onClose(): void
+  onDismiss?(): void
   client: ApiClient | null
   workDir?: string
   lean: boolean
@@ -516,6 +522,7 @@ export function BringSheet({
     <DetentSheet
       visible={visible}
       onClose={onClose}
+      onDismiss={onDismiss}
       detent={detent}
       onDetentChange={setDetent}
       title={page !== 'root' ? bringEntryTitle[page] : undefined}
@@ -599,7 +606,7 @@ export function BringSheet({
       ) : (
         <View>
           <View style={{ flexDirection: 'row', gap: 8, paddingTop: 2 }}>
-            {materials.map((material) => (
+            {materials.filter(material => images || material.kind === 'file').map((material) => (
               <Pressable
                 key={material.kind}
                 accessibilityRole="button"
@@ -625,6 +632,7 @@ export function BringSheet({
               </Pressable>
             ))}
           </View>
+          {actions}
           {quick.length ? (
             <View>
               <SectionTitle title="最近用过" />

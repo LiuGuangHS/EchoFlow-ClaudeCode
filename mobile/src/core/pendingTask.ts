@@ -34,6 +34,12 @@ export function clearPendingTask(hostId: string, sessionId: string) {
   tasks.delete(key(hostId, sessionId))
 }
 
+export function clearHostPendingTasks(hostId: string) {
+  for (const identity of tasks.keys()) {
+    if (JSON.parse(identity)[0] === hostId) tasks.delete(identity)
+  }
+}
+
 /**
  * A new task's content already carries the team request block, so it is sent as-is.
  * Show only the user's words in an input box; `team` tells the box the block is there.

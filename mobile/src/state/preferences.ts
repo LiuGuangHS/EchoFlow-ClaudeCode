@@ -4,6 +4,7 @@ export type Appearance = 'light' | 'dark' | 'system'
 export type Preferences = Record<string, unknown> & {
   version: 1
   appearance: Appearance
+  keepAwake: boolean
   notifications: { decisions: boolean; completed: boolean; errors: boolean }
   quietHours: { enabled: boolean; start: string; end: string }
   /** 锁屏实时活动：有任务在跑就显示，还是只在等你决定时显示。 */
@@ -30,6 +31,8 @@ export function migratePreferences(raw: string | null): Preferences {
     throw new Error('手机设置无法读取，原始数据已保留')
   if (value.version !== undefined && value.version !== 0 && value.version !== 1)
     throw new Error('手机设置来自更新版本，请先升级 App')
+  if (value.keepAwake !== undefined && typeof value.keepAwake !== 'boolean')
+    throw new Error('屏幕常亮设置无效，原始数据已保留')
   for (const key of ['notifications', 'quietHours']) {
     if (
       value[key] !== undefined &&
@@ -65,6 +68,7 @@ export function migratePreferences(raw: string | null): Preferences {
   return {
     ...value,
     version: 1,
+    keepAwake: value.keepAwake === true,
     appearance: ['light', 'dark', 'system'].includes(value.appearance)
       ? value.appearance
       : 'system',

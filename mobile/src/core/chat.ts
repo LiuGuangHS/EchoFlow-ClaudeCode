@@ -1,6 +1,6 @@
 import type {
   ChatItem,
-  ChatState,
+  ChatState as BaseChatState,
   HistoryEntry,
   HistoryPage,
   ServerEvent,
@@ -15,15 +15,37 @@ import {
 } from './chatComposer'
 import { reduceSubagents } from './subagentLive'
 import { isTeammateEnvelope, teammateMessages } from './teammateEnvelope'
+import { antigravityView, applyRuntimeFrame, runtimeApproval, runtimeFrame, type RuntimeView } from './chatRuntime'
+import { workflowEvent, type ChatWorkflow } from './chatWorkflows'
+import { browserTabs, type BrowserTab } from './browserUse'
+
+export type ChatState = BaseChatState & RuntimeView & {
+  timing?: Extract<ServerEvent, { type: 'message_complete' }>['timing']
+  workflowRuns?: ChatWorkflow[]
+  browserTabs?: BrowserTab[]
+}
 
 function record(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : null
 }
+
+function referenceFields(references: ChatItem['sessionReferences']) {
+  if (!Array.isArray(references) || !references.length || references.length > 20 ||
+      references.some(ref => typeof ref?.sessionId !== 'string' || !ref.sessionId.trim() || ref.sessionId.length > 200)) return {}
+  return { sessionReferences: references.map(({ sessionId }) => ({ sessionId })) }
+}
+
+export function sameReferences(a: ChatItem['sessionReferences'], b: ChatItem['sessionReferences']) {
+  return (a?.length ?? 0) === (b?.length ?? 0) && (!a || a.every((ref, index) => ref.sessionId === b?.[index]?.sessionId))
+}
 const string = (value: unknown): value is string => typeof value === 'string'
 const strings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every(string)
+const requestId = (value: unknown): value is string => string(value) && value.trim().length > 0
+const requestIds = (value: unknown) => value === undefined || (Array.isArray(value) && value.every(requestId))
+const permissionType = (value: unknown) => value === 'tool' || value === 'computer_use'
 const states = [
   'idle',
   'thinking',
@@ -40,11 +62,11 @@ const permissionModes = [
   'dontAsk',
   'auto',
 ]
-function computerUseRequest(value: unknown): boolean {
+function computerUseRequest(value: unknown, id: string): boolean {
   const request = record(value)
   return (
     !!request &&
-    string(request.requestId) &&
+    request.requestId === id &&
     string(request.reason) &&
     Array.isArray(request.apps) &&
     request.apps.every((value) => {
@@ -84,6 +106,21 @@ export function parseServerEvent(raw: unknown): ServerEvent | null {
     case 'connected':
       valid = string(v.sessionId)
       break
+    case 'browser_activity':
+      valid = requestId(v.sessionId) && Array.isArray(v.activities)
+      break
+    case 'antigravity_session':
+      valid = (v.state === 'active' || v.state === 'resume') &&
+        (v.modelId === undefined || string(v.modelId)) && (v.snapshot === undefined || !!record(v.snapshot))
+      break
+    case 'runtime_turn': {
+      const runtime = record(v.runtime)
+      valid = !!runtime && requestId(runtime.sessionId) && (runtime.origin === 'user' || runtime.origin === 'engine') &&
+        (runtime.kind === 'tool.started'
+          ? runtime.origin === 'user' && requestId(runtime.toolUseId)
+          : runtimeFrame(runtime))
+      break
+    }
     case 'session_state':
       valid =
         ['running', 'idle'].includes(String(v.turnState)) &&
@@ -111,7 +148,7 @@ export function parseServerEvent(raw: unknown): ServerEvent | null {
       break
     case 'permission_request':
       valid =
-        string(v.requestId) &&
+        requestId(v.requestId) &&
         string(v.toolName) &&
         (v.autoAnswerDeadline === undefined ||
           v.autoAnswerDeadline === null ||
@@ -119,21 +156,20 @@ export function parseServerEvent(raw: unknown): ServerEvent | null {
             Number.isFinite(v.autoAnswerDeadline)))
       break
     case 'computer_use_permission_request':
-      valid = string(v.requestId) && computerUseRequest(v.request)
+      valid = requestId(v.requestId) && computerUseRequest(v.request, v.requestId)
       break
     case 'permission_resolved':
-      valid =
-        string(v.requestId) &&
-        ['tool', 'computer_use'].includes(String(v.permissionType))
+      valid = requestId(v.requestId) && permissionType(v.permissionType) &&
+        (v.allowed === undefined || typeof v.allowed === 'boolean')
       break
     case 'permission_requests_snapshot':
       valid =
-        (v.toolRequestIds === undefined || strings(v.toolRequestIds)) &&
-        (v.computerUseRequestIds === undefined || strings(v.computerUseRequestIds)) &&
+        requestIds(v.toolRequestIds) &&
+        requestIds(v.computerUseRequestIds) &&
         typeof v.turnActive === 'boolean'
       break
     case 'user_message_replay':
-      valid = string(v.content)
+      valid = string(v.content) && (v.guideId === undefined || requestId(v.guideId))
       break
     case 'thinking':
       valid =
@@ -164,10 +200,10 @@ export function parseServerEvent(raw: unknown): ServerEvent | null {
       break
     case 'error':
       valid = string(v.message) && string(v.code) &&
-        (v.requestId === undefined || (string(v.requestId) && v.requestId.length > 0 &&
-          ['tool', 'computer_use'].includes(String(v.permissionType)))) &&
+        (v.guideId === undefined || requestId(v.guideId)) &&
+        (v.requestId === undefined || (requestId(v.requestId) && permissionType(v.permissionType))) &&
         (v.approvalOutcome === undefined ||
-          (v.requestId !== undefined && ['rejected', 'uncertain'].includes(String(v.approvalOutcome))))
+          (v.requestId !== undefined && (v.approvalOutcome === 'rejected' || v.approvalOutcome === 'uncertain')))
       break
     case 'system_notification':
       valid =
@@ -264,6 +300,33 @@ function resultText(value: unknown): string {
   return value === undefined ? '' : JSON.stringify(value)
 }
 
+/** A worker transcript can carry the structured answer next to a plain-text tool result. */
+function questionResult(tool: ChatItem | undefined, value: unknown) {
+  if (tool?.toolName !== 'AskUserQuestion') return
+  const result = record(value)
+  const answers = record(result?.answers)
+  if (!answers || !Array.isArray(result?.questions)) return
+  const pairs: [string, string][] = []
+  for (const item of result.questions) {
+    const question = record(item)?.question
+    if (!string(question) || !question.trim() || !Object.hasOwn(answers, question)) return
+    const answer = answers[question]
+    if (!string(answer)) return
+    pairs.push([question, answer])
+  }
+  if (!pairs.length) return
+  const automatic = result.selectionSource === 'automatic'
+  const lines = pairs.map(([question, answer]) => question + '\n' + answer)
+  return {
+    text: (automatic ? 'AI 代答\n' : '') + lines.join('\n\n'),
+    result: {
+      questions: pairs.map(([question]) => ({ question })),
+      answers: Object.fromEntries(pairs),
+      ...(automatic && { selectionSource: 'automatic' }),
+    },
+  }
+}
+
 /** Normalizes real transcript blocks; never synthesizes an assistant answer. */
 export function normalizeHistory(
   entries: readonly HistoryEntry[],
@@ -348,6 +411,7 @@ export function normalizeHistory(
         model: entry.model,
         parentToolUseId: entry.parentToolUseId,
         type: 'user',
+        ...referenceFields(entry.sessionReferences),
         text: attachmentOnlyPlaceholder(restored.text.trim())
           ? ''
           : restored.text,
@@ -380,6 +444,7 @@ export function normalizeHistory(
       const base = {
         id,
         sourceMessageId: entry.id,
+        ...(entry.type === 'user' ? referenceFields(entry.sessionReferences) : {}),
         ...(editableText !== undefined ? { editableText } : {}),
         timestamp: entry.timestamp,
         model: entry.model,
@@ -427,9 +492,11 @@ export function normalizeHistory(
         const previous = items.findIndex(
           (item) => item.type === 'tool' && item.toolUseId === block.tool_use_id
         )
+        const structured = entry.toolUseResult !== undefined && blocks.length === 1 ? entry.toolUseResult : block.content
         const result = {
           result: block.content,
           text: resultText(block.content),
+          ...(block.is_error !== true && questionResult(items[previous], structured)),
           ...resultImages(block.content),
           isError: block.is_error === true,
           pending: false,
@@ -477,12 +544,10 @@ export function mergeHistoryPages(
     current.page.sourceVersion !== older.page.sourceVersion
   )
     throw new Error('HISTORY_PAGE_STALE')
-  const seen = new Set<string>()
-  const messages = [...older.messages, ...current.messages].filter((entry) => {
-    if (seen.has(entry.id)) return false
-    seen.add(entry.id)
-    return true
-  })
+  // Re-reading the tail may already have completed the last record of the older page.
+  const records = new Map(older.messages.map(entry => [entry.id, entry]))
+  for (const entry of current.messages) records.set(entry.id, entry)
+  const messages = [...records.values()]
   const omitted =
     current.page.omittedOversizedEntries + older.page.omittedOversizedEntries
   const truncated =
@@ -632,6 +697,14 @@ function clearActive(state: ChatState): ChatState {
     activeToolId: undefined,
   }
 }
+function upsertRequest<T extends { requestId: string }>(requests: T[], request: T): T[] {
+  const next = requests.slice()
+  const index = next.findIndex(item => item.requestId === request.requestId)
+  if (index < 0) next.push(request)
+  else next[index] = request
+  return next
+}
+
 function permissionStatus(state: ChatState): ChatState['status'] {
   return state.permissions.length || state.computerUsePermissions.length
     ? 'permission_pending'
@@ -646,13 +719,17 @@ function permissionStatus(state: ChatState): ChatState['status'] {
 export function appendPendingUserMessage(
   state: ChatState,
   text: string,
-  attachments?: ChatItem['attachments']
+  attachments?: ChatItem['attachments'],
+  sessionReferences?: ChatItem['sessionReferences'],
+  guideId?: string
 ): ChatState {
   return append(
-    { ...clearActive(state), error: undefined },
+    { ...(guideId ? state : clearActive(state)), error: undefined },
     {
       type: 'user',
       text,
+      ...(guideId && { guideId }),
+      ...referenceFields(sessionReferences),
       ...(attachments?.length ? { attachments } : {}),
       pending: true,
       delivery: 'pending',
@@ -672,8 +749,43 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
   switch (event.type) {
     case 'connected':
       return event.sessionId === state.sessionId
-        ? { ...state, connected: true }
+        ? {
+            ...state, connected: true,
+            workflowRuns: state.workflowRuns?.map(run => ({ ...run, beforeSync: true })),
+          }
         : state
+    case 'browser_activity':
+      return event.sessionId === state.sessionId
+        ? { ...state, browserTabs: browserTabs(event.activities, event.sessionId) }
+        : state
+    case 'antigravity_session': {
+      const next = event.snapshot ? applyRuntimeFrame(state, event.snapshot) : {
+        ...state, runtimeUsage: undefined, runtimePlan: undefined, runtimePlanId: undefined, runtimeCommands: [],
+        runtimeApprovals: event.state === 'resume' ? undefined : state.runtimeApprovals,
+      }
+      if (event.snapshot && next === state) return state
+      const antigravity = antigravityView(event)
+      return {
+        ...next, antigravity, runtimeModelId: antigravity.configuration?.model?.current ?? event.modelId,
+        permissionMode: antigravity.configuration?.permissionMode, runtime: undefined, usage: undefined, timing: undefined,
+      }
+    }
+    case 'runtime_turn': {
+      // ACP broadcasts this before the tool card. A late card alone cannot prove a new turn.
+      const { sessionId, origin, kind, toolUseId } = event.runtime
+      if (sessionId !== state.sessionId) return state
+      if (kind === 'approval.requested') {
+        // sync_state can replay pending approvals with seq below the latest snapshot.
+        const offer = runtimeApproval(event.runtime)
+        if (!offer || state.runtimeUsage?.previousRuns?.includes(event.runtime.runId)) return state
+        return { ...state, runtimeApprovals: upsertRequest(state.runtimeApprovals ?? [], offer) }
+      }
+      if (kind !== 'tool.started') return applyRuntimeFrame(state, event.runtime)
+      if (state.turnActive || origin !== 'user' || !toolUseId ||
+          state.items.some(item => item.type === 'tool' && item.toolUseId === toolUseId))
+        return state
+      return { ...state, turnActive: true, status: 'tool_executing' }
+    }
     case 'session_state': {
       const next = {
         ...state,
@@ -714,13 +826,15 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
     }
     case 'content_start': {
       const next = clearActive(state)
+      const source = requestId(event.messageUuid) ? { sourceMessageId: event.messageUuid } : {}
       if (event.blockType === 'text') {
         const result = append(
           { ...next, status: 'streaming', turnActive: true },
           {
             type: 'assistant',
+            ...source,
             text: '',
-            model: state.runtime?.modelId,
+            model: state.runtimeModelId ?? state.runtime?.modelId,
             pending: true,
           }
         )
@@ -731,9 +845,10 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
         (item) => item.type === 'tool' && item.toolUseId === event.toolUseId
       )
       const result = existing
-        ? next
+        ? source.sourceMessageId ? updateItem(next, existing.id, source) : next
         : append(next, {
             type: 'tool',
+            ...source,
             text: '',
             toolName: event.toolName,
             toolUseId: event.toolUseId,
@@ -756,7 +871,7 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
           next = append(clearActive(next), {
             type: 'assistant',
             text: '',
-            model: next.runtime?.modelId,
+            model: next.runtimeModelId ?? next.runtime?.modelId,
             pending: true,
           })
           active = next.items.at(-1)!
@@ -810,21 +925,16 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
       )
       const item = {
         type: 'tool' as const,
-        text: '',
+        text: existing?.text ?? '',
         toolName: event.toolName,
         toolUseId: event.toolUseId,
         parentToolUseId: event.parentToolUseId,
         input: event.input,
         partialInput: undefined,
-        pending: true,
+        pending: existing?.pending ?? true,
       }
       return existing
-        ? updateItem(state, existing.id, {
-            ...item,
-            ...(existing.result !== undefined
-              ? { text: existing.text, pending: false }
-              : {}),
-          })
+        ? updateItem(state, existing.id, item)
         : append(clearActive(state), item)
     }
     case 'tool_result': {
@@ -834,6 +944,7 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
       const patch = {
         result: event.content,
         text: resultText(event.content),
+        ...(!event.isError && questionResult(existing, event.content)),
         ...resultImages(event.content),
         isError: event.isError,
         pending: false,
@@ -850,28 +961,23 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
     case 'permission_request':
       return {
         ...state,
-        permissions: [
-          ...state.permissions.filter((p) => p.requestId !== event.requestId),
-          event,
-        ],
+        permissions: upsertRequest(state.permissions, event),
         status: 'permission_pending',
         turnActive: true,
       }
     case 'computer_use_permission_request':
       return {
         ...state,
-        computerUsePermissions: [
-          ...state.computerUsePermissions.filter(
-            (p) => p.requestId !== event.requestId
-          ),
-          event,
-        ],
+        computerUsePermissions: upsertRequest(state.computerUsePermissions, event),
         status: 'permission_pending',
         turnActive: true,
       }
     case 'permission_resolved': {
       const next = {
         ...state,
+        runtimeApprovals: event.permissionType === 'tool'
+          ? state.runtimeApprovals?.filter(p => p.requestId !== event.requestId)
+          : state.runtimeApprovals,
         permissions:
           event.permissionType === 'tool'
             ? state.permissions.filter((p) => p.requestId !== event.requestId)
@@ -888,6 +994,9 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
     case 'permission_requests_snapshot': {
       const next = {
         ...state,
+        runtimeApprovals: event.toolRequestIds === undefined
+          ? state.runtimeApprovals
+          : state.runtimeApprovals?.filter(p => event.toolRequestIds!.includes(p.requestId)),
         turnActive: event.turnActive,
         permissions: event.toolRequestIds === undefined
           ? state.permissions
@@ -899,6 +1008,8 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
       return { ...next, status: permissionStatus(next) }
     }
     case 'user_message_replay': {
+      if (event.guideId && state.items.some(item => item.type === 'user' && !item.awaitingReplay &&
+          (item.guideId === event.guideId || (!!event.messageUuid && item.sourceMessageId === event.messageUuid)))) return state
       // 成员发给队长的消息开启了队长的新一轮，但不是用户发言（和桌面端一致）。
       if (isTeammateEnvelope(event.content))
         return {
@@ -907,11 +1018,18 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
           status: state.status === 'idle' ? ('thinking' as const) : state.status,
         }
       const restored = restoreFileReferences(event.content)
+      const replay = {
+        ...referenceFields(event.sessionReferences),
+        ...(event.guideId && { guideId: event.guideId }),
+        ...(requestId(event.messageUuid) ? { sourceMessageId: event.messageUuid } : {}),
+      }
       let matchedText = restored.text
       let metadata: { path?: string }[] = []
       const matched = state.items.find((item) => {
         // 回合先结束时 pending 会被清掉，但 awaitingReplay 还留着：回放晚到也要对回原消息。
         if (item.type !== 'user' || !(item.pending || item.awaitingReplay)) return false
+        if (item.guideId !== event.guideId) return false
+        if (!sameReferences(item.sessionReferences, replay.sessionReferences)) return false
         if (item.text === event.content || item.text === restored.text) {
           matchedText = item.text
           return true
@@ -934,13 +1052,14 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
         metadata = normalized.metadata
         return true
       })
-      const next = {
+      const next = event.guideId && !state.turnActive ? state : {
         ...clearActive(state),
         turnActive: true,
         status: state.status === 'idle' ? ('thinking' as const) : state.status,
       }
       return matched
         ? updateItem(next, matched.id, {
+            ...replay,
             text:
               matched.attachments?.length && attachmentOnlyPlaceholder(matchedText)
                 ? matched.text
@@ -956,6 +1075,7 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
           })
         : append(next, {
             type: 'user',
+            ...replay,
             text: restored.text,
             ...(restored.attachments.length ? { attachments: restored.attachments } : {}),
             delivery: 'confirmed',
@@ -970,20 +1090,29 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
                 ...item,
                 pending: false,
                 ...(item.type === 'user'
-                  ? { delivery: 'confirmed' as const }
+                  ? { delivery: item.guideId ? 'uncertain' as const : 'confirmed' as const }
                   : {}),
               }
             : item
         ),
-        status: 'idle',
+        // Worker approvals have their own resolution/snapshot lifecycle.
+        status: state.permissions.length || state.computerUsePermissions.length ? 'permission_pending' : 'idle',
         turnActive: false,
-        permissions: [],
-        computerUsePermissions: [],
-        usage: event.usage,
+        usage: event.usageScope === 'unavailable' ? undefined : event.usage,
+        timing: event.timing,
+        usageRevision: (state.usageRevision ?? 0) + 1,
       }
     case 'runtime_config_applied':
       return {
         ...state,
+        antigravity: undefined,
+        permissionMode: state.antigravity ? undefined : state.permissionMode,
+        runtimeModelId: undefined,
+        runtimeApprovals: undefined,
+        runtimeCommands: undefined,
+        runtimePlan: undefined,
+        runtimePlanId: undefined,
+        runtimeUsage: undefined,
         runtime: {
           providerId: event.providerId,
           modelId: event.modelId,
@@ -992,8 +1121,18 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
         },
       }
     case 'permission_mode_changed':
+      if (state.antigravity && !state.antigravity.configuration?.permissionModes.some(mode => event.mode === mode)) return state
       return { ...state, permissionMode: event.mode }
     case 'error': {
+      // A refused guide leaves the owning turn, its active content and pending approvals intact.
+      if (event.guideId) {
+        const guide = state.items.find(item => item.guideId === event.guideId && item.awaitingReplay)
+        if (!guide) return state
+        if (event.code === 'RUNTIME_BUSY' || event.code === 'RUNTIME_GUIDE_UNSUPPORTED') {
+          return { ...state, items: state.items.filter(item => item !== guide) }
+        }
+        return updateItem(state, guide.id, { pending: false, delivery: 'uncertain' })
+      }
       // A rejected settings change leaves the current run intact, matching desktop.
       const configurationRejected = [
         'RUNTIME_CONFIG_INVALID',
@@ -1010,7 +1149,7 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
             permissions: [],
             computerUsePermissions: [],
             items: state.items.map((item) =>
-              item.pending ? { ...item, pending: false } : item
+              item.pending ? { ...item, pending: false, ...(item.guideId && { delivery: 'uncertain' as const }) } : item
             ),
           }
       return append(
@@ -1046,8 +1185,16 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
     }
     case 'system_notification': {
       const data = record(event.data)
-      const taskId = string(data?.task_id) ? data.task_id.trim() : ''
+      const taskId = string(data?.task_id) ? data.task_id.trim() : string(data?.taskId) ? data.taskId.trim() : ''
       let next = state
+      const runs = state.workflowRuns ?? []
+      const workflowRuns = workflowEvent(runs, event.subtype, data)
+      if (workflowRuns !== runs) {
+        next = { ...state, workflowRuns }
+        const previous = workflowRuns[0].previousTasks
+        if (previous?.length) next.backgroundTaskIds = state.backgroundTaskIds.filter(id =>
+          !previous.includes(id) || workflowRuns.some(run => run.taskId === id && run.status === 'running'))
+      }
       if (taskId) {
         // Match the server's activeBackgroundTaskIds lifecycle, independently
         // of the foreground turn. A stop bookend need not contain message text.
@@ -1059,15 +1206,17 @@ function reduceChat(state: ChatState, event: ServerEvent): ChatState {
           ['completed', 'failed', 'stopped', 'killed'].includes(
             String(data?.status)
           )
-        if (running && !state.backgroundTaskIds.includes(taskId)) {
+        const activeWorkflow = workflowRuns.some(run => run.taskId === taskId && run.status === 'running')
+        if (running && !next.backgroundTaskIds.includes(taskId) &&
+            (activeWorkflow || !runs.some(run => run.previousTasks?.includes(taskId) || run.taskId === taskId))) {
           next = {
-            ...state,
-            backgroundTaskIds: [...state.backgroundTaskIds, taskId],
+            ...next,
+            backgroundTaskIds: [...next.backgroundTaskIds, taskId],
           }
-        } else if (terminal && state.backgroundTaskIds.includes(taskId)) {
+        } else if (terminal && !activeWorkflow && next.backgroundTaskIds.includes(taskId)) {
           next = {
-            ...state,
-            backgroundTaskIds: state.backgroundTaskIds.filter(
+            ...next,
+            backgroundTaskIds: next.backgroundTaskIds.filter(
               (id) => id !== taskId
             ),
           }

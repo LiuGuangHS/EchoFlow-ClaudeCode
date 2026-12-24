@@ -8,7 +8,9 @@ import {
   menuContextLine,
   parseContextInspection,
   parseSessionUsage,
+  timingRows,
   usageRows,
+  withRuntimeUsage,
   type ContextSnapshot,
 } from './contextUsage'
 
@@ -65,6 +67,30 @@ describe('parseContextInspection', () => {
 })
 
 describe('parseSessionUsage', () => {
+  test('AGY inspections carry session counters and the original currency without invented cache or speed', () => {
+    const runtimeUsage = {
+      sessionUsage: { inputTokens: 19, outputTokens: 7 },
+      cost: { amount: 0.014, currency: 'CAD' }, contextUsed: 20, contextSize: 80,
+    }
+    expect(parseSessionUsage({ runtimeUsage })).toEqual({
+      sessionUsage: runtimeUsage.sessionUsage, cost: '0.014 CAD', cacheHitRate: null, tokensPerSecond: null,
+    })
+    expect(parseSessionUsage({ runtimeUsage: { contextUsed: 20, contextSize: 80 } })).toBeNull()
+    expect(parseSessionUsage({ runtimeUsage: { cost: { amount: -1, currency: 'CNY' } } })).toBeNull()
+  })
+  test('API duration stays the session-rate denominator and cumulative TTFT is not an average', () => {
+    expect(parseSessionUsage({ usage: {
+      totalOutputTokens: 100, totalAPIDuration: 5000, totalDecodeDuration: 1000, totalTtftDuration: 2500,
+    } })).toMatchObject({ tokensPerSecond: 20, totalTtftMs: 2500 })
+  })
+  test('TTFT uses the measured request count, preserves real zero and ignores missing or corrupt denominators', () => {
+    const usage = { totalTtftDuration: 1200, totalTtftCount: 3, lastTtftDuration: 0 }
+    expect(parseSessionUsage({ usage })).toMatchObject({ latency: { count: 3, average: 400, last: 0 } })
+    expect(parseSessionUsage({ usage: { ...usage, totalTtftDuration: 0 } })).toMatchObject({ latency: { average: 0 } })
+    for (const totalTtftCount of [undefined, 0, -2, 1.2, '3']) {
+      expect(parseSessionUsage({ usage: { ...usage, totalTtftCount, totalOutputTokens: 1 } })?.latency).toBeUndefined()
+    }
+  })
   test('速度按输出 token ÷ API 时长，命中率按提示侧计算', () => {
     const stats = parseSessionUsage({
       usage: {
@@ -113,6 +139,16 @@ describe('fetchContextInspection', () => {
     expect(result.snapshot).toMatchObject({ used: 9, window: 90 })
     expect(result.stats).not.toBeNull()
     expect(result.failed).toBe(false)
+  })
+  test('one successful AGY inspection can recover both parts and drops a mismatched session', async () => {
+    const runtimeUsage = { sessionUsage: { inputTokens: 11, outputTokens: 13 }, contextUsed: 0, contextSize: 100 }
+    const result = await fetchContextInspection(clientWith(path => path.includes('usageOnly')
+      ? { runtimeUsage, status: { sessionId: 's' } }
+      : { status: { sessionId: 'other' }, context: { totalTokens: 99 }, runtimeUsage: { cost: { amount: 10, currency: 'USD' } } }
+    ), 's')
+    expect(result.snapshot).toMatchObject({ used: 0, window: 100 })
+    expect(result.stats?.sessionUsage).toEqual(runtimeUsage.sessionUsage)
+    expect(result.stats?.cost).toBeUndefined()
   })
   test('一路失败不影响另一路；两路都失败才标 failed', async () => {
     const half = await fetchContextInspection(
@@ -214,6 +250,23 @@ describe('menuContextLine', () => {
 })
 
 describe('usageRows', () => {
+  test('decode rate excludes prefill and unavailable timing adds no zero metrics', () => {
+    const timing = { duration_ms: 4200, duration_api_ms: 2000, ttft_ms: 500, decode_ms: 1500 }
+    const usage = { input_tokens: 2, output_tokens: 60 }
+    expect(timingRows(timing, usage).map(item => item.value)).toEqual(['500 ms', '40 tok/s'])
+    expect(timingRows(undefined, usage)).toEqual([])
+    expect(timingRows({ ...timing, ttft_ms: 0, decode_ms: 0 }, usage)).toEqual([])
+  })
+  test('live AGY pressure survives late inspections with matching persisted currency and totals', () => {
+    const inspection = { snapshot: null, stats: null, failed: false, runtimeUsage: {
+      contextUsed: 42, contextSize: 50, usageUpdatedAt: 1, cost: { amount: 0.08, currency: 'GBP' },
+    } }
+    const live = { contextUsed: 20, contextSize: 50, usageUpdatedAt: 2, sessionUsage: { inputTokens: 3200, outputTokens: 40 } }
+    const view = withRuntimeUsage(inspection, live)
+    expect(view.snapshot?.used).toBe(20)
+    expect(view.stats).toMatchObject({ cost: '0.08 GBP', sessionUsage: live.sessionUsage })
+    expect(withRuntimeUsage(inspection, { ...live, usageUpdatedAt: 0 }).snapshot?.used).toBe(42)
+  })
   test('有哪个字段显示哪个，缓存字段没给就不列', () => {
     expect(usageRows({ input_tokens: 1200, output_tokens: 340 })).toEqual([
       { key: 'input', label: '输入', value: '1.2k' },
