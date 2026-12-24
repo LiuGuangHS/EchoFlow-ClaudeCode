@@ -79,7 +79,9 @@
         {
           "from": "src-tauri/binaries",
           "to": "installer-recovery",
-          "filter": ["installer-storage-recovery-*.exe"]
+          "filter": [
+            "installer-storage-recovery-*.exe"
+          ]
         }
       ]
     },
