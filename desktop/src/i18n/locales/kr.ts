@@ -2357,6 +2357,7 @@ export const kr: Record<TranslationKey, string> = {
   'settings.providers.magpie.recheck': '다시 확인',
   'settings.providers.magpie.running': '실행 중, 모델 {count}개 사용 가능',
   'settings.providers.magpie.localGateway': '로컬 게이트웨이',
+  'settings.providers.magpie.emptyConnectLabel': '로컬 Magpie 게이트웨이 연결',
   'settings.providers.magpie.contextSection': '컨텍스트와 압축',
   'settings.providers.magpie.contextSectionHint': '각 모델의 컨텍스트 길이와 최대 출력은 Magpie의 값을 씁니다. 입력창에서 모델을 바꾸면 압축 시점과 컨텍스트 비율도 따라 바뀝니다. 컨텍스트 길이를 바꾸려면 Magpie에서 바꾸세요.',
   'settings.providers.magpie.autoCompact': '자동 압축',

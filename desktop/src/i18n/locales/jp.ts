@@ -2355,6 +2355,7 @@ export const jp: Record<TranslationKey, string> = {
   'settings.providers.magpie.recheck': '再確認',
   'settings.providers.magpie.running': '動作中、{count} 個のモデルが使えます',
   'settings.providers.magpie.localGateway': 'ローカルゲートウェイ',
+  'settings.providers.magpie.emptyConnectLabel': 'ローカル Magpie ゲートウェイに接続',
   'settings.providers.magpie.contextSection': 'コンテキストと圧縮',
   'settings.providers.magpie.contextSectionHint': '各モデルのコンテキスト長と最大出力は Magpie の値を使います。入力欄でモデルを切り替えると、圧縮ポイントとコンテキストの割合も追従します。コンテキスト長を変えるときは Magpie で変更してください。',
   'settings.providers.magpie.autoCompact': '自動圧縮',

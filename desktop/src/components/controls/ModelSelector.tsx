@@ -18,7 +18,7 @@ import { useTranslation } from '../../i18n'
 import { useChatStore } from '../../stores/chatStore'
 import { useProviderStore } from '../../stores/providerStore'
 import { providersApi } from '@/api/providers'
-import { formatTokenLimit, isMagpieProvider } from '../../stores/magpieStore'
+import { formatTokenLimit, isMagpieProvider, magpieProviderDisplayName } from '../../stores/magpieStore'
 import { DRAFT_RUNTIME_SELECTION_KEY, useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import type { MagpieModel, ModelMapping, SavedProvider } from '../../types/provider'
@@ -334,7 +334,7 @@ function buildProviderChoices(
     const magpieCatalog = magpieCatalogs.get(provider)
     choices.push({
       providerId: provider.id,
-      providerName: provider.name,
+      providerName: magpieProviderDisplayName(provider),
       isDefault: activeId === provider.id,
       models: magpieCatalog?.length
         ? buildMagpieProviderModels(provider, labels, magpieCatalog, describeMagpieModel)

@@ -4,6 +4,14 @@ import { providersApi } from '../api/providers'
 import type { MagpieModel, MagpieState, OpenMagpieResult, SavedProvider } from '../types/provider'
 
 export const MAGPIE_PRESET_ID = 'magpie'
+export const MAGPIE_DISPLAY_NAME = 'Magpie'
+
+export function magpieProviderDisplayName(provider: Pick<SavedProvider, 'presetId' | 'name'>): string {
+  return isMagpieProvider(provider) && /^magpie$/i.test(provider.name.trim())
+    ? MAGPIE_DISPLAY_NAME
+    : provider.name
+}
+
 /** The connect bar was closed with ×; it stays closed on this computer. */
 export const MAGPIE_BANNER_DISMISSED_KEY = 'agentmates-magpie-banner-dismissed'
 

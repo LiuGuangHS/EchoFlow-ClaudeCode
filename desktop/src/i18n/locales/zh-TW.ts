@@ -2354,6 +2354,7 @@ export const zh: Record<TranslationKey, string> = {
   'settings.providers.magpie.recheck': '重新偵測',
   'settings.providers.magpie.running': '執行中，{count} 個模型可用',
   'settings.providers.magpie.localGateway': '本機閘道',
+  'settings.providers.magpie.emptyConnectLabel': '接入本機 Magpie 閘道',
   'settings.providers.magpie.contextSection': '上下文與壓縮',
   'settings.providers.magpie.contextSectionHint': '每個模型的上下文長度和最大輸出都用 Magpie 給的值。在輸入框裡換模型時，壓縮點和上下文百分比會跟著變。要改某個模型的上下文長度，請在 Magpie 裡改。',
   'settings.providers.magpie.autoCompact': '自動壓縮',

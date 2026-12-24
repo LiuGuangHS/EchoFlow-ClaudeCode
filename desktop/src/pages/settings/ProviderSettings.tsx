@@ -76,8 +76,8 @@ import { DeepSeekAccountLogin } from '../../components/settings/DeepSeekAccountL
 import { OfficialProviderModelSettings } from '../../components/settings/OfficialProviderModelSettings'
 import { CcSwitchImportModal } from '../../components/settings/CcSwitchImportModal'
 import { MagpieProviderDialog } from '../../components/settings/MagpieProviderDialog'
-import { MagpieConnectBanner, MagpieModelChips, MagpieStatusLine } from '../../components/settings/MagpieProviderParts'
-import { MAGPIE_PRESET_ID, isMagpieProvider, useMagpieStore } from '../../stores/magpieStore'
+import { MagpieConnectBanner, MagpieLogo, MagpieModelChips, MagpieStatusLine } from '../../components/settings/MagpieProviderParts'
+import { MAGPIE_PRESET_ID, isMagpieProvider, magpieProviderDisplayName, useMagpieStore } from '../../stores/magpieStore'
 import { ModelIdCombobox } from '../../components/settings/ModelIdCombobox'
 import { ProviderRequestCompatibilityFields } from '@/components/settings/ProviderRequestCompatibilityFields'
 import { compatibilityForm, invalidCompatibilityNumber, parseCompatibilityForm, parseAnthropicBudgetForm, pickOutputBudget, readCompatibilityEditorJson, writeCompatibilityJson, type RequestCompatibilityForm } from '../../lib/providerRequestCompatibility'
@@ -246,7 +246,7 @@ function savedProviderSearchFields(
   t: Translate,
 ): ProviderSearchField[] {
   return [
-    { value: provider.name, visible: true },
+    { value: magpieProviderDisplayName(provider), visible: true },
     { value: providerBadge(provider, preset, t), visible: true },
     { value: providerFormatBadge(provider, preset, t) ?? '', visible: true },
     { value: providerSubtitle(provider), visible: true },
@@ -531,7 +531,9 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
         dragLabel={t('settings.providers.dragToReorder')}
         dragDisabled={searching}
         onActivate={!isActive && !needsLogin ? () => handleActivate(provider.id) : undefined}
-        title={<HighlightedText text={provider.name} terms={terms} />}
+        title={isMagpie
+          ? <span className="inline-flex items-center gap-2"><MagpieLogo size={20} />{magpieProviderDisplayName(provider)}</span>
+          : <HighlightedText text={provider.name} terms={terms} />}
         subtitle={<span className="font-mono text-[11px]"><HighlightedText text={providerSubtitle(provider)} terms={terms} /></span>}
         matchNote={match?.hiddenField ? (
           <p className="truncate text-xs text-[var(--color-text-tertiary)]">
@@ -684,6 +686,7 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
       </div>
       {showMagpieBanner && (
         <MagpieConnectBanner
+          className="mt-4"
           modelCount={magpieState?.models?.length ?? 0}
           onConnect={() => setMagpieDialog({})}
         />
@@ -747,6 +750,16 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
               {preset.id === 'custom' ? t('settings.providers.customPreset') : preset.name}
             </Button>
           ))}
+          {!browserMode && magpieState?.status.running === true && !providers.some(isMagpieProvider) && (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setMagpieDialog({})}
+              icon={<MagpieLogo size={18} />}
+            >
+              {t('settings.providers.magpie.emptyConnectLabel')}
+            </Button>
+          )}
         </EmptyState>
       )}
 

@@ -2354,6 +2354,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'settings.providers.magpie.recheck': 'Check again',
   'settings.providers.magpie.running': 'Running, {count} models available',
   'settings.providers.magpie.localGateway': 'Local gateway',
+  'settings.providers.magpie.emptyConnectLabel': 'Connect local magpie gateway',
   'settings.providers.magpie.contextSection': 'Context and compaction',
   'settings.providers.magpie.contextSectionHint': 'Each model\'s context length and reply limit come from Magpie. Switching models in the composer moves the compaction point and the context percentage with it. To change a model\'s context length, change it in Magpie.',
   'settings.providers.magpie.autoCompact': 'Auto-compact',

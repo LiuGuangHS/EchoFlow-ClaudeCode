@@ -1,31 +1,52 @@
 import { useState } from 'react'
-import { Waypoints, X } from 'lucide-react'
+import { X } from 'lucide-react'
 
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
+import { publicAssetPath } from '../../lib/publicAsset'
 import { useTranslation } from '../../i18n'
-import { useMagpieStore } from '../../stores/magpieStore'
+import { MAGPIE_DISPLAY_NAME, useMagpieStore } from '../../stores/magpieStore'
 import type { SavedProvider } from '../../types/provider'
+
+export { MAGPIE_DISPLAY_NAME }
+const MAGPIE_LOGO_URL = publicAssetPath('icons/magpie-logo.png')
+
+export function MagpieLogo({ size = 28, className = '' }: { size?: number; className?: string }) {
+  return (
+    <img
+      src={MAGPIE_LOGO_URL}
+      alt=""
+      aria-hidden="true"
+      width={size}
+      height={size}
+      style={{ width: size, height: size }}
+      className={`shrink-0 rounded-[var(--radius-sm)] bg-white object-contain ${className}`}
+    />
+  )
+}
 
 /**
  * Shown at the top of the API Key list only while Magpie runs on this
  * computer and is not connected yet; × hides it for good.
  */
-export function MagpieConnectBanner({ modelCount, onConnect }: { modelCount: number; onConnect: () => void }) {
+export function MagpieConnectBanner({
+  modelCount,
+  onConnect,
+  className = '',
+}: {
+  modelCount: number
+  onConnect: () => void
+  className?: string
+}) {
   const t = useTranslation()
   const dismiss = useMagpieStore((store) => store.dismissBanner)
   return (
     <div
       data-testid="magpie-connect-banner"
-      className="mt-4 flex items-center gap-3 rounded-[var(--radius-lg)] bg-[var(--color-surface-container)] py-3.5 pl-4 pr-3"
+      className={`flex items-center gap-3 rounded-[var(--radius-lg)] bg-[var(--color-surface-container)] py-3.5 pl-4 pr-3 ${className}`}
     >
-      <span
-        aria-hidden="true"
-        className="flex size-9 shrink-0 items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-secondary)]"
-      >
-        <Waypoints size={18} strokeWidth={1.75} />
-      </span>
+      <MagpieLogo size={36} className="border border-[var(--color-border)]" />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-[var(--color-text-primary)]">
           {t('settings.providers.magpie.bannerTitle')}
