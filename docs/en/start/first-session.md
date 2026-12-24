@@ -7,7 +7,9 @@ order: 3
 
 # Run your first session
 
-Your model is connected. Now let it actually do something. Find a project you don't mind touching — ideally one under Git, so anything it breaks is one command away from being undone.
+This page assumes a model is already connected under **Settings → Model Settings**: tested and set as the default. If not, start with [Connect a model](./models.md) — pick one of the five access methods (SiHub, official sign-in, API key, local model, or Magpie); the full SiHub sign-in flow is in [Sign in to EchoFlow SiHub](./account.md). Until a model is connected, the app opens but can't send a single message.
+
+With the model connected, let it actually do something. Find a project you don't mind touching — ideally one under Git, so anything it breaks is one command away from being undone.
 
 ## 1. New session, pick the project folder
 
@@ -20,6 +22,8 @@ Look at the row along the bottom of the composer: `+` for attachments, then **pe
 Start with the **launch location** pill in the middle and pick a project folder. This sets the agent's boundary: reading files, searching, running commands, checking Git status — all of it happens inside this directory and nowhere else.
 
 If the folder is a Git repository, the same pill also lets you choose a branch and whether to use an isolated worktree. Skip the worktree for now — working directly in the folder makes the changes easiest to follow.
+
+Then check the **model and effort** pill on the right: the model selector lists what the active configuration actually offers, and the default you just set up appears here. Leave the reasoning effort at its default if you're unsure. Testing and switching between configurations is covered in [Connect a model](./models.md#after-saving).
 
 ## 2. Permissions: start with "Ask permissions"
 

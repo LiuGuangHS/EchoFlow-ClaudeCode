@@ -30,7 +30,7 @@ type TestResultResponse = { result: ProviderTestResult }
 type OfficialProviderModelsResponse = { models: ModelMapping }
 type AuthStatusResponse = {
   hasAuth: boolean
-  source: 'cc-haha-provider' | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'echoflowsihub-app-oauth' | 'original-settings' | 'env' | 'none'
+  source: 'cc-haha-provider' | 'claude-oauth' | 'openai-oauth' | 'grok-oauth' | 'deepseek-oauth' | 'echoflowsihub-app-oauth' | 'echoflow-main-free' | 'original-settings' | 'env' | 'none'
   activeProvider?: string
 }
 

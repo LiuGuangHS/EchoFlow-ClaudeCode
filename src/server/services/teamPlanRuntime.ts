@@ -444,9 +444,14 @@ async function restartWorker(launch: TeamLaunch, worker: WorkerRuntime, reason: 
         if (entry.mailDelivery || entry.approvalIds?.length || (reason === 'resume' ? entry.hold !== 'resuming' : entry.hold)) {
           throw new TeamPlanError('Member state changed before startup')
         }
-        return { ...entry, isActive: true, terminated: false }
+        // `restarting` keeps the roster from calling the member working while
+        // its process is still coming up.
+        return { ...entry, isActive: true, terminated: false, restarting: true }
       })
-      if (!admitted || !ownsWorker(launch, worker) || (worker.frozen && reason !== 'resume')) return false
+      if (!admitted || !ownsWorker(launch, worker) || (worker.frozen && reason !== 'resume')) {
+        if (admitted) await updateWorkerEntry(launch, worker, entry => ({ ...entry, restarting: false }))
+        return false
+      }
       worker.stoppedByUser = false
       if (!resumingFromStop) worker.restartHistory.push(now)
       if (reason === 'user') worker.restartsExhausted = false
@@ -455,11 +460,11 @@ async function restartWorker(launch: TeamLaunch, worker: WorkerRuntime, reason: 
       // starting and Stop's kill pass could not see it yet.
       if (!ownsWorker(launch, worker) || worker.stoppedByUser || (worker.frozen && reason !== 'resume')) {
         await conversationService.stopSessionAndWait(worker.sessionId)
-        if (!launch.stopped) await updateWorkerEntry(launch, worker, entry => ({ ...entry, isActive: false, terminated: true }))
+        if (!launch.stopped) await updateWorkerEntry(launch, worker, entry => ({ ...entry, isActive: false, terminated: true, restarting: false }))
         return false
       }
       // Busy again once the next pass hands it what it was restarted for.
-      await updateWorkerEntry(launch, worker, entry => preserveInterruptedRetry({ ...entry, isActive: false, terminated: false }))
+      await updateWorkerEntry(launch, worker, entry => preserveInterruptedRetry({ ...entry, isActive: false, terminated: false, restarting: false }))
       return true
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -468,7 +473,7 @@ async function restartWorker(launch: TeamLaunch, worker: WorkerRuntime, reason: 
       // that can be selected for a retry without guessing SDK acceptance.
       worker.frozen = true
       await updateWorkerEntry(launch, worker, entry => ({
-        ...entry, isActive: false, terminated: true, hold: 'start_failed',
+        ...entry, isActive: false, terminated: true, restarting: false, hold: 'start_failed',
         lastError: firstLine(`Restart failed: ${message}`),
       }))
       return false

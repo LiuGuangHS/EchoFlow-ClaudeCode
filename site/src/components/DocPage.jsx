@@ -5,8 +5,8 @@ import {
   findDoc,
   getAdjacentDocs,
   getDocNavigation,
+  getDocSection,
   getHighlighter,
-  getSections,
   loadDocContent,
   renderMarkdown,
   toSiteHref
@@ -21,6 +21,7 @@ import SiteHeader from './SiteHeader'
 import ImageViewer from './ImageViewer'
 import { readingProgress, copyCode } from '../lib/readingProgress'
 import { setPageMeta } from '../lib/meta'
+import { DocEnhancements } from '../docs/DocEnhancements'
 import '../docs/doc.css'
 import '../docs/doc-wandor.css'
 
@@ -56,6 +57,8 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
   const [copyStatus, setCopyStatus] = useState('')
   const copyTimers = useRef(new Set())
   const mainRef = useRef(null)
+  const codeRevision = useRef(null)
+  const [articleElement, setArticleElement] = useState(null)
   const firstRender = useRef(true)
 
   const locale = doc?.locale || 'zh'
@@ -102,6 +105,10 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
 
   useEffect(() => {
     if (!rendered) return
+    if (codeRevision.current !== articleContent) {
+      codeRevision.current = articleContent
+      document.querySelectorAll('.doc-code-copy').forEach(button => button.remove())
+    }
     document.querySelectorAll('.prose pre').forEach((pre) => {
       if (!pre.querySelector('code') || pre.querySelector('.doc-code-copy')) return
       const button = document.createElement('button')
@@ -119,7 +126,7 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
     const hash = window.location.hash
     if (hash) scrollToDocHeading(decodeURIComponent(hash.slice(1)))
     else requestAnimationFrame(() => window.scrollTo({ top: 0 }))
-  }, [rendered, locale])
+  }, [rendered, articleContent, locale])
 
   // 换页是客户端跳转，浏览器不会重置焦点。不把焦点搬进正文，读屏用户
   // 停在旧页面的某个链接上，也听不到新页面的标题。
@@ -222,7 +229,7 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
   if (!doc) return onNotFound ? onNotFound(pathname) : null
 
   const adjacent = getAdjacentDocs(doc, navigation)
-  const sectionLabel = getSections().find((section) => section.id === doc.section)?.[locale] || doc.section
+  const sectionLabel = getDocSection(doc, locale)?.group || doc.section
 
   async function handleArticleClick(event) {
     const copyButton = event.target.closest('.doc-code-copy')
@@ -324,12 +331,23 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
             ? (
               <article
                 className="prose"
+                ref={setArticleElement}
                 dangerouslySetInnerHTML={articleContent}
                 onClick={handleArticleClick}
                 onKeyDown={handleArticleKeyDown}
               />
             )
             : <p className="doc-loading">{c.reading}</p>}
+
+          {rendered && (
+            <DocEnhancements
+              key={`${doc.path}:${highlightReady}`}
+              container={articleElement}
+              revision={articleContent}
+              locale={locale}
+              onNavigate={onNavigate}
+            />
+          )}
 
           <DocPager
             locale={locale}

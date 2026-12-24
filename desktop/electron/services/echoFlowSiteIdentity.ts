@@ -46,7 +46,10 @@ export type SiteClientProfile = {
 
 export async function resolveSiteIdentity(
   cookieHeader: string,
-  fetchImpl: typeof fetch = (input, init) => globalThis.fetch(input, init),
+  fetchImpl: typeof fetch = Object.assign(
+    (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => globalThis.fetch(input, init),
+    { preconnect: (globalThis.fetch as typeof fetch & { preconnect?: (url: string) => void }).preconnect?.bind(globalThis.fetch) },
+  ),
   browser?: SiteClientProfile,
 ): Promise<EchoFlowLoginIdentity | null> {
   if (!cookieHeader) return null

@@ -310,6 +310,49 @@ export function parseInline(text: string): InlineSegment[] {
 
 type Target = { kind: 'file'; path: string } | { kind: 'external'; url: string }
 
+const RASTER_IMAGE_EXT = /\.(?:png|jpe?g|gif|webp|avif|bmp)$/i
+const MEDIA_PATH_FORBIDDEN = /[\x00-\x1f\x7f*?{$]/
+
+/**
+ * 把 Markdown 本地图片路径（`file://`、绝对路径、`~/`、Windows 盘符）整成
+ * 服务端 `media-image` 可校验的路径；远端 URL、UNC 路径、通配符与控制字符返回 null。
+ */
+export function normalizeLocalMediaPath(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  let candidate: string
+  if (/^file:\/\//i.test(trimmed)) {
+    const withoutScheme = trimmed.replace(/^file:\/\/(?:localhost)?/i, '')
+    if (!withoutScheme.startsWith('/')) return null
+    try {
+      candidate = decodeURIComponent(withoutScheme.split('#')[0]!.split('?')[0]!)
+    } catch {
+      return null
+    }
+  } else {
+    // 拒绝 http(s): / data: / javascript: 等 scheme，保留 Windows 盘符 C:\...
+    if (!/^[A-Za-z]:[\\/]/.test(trimmed) && /^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return null
+    if (trimmed.startsWith('//') || trimmed.startsWith('\\\\') || trimmed.startsWith('#')) return null
+    candidate = trimmed.split('#')[0]!.split('?')[0]!
+    try {
+      candidate = decodeURIComponent(candidate)
+    } catch {
+      // 非 file:// 的本地路径可能含字面量 `%`（如 100%_pass.png），解码失败保留原文。
+    }
+  }
+  if (!candidate || candidate.startsWith('//') || /^\/?\\\\/.test(candidate)) return null
+  const local = candidate.replace(/^\/(?=[A-Za-z]:[\\/])/, '')
+  return !local || MEDIA_PATH_FORBIDDEN.test(local) ? null : local
+}
+
+/** 会话级媒体图地址；电脑端按会话 workDir / 项目根 / 受信目录校验路径后返回图片字节。 */
+export function sessionMediaImageUrl(sessionId: string | undefined, rawSrc: string): string | null {
+  if (!sessionId) return null
+  const local = normalizeLocalMediaPath(rawSrc)
+  if (!local || !RASTER_IMAGE_EXT.test(local)) return null
+  return `/api/sessions/${encodeURIComponent(sessionId)}/media-image?path=${encodeURIComponent(local)}`
+}
+
 /** File links are always opened with a session-relative path, never a phone filesystem URI. */
 export function markdownTarget(href: string, workDir?: string | null): Target | null {
   if (!href || href.length > 4096 || /[\x00-\x1f\x7f]/.test(href)) return null

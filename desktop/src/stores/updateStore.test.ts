@@ -230,6 +230,76 @@ describe('updateStore', () => {
     expect(useUpdateStore.getState().status).toBe('downloaded')
   })
 
+  it.each([false, true])('keeps a foreground download running when a non-background check runs (silent=%s)', async silent => {
+    let finishDownload!: () => void
+    let progressListener: ((event: { event: string, data?: { chunkLength?: number, contentLength?: number | null } }) => void) | undefined
+    const download = vi.fn((onEvent: typeof progressListener) => {
+      progressListener = onEvent
+      return new Promise<void>((resolve) => {
+        finishDownload = resolve
+      })
+    })
+    const update = { version: '0.2.0', body: 'Notes', download, close: vi.fn().mockResolvedValue(undefined) }
+    check.mockResolvedValue(update)
+
+    vi.resetModules()
+    const { useUpdateStore } = await import('./updateStore')
+    const store = useUpdateStore.getState()
+    await store.checkForUpdates({ autoDownload: false })
+    const downloading = store.downloadUpdate()
+    await Promise.resolve()
+    progressListener?.({ event: 'Started', data: { contentLength: 100 } })
+    progressListener?.({ event: 'Progress', data: { chunkLength: 40 } })
+    expect(useUpdateStore.getState()).toMatchObject({ status: 'downloading', progressPercent: 40 })
+
+    check.mockRejectedValueOnce(new Error('offline during download'))
+    await store.checkForUpdates({ silent, autoDownload: false })
+
+    expect(useUpdateStore.getState()).toMatchObject({
+      status: 'downloading',
+      progressPercent: 40,
+      availableVersion: '0.2.0',
+      error: null,
+    })
+    expect(update.close).not.toHaveBeenCalled()
+    expect(download).toHaveBeenCalledTimes(1)
+
+    progressListener?.({ event: 'Finished' })
+    finishDownload()
+    await downloading
+    expect(useUpdateStore.getState().status).toBe('downloaded')
+  })
+
+  it('does not let a check that started earlier reset the progress of a download that began meanwhile', async () => {
+    let resolveCheck!: (value: unknown) => void
+    let finishDownload!: () => void
+    const download = vi.fn(() => new Promise<void>((resolve) => { finishDownload = resolve }))
+    const update = { version: '0.2.0', body: 'Notes', download, close: vi.fn().mockResolvedValue(undefined) }
+    check.mockResolvedValueOnce(update).mockImplementationOnce(() => new Promise(resolve => { resolveCheck = resolve }))
+
+    vi.resetModules()
+    const { useUpdateStore } = await import('./updateStore')
+    const store = useUpdateStore.getState()
+    await store.checkForUpdates({ autoDownload: false })
+
+    // The second check is in flight (status 'checking') when the user starts a download.
+    const staleCheck = store.checkForUpdates({ autoDownload: false })
+    expect(useUpdateStore.getState().status).toBe('checking')
+    const downloading = store.downloadUpdate()
+    await Promise.resolve()
+    expect(useUpdateStore.getState().status).toBe('downloading')
+
+    resolveCheck({ version: '0.2.0', body: 'Notes', download: vi.fn(), close: vi.fn() })
+    await staleCheck
+
+    expect(useUpdateStore.getState().status).toBe('downloading')
+    expect(useUpdateStore.getState().error).toBeNull()
+    finishDownload()
+    await downloading
+    expect(useUpdateStore.getState().status).toBe('downloaded')
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
   it('does not cancel the freshly checked update when replacing an older wrapper', async () => {
     const oldClose = vi.fn().mockResolvedValue(undefined)
     const download = vi.fn(async (onEvent?: (event: unknown) => void) => {

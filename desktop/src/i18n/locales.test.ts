@@ -27,6 +27,8 @@ describe('EchoFlow SiHub copy', () => {
       expect(locale['echoflowApiOfficialLogin.endpointDedicated'], name).toContain('EchoFlow SiHub')
       expect(locale['echoflowsihub.signIn'], name).toContain('EchoFlow SiHub')
       expect(locale['echoflowsihub.logout'], name).toContain('EchoFlow SiHub')
+      expect(locale['echoflowsihub.expressName'], name).toBe('EchoFlowSiHub-Express')
+      expect(locale['echoflowsihub.sihubName'], name).toBe('EchoFlowSiHub')
     }
   })
 
@@ -34,7 +36,7 @@ describe('EchoFlow SiHub copy', () => {
     for (const [name, locale] of Object.entries(LOCALES)) {
       const text = `${locale['settings.providers.echoflowAPIOfficialName']} ${locale['settings.providers.echoflowAPIOfficialDesc']}`
 
-      expect(text, name).toContain('EchoFlow SiHub')
+      expect(text.replace(/EchoFlow SiHub/g, 'EchoFlowSiHub'), name).toContain('EchoFlowSiHub')
       expect(text, name).not.toMatch(/官方|official|공식|公式|清雲|청운|国内|中国|china/i)
     }
   })

@@ -82,4 +82,27 @@ describe('mobile session filters', () => {
     expect(filterMobileSessions(sessions, { projectKey: null, query: '  ' }).map((item) => item.id))
       .toEqual(['a', 'b', 'c'])
   })
+
+  it('merges Windows project roots that differ only in drive or path casing', () => {
+    const windowsSessions = [
+      session('upper', '2026-10-06T10:00:00', 'D:\\Work\\Demo'),
+      session('lower', '2026-10-05T10:00:00', 'd:/work/demo'),
+    ]
+    const filters = listMobileProjectFilters(windowsSessions, (item) => item.projectRoot ?? '')
+
+    expect(filters).toHaveLength(1)
+    expect(filterMobileSessions(windowsSessions, { projectKey: 'd:\\WORK\\Demo', query: '' }).map((item) => item.id))
+      .toEqual(['upper', 'lower'])
+  })
+
+  it('keeps POSIX project roots case-sensitive', () => {
+    const posixSessions = [
+      session('upper', '2026-10-06T10:00:00', '/work/Demo'),
+      session('lower', '2026-10-05T10:00:00', '/work/demo'),
+    ]
+
+    expect(listMobileProjectFilters(posixSessions, (item) => item.projectRoot ?? '')).toHaveLength(2)
+    expect(filterMobileSessions(posixSessions, { projectKey: '/work/demo', query: '' }).map((item) => item.id))
+      .toEqual(['lower'])
+  })
 })

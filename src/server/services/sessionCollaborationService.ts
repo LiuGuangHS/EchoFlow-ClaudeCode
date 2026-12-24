@@ -66,6 +66,11 @@ export type CollaborationCreateInput = {
   runtime?: SessionRuntimeSelection
 }
 export type SessionCompletionState = Pick<CollaborationMember, 'state' | 'completedAt'> & { id: string }
+/**
+ * The agent-facing HTTP bridge always passes the authenticated caller. Without a
+ * scope (desktop UI, delegation internals, tests) every session stays reachable.
+ */
+export type CollaborationCallerScope = { callerSessionId: string }
 export type CollaborationCreateResult = { sessionId: string; workDir?: string; messageId: string; title?: string; state: CollaborationState; delivery: CollaborationMessage['status']; deliveryOutcome?: CollaborationMessage['deliveryOutcome']; error?: string; errorCode?: string }
 type DeliveryReceipt = 'queued' | 'consumed' | void
 export type SessionCollaborationDependencies = {
@@ -83,6 +88,8 @@ export type SessionCollaborationDependencies = {
     /** Names and worker session ids of the Agent Team members this session leads. */
     teamMemberIdentities?(sessionId: string): Promise<string[]> | string[]
     verifyUserInstruction?(sessionId: string, evidence: SessionUserInstruction): Promise<boolean>
+    /** Session ids the human explicitly referenced from this session (live turn first, then genuine user messages). */
+    referencedSessionIds?(callerSessionId: string): Promise<string[]> | string[]
   }
   models?: {
     list(): Promise<SessionModelOption[]>
@@ -603,11 +610,68 @@ export class SessionCollaborationService {
     }
   }
 
-  async list(options: { query?: string; limit?: number; offset?: number; signal?: AbortSignal } = {}): Promise<unknown> {
+  async list(options: { query?: string; limit?: number; offset?: number; signal?: AbortSignal } = {}, scope?: CollaborationCallerScope): Promise<unknown> {
     options.signal?.throwIfAborted()
     const result = await this.deps.sessions.list({ ...options, limit: Math.min(100, Math.max(1, options.limit ?? 30)), offset: Math.max(0, options.offset ?? 0) })
     options.signal?.throwIfAborted()
-    return result
+    if (!scope) return result
+    const allowed = await this.accessibleSessionIds(scope)
+    const page = result as { sessions?: Array<Record<string, unknown>>; total?: number; hasMore?: boolean }
+    const sessions = (page.sessions ?? []).filter(session => allowed.has(String(session.sessionId ?? session.id)))
+    const listed = new Set(sessions.map(session => String(session.sessionId ?? session.id)))
+    // Delegated children are collaboration members before the session index
+    // lists them; they must stay visible to their group.
+    const titles = this.deps.sessions.titles ? await Promise.resolve(this.deps.sessions.titles([...allowed])).catch(() => undefined) : undefined
+    for (const id of allowed) {
+      const member = this.store.members[id]
+      if (!member || listed.has(id) || member.rootSessionId !== (this.store.members[scope.callerSessionId]?.rootSessionId ?? scope.callerSessionId)) continue
+      sessions.push({ id, sessionId: id, title: member.title ?? titles?.[id] ?? '', modifiedAt: '' })
+    }
+    return { ...page, sessions, total: sessions.length, hasMore: false }
+  }
+
+  /**
+   * Sessions this caller may reach through the agent bridge: its own root group
+   * (delegated children and siblings), sessions the human explicitly referenced,
+   * and peers it already exchanged collaboration messages with.
+   */
+  private async accessibleSessionIds(scope: CollaborationCallerScope): Promise<Set<string>> {
+    const caller = this.store.members[scope.callerSessionId]
+    const root = caller?.rootSessionId ?? scope.callerSessionId
+    const ids = new Set<string>(Object.values(this.store.members)
+      .filter(member => member.rootSessionId === root).map(member => member.sessionId))
+    for (const message of this.store.messages) {
+      if (message.sourceSessionId === scope.callerSessionId) ids.add(message.targetSessionId)
+      else if (message.targetSessionId === scope.callerSessionId) ids.add(message.sourceSessionId)
+    }
+    if (this.deps.sessions.referencedSessionIds) {
+      for (const id of await Promise.resolve(this.deps.sessions.referencedSessionIds(scope.callerSessionId)).catch(() => [])) ids.add(id)
+    } else {
+      for (const id of await this.transcriptReferenceIds(scope.callerSessionId)) ids.add(id)
+    }
+    return ids
+  }
+
+  /** Live turns have no reference registry here; genuine user messages are the durable grant. */
+  private async transcriptReferenceIds(sessionId: string): Promise<string[]> {
+    const page = await this.deps.sessions.read(sessionId, { limit: 100 }) as { messages?: Array<Record<string, unknown>> }
+    const ids = new Set<string>()
+    for (const message of page.messages ?? []) {
+      if (message.type !== 'user') continue
+      const references = message.sessionReferences
+      if (Array.isArray(references)) for (const reference of references) {
+        if (reference && typeof reference.sessionId === 'string') ids.add(reference.sessionId)
+      }
+      const source = (message.collaboration as { sourceSessionId?: unknown } | undefined)?.sourceSessionId
+      if (typeof source === 'string') ids.add(source)
+    }
+    return [...ids]
+  }
+
+  private async authorizeTarget(sessionId: string, scope?: CollaborationCallerScope): Promise<void> {
+    if (!scope || sessionId === scope.callerSessionId) return
+    if ((await this.accessibleSessionIds(scope)).has(sessionId)) return
+    throw new ApiError(403, 'Session outside the current collaboration scope', 'FORBIDDEN')
   }
 
   async candidates(query?: string, signal?: AbortSignal): Promise<{ sessions: Array<{ sessionId: string; title: string; cwd: string; status: string; updatedAt: string }> }> {
@@ -631,7 +695,9 @@ export class SessionCollaborationService {
     return this.status(snapshot.members.filter(member => member.rootSessionId === root).map(member => member.sessionId))
   }
 
-  async read(sessionId: string, options: { cursor?: string; limit?: number; includeOutputs?: boolean; maxOutputCharsPerItem?: number; signal?: AbortSignal } = {}): Promise<unknown> {
+  async read(sessionId: string, options: { cursor?: string; limit?: number; includeOutputs?: boolean; maxOutputCharsPerItem?: number; signal?: AbortSignal } = {}, scope?: CollaborationCallerScope): Promise<unknown> {
+    await this.authorizeTarget(sessionId, scope)
+    options.signal?.throwIfAborted()
     let baseCursor: string | undefined
     let end: number | undefined
     let sourceVersion: unknown
@@ -768,9 +834,10 @@ export class SessionCollaborationService {
     return this.describeCreation({ ...created, messageId: message.id, title: collaborationSessionTitle(input) })
   }
 
-  async send(callerSessionId: string, targetSessionId: string, content: string, messageId?: string): Promise<CollaborationMessage> {
+  async send(callerSessionId: string, targetSessionId: string, content: string, messageId?: string, scope?: CollaborationCallerScope): Promise<CollaborationMessage> {
     if (!content?.trim()) throw ApiError.badRequest('content is required')
     if (callerSessionId === targetSessionId) throw ApiError.badRequest('A session cannot send a message to itself')
+    await this.authorizeTarget(targetSessionId, scope)
     if (!await this.deps.sessions.exists(targetSessionId)) throw ApiError.notFound('Target session not found')
     const message = await this.mutate(() => {
       if (this.ensureMember(callerSessionId).stopped) throw ApiError.conflict('Caller session was stopped; new user input is required')
@@ -812,13 +879,16 @@ export class SessionCollaborationService {
     }))
   }
 
-  async wait(afterRevision: number, sessionIds?: string[], timeoutMs = COLLABORATION_WAIT_DEFAULT_MS, signal?: AbortSignal, callerSessionId?: string): Promise<CollaborationSnapshot> {
+  async wait(afterRevision: number, sessionIds?: string[], timeoutMs = COLLABORATION_WAIT_DEFAULT_MS, signal?: AbortSignal, callerSessionId?: string, scope?: CollaborationCallerScope): Promise<CollaborationSnapshot> {
     if (signal?.aborted) throw signal.reason
     const requestedTimeoutMs = timeoutMs
     const clampedTimeoutMs = Math.min(COLLABORATION_WAIT_MAX_MS, Math.max(COLLABORATION_WAIT_MIN_MS, requestedTimeoutMs))
     const noteTimeout = (snapshot: CollaborationSnapshot): CollaborationSnapshot => requestedTimeoutMs === clampedTimeoutMs ? snapshot : { ...snapshot, requestedTimeoutMs, timeoutMs: clampedTimeoutMs, guidance: [`Requested timeout of ${requestedTimeoutMs}ms was clamped to ${clampedTimeoutMs}ms.`, snapshot.guidance].filter(Boolean).join('\n\n') }
     const inputVersion = callerSessionId ? this.userInputs.get(callerSessionId) ?? 0 : 0
-    const current = await this.status(sessionIds)
+    // The agent bridge names its caller: waits never report on sessions outside its scope.
+    const allowed = scope ? await this.accessibleSessionIds(scope) : undefined
+    if (allowed && sessionIds?.some(id => !allowed.has(id))) throw new ApiError(403, 'Session outside the current collaboration scope', 'FORBIDDEN')
+    const current = await this.status(allowed && !sessionIds ? [...allowed] : sessionIds)
     if (sessionIds?.length && callerSessionId && this.deps.sessions.teamMemberIdentities) {
       // A team lead that waits on its own members' names or worker session ids
       // would block for the full timeout: nothing here ever updates them,
@@ -852,7 +922,7 @@ export class SessionCollaborationService {
     if (callerSessionId && (this.userInputs.get(callerSessionId) ?? 0) !== inputVersion) {
       throw new ApiError(409, 'Waiting ended because the user supplied new input', 'WAIT_INTERRUPTED')
     }
-    return noteTimeout(this.projectWait(await this.status(sessionIds), afterRevision))
+    return noteTimeout(this.projectWait(await this.status(allowed && !sessionIds ? [...allowed] : sessionIds), afterRevision))
   }
 
   private projectWait(snapshot: CollaborationSnapshot, afterRevision: number): CollaborationSnapshot {

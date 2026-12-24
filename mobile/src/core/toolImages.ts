@@ -19,8 +19,11 @@ async function workspaceImage(client: ImageClient, session: string | undefined, 
   return uri
 }
 
-const imageKey = (image: ToolImage) => image.workspacePath ? 'file:' + image.workspacePath : image.url
-
+/** Cache identity: workspace previews by path, URL images by URL (and generation, when known). */
+const imageKey = (image: ToolImage) =>
+  image.workspacePath ? 'file:' + image.workspacePath
+    : image.url ? (image.version ? `${image.url}\n${image.version}` : image.url)
+      : undefined
 export type ToolImageLoader = {
   clear(): void
   /** A URI that can be drawn right now: an inline image or a finished download. */
@@ -87,12 +90,13 @@ export function createToolImageLoader(client: ImageClient, sessionId?: string): 
     load(image, variant) {
       const ready = this.peek(image, variant)
       if (ready) return Promise.resolve(ready)
-      const url = imageKey(image)
-      if (!url) return Promise.reject(new Error('图片没有可用的地址'))
+      const entryKey = imageKey(image)
+      if (!entryKey) return Promise.reject(new Error('图片没有可用的地址'))
+      const url = image.url!
       if (image.workspacePath) variant = 'thumb'
-      else if (session && !url.startsWith(session + '/tool-images/'))
+      else if (session && !url.startsWith(session + '/tool-images/') && url.split('?')[0] !== session + '/media-image')
         return Promise.reject(new Error('图片属于其他会话'))
-      const key = `${variant}\n${url}`
+      const key = `${variant}\n${entryKey}`
       const running = pending.get(key)
       if (running) return running
       const bytes = image.workspacePath
@@ -102,7 +106,7 @@ export function createToolImageLoader(client: ImageClient, sessionId?: string): 
         (uri) => {
           if (pending.get(key) !== request) return uri
           pending.delete(key)
-          remember(variant, url, uri)
+          remember(variant, entryKey, uri)
           return uri
         },
         (error: unknown) => {

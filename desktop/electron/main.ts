@@ -57,7 +57,7 @@ import { formatBytes } from '../src/lib/formatBytes'
 import { clearDesktopStorageInjections, restoreDesktopLaunchEnvironment } from './services/desktopStorageProvenance'
 import { areStorageWritesFrozen, setStorageWritesFrozen } from './services/storageMaintenance'
 import { resolveRelocatedAttachmentPath } from '../../src/utils/storageRelocations'
-import { appendHostDiagnostic, electronHostDiagnosticsFile, installRemoteImHost, installWorkspaceBrowserSidecar, sanitizeHostDiagnostic } from './services/sidecarManager'
+import { appendHostDiagnostic, electronHostDiagnosticsFile, installRemoteImHost, installWorkspaceBrowserSidecar, killOrphanSidecars, sanitizeHostDiagnostic } from './services/sidecarManager'
 import { openDialog, saveDialog } from './services/dialogs'
 import { openExternalUrl, openSystemPath, openSystemSettingsUrl, showItemInFolder } from './services/shell'
 import {
@@ -860,6 +860,7 @@ function getUpdaterService() {
   if (updaterService) return updaterService
   const smokeUpdater = createUpdateSmokeUpdaterFromEnv(process.env)
   const updater = smokeUpdater ?? (process.platform === 'win32' ? new DesktopNsisUpdater() : autoUpdater)
+  const diagnosticsFile = electronHostDiagnosticsFile(process.env)
   updaterService = new ElectronUpdaterService(updater, {
     async apply(proxy) {
       // Update traffic runs on electron-updater's own session partition;
@@ -868,6 +869,7 @@ function getUpdaterService() {
     },
   }, {
     updateConfigPath: !smokeUpdater && app.isPackaged ? path.join(process.resourcesPath, 'app-update.yml') : undefined,
+    log: message => appendHostDiagnostic(diagnosticsFile, `[updater] ${message}`),
     // The self-hosted metadata mirror is tried first, then the GitHub feed,
     // and the installer bytes are fetched from the download feed fallbacks.
     // Differential downloads are enabled only for the verified direct feed.
@@ -1467,9 +1469,12 @@ function registerIpcHandlers() {
     saveDialog(currentWindow(event), payload as Parameters<typeof saveDialog>[1]))
   registerHandler(ELECTRON_IPC_CHANNELS.updateCheck, (_event, payload) =>
     getUpdaterService().checkForUpdates(payload as Parameters<ElectronUpdaterService['checkForUpdates']>[0]))
-  registerHandler(ELECTRON_IPC_CHANNELS.updateDownload, () => getUpdaterService().downloadUpdate(event => {
-    mainWindow?.webContents.send(ELECTRON_EVENT_CHANNELS.updateDownloadEvent, event)
-  }))
+  registerHandler(ELECTRON_IPC_CHANNELS.updateDownload, event => {
+    const sender = event.sender
+    return getUpdaterService().downloadUpdate(payload => {
+      if (!sender.isDestroyed()) sender.send(ELECTRON_EVENT_CHANNELS.updateDownloadEvent, payload)
+    }, { subscriberKey: `webContents:${sender.id}` })
+  })
   registerHandler(ELECTRON_IPC_CHANNELS.updateInstall, () => getUpdaterService().stageDownloadedUpdate())
   registerHandler(ELECTRON_IPC_CHANNELS.updatePrepareInstall, async () => {
     await publicAccessManager?.stop()
@@ -1981,6 +1986,12 @@ app.whenReady().then(async () => {
   }
   try {
     if (getRemoteHosts().activeId === 'local' || getPublicAccessManager().getStatus().autoStart) {
+      try {
+        const swept = killOrphanSidecars(unpackedRoot())
+        if (swept > 0) console.log(`[desktop] terminated ${swept} orphaned sidecar process(es) before server start`)
+      } catch (cleanupError) {
+        console.error('[desktop] orphan sidecar cleanup failed before server start', cleanupError)
+      }
       await getServerRuntime().startServer()
     }
   } catch (error) {
@@ -2092,6 +2103,12 @@ app.on('before-quit', event => {
     } catch (error) {
       console.error('[desktop] graceful server shutdown failed', error)
     } finally {
+      try {
+        const swept = killOrphanSidecars(unpackedRoot())
+        if (swept > 0) console.log(`[desktop] terminated ${swept} orphaned sidecar process(es) during quit`)
+      } catch (cleanupError) {
+        console.error('[desktop] orphan sidecar cleanup failed during quit', cleanupError)
+      }
       quitCleanupFinished = true
       app.quit()
     }

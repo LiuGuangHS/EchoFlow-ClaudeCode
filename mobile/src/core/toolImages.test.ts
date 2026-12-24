@@ -45,6 +45,26 @@ describe('tool image loader', () => {
     expect(calls).toHaveLength(2)
   })
 
+  test('session media-image references load within their session and are keyed by generation', async () => {
+    const fake = fakeClient()
+    const loader = createToolImageLoader(fake.client, 's')
+    const url = '/api/sessions/s/media-image?path=%2Ftmp%2Fpreview.png'
+    const v1 = { mimeType: 'image/png', url, version: 'msg-1' }
+    const v2 = { mimeType: 'image/png', url, version: 'msg-2' }
+    const first = loader.load(v1, 'thumb')
+    fake.release(`${url}?thumb`)
+    await first
+    expect(loader.peek(v1, 'thumb')).toBeDefined()
+    expect(loader.peek(v2, 'thumb')).toBeUndefined()
+    const second = loader.load(v2, 'thumb')
+    fake.release(`${url}?thumb`)
+    await second
+    expect(fake.calls).toEqual([`${url}?thumb`, `${url}?thumb`])
+    await expect(loader.load({ mimeType: 'image/png', url: '/api/sessions/other/media-image?path=%2Ftmp%2Fx.png' }, 'thumb'))
+      .rejects.toThrow('会话')
+    expect(fake.calls).toHaveLength(2)
+  })
+
   test('clearing the active conversation aborts a pending download', async () => {
     let active: AbortSignal | undefined
     const loader = createToolImageLoader({

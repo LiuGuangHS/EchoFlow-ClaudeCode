@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
-// Exercise the production heading renderer without Vite or a browser; sanitization is not under test.
+// Exercise the production heading renderer without Vite or a browser; sanitization is checked in the browser smoke.
 const source = (await readFile(new URL('./docs.js', import.meta.url), 'utf8'))
   .replace('import.meta.env.BASE_URL', "'/'")
-  .replace("import { docsContent, docsIndex, imageSizes, sections } from '../generated/docs-index'", 'const docsContent = {}, docsIndex = [], imageSizes = {}, sections = []')
+  .replace("import { docsContent, docsIndex, imageSizes, navigationGroups } from '../generated/docs-index'", 'const docsContent = {}, docsIndex = [], imageSizes = {}, navigationGroups = []')
   .replace("import DOMPurify from 'dompurify'", 'const DOMPurify = { sanitize: html => html }')
   .replace("'marked'", JSON.stringify(import.meta.resolve('marked')))
+  .replace("'react'", JSON.stringify(import.meta.resolve('react')))
+  .replace("'react-dom/server'", JSON.stringify(import.meta.resolve('react-dom/server')))
+  .replace("'lucide-react'", JSON.stringify(import.meta.resolve('lucide-react')))
 const { renderMarkdown } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 
 const publishedAnchors = {
@@ -58,3 +61,32 @@ for (const locale of ['zh', 'en']) {
     assert.doesNotMatch(markdown, /\]\([^)]*_internal/)
   })
 }
+
+test('document directives render shared steps, cards and callouts', () => {
+  const doc = { locale: 'zh', sourcePath: 'docs/start/index.md', path: '/start' }
+  const { html } = renderMarkdown(doc, [
+    ':::steps',
+    '1. **安装**',
+    '',
+    '   下载安装包。',
+    '',
+    '2. **连接模型**',
+    '',
+    '   选择一种接入方式。',
+    ':::',
+    '',
+    ':::cards',
+    '- **[SiHub](./account.md)**',
+    '',
+    '  使用已有账号连接模型。',
+    ':::',
+    '',
+    ':::warning',
+    '保管好凭据。',
+    ':::'
+  ].join('\n'))
+  assert.match(html, /<div class="doc-steps">\s*<ol>/)
+  assert.match(html, /<div class="doc-cards">/)
+  assert.match(html, /doc-callout--warning/)
+  assert.match(html, /<strong><svg[^>]*aria-hidden="true"[^>]*>.*<\/svg><span>当心<\/span><\/strong>/s)
+})

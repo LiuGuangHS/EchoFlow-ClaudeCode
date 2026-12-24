@@ -30,7 +30,7 @@ EchoFlow Code 是支持 macOS、Windows 和 Linux 的本地优先 AI 编程桌�
 - [子 Agent 与任务拆分](./agents.md) — 什么时候该派 Agent，内置 Agent 有哪些，怎么捏一个自己的。
 - [技能与技能市场](./skills.md) — 技能是什么、和 Agent 有什么区别、从市场装技能前要看什么。
 - [定时任务](./schedule.md) — 让 Claude 每天早上自动跑一遍代码审查。
-- [Computer Use](./computer-use.md) — 操作其他桌面应用；macOS 14.4 及以上支持不占用真实鼠标键盘的后台输入，Windows 使用系统输入，Linux 暂不支持。
+- [Computer Use](./computer-use.md) — 操作其他桌面应用；macOS 14.4 及以上支持不占用真实鼠标键盘的后台输入，Windows 使用系统输入，v0.7.7 起 Linux 通过 AT-SPI 提供原生支持，X11 与 Wayland 的输入边界不同。
 
 ## 换个设备继续
 

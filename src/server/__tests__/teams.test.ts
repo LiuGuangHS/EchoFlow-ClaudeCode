@@ -1088,11 +1088,20 @@ describe('TeamService', () => {
     expect(detail.members.find((m) => m.agentId === 'agent-worker')).toMatchObject({ status: 'idle', activity: 'stopped' })
     expect(detail.members.find((m) => m.agentId === 'agent-lead')).toMatchObject({ status: 'idle', lastError: 'stream_truncated', autoRetry: { attempt: 2, max: 5, nextAt: 99 } })
 
+    // The runtime marks a member whose process it is bringing back, so the
+    // roster reads restarting rather than working.
+    Object.assign(worker!, { isActive: true, terminated: false, restarting: true })
+    await writeTeamConfig('status-team', config)
+    detail = await service.getTeam('status-team')
+    expect(detail.members.find((m) => m.agentId === 'agent-worker')).toMatchObject({ status: 'running', activity: 'restarting' })
+
+    Object.assign(worker!, { isActive: false, terminated: true, restarting: false })
     Object.assign(lead!, { autoRetry: undefined, lastError: 'API Error: 401 authentication_error' })
     await writeTeamConfig('status-team', config)
     detail = await service.getTeam('status-team')
     expect(detail.members.find((m) => m.agentId === 'agent-lead')).toMatchObject({ status: 'failed', lastError: 'API Error: 401 authentication_error' })
     expect(detail.members.find((m) => m.agentId === 'agent-lead')?.autoRetry).toBeUndefined()
+    expect(detail.members.find((m) => m.agentId === 'agent-worker')).toMatchObject({ status: 'idle', activity: 'stopped' })
   })
 
   it('keeps delivered reports visible after the leader reads its mailbox', async () => {

@@ -30,6 +30,7 @@ import {
 import { hahaOpenAIOAuthService } from './hahaOpenAIOAuthService.js'
 import { hahaOAuthService } from './hahaOAuthService.js'
 import { ECHOFLOWSIHUB_OAUTH, echoFlowSiHubOAuthService } from './echoFlowSiHubOAuthService.js'
+import { ECHOFLOW_MAIN_FREE_BASE_URL, echoFlowMainFreeService } from './echoFlowMainFreeService.js'
 import {
   GROK_MODEL_CATALOG_ENV_KEY,
   GROK_OFFICIAL_PROVIDER,
@@ -93,6 +94,7 @@ import { sequential } from '../../utils/sequential.js'
 import type {
   SavedProvider,
   EchoFlowSiHubSource,
+  EchoFlowMainFreeSource,
   ProviderProxyConfig,
   ProvidersIndex,
   CreateProviderInput,
@@ -111,6 +113,7 @@ import {
   ApiFormatSchema,
   ECHOFLOWSIHUB_DISPLAY_NAME,
   EchoFlowSiHubSourceSchema,
+  EchoFlowMainFreeSourceSchema,
   CLAUDE_OFFICIAL_PROVIDER_ID,
   DEEPSEEK_ACCOUNT_PROVIDER_ID,
   GROK_OFFICIAL_PROVIDER_ID,
@@ -127,6 +130,7 @@ type ProviderAuthStatus = {
 
 type ProxyProvider = {
   echoflowsihub?: EchoFlowSiHubSource
+  echoflowMainFree?: EchoFlowMainFreeSource
   id: string
   name: string
   baseUrl: string
@@ -459,6 +463,53 @@ export class ProviderService {
     await this.saveEchoFlowProvider(index, existing, provider, signal)
   }
 
+  async configureEchoFlowMainFree(
+    source: EchoFlowMainFreeSource,
+    main: string,
+    signal: AbortSignal,
+    displayName: string,
+  ): Promise<string> {
+    const index = await this.readIndex()
+    const existing = index.providers.find(provider =>
+      provider.credentialSource?.kind === source.kind &&
+      provider.credentialSource.tokenId === source.tokenId &&
+      provider.credentialSource.accountId === source.accountId)
+    if (existing && !main) main = existing.models.main
+    const provider: SavedProvider = {
+      ...existing,
+      id: existing?.id ?? crypto.randomUUID(),
+      name: displayName,
+      presetId: 'echoflowai',
+      baseUrl: ECHOFLOW_MAIN_FREE_BASE_URL,
+      apiKey: '',
+      authStrategy: 'auth_token',
+      apiFormat: 'openai_chat',
+      runtimeKind: 'anthropic_compatible',
+      models: { main, sonnet: main, opus: main, haiku: main },
+      credentialSource: source,
+    }
+    await this.saveEchoFlowProvider(index, existing, provider, signal)
+    return provider.id
+  }
+
+  async updateEchoFlowAccountTokenKey(
+    endpoint: 'main' | 'dedicated',
+    tokenId: string,
+    accountId: string,
+    apiKey: string,
+  ): Promise<void> {
+    const index = await this.readIndex()
+    const linked = index.providers.filter(provider => {
+      const source = provider.credentialSource
+      return source?.kind === 'echoflow-token' && source.personal !== true &&
+        source.endpoint === endpoint && source.tokenId === tokenId && source.accountId === accountId
+    })
+    if (!linked.length) return
+    for (const provider of linked) provider.apiKey = apiKey
+    await this.writeIndex(index)
+    for (const provider of linked) revokeProcessProxies(provider.id)
+  }
+
   async configureEchoFlowKey(input: CreateProviderInput, signal: AbortSignal) {
     const source = input.credentialSource
     if (!source) throw ApiError.badRequest('Missing credential source')
@@ -553,6 +604,9 @@ export class ProviderService {
     if (!existing) throw ApiError.notFound(`Provider not found: ${id}`)
     if (existing.credentialSource?.kind === 'echoflowsihub-app-oauth') {
       throw ApiError.badRequest('Manage EchoFlow SiHub through account authorization')
+    }
+    if (existing.credentialSource?.kind === 'echoflow-main-free') {
+      throw ApiError.badRequest('Manage this provider through the main-station free-tier controls')
     }
     const imageGeneration = input.imageGeneration
       ? normalizeImageGeneration({
@@ -1004,6 +1058,10 @@ export class ProviderService {
     }
 
     const provider = index.providers.find(p => p.id === id)
+    if (provider?.credentialSource?.kind === 'echoflow-main-free') {
+      const hasAuth = provider.credentialSource.freeModels.length > 0 && await echoFlowMainFreeService.hasLocalCredential(provider.credentialSource.accountId)
+      return { hasAuth, source: hasAuth ? provider.credentialSource.kind : 'none', activeProvider: provider.name }
+    }
     if (provider?.credentialSource?.kind === 'echoflowsihub-app-oauth') {
       const hasAuth = provider.credentialSource.models.length > 0 && Boolean(await echoFlowSiHubOAuthService.accessToken(provider.credentialSource))
       return { hasAuth, source: hasAuth ? provider.credentialSource.kind : 'none', activeProvider: provider.name }
@@ -1055,6 +1113,16 @@ export class ProviderService {
   // --- Proxy support ---
 
   private toProxyConfig(provider: SavedProvider): ProxyProvider | null {
+    if (provider.credentialSource?.kind === 'echoflow-main-free') {
+      const parsed = EchoFlowMainFreeSourceSchema.safeParse(provider.credentialSource)
+      if (!parsed.success || provider.presetId !== 'echoflowai') return null
+      return {
+        id: provider.id, name: provider.name, echoflowMainFree: parsed.data,
+        baseUrl: ECHOFLOW_MAIN_FREE_BASE_URL, apiKey: '', apiFormat: 'openai_chat',
+        authStrategy: 'auth_token' as const, supportsNestedToolResultMedia: true,
+        modelApiFormats: [], upstreamHeaders: {},
+      }
+    }
     if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth') {
       const parsed = EchoFlowSiHubSourceSchema.safeParse(provider.credentialSource)
       if (!parsed.success || provider.baseUrl !== ECHOFLOWSIHUB_OAUTH.issuer || provider.presetId !== 'echoflowsihub') return null
@@ -1132,7 +1200,7 @@ export class ProviderService {
     const provider = await this.getProvider(id)
     const baseUrl = provider.baseUrl
     const modelId = overrides?.modelId || provider.models.main
-    if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth') {
+    if (provider.credentialSource?.kind === 'echoflowsihub-app-oauth' || provider.credentialSource?.kind === 'echoflow-main-free') {
       const { providerTextCompletion } = await import('./providerTextCompletion.js')
       const start = Date.now()
       const result = await providerTextCompletion({ provider, modelId, system: '', user: 'Say "ok".', maxTokens: 64 })

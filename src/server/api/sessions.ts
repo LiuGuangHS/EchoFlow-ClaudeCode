@@ -36,11 +36,26 @@ import { emitSessionTurnEvent } from '../services/sessionTurnEvents.js'
  */
 
 import * as path from 'node:path'
+import * as os from 'node:os'
 import { handleSideQuestionRoute } from './sideQuestions.js'
 import { handlePromptHistory } from './promptHistory.js'
 import { handleOptimizeDraft } from './sessionPrompts.js'
 import { sessionService } from '../services/sessionService.js'
-import { loadRenderedToolImage } from '../services/toolImageMedia.js'
+import {
+  loadRenderedSessionMediaImage,
+  loadRenderedToolImage,
+  sessionMediaImageMimeType,
+  transcriptMentionsAnyPath,
+} from '../services/toolImageMedia.js'
+import { expandTilde } from '../../utils/permissions/pathValidation.js'
+import { activeStorageRoot, resolveRelocatedAttachmentPath } from '../../utils/storageRelocations.js'
+import {
+  canonicalizeFilesystemAccessPath,
+  isWithinRegisteredFilesystemRoot,
+} from '../services/filesystemAccessRoots.js'
+import { canonicalizeExistingFilesystemPath } from '../services/filesystemPathSecurity.js'
+import { isSameOrInsidePathForPlatform, normalizeDriveRootPathForPlatform } from '../services/windowsDrivePath.js'
+import { isAllowedFilesystemPath } from './filesystem.js'
 import { projectSessionBackgroundActivity, readSessionBackgroundTaskOutputFromTranscript } from '../services/sessionBackgroundActivity.js'
 import { getMobileSessionActivity } from '../services/mobileSessionActivityRuntime.js'
 import { getPowerActivitySnapshot } from '../services/powerActivityRuntime.js'
@@ -282,6 +297,17 @@ export async function handleSessionsApi(
       }
       if (segments.length !== 6) throw ApiError.notFound('Tool image not found')
       return await getToolImage(sessionId, segments[4], segments[5], url)
+    }
+
+    if (subResource === 'media-image') {
+      if (req.method !== 'GET') {
+        return Response.json(
+          { error: 'METHOD_NOT_ALLOWED', message: `Method ${req.method} not allowed` },
+          { status: 405 }
+        )
+      }
+      if (segments.length !== 4) throw ApiError.notFound('Media image not found')
+      return await getSessionMediaImage(sessionId, url)
     }
 
     if (subResource === 'history-recovery' && req.method === 'GET') {
@@ -680,6 +706,160 @@ async function getToolImage(sessionId: string, rawToolUseId: string | undefined,
       'Content-Length': String(image.bytes.length),
       // A tool result never changes once recorded.
       'Cache-Control': 'private, max-age=86400',
+      'X-Content-Type-Options': 'nosniff',
+    },
+  })
+}
+
+const MAX_MEDIA_IMAGE_PATH_LENGTH = 4096
+
+/** Normalize a local image path from Markdown; rejects remote schemes, UNC shares and control chars. */
+export function normalizeSessionMediaImagePath(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_MEDIA_IMAGE_PATH_LENGTH || /[\x00-\x1f\x7f]/.test(trimmed)) {
+    return null
+  }
+  let candidate = trimmed
+  if (/^file:\/\//i.test(candidate)) {
+    let parsed: URL
+    try {
+      parsed = new URL(candidate.replaceAll(' ', '%20'))
+    } catch {
+      return null
+    }
+    if (parsed.protocol !== 'file:') return null
+    if (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost') return null
+    try {
+      candidate = decodeURIComponent(parsed.pathname)
+    } catch {
+      return null
+    }
+  } else {
+    if (!/^[A-Za-z]:[\\/]/.test(candidate) && /^[a-z][a-z0-9+.-]*:/i.test(candidate)) {
+      return null
+    }
+    if (candidate.startsWith('//') || candidate.startsWith('\\\\')) return null
+    // `url.searchParams.get('path')` already decoded once; preserve literal `%` in filenames.
+    candidate = candidate.split('#')[0]!.split('?')[0]!
+  }
+  if (!candidate || candidate.startsWith('//') || /^\/?\\\\/.test(candidate)) return null
+  candidate = candidate.replace(/^\/(?=[A-Za-z]:[\\/])/, '')
+  return candidate || null
+}
+
+function encodePathSegmentsForUri(localPath: string): string {
+  return localPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .map(segment => (!segment || /^[A-Za-z]:$/.test(segment) ? segment : encodeURIComponent(segment)))
+    .join('/')
+}
+
+function transcriptPathNeedles(canonicalPath: string, normalized: string, rawPath: string, tildeAlias: string): string[] {
+  const candidates = new Set<string>()
+  const add = (value: string) => {
+    if (!value) return
+    candidates.add(value)
+    const jsonEscaped = JSON.stringify(value).slice(1, -1)
+    if (jsonEscaped && jsonEscaped !== value) candidates.add(jsonEscaped)
+    const forward = value.replace(/\\/g, '/')
+    if (forward !== value) candidates.add(forward)
+    const uriEncoded = encodePathSegmentsForUri(value)
+    if (uriEncoded && uriEncoded !== value) candidates.add(uriEncoded)
+  }
+  add(canonicalPath)
+  add(normalized)
+  add(rawPath.trim())
+  add(tildeAlias)
+  return [...candidates]
+}
+
+function isWithinCanonicalRoot(targetPath: string, rootPath: string | null | undefined): boolean {
+  if (!rootPath) return false
+  return isSameOrInsidePathForPlatform(targetPath, canonicalizeFilesystemAccessPath(rootPath))
+}
+
+async function getSessionMediaImage(sessionId: string, url: URL): Promise<Response> {
+  const rawPath = url.searchParams.get('path') ?? ''
+  const variant = url.searchParams.get('variant') ?? 'thumb'
+  if (variant !== 'thumb' && variant !== 'full') {
+    throw ApiError.badRequest('Invalid media image variant')
+  }
+  const normalized = normalizeSessionMediaImagePath(rawPath)
+  if (!normalized) throw ApiError.badRequest('Invalid media image path')
+  if (!sessionMediaImageMimeType(normalized)) {
+    throw ApiError.badRequest('Unsupported media image type')
+  }
+
+  const [liveWorkDir, sessionFile, summary] = await Promise.all([
+    Promise.resolve(conversationService.getSessionWorkDir(sessionId)),
+    sessionService.findSessionFile(sessionId),
+    sessionService.getSessionSummary(sessionId),
+  ])
+  const workDir = liveWorkDir || summary?.workDir || await sessionService.getSessionWorkDir(sessionId)
+  const projectRoot = summary?.projectRoot ?? null
+  if (!workDir && !sessionFile && !summary) {
+    throw ApiError.notFound(`Session not found: ${sessionId}`)
+  }
+
+  const expanded = normalizeDriveRootPathForPlatform(expandTilde(normalized))
+  const isRelative = !path.isAbsolute(expanded)
+  if (isRelative && !workDir) {
+    throw new ApiError(403, 'Access denied: relative media image requires session workDir', 'FORBIDDEN')
+  }
+  const resolved = isRelative
+    ? path.resolve(workDir!, expanded)
+    : resolveRelocatedAttachmentPath(path.resolve(expanded))
+  const canonicalPath = await canonicalizeExistingFilesystemPath(resolved)
+  if (!canonicalPath) throw ApiError.notFound('Media image not found')
+  if (!sessionMediaImageMimeType(canonicalPath)) {
+    throw ApiError.badRequest('Unsupported media image type')
+  }
+
+  const inWorkDir = isWithinCanonicalRoot(canonicalPath, workDir)
+  const inProjectRoot = isWithinCanonicalRoot(canonicalPath, projectRoot)
+  if (isRelative && !inWorkDir) {
+    throw new ApiError(403, 'Access denied: relative media image escapes session workDir', 'FORBIDDEN')
+  }
+
+  if (!inWorkDir && !inProjectRoot) {
+    if (!isAllowedFilesystemPath(canonicalPath)) {
+      throw new ApiError(403, 'Access denied: media image outside allowed directory', 'FORBIDDEN')
+    }
+    const geminiHome = process.env.GEMINI_HOME || path.join(os.homedir(), '.gemini')
+    const brainRoots = ['antigravity-cli', 'antigravity'].map(product => path.join(geminiHome, product, 'brain'))
+    const storageRoot = activeStorageRoot()
+    const tmpRoots = [os.tmpdir(), '/tmp', ...(process.platform === 'darwin' ? ['/private/tmp'] : [])]
+    const inTrustedMediaRoot =
+      brainRoots.some(root => isWithinCanonicalRoot(canonicalPath, root)) ||
+      isWithinCanonicalRoot(canonicalPath, storageRoot) ||
+      tmpRoots.some(root => isWithinCanonicalRoot(canonicalPath, root)) ||
+      isWithinRegisteredFilesystemRoot(canonicalPath)
+
+    if (!inTrustedMediaRoot) {
+      const home = os.homedir()
+      const tildeAlias = home && canonicalPath.startsWith(`${home}${path.sep}`)
+        ? `~/${canonicalPath.slice(home.length + 1).replace(/\\/g, '/')}`
+        : ''
+      const referenced = sessionFile?.filePath
+        ? await transcriptMentionsAnyPath(
+            sessionFile.filePath,
+            transcriptPathNeedles(canonicalPath, normalized, rawPath, tildeAlias),
+          )
+        : false
+      if (!referenced) {
+        throw new ApiError(403, 'Access denied: media image not owned by session', 'FORBIDDEN')
+      }
+    }
+  }
+
+  const image = await loadRenderedSessionMediaImage(canonicalPath, variant)
+  if (!image) throw ApiError.notFound('Media image not found')
+  return new Response(new Uint8Array(image.bytes), {
+    headers: {
+      'Content-Type': image.mediaType,
+      'Content-Length': String(image.bytes.length),
+      'Cache-Control': 'private, no-cache',
       'X-Content-Type-Options': 'nosniff',
     },
   })
@@ -1634,8 +1814,21 @@ function chooseRicherUsage(
     : currentUsage
 }
 
-function sameResolvedPath(left: string | null | undefined, right: string | null | undefined): boolean {
+function isWindowsPathLike(filePath: string): boolean {
+  return /^[a-zA-Z]:(?:[\\/]|$)/.test(filePath) || /^[\\/]{2}[^\\/]/.test(filePath)
+}
+
+export function sameResolvedPath(
+  left: string | null | undefined,
+  right: string | null | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
   if (!left || !right) return false
+  if (platform === 'win32' || (isWindowsPathLike(left) && isWindowsPathLike(right))) {
+    const normalizedLeft = path.win32.resolve(normalizeDriveRootPathForPlatform(left, 'win32')).toLowerCase()
+    const normalizedRight = path.win32.resolve(normalizeDriveRootPathForPlatform(right, 'win32')).toLowerCase()
+    return normalizedLeft === normalizedRight
+  }
   return path.resolve(left) === path.resolve(right)
 }
 
@@ -1731,6 +1924,7 @@ async function getGitInfo(sessionId: string): Promise<Response> {
   // Fast check: if workDir is not inside a git repo, skip spawning git commands.
   // findGitRoot uses fs.stat traversal with LRU cache (<5ms), avoiding 3 slow git
   // spawns on non-git directories (each can take seconds as git searches upward).
+  findGitRoot.cache.delete(workDir)
   const gitRoot = findGitRoot(workDir)
   if (!gitRoot) {
     const dirName = repoNameFromWorkDir(workDir)

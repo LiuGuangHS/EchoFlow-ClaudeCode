@@ -214,6 +214,25 @@ describe('teamStore incremental transcript polling', () => {
     }
   })
 
+  it('keeps a restarting roster activity separate from working and stopped', async () => {
+    const snapshot = workbench('v1', 'in_progress')
+    getWorkbenchMock.mockResolvedValueOnce(snapshot)
+    await useTeamStore.getState().fetchWorkbench('team-workbench')
+    const worker = () => useTeamStore.getState().workbenchesBySession['lead-session']!.snapshots.at(-1)?.team.members[1]
+    expect(worker()?.activity).toBeUndefined()
+
+    useTeamStore.getState().handleTeamUpdate('team-workbench', [{
+      agentId: 'worker@team-workbench', role: 'worker', status: 'running', activity: 'restarting',
+    }])
+    expect(worker()).toMatchObject({ status: 'running', activity: 'restarting' })
+
+    // A watcher that cannot tell any more must not leave the stale marker.
+    useTeamStore.getState().handleTeamUpdate('team-workbench', [
+      { agentId: 'worker@team-workbench', role: 'worker', status: 'running', activity: 'idle' },
+    ])
+    expect(worker()?.activity).toBe('idle')
+  })
+
   it('consumes one durable echo for only one repeated pending message', () => {
     const existing = [
       userMessage('pending-1', 'repeat this', 1_000, true),

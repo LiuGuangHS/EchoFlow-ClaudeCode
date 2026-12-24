@@ -235,10 +235,24 @@ describe('Telegram command controller helpers', () => {
       page: 0,
       expiresAt: Date.now() + 1000,
     })
-    expect(view.text).toContain('1. Model')
+    expect(view.text).toBe('Pick\n\n1. Model')
     expect(view.replyMarkup.inline_keyboard[0][0]).toEqual({
       text: 'Model',
       callback_data: 'tgsel:model:pick:0',
+    })
+
+    const viewWithFooter = renderSelectionView({
+      kind: 'resume_project',
+      title: '选择要恢复的项目：',
+      items: [{ label: 'repo (main)', value: '/work/repo', description: '/work/repo · 2 个会话' }],
+      page: 0,
+      footer: '\n\n另有 2 个项目在当前 IM 访问范围外，已隐藏。',
+      expiresAt: Date.now() + 1000,
+    })
+    expect(viewWithFooter.text).toEndWith('\n\n另有 2 个项目在当前 IM 访问范围外，已隐藏。')
+    expect(viewWithFooter.replyMarkup.inline_keyboard[0][0]).toEqual({
+      text: 'repo (main)',
+      callback_data: 'tgsel:resume_project:pick:0',
     })
   })
 
@@ -631,6 +645,66 @@ describe('Telegram command controller helpers', () => {
       .toBeGreaterThan(bridgeEvents.indexOf('connect:42:session-123456789'))
     expect(deps.httpClient.sessionExists).toHaveBeenCalledWith('session-123456789')
     expect(sessionCallback.edits[0]).toContain('已恢复会话')
+  })
+
+  it('appends the out-of-scope footer to Telegram /resume mixed project pickers across pagination', async () => {
+    const projects = Array.from({ length: 10 }, (_, index) => ({
+      projectName: `repo-${index + 1}`,
+      realPath: index === 0 ? '/work/repo' : `/work/repo-${index + 1}`,
+      branch: 'main',
+      sessionCount: index + 1,
+    }))
+    const { controller, deps, sent } = createController()
+
+    await controller.handleResumeCommand(createCommandContext().ctx)
+    expect(sent.at(-1)?.text).toContain('选择要恢复的项目：')
+    expect(sent.at(-1)?.text).not.toContain('当前 IM 访问范围外')
+
+    deps.httpClient.listRecentProjectsWithScope = mock(async () => ({ projects, filteredCount: 2 }))
+    await controller.handleResumeCommand(createCommandContext().ctx)
+    const firstPage = sent.at(-1)!
+    expect(firstPage.text).toContain('1. repo-1 (main)')
+    expect(firstPage.text).toContain('第 1/2 页')
+    expect(firstPage.text).toContain('另有 2 个项目在当前 IM 访问范围外，已隐藏。')
+    const firstKeyboard = (firstPage.options as { reply_markup: { inline_keyboard: unknown[][] } }).reply_markup.inline_keyboard
+    expect(firstKeyboard[0]).toEqual([{ text: 'repo-1 (main)', callback_data: 'tgsel:resume_project:pick:0' }])
+    expect(firstKeyboard.at(-1)).toEqual([
+      { text: '1/2', callback_data: 'tgsel:resume_project:noop:0' },
+      { text: 'Next', callback_data: 'tgsel:resume_project:page:1' },
+    ])
+
+    const nextPage = createCommandContext()
+    await controller.handleSelectionCallback(nextPage.ctx, {
+      kind: 'resume_project',
+      action: 'page',
+      index: 1,
+    })
+    expect(nextPage.edits[0]).toContain('1. repo-9 (main)')
+    expect(nextPage.edits[0]).toContain('第 2/2 页')
+    expect(nextPage.edits[0]).toContain('另有 2 个项目在当前 IM 访问范围外，已隐藏。')
+
+    const prevPage = createCommandContext()
+    await controller.handleSelectionCallback(prevPage.ctx, {
+      kind: 'resume_project',
+      action: 'page',
+      index: 0,
+    })
+    expect(prevPage.edits[0]).toContain('1. repo-1 (main)')
+    expect(prevPage.edits[0]).toContain('另有 2 个项目在当前 IM 访问范围外，已隐藏。')
+
+    const pickProject = createCommandContext()
+    await controller.handleSelectionCallback(pickProject.ctx, {
+      kind: 'resume_project',
+      action: 'pick',
+      index: 0,
+    })
+    expect(pickProject.edits[0]).toContain('选择要恢复的会话')
+    expect(pickProject.edits[0]).not.toContain('当前 IM 访问范围外')
+
+    deps.httpClient.listRecentProjectsWithScope = mock(async () => ({ projects: [], filteredCount: 3 }))
+    await controller.handleResumeCommand(createCommandContext().ctx)
+    expect(sent.at(-1)?.text).toContain('最近项目全部在当前 IM 访问范围外')
+    expect(sent.at(-1)?.text).not.toContain('另有 3 个项目')
   })
 
   it('keeps the current binding when a selected historical session has been deleted', async () => {

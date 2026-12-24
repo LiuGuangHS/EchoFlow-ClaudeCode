@@ -48,6 +48,9 @@ async function jsonBody(req: Request): Promise<unknown> {
 export async function handleSessionCollaborationApi(req: Request, action: string, callerSessionId: string, service: SessionCollaborationService): Promise<Response> {
   try {
     if (req.method !== 'POST') return Response.json({ error: 'METHOD_NOT_ALLOWED' }, { status: 405 })
+    // Every tool action is scoped to the authenticated caller: its own root group,
+    // sessions the human explicitly referenced, and peers it already talks with.
+    const scope = { callerSessionId }
     let body: Record<string, unknown>
     try {
       const value = await req.json()
@@ -55,11 +58,11 @@ export async function handleSessionCollaborationApi(req: Request, action: string
       body = value
     } catch { throw ApiError.badRequest('A JSON object is required') }
     switch (action) {
-      case 'list': return Response.json(await service.list({ query: stringField(body, 'query'), limit: numberField(body, 'limit'), offset: numberField(body, 'offset'), signal: req.signal }))
+      case 'list': return Response.json(await service.list({ query: stringField(body, 'query'), limit: numberField(body, 'limit'), offset: numberField(body, 'offset'), signal: req.signal }, scope))
       case 'read': return Response.json(await service.read(stringField(body, 'sessionId', true)!, {
         cursor: stringField(body, 'cursor'), limit: numberField(body, 'limit'), signal: req.signal,
         includeOutputs: body.includeOutputs === true, maxOutputCharsPerItem: numberField(body, 'maxOutputCharsPerItem'),
-      }))
+      }, scope))
       case 'models': return Response.json({ models: await service.getModels() })
       case 'create':
       case 'create-batch': {
@@ -69,11 +72,11 @@ export async function handleSessionCollaborationApi(req: Request, action: string
         const batch = await service.propose(callerSessionId, input)
         return Response.json({ ...batch, requiresReview: batch.state === 'review' || batch.state === 'failed' })
       }
-      case 'send': return Response.json(await service.send(callerSessionId, stringField(body, 'targetSessionId', true)!, stringField(body, 'content', true)!, stringField(body, 'messageId')))
+      case 'send': return Response.json(await service.send(callerSessionId, stringField(body, 'targetSessionId', true)!, stringField(body, 'content', true)!, stringField(body, 'messageId'), scope))
       case 'wait': {
         if (body.sessionIds !== undefined && (!Array.isArray(body.sessionIds) || body.sessionIds.length > 8 || body.sessionIds.some(id => typeof id !== 'string' || !id))) throw ApiError.badRequest('sessionIds must contain at most eight session ids')
         const revision = numberField(body, 'afterRevision') ?? (await service.status()).revision
-        return Response.json(await service.wait(revision, body.sessionIds as string[] | undefined, numberField(body, 'timeoutMs'), req.signal, callerSessionId))
+        return Response.json(await service.wait(revision, body.sessionIds as string[] | undefined, numberField(body, 'timeoutMs'), req.signal, callerSessionId, scope))
       }
       default: throw ApiError.notFound('Unknown session collaboration action')
     }

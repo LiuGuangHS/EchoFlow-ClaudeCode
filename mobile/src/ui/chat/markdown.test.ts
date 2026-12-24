@@ -3,6 +3,7 @@ import {
   fitColumnWidths,
   MARKDOWN_LIMIT,
   naturalColumnWidths,
+  sessionMediaImageUrl,
   markdownTarget,
   parseInline,
   parseMarkdown,
@@ -15,6 +16,25 @@ import {
 import { fileChange } from './changes'
 
 describe('chat markdown', () => {
+  test('local Markdown image sources become session media-image URLs; remote, UNC and template paths are refused', () => {
+    const expected = (path: string) => `/api/sessions/s%231/media-image?path=${encodeURIComponent(path)}`
+    for (const [src, path] of [
+      ['/home/dev/shots/a b.png', '/home/dev/shots/a b.png'],
+      ['~/shots/a%20b.png', '~/shots/a b.png'],
+      ['file:///home/dev/shots/a%20b.png#x', '/home/dev/shots/a b.png'],
+      ['file://localhost/C:/dev/shots/a.png', 'C:/dev/shots/a.png'],
+      ['C:\\dev\\shots\\a.png', 'C:\\dev\\shots\\a.png'],
+      ['assets/100%_pass.png', 'assets/100%_pass.png'],
+    ] as const) {
+      expect(sessionMediaImageUrl('s#1', src)).toBe(expected(path))
+    }
+    for (const src of ['https://example.org/a.png', 'data:image/png;base64,aa', '//share/a.png', '\\\\share\\a.png',
+      'shots/*.png', 'a.svg', 'file:///etc/a.png%00', 'javascript:alert(1)']) {
+      expect(sessionMediaImageUrl('s', src)).toBeNull()
+    }
+    expect(sessionMediaImageUrl(undefined, '/a.png')).toBeNull()
+  })
+
   test('image and link targets preserve spaces and parentheses, and skip code and escaped labels', () => {
     expect(parseInline('![图](<fig 1.png>) [文件](src/demo.ts#L2)')).toEqual([
       { type: 'image', text: '图', href: 'fig 1.png' },

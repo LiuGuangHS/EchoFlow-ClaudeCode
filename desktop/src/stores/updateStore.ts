@@ -123,6 +123,10 @@ function getUpdateHost(): DesktopHost | null {
   return host.capabilities.updates ? host : null
 }
 
+function isDownloadInFlight(proxyKey: string | null) {
+  return !!downloadPromise && !!pendingUpdate && !pendingUpdateDownloaded && downloadingProxyKey === proxyKey
+}
+
 async function setPendingUpdate(next: DesktopUpdate | null, proxyKey: string | null) {
   const previous = pendingUpdate
   pendingUpdate = next
@@ -262,6 +266,15 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     const host = getUpdateHost()
     if (!host) return null
     if (silent && !useSettingsStore.getState().autoUpdateEnabled) return null
+    const updateProxyKey = getUpdateProxyKey()
+    // A running download owns the pending update. Foreground and background
+    // checks alike must not reset the selection or the progress UI.
+    if (isDownloadInFlight(updateProxyKey)) {
+      if (get().status !== 'downloading') {
+        set((state) => ({ ...state, status: 'downloading', error: null }))
+      }
+      return pendingUpdate
+    }
     // Background checks are best-effort: never interrupt an active download,
     // install, or relaunch, and never run more often than every five minutes.
     if (background) {
@@ -273,7 +286,6 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
         return pendingUpdate
       }
     }
-    if (downloadPromise && get().status === 'downloading' && pendingUpdate) return pendingUpdate
     clearRelaunchWatchdog()
 
     set((state) => ({
@@ -283,8 +295,17 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     }))
 
     try {
-      const updateProxyKey = getUpdateProxyKey()
       const update = await host.updates.check(getUpdateCheckOptions())
+
+      // A download that started while this check was in flight keeps its wrapper
+      // and progress. Closing it would abort the transfer and reset the bar.
+      if (isDownloadInFlight(updateProxyKey)) {
+        if (update && update !== pendingUpdate) await closeIgnoredUpdate(update)
+        if (get().status !== 'downloading') {
+          set((state) => ({ ...state, status: 'downloading', error: null }))
+        }
+        return pendingUpdate
+      }
 
       if (update && !isUpdateNewerThanCurrent(update.version, await getCurrentAppVersion(host))) {
         await closeIgnoredUpdate(update)
@@ -351,6 +372,13 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
       }
       return update
     } catch (error) {
+      // A download that started while this check was in flight keeps its state.
+      if (isDownloadInFlight(updateProxyKey)) {
+        if (get().status !== 'downloading') {
+          set((state) => ({ ...state, status: 'downloading' }))
+        }
+        return pendingUpdate
+      }
       // Electron clears its selection before checking, including on failure.
       await setPendingUpdate(null, null)
       set({ shouldPrompt: false, progressPercent: 0, downloadedBytes: 0, totalBytes: null })
@@ -470,7 +498,8 @@ export const useUpdateStore = create<UpdateStore>((set, get) => ({
     try {
       await downloadPromise
     } catch (error) {
-      if (pendingUpdate === downloadingUpdate) {
+      // A newer download may already own the UI; never overwrite it with this failure.
+      if (pendingUpdate === downloadingUpdate && downloadPromise === activeDownload) {
         set((state) => ({
           ...state,
           status: 'available',

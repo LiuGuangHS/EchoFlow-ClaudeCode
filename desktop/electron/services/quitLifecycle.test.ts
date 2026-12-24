@@ -39,6 +39,7 @@ function quitFixture(failingStep?: string, rejectServer = false, rejectPublicAcc
     idlePowerService: { dispose: cleanup('idlePower') },
     mainWindow: {}, saveWindowState: cleanup('window'),
     trayController: { dispose: cleanup('tray') },
+    remoteHosts: null,
     terminalService: { killAll: cleanup('terminal') },
     antigravityCli: { dispose: cleanup('antigravity') },
     previewService: { close: cleanup('preview') },
@@ -58,6 +59,8 @@ function quitFixture(failingStep?: string, rejectServer = false, rejectPublicAcc
       cleanup('server')()
       return { stopAllAndWait: () => serverDone }
     },
+    killOrphanSidecars: () => 0,
+    unpackedRoot: () => '/fixture/desktop',
     console: { error: vi.fn() },
   }
   runInNewContext(source.slice(start), context)

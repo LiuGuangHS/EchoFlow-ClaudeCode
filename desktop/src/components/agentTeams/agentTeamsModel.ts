@@ -281,7 +281,7 @@ export function resolveTeamMemberIdentity(
   return { member, isLead }
 }
 
-export type MemberWorkState = 'working' | 'idle' | 'retrying' | 'stopped' | 'exited' | 'error'
+export type MemberWorkState = 'working' | 'idle' | 'retrying' | 'restarting' | 'stopped' | 'exited' | 'error'
 
 /**
  * What the member itself is doing, which is never what its tasks say. A task
@@ -308,6 +308,9 @@ export function getMemberWorkState(
   // A live turn outranks the failure record: the runtime keeps the reason the
   // previous turn failed until the turn a message started succeeds.
   if (member.activity === 'active') return 'working'
+  // The runtime is bringing the process back; it is not working yet and needs
+  // nothing from the user, so it is neither stalled nor shown as working.
+  if (member.activity === 'restarting') return 'restarting'
   // With its process gone, a scheduled retry will never fire and the failure
   // only explains why it stopped; a message is what restarts it.
   if (member.activity === 'stopped') return 'stopped'

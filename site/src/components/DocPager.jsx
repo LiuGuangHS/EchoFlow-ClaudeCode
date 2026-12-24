@@ -1,4 +1,5 @@
 import { toSiteHref } from '../content/docs'
+import { ArrowLeft, ArrowRight } from 'lucide-react'
 
 const copy = {
   zh: { label: '上一篇 / 下一篇', next: '下一篇', previous: '上一篇' },
@@ -19,7 +20,11 @@ export function DocPager({ locale = 'zh', next, onNavigate, previous }) {
         onNavigate(doc.route)
       }}
     >
-      <span className="doc-pager__dir">{direction === 'next' ? c.next : c.previous}</span>
+      <span className="doc-pager__dir">
+        {direction === 'previous' && <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" />}
+        {direction === 'next' ? c.next : c.previous}
+        {direction === 'next' && <ArrowRight size={14} strokeWidth={1.75} aria-hidden="true" />}
+      </span>
       <span className="doc-pager__title">{doc.label}</span>
       {doc.section && <span className="doc-pager__section">{doc.section}</span>}
     </a>

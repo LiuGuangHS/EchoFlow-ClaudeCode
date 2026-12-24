@@ -62,8 +62,10 @@ import { powerActivityClock } from './powerActivityClock.js'
  * `stopped`: a process-backed member whose process is not running (the user's
  * Stop, a crash, a closed lead). It keeps its conversation and a message
  * restarts it, unlike `exited`, which means it left the team.
+ * `restarting`: the runtime is bringing that process back, but it is not up
+ * yet. Nothing the user does is needed.
  */
-export type TeamMemberActivity = 'active' | 'idle' | 'exited' | 'stopped' | 'unknown'
+export type TeamMemberActivity = 'active' | 'idle' | 'exited' | 'stopped' | 'restarting' | 'unknown'
 
 export type TeamMember = {
   agentId: string
@@ -335,7 +337,9 @@ function memberArchiveIdentity(member: TeamMember): string {
 function durableRoster(team: TeamDetail) {
   // A transcript mtime crossing the idle threshold changes the live view only.
   const members = team.members.map(({ activity, ...member }) =>
-    activity === 'active' || activity === 'idle' || activity === 'unknown' ? member : { ...member, activity })
+    activity === 'active' || activity === 'idle' || activity === 'restarting' || activity === 'unknown'
+      ? member
+      : { ...member, activity })
   return { ...team, members }
 }
 
@@ -1517,6 +1521,7 @@ type TeamFileRaw = {
     lastError?: string
     autoRetry?: { attempt: number; max: number; nextAt: number }
     mode?: string
+    restarting?: boolean
   }>
 }
 
@@ -1755,7 +1760,11 @@ export class TeamService {
         color: m.color,
         backendType: m.backendType,
         status: failure.lastError && !failure.autoRetry ? 'failed' : this.deriveStatus(m.isActive),
-        activity: m.terminated === true ? 'stopped' : this.deriveActivity(m.isActive, lastWrites.get(m.name), now),
+        activity: m.terminated === true
+          ? 'stopped'
+          : m.restarting === true
+            ? 'restarting'
+            : this.deriveActivity(m.isActive, lastWrites.get(m.name), now),
         ...failure,
         joinedAt: m.joinedAt,
         cwd: m.cwd,

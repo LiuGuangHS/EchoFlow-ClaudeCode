@@ -1403,7 +1403,7 @@ export async function consumeEngineTurn(
       output.consume(event)
     }
     if (!current()) return
-    const { title, completed, reply } = await output.finish(false)
+    const { title, completed, reply, timing } = await output.finish(false)
     if (!current()) return
     await publishRuntimeTitle(host, sessionId, owner, title)
     if ((!visible && completed) || !current()) return
@@ -1411,7 +1411,7 @@ export async function consumeEngineTurn(
     settleSessionChatActivity(sessionId, result)
     emitSessionTurnEvent({ type: 'output', sessionId, message: result })
     sendToSession(sessionId, completed
-      ? { type: 'message_complete', usage: translateCliUsage(undefined), usageScope: 'unavailable' }
+      ? { type: 'message_complete', usage: translateCliUsage(undefined), usageScope: 'unavailable', ...(timing ? { timing } : {}) }
       : output.error)
   } catch {
     if (visible && current()) sendToSession(sessionId, runtimeIncomplete)
@@ -1457,6 +1457,8 @@ async function runBoundRuntimeTurn(
   if (!isCurrentRuntime(host, sessionId, owner)) throw ApiError.conflict('Runtime changed during input preparation')
   const history = !isSideChatId(sessionId) && sessionService.shouldPersistSession()
     ? await startRuntimeFileHistory(sessionId, workDir, uuid) : undefined
+  const binding = (await sessionService.getSessionLaunchInfo(sessionId))?.executionBinding
+  const isAgyCompact = binding?.engineId === 'antigravity' && /^\/compact(?:\s+|$)/i.test(message.content.trim())
   let keepFiles = false
   // A crashed process may leave confirmed tool starts without terminal frames.
   let exitedInstallation: string | undefined
@@ -1471,7 +1473,7 @@ async function runBoundRuntimeTurn(
   let reply = ''
   try {
     if (!canSubmit()) return
-    const inherited = await sessionService.appendRuntimeMessage(sessionId, owner, {
+    const inherited = isAgyCompact ? undefined : await sessionService.appendRuntimeMessage(sessionId, owner, {
       text: historyText, uuid, content,
     }, canSubmit)
     if (!canSubmit()) return
@@ -1496,10 +1498,12 @@ async function runBoundRuntimeTurn(
       }
       turn.messageSent = true
       emitSessionTurnEvent({ type: 'input-committed', sessionId })
-      sendToSession(sessionId, {
-        type: 'user_message_replay', content: message.content, messageUuid: uuid,
-        ...(message.sessionReferences?.length && { sessionReferences: message.sessionReferences }),
-      })
+      if (!isAgyCompact) {
+        sendToSession(sessionId, {
+          type: 'user_message_replay', content: message.content, messageUuid: uuid,
+          ...(message.sessionReferences?.length && { sessionReferences: message.sessionReferences }),
+        })
+      }
       for await (const event of events) {
         if (!ownsTurn()) break
         if (event.kind === 'input.steered') {
@@ -1530,7 +1534,7 @@ async function runBoundRuntimeTurn(
           binding.nativeSessionId !== owner.nativeSessionId || binding.accountFingerprint !== owner.accountFingerprint) return
     }
     const snapshot = output.hasFileOperations ? await history?.finish() : undefined
-    const saved = await output.finish(Boolean(turn.cancelled), snapshot)
+    const saved = await output.finish(Boolean(turn.cancelled), isAgyCompact ? undefined : snapshot)
     keepFiles = Boolean(saved.saved && snapshot)
     if (current()) await publishRuntimeTitle(host, sessionId, owner, saved.title)
     completed = saved.completed
@@ -1546,7 +1550,10 @@ async function runBoundRuntimeTurn(
       const result = { type: 'result', is_error: !completed, result: reply }
       settleSessionChatActivity(sessionId, result)
       emitSessionTurnEvent({ type: 'output', sessionId, message: result })
-      if (completed) sendToSession(sessionId, { type: 'message_complete', usage: translateCliUsage(undefined), usageScope: 'unavailable' })
+      if (completed) sendToSession(sessionId, {
+        type: 'message_complete', usage: translateCliUsage(undefined), usageScope: 'unavailable',
+        ...(output.timing ? { timing: output.timing } : {}),
+      })
       else sendToSession(sessionId, output.error)
     }
     const notifyIdle = ownsTurn() && (!turn.cancelled || sessionStopRequested.has(sessionId))
@@ -1650,7 +1657,10 @@ async function handleUserMessage(
     }
     const host = ws.data.runtimeHost
     if (host?.hasSession(sessionId)) {
-      const commandAllowed = !desktopSlashCommand ||
+      const binding = (await sessionService.getSessionLaunchInfo(sessionId))?.executionBinding
+      const isAgyCompact = binding?.engineId === 'antigravity' && desktopSlashCommand?.commandName === 'compact' &&
+        /^\/compact(?:\s+|$)/i.test(message.content.trim())
+      const commandAllowed = isAgyCompact || !desktopSlashCommand ||
         host.getSession(sessionId).snapshot?.commands?.some(command => command.name === desktopSlashCommand.commandName)
       if (delivery || !commandAllowed || message.ultracode) {
         throw ApiError.conflict('The bound runtime does not support this operation')
@@ -2629,18 +2639,31 @@ function sendApprovalError(ws: SessionConnection, message: Extract<ServerMessage
 function finalizePermissionResponse(
   ws: SessionConnection,
   message: Extract<ClientMessage, { type: 'permission_response' }>,
+  contentBlocks?: Record<string, unknown>[],
 ): boolean {
   const { sessionId } = ws.data
   if (!conversationService.getPendingPermissionToolName(sessionId, message.requestId)) return false
-  const resolved = conversationService.respondToPermission(
-    sessionId,
-    message.requestId,
-    message.allowed,
-    message.rule,
-    message.updatedInput,
-    message.denyMessage,
-    message.permissionUpdates,
-  )
+  const resolved = contentBlocks
+    ? conversationService.respondToPermission(
+        sessionId,
+        message.requestId,
+        message.allowed,
+        message.rule,
+        message.updatedInput,
+        message.denyMessage,
+        message.permissionUpdates,
+        false,
+        contentBlocks as Parameters<typeof conversationService.respondToPermission>[8],
+      )
+    : conversationService.respondToPermission(
+        sessionId,
+        message.requestId,
+        message.allowed,
+        message.rule,
+        message.updatedInput,
+        message.denyMessage,
+        message.permissionUpdates,
+      )
   if (resolved) {
     emitSessionTurnEvent({ type: 'output', sessionId, message: { type: 'control_response', request_id: message.requestId } })
     sendToSession(sessionId, {
@@ -2754,6 +2777,18 @@ function handlePermissionResponse(
     return
   }
   try {
+    if (Array.isArray(message.attachments) && message.attachments.length > 0) {
+      void handlePermissionResponseWithAttachments(ws, message).catch((err) => {
+        console.error(`[WS] Failed to process permission response attachments for ${sessionId}:`, err)
+        sendApprovalError(ws, {
+          type: 'error',
+          code: 'ATTACHMENT_PROCESSING_FAILED',
+          message: 'Failed to process attached images. The question is still waiting for your answer.',
+          requestId: message.requestId, permissionType: 'tool', approvalOutcome: 'rejected',
+        })
+      })
+      return
+    }
     finalizePermissionResponse(ws, message)
   } catch (err) {
     console.error(`[WS] Permission response outcome uncertain for ${sessionId}:`, err)
@@ -2763,6 +2798,19 @@ function handlePermissionResponse(
       requestId: message.requestId, permissionType: 'tool', approvalOutcome: 'uncertain',
     })
   }
+}
+
+async function handlePermissionResponseWithAttachments(
+  ws: SessionConnection,
+  message: Extract<ClientMessage, { type: 'permission_response' }>,
+): Promise<void> {
+  const { sessionId } = ws.data
+  conversationService.cancelAutoQuestionAnswer(sessionId, message.requestId)
+  const contentBlocks = await conversationService.materializePermissionAttachments(
+    sessionId,
+    message.attachments,
+  )
+  finalizePermissionResponse(ws, message, contentBlocks)
 }
 
 /**

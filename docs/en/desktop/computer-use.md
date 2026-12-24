@@ -7,7 +7,7 @@ order: 7
 
 # Computer Use
 
-Computer Use lets Claude read interface elements, take screenshots, click, and type in native notes, file managers, system settings, and other desktop apps. macOS, Windows, and Linux use native runtime components; no Python installation or virtual environment is required.
+Computer Use lets Claude read interface elements, take screenshots, click, and type in native notes, file managers, system settings, and other desktop apps. Since v0.7.7, macOS, Windows, and Linux use native runtime components; no Python installation or virtual environment is required. Earlier versions have no Linux executor. Actual availability still depends on the native component in the installed package and the status check in Settings.
 
 ## Support and background actions
 
@@ -15,7 +15,7 @@ Computer Use lets Claude read interface elements, take screenshots, click, and t
 |---|---|---|
 | macOS | macOS 14.4 or later, Accessibility and Screen Recording permissions | The native engine directs input to the target process without moving the physical pointer; you can keep working in another app |
 | Windows | Windows 10 1809 / Windows Server 2019 or later, in the signed-in user's interactive desktop | Controls that support background semantic actions can be read, clicked, and assigned values. Controls can change focus themselves. Physical input uses the real mouse or keyboard |
-| Linux | The signed-in user's graphical session and AT-SPI accessibility service; Ubuntu 24.04 or later is recommended | Supported AT-SPI actions work in the background on X11 and Wayland; physical input, capture, and window control depend on the desktop |
+| Linux | Supported since v0.7.7; the signed-in user's graphical session and AT-SPI accessibility service; Ubuntu 24.04 is the support baseline, and other distributions need the at-spi2-core dc0dc33 fix | Supported AT-SPI actions work in the background on X11 and Wayland; physical input, capture, and window control depend on the desktop |
 
 **Background actions have limits.** They do not create an isolated virtual desktop for the agent. Target apps still change; window switching, shell UI, shortcuts, and clipboard operations can affect your work. Avoid editing the same app at the same time as the agent.
 

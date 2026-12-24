@@ -237,6 +237,7 @@ function memberStateLabel(state: MemberWorkState, member: TeamMember, t: Transla
 
 function memberTone(state: MemberWorkState): Tone {
   if (state === 'working') return 'info'
+  if (state === 'restarting') return 'info'
   if (state === 'error') return 'danger'
   if (state === 'retrying') return 'warning'
   if (state === 'exited' || state === 'stopped') return 'neutral'

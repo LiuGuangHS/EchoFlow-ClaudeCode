@@ -123,6 +123,7 @@ function memberStatusColor(state: MemberWorkState): string {
 
 function memberDotColor(state: MemberWorkState): string {
   if (state === 'working') return 'var(--color-info)'
+  if (state === 'restarting') return 'var(--color-info)'
   // The raw warning accent is too light for label text, but reads as a fill.
   if (state === 'retrying') return 'var(--color-warning)'
   return memberStatusColor(state)
@@ -525,7 +526,7 @@ function MemberNode({
           : memberStateLabel(state, member, t)
   const characterClass = state === 'working'
     ? 'agent-teams-character-working'
-    : state === 'idle' || state === 'retrying'
+    : state === 'idle' || state === 'retrying' || state === 'restarting'
       ? 'agent-teams-character-idle'
       : state === 'exited'
         ? 'agent-teams-character-archived'

@@ -5720,7 +5720,8 @@ export class SessionService {
     sessionId: string,
     owner: { nativeSessionId: string; accountFingerprint?: string },
     message: { text: string; uuid: string; content?: Record<string, unknown>[] } |
-      { blocks: RuntimeTranscriptBlock[]; parentUuid?: string; usage?: RuntimeUsage; fileHistory?: FileHistorySnapshot },
+      { blocks: RuntimeTranscriptBlock[]; parentUuid?: string; usage?: RuntimeUsage; fileHistory?: FileHistorySnapshot;
+        compactBoundary?: { preTokens?: number; contextUsed?: number; contextSize?: number } },
     current?: () => boolean,
   ): Promise<string | undefined> {
     return this.withMetadataMutation(sessionId, async () => {
@@ -5756,6 +5757,35 @@ export class SessionService {
         })
         this.invalidateSessionListCache()
         return seed?.text
+      } else if (message.compactBoundary && !message.blocks.length && !message.usage) {
+        await verifyRuntimeWorkspace(sessionId, launch)
+        const compactMetadata = {
+          trigger: 'manual',
+          ...(message.compactBoundary.preTokens !== undefined && message.compactBoundary.preTokens > 0
+            ? { preTokens: message.compactBoundary.preTokens } : {}),
+          ...(message.compactBoundary.contextUsed !== undefined ? { contextUsed: message.compactBoundary.contextUsed } : {}),
+          ...(message.compactBoundary.contextSize !== undefined ? { contextSize: message.compactBoundary.contextSize } : {}),
+        }
+        const boundaryEntry = {
+          ...base, type: 'system', subtype: 'compact_boundary',
+          uuid: crypto.randomUUID(), parentUuid: message.parentUuid ?? launch.runtimeTail?.uuid ?? null,
+          level: 'info', content: 'Conversation compacted',
+          message: { role: 'system', content: 'Conversation compacted' },
+          compactMetadata,
+          compact_metadata: { trigger: 'manual', ...(typeof compactMetadata.preTokens === 'number' ? { pre_tokens: compactMetadata.preTokens } : {}) },
+        }
+        await this.appendJsonlEntry(launch.filePath, boundaryEntry)
+        // Persist post-compact usage in the same record so an offline reload or
+        // an inspection before the next turn never falls back to pre-compact usage.
+        await this.appendJsonlEntry(launch.filePath, {
+          ...base, type: 'runtime-usage', uuid: crypto.randomUUID(),
+          runtimeUsage: runtimeUsageRecord.parse({
+            nativeSessionId: owner.nativeSessionId,
+            ...(message.compactBoundary.contextUsed !== undefined ? { contextUsed: message.compactBoundary.contextUsed } : {}),
+            ...(message.compactBoundary.contextSize !== undefined ? { contextSize: message.compactBoundary.contextSize } : {}),
+            usageUpdatedAt: Date.now(),
+          }),
+        })
       } else {
         let parentUuid = message.parentUuid ?? launch.runtimeTail?.uuid ?? null
         const entries: RawEntry[] = message.blocks.map(({ uuid, parentToolUseId, ...block }) => {
@@ -6614,7 +6644,8 @@ export class SessionService {
     const normalized = normalizeDriveRootPathForPlatform(targetPath)
       .normalize('NFC')
       .replace(/\\/g, '/')
-    return normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized
+    const trimmed = normalized.length > 1 ? normalized.replace(/\/+$/, '') : normalized
+    return /^[a-zA-Z]:\//.test(trimmed) || trimmed.startsWith('//') ? trimmed.toLowerCase() : trimmed
   }
 }
 

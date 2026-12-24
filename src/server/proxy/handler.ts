@@ -19,6 +19,7 @@ import { createGunzip, createInflate } from 'node:zlib'
 
 import { isProcessProxyReference, ProviderService } from '../services/providerService.js'
 import { echoFlowSiHubOAuthService } from '../services/echoFlowSiHubOAuthService.js'
+import { EchoFlowMainFreeError, echoFlowMainFreeService } from '../services/echoFlowMainFreeService.js'
 import { diagnosticsService } from '../services/diagnosticsService.js'
 import type { ProviderAuthStrategy } from '../types/provider.js'
 import { resolvePromptCacheKey } from './promptCacheKey.js'
@@ -445,6 +446,35 @@ async function forwardProxyRequest(
       // binding invalidates the grant. Never replay an inference request.
       if ([401, 403, 409].includes(response.status)) await echoFlowSiHubOAuthService.status().catch(() => {})
       return response
+    }
+    if (config.echoflowMainFree) {
+      if (traceContext) traceContext.provider.format = 'openai_chat'
+      let resolved: Awaited<ReturnType<typeof echoFlowMainFreeService.resolveInference>>
+      try {
+        resolved = await echoFlowMainFreeService.resolveInference(config.echoflowMainFree, body.model)
+      } catch (error) {
+        if (error instanceof EchoFlowMainFreeError && error.code === 'model_not_free') {
+          return Response.json(
+            { type: 'error', error: { type: 'invalid_request_error', message: error.detail ?? error.code } },
+            { status: 400 },
+          )
+        }
+        if (error instanceof EchoFlowMainFreeError && (error.code === 'session_required' || error.code === 'token_unavailable')) {
+          return Response.json(
+            { type: 'error', error: { type: 'authentication_error', message: error.detail ?? error.code } },
+            { status: 401 },
+          )
+        }
+        throw error
+      }
+      // The free tier answers on OpenAI Chat Completions only and is never
+      // retried on a paid endpoint. `networkSettings.bindingSignal` also
+      // cancels in-flight work when the provider binding is revoked.
+      networkSettings.bindingSignal = config.bindingSignal ? AbortSignal.any([req.signal, config.bindingSignal]) : req.signal
+      return await handleOpenaiChat(
+        body, resolved.baseUrl, resolved.skKey, isStream, networkSettings, traceContext,
+        requestOptions, resolved.headers,
+      )
     }
     if (apiFormat === 'anthropic') {
       // Anthropic-format providers normally connect directly to the upstream

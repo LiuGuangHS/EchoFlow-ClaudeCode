@@ -18,10 +18,10 @@ const bindLabel = (endpoint: 'main' | 'dedicated') =>
   translate('en', 'echoflowApiOfficialLogin.bindAccount', { endpoint: endpointTab(endpoint) })
 
 function line(endpoint: 'main' | 'dedicated') {
-  return within(screen.getByRole('region', { name: endpoint === 'main' ? L('echoflowsihub.main') : endpointTab('dedicated') }))
+  return within(screen.getByRole('region', { name: L(endpoint === 'main' ? 'echoflowsihub.sihubName' : 'echoflowsihub.expressName') }))
 }
 function more(endpoint: 'main' | 'dedicated') {
-  const name = endpoint === 'main' ? L('echoflowsihub.main') : endpointTab('dedicated')
+  const name = L(endpoint === 'main' ? 'echoflowsihub.sihubName' : 'echoflowsihub.expressName')
   const button = line(endpoint).getByRole('button', { name: translate('en', 'echoflowsihub.more', { name }) })
   if (button.getAttribute('aria-expanded') !== 'true') fireEvent.click(button)
 }

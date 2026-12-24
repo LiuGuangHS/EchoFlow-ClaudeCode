@@ -1365,9 +1365,10 @@ export class ConversationService {
     denyMessage?: string,
     permissionUpdates?: unknown[],
     automaticQuestionAnswer = false,
+    contentBlocks?: UserContentBlock[],
   ): boolean {
     const child = [...this.sessions.entries()].find(([, entry]) => entry.teamWorker?.parentSessionId === sessionId && (entry.pendingPermissionRequests.has(requestId) || entry.permissionResponseRequestIds?.has(requestId)))
-    if (child) return this.respondToPermission(child[0], requestId, allowed, rule, updatedInput, denyMessage, permissionUpdates, automaticQuestionAnswer)
+    if (child) return this.respondToPermission(child[0], requestId, allowed, rule, updatedInput, denyMessage, permissionUpdates, automaticQuestionAnswer, contentBlocks)
     const session = this.sessions.get(sessionId)
     if (!session || session.autoResolvedRequestIds?.has(requestId)) return false
     const pendingRequest = session.pendingPermissionRequests.get(requestId)
@@ -1387,6 +1388,7 @@ export class ConversationService {
               updatedInput: pendingRequest?.toolName === 'AskUserQuestion' && !automaticQuestionAnswer
                 ? stripAutomaticQuestionMarker(updatedInput ?? {})
                 : updatedInput ?? {},
+              ...(contentBlocks?.length ? { contentBlocks } : {}),
               ...(Array.isArray(permissionUpdates) && permissionUpdates.length > 0
                 ? { updatedPermissions: permissionUpdates }
                 : rule === 'always' && pendingRequest
@@ -1412,6 +1414,7 @@ export class ConversationService {
               // ExitPlanMode is the exception — rejecting it means "keep
               // planning", so the model is told to revise rather than stop.
               message: buildDenyMessage(pendingRequest?.toolName, denyMessage),
+              ...(contentBlocks?.length ? { contentBlocks } : {}),
             },
       },
     }
@@ -1421,6 +1424,23 @@ export class ConversationService {
     const sent = this.sendSdkMessage(sessionId, payload)
     if (sent && session.pendingPermissionRequests.delete(requestId)) powerActivityClock.changed()
     return sent
+  }
+
+  async materializePermissionAttachments(
+    sessionId: string,
+    attachments?: AttachmentRef[],
+  ): Promise<UserContentBlock[]> {
+    if (!attachments?.length) return []
+    const materialized = await this.materializeAttachments(sessionId, attachments)
+    const blocks: UserContentBlock[] = [...materialized.imageBlocks]
+    for (const metadataText of materialized.imageMetadataTexts) {
+      blocks.push({ type: 'text', text: metadataText })
+    }
+    for (const filePath of materialized.paths) {
+      blocks.push({ type: 'text', text: `[Image source: ${filePath}]` })
+    }
+    if (!blocks.length) throw new Error('Failed to materialize attached images')
+    return blocks
   }
 
   async setPermissionMode(sessionId: string, mode: string, timeoutMs = 10_000): Promise<boolean> {

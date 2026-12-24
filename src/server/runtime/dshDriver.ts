@@ -47,6 +47,7 @@ import {
   type RuntimeSession,
   type RuntimeSnapshot,
   type RuntimeToolPreview,
+  type RuntimeTurnTiming,
   type RuntimeStartInput,
   type UserTurn,
 } from './contract.js'
@@ -101,6 +102,69 @@ type TurnTool = {
   started: boolean
   summary?: string
   preview?: RuntimeToolPreview
+  nativeInput?: Record<string, unknown>
+}
+
+type ModelTimer = {
+  startedAt: number
+  /** Set once an assistant chunk has been attributed to this turn. */
+  streamed?: boolean
+  phaseStart?: number
+  decodeStart?: number
+  lastChunkAt?: number
+  apiMs: number
+  decodeMs: number
+  ttftMs: number
+}
+
+/** A model request begins when the prompt is sent and again after every tool or approval wait. */
+function startModelPhase(timer: ModelTimer, at: number) {
+  if (timer.phaseStart !== undefined) return
+  timer.phaseStart = at
+  timer.decodeStart = undefined
+  timer.lastChunkAt = undefined
+}
+
+/**
+ * Close the open request phase. Called when the engine hands control to a tool
+ * or asks for permission, and again when the turn ends, so neither wait counts
+ * as model time.
+ */
+function pauseModelTimer(timer: ModelTimer | undefined, at: number) {
+  if (!timer || timer.phaseStart === undefined) return
+  timer.apiMs += Math.max(0, at - timer.phaseStart)
+  if (timer.decodeStart !== undefined && timer.lastChunkAt !== undefined) {
+    timer.decodeMs += Math.max(0, timer.lastChunkAt - timer.decodeStart)
+  }
+  timer.phaseStart = undefined
+  timer.decodeStart = undefined
+  timer.lastChunkAt = undefined
+}
+
+/**
+ * One assistant chunk arrived. The first chunk of a phase is the time-to-first-token,
+ * measured from that phase's own request start, so a retry or a tool gap does not
+ * leak into it. Later chunks widen the decode span.
+ */
+function recordModelActivity(timer: ModelTimer, at: number) {
+  const requestStart = timer.phaseStart ?? at
+  startModelPhase(timer, at)
+  timer.streamed = true
+  if (timer.decodeStart === undefined) {
+    timer.decodeStart = at
+    timer.lastChunkAt = at
+    timer.ttftMs += Math.max(0, at - requestStart)
+  } else {
+    timer.lastChunkAt = at
+  }
+}
+
+/** Only plain objects are kept as the raw input a later sparse update merges into. */
+function rawInputObject(raw: unknown): Record<string, unknown> {
+  if (typeof raw === 'string' && raw.length <= 128 * 1024) {
+    try { raw = JSON.parse(raw) } catch { return {} }
+  }
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? { ...raw as Record<string, unknown> } : {}
 }
 
 type TurnState = {
@@ -110,6 +174,15 @@ type TurnState = {
   receivedOutput?: boolean
   detachedWake?: boolean
   promptPending?: boolean
+  timer?: ModelTimer
+  preCompactTokens?: number
+  isCompact?: boolean
+  /** The `used` of the last usage_update this turn received, when any. */
+  lastUsageUpdateUsed?: number
+  /** Characters of assistant text streamed this turn; a compact turn's summary is sized from it. */
+  streamedChars?: number
+  /** The user text this turn sent, for the first-turn baseline estimate. */
+  promptChars?: number
   latestUsage?: PromptResponse['usage']
   promptRevision?: number
   preparingApprovals?: number
@@ -122,11 +195,60 @@ type TurnState = {
   done: boolean
 }
 
+/** The token figures a prompt response carries, with the cache and thought semantics real AGY uses. */
+type PromptUsageDetails = {
+  inputTokens: number
+  outputTokens: number
+  /** Output tokens that were a response rather than reasoning. */
+  responseOutputTokens: number
+  cacheReadTokens: number
+  cacheCreationTokens: number
+  totalTokens: number
+}
+
 type TurnChannelOptions = {
   /** Bound on events held for a consumer that stopped reading. */
   limit: number
   /** The warning to leave in the stream when the bound is hit. */
   overflowEvent: () => RuntimeEvent
+}
+
+/** Real `agy acp` reports `outputTokens` inclusive of `thoughtTokens`; a total that proves that keeps the response part separate. */
+function readPromptUsageDetails(usage: PromptResponse['usage'] | undefined | null): PromptUsageDetails | undefined {
+  if (!usage || typeof usage !== 'object') return undefined
+  const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0)
+  const inputTokens = count(usage.inputTokens)
+  const rawOutputTokens = count(usage.outputTokens)
+  const thoughtTokens = count(usage.thoughtTokens)
+  const cacheReadTokens = count(usage.cachedReadTokens)
+  const cacheCreationTokens = count(usage.cachedWriteTokens)
+  const promptTokens = inputTokens + cacheReadTokens + cacheCreationTokens
+  const reportedTotal = count(usage.totalTokens)
+  const thoughtIncludedInOutput =
+    thoughtTokens > 0 &&
+    rawOutputTokens >= thoughtTokens &&
+    reportedTotal > 0 &&
+    Math.abs(reportedTotal - (promptTokens + rawOutputTokens)) <
+      Math.abs(reportedTotal - (promptTokens + rawOutputTokens + thoughtTokens))
+  return {
+    inputTokens,
+    outputTokens: thoughtIncludedInOutput ? rawOutputTokens : rawOutputTokens + thoughtTokens,
+    responseOutputTokens: thoughtIncludedInOutput ? Math.max(0, rawOutputTokens - thoughtTokens) : rawOutputTokens,
+    cacheReadTokens,
+    cacheCreationTokens,
+    totalTokens: reportedTotal > 0 ? reportedTotal : promptTokens + rawOutputTokens + thoughtTokens,
+  }
+}
+
+/**
+ * Whether a `used` reading is the CHECKPOINT summarization request itself: the
+ * whole pre-compact window went in and the summary came out, so it equals the
+ * request total or sits between its prompt part and that total.
+ */
+function isCheckpointRequestUsage(used: number, requestTotalTokens: number, summaryTokens: number): boolean {
+  if (requestTotalTokens <= 0) return false
+  const promptOnly = Math.max(0, requestTotalTokens - summaryTokens)
+  return used === requestTotalTokens || (promptOnly > 0 && used >= promptOnly && used <= requestTotalTokens)
 }
 
 function createTurnChannel(options: TurnChannelOptions): TurnChannel {
@@ -522,6 +644,9 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
             snapshot.contextUsed = event.contextUsed
             snapshot.contextSize = event.contextSize
             snapshot.usageUpdatedAt = event.at
+          } else if (event.contextUsed !== undefined) {
+            snapshot.contextUsed = event.contextUsed
+            snapshot.usageUpdatedAt = event.at
           }
           if (event.cost) snapshot.cost = event.cost
         } else if (event.kind === 'turn.completed' && event.sessionUsage) {
@@ -549,6 +674,12 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
       let engineTurn: TurnState | null = null
       let engineIdleTimer: ReturnType<typeof setTimeout> | null = null
       let closed = false
+      /**
+       * The first turn's prompt is the system prompt plus the user's text, so its
+       * prompt tokens minus that text estimate the fixed part of the window. A
+       * post-compact window is that fixed part plus the summary.
+       */
+      let firstTurnBaselineTokens: number | undefined
 
       function cancelPendingApprovals() {
         const pending = [...pendingApprovals.values()]
@@ -559,6 +690,8 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
       function completeTurn(state: TurnState, reason: TurnReason, usage?: PromptResponse['usage']) {
         if (state.done) return
         if (state === engineTurn) return finishEngineTurn(reason)
+        recordFirstTurnBaseline(state, usage)
+        pauseModelTimer(state.timer, now())
         clearTimeout(state.retryTimer)
         if (state.detachedWake && engineIdleTimer) clearTimeout(engineIdleTimer)
         state.done = true
@@ -571,12 +704,123 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
         const end: Extract<RuntimeEventBody, { kind: 'turn.completed' }> = { kind: 'turn.completed', reason, native: { stopReason: reason } }
         const tokens = sessionTokens(usage ?? state.latestUsage)
         if (tokens) end.sessionUsage = tokens
+        // Timing describes a streamed model response. A tool-only or refused turn
+        // produced no tokens, so it carries no timing rather than a misleading zero.
+        if (antigravity && state.timer?.streamed) {
+          const timer = state.timer
+          const timing: RuntimeTurnTiming = {
+            duration_ms: Math.max(0, now() - timer.startedAt),
+            duration_api_ms: Math.max(0, Math.round(timer.apiMs)),
+            ttft_ms: Math.max(0, Math.round(timer.ttftMs)),
+            decode_ms: Math.max(0, Math.round(timer.decodeMs)),
+          }
+          end.timing = timing
+        }
+        if (antigravity && state.isCompact) {
+          if (reason === 'end_turn' && !state.interruptRequested) {
+            reconcilePostCompactContextUsage(state, usage)
+            // pre_tokens is the window as it stood before compaction: the last
+            // reading the engine published before this turn, or else the size of
+            // the summarization request when that is the only pre-compact figure.
+            // A value at or below the compacted window is not a pre-compact reading.
+            const contextUsed = snapshot.contextUsed
+            const preTokens = [state.preCompactTokens, summaryRequestUsed(state, usage)].find(
+              candidate => candidate !== undefined && candidate > 0 && (contextUsed === undefined || candidate > contextUsed),
+            )
+            const boundary = {
+              type: 'system', subtype: 'compact_boundary', content: 'Conversation compacted',
+              compact_metadata: {
+                trigger: 'manual',
+                ...(preTokens !== undefined ? { pre_tokens: preTokens } : {}),
+              },
+            }
+            state.channel.push(stamp({
+              kind: 'compact.boundary',
+              ...(preTokens !== undefined ? { preTokens } : {}),
+              ...(contextUsed !== undefined ? { contextUsed } : {}),
+              ...(snapshot.contextSize !== undefined ? { contextSize: snapshot.contextSize } : {}),
+              // The CLI-shaped record is what the existing system-message projection and
+              // the transcript both consume, so the boundary reloads as a system entry.
+              native: boundary,
+            }, 'echoflow'))
+          } else {
+            state.channel.push(stamp({ kind: 'compact.status', status: null }, 'echoflow'))
+          }
+        }
         state.channel.push(stamp(end))
         state.channel.push(stamp({ kind: 'session.state', state: 'idle' }, 'echoflow'))
         state.channel.close()
         if (activeTurn === state) activeTurn = null
         cancelPendingApprovals()
         state.settle()
+      }
+
+      /**
+       * The fixed part of the context window, taken from the session's first
+       * turn: its prompt is the system prompt plus the user's text, so the text
+       * estimate (about 3.5 characters per token) leaves the rest.
+       */
+      function recordFirstTurnBaseline(state: TurnState, usage?: PromptResponse['usage']) {
+        if (!antigravity || firstTurnBaselineTokens !== undefined || state.isCompact) return
+        const details = readPromptUsageDetails(usage ?? state.latestUsage)
+        const promptTokens = details ? details.inputTokens + details.cacheReadTokens + details.cacheCreationTokens : 0
+        if (promptTokens <= 0) return
+        firstTurnBaselineTokens = Math.max(0, promptTokens - Math.ceil((state.promptChars ?? 0) / 3.5))
+      }
+
+      /** The `used` of this turn's usage_update when it is the summarization request's own total, which describes the pre-compact window. */
+      function summaryRequestUsed(state: TurnState, usage?: PromptResponse['usage']): number | undefined {
+        const observedUsed = state.lastUsageUpdateUsed
+        const details = readPromptUsageDetails(usage)
+        if (observedUsed === undefined || !details) return undefined
+        const promptTokens = details.inputTokens + details.cacheReadTokens + details.cacheCreationTokens
+        const matchesSummaryRequest =
+          (details.totalTokens > 0 && observedUsed === details.totalTokens) ||
+          (promptTokens > 0 && observedUsed === promptTokens) ||
+          isCheckpointRequestUsage(observedUsed, details.totalTokens, details.outputTokens)
+        return matchesSummaryRequest ? observedUsed : undefined
+      }
+
+      /**
+       * Real `agy acp` emits the `usage_update` of a manual `/compact` from the
+       * CHECKPOINT summarization request, so `used` is the pre-compact window
+       * (plus the summary) and the compacted context never shows. It may also
+       * omit the update on fallback compactions. Replace such a reading with
+       * the fixed part of the window plus the summary, while keeping a genuinely
+       * post-compact update from a follow-up reply or a newer CLI.
+       */
+      function reconcilePostCompactContextUsage(state: TurnState, usage?: PromptResponse['usage']) {
+        const details = readPromptUsageDetails(usage) ?? readPromptUsageDetails(state.latestUsage)
+        const observedUsed = state.lastUsageUpdateUsed
+        const preTokens = state.preCompactTokens ?? 0
+        const staleUsed = summaryRequestUsed(state, usage)
+        const stale =
+          observedUsed === undefined ||
+          staleUsed !== undefined ||
+          (!state.receivedOutput && preTokens > 0 && observedUsed >= preTokens)
+        if (!stale) return
+        const summaryTokens = details && details.responseOutputTokens > 0
+          ? details.responseOutputTokens
+          : state.streamedChars
+            ? Math.ceil(state.streamedChars / 4)
+            : 0
+        // A first turn that jumped straight to a huge prompt carries no
+        // trustworthy fixed part; drop it rather than bake it into every compact.
+        let baseline = firstTurnBaselineTokens ?? 0
+        const maxTokens = snapshot.contextSize ?? 0
+        const preCompactTokens = Math.max(preTokens, observedUsed ?? 0)
+        if (baseline > 0 && preCompactTokens > 0 && baseline >= preCompactTokens * 0.9 && maxTokens > 0 && baseline > maxTokens * 0.25) {
+          baseline = 0
+        }
+        const estimated = baseline + summaryTokens
+        let nextUsed: number | undefined
+        if (estimated > 0) nextUsed = maxTokens > 0 ? Math.min(estimated, maxTokens) : estimated
+        else if (preCompactTokens > 0) nextUsed = 0
+        // With neither a reading nor a baseline (a first turn that is itself a
+        // compact), the engine's figure is all there is.
+        if (nextUsed === undefined) return
+        snapshot.contextUsed = nextUsed
+        if (snapshot.contextSize !== undefined) snapshot.usageUpdatedAt = now()
       }
 
       function failTurn(state: TurnState, error: unknown) {
@@ -688,6 +932,8 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
         if (!body) return
         if (stopped && body.kind !== 'commands.changed' && body.kind !== 'config.changed') return
         if (antigravity && body.kind === 'assistant.delta') {
+          if (activeTurn?.timer) recordModelActivity(activeTurn.timer, now())
+          if (activeTurn) activeTurn.streamedChars = (activeTurn.streamedChars ?? 0) + body.text.length
           const warning = acpExecutorWarning(body.text)
           if (warning) {
             if (!activeTurn && !engineTurn && !engineListeners.size) return
@@ -697,6 +943,12 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
             if (!state.promptPending) handleExecutorWarning(state)
             return
           }
+        }
+        if (antigravity && body.kind === 'assistant.thinking' && activeTurn?.timer) {
+          recordModelActivity(activeTurn.timer, now())
+        }
+        if (antigravity && body.kind === 'usage' && activeTurn && body.contextUsed !== undefined) {
+          activeTurn.lastUsageUpdateUsed = body.contextUsed
         }
         if (configuration && body.kind === 'config.changed') {
           configuration.observe(body.options, body.currentModeId)
@@ -724,7 +976,8 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
             }
             const tool: TurnTool = {
               toolUseId: reserved?.toolUseId ?? randomUUID(), started: true,
-              summary: toolDisplayText(update), preview: acpToolPreview(update) ?? reserved?.preview,
+              summary: toolDisplayText(update),
+              preview: acpToolPreview(update, reserved?.preview, reserved?.nativeInput) ?? reserved?.preview,
             }
             body.toolUseId = tool.toolUseId
             body.parentToolUseId = acpParentId(id, agentParents)
@@ -737,6 +990,11 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
               body.preview = tool.preview
             }
             if (!terminal) void activeTurn?.beforeTool?.(update).catch(() => {})
+            if (!terminal) {
+              // The engine handed control to a tool; its execution is not model time.
+              pauseModelTimer(activeTurn?.timer, now())
+              tool.nativeInput = rawInputObject(update.rawInput ?? update.args ?? update.input)
+            }
             turnTools.set(id, terminal ? null : tool)
             publish(body)
             if (terminal) {
@@ -749,10 +1007,20 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
           const pending = turnTools.get(id)
           if (!pending?.started) return
           pending.summary = toolDisplayText(update) ?? pending.summary
+          // A streamed update can widen the arguments (AGY sends `update_steps` as a
+          // whole list and then per-step diffs). Fold it into the card already shown.
+          const merged = acpToolPreview(message, pending.preview, pending.nativeInput)
+          if (merged && (!pending.preview || merged.name === pending.preview.name)) pending.preview = merged
           linkAgent(update, pending)
           if (body.kind === 'tool.completed') {
             turnTools.set(id, null)
             body.resultSummary = pending.summary
+            // The tool is done; the engine's next chunk opens a new model phase.
+            if (activeTurn?.timer) startModelPhase(activeTurn.timer, now())
+          }
+          if (body.kind === 'tool.updated' && merged) {
+            body.name = merged.name
+            body.preview = merged
           }
         }
         publish(body)
@@ -889,6 +1157,7 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
         // reports a failure only by rejecting the prompt. A dead one is refused
         // before the prompt is sent.
         if (engineGone) return failTurn(state, new Error('the engine is not running'))
+        if (state.timer) startModelPhase(state.timer, now())
         if (active) {
           void active.prompt(promptBlocks(turn)).catch((error: unknown) => failTurn(state, error))
           return
@@ -961,6 +1230,8 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
         const decision = new Promise<Parameters<PendingApproval['resolve']>[0]>(resolve => {
           pendingApprovals.set(requestId, { resolve, options: new Set(['accept', 'decline']) })
         })
+        // The form is open for as long as the user takes; none of it is model time.
+        pauseModelTimer(state.timer, now())
         const cancel = () => {
           pendingApprovals.get(requestId)?.resolve({ optionId: null, decidedBy: 'cancelled' })
           pendingApprovals.delete(requestId)
@@ -981,6 +1252,7 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
         }))
         const { optionId, decidedBy, answer } = await decision
         signal.removeEventListener('abort', cancel)
+        if (state.timer) startModelPhase(state.timer, now())
         if (state === engineTurn) scheduleEngineIdle()
         state.channel.push(stamp({
           kind: 'approval.resolved', requestId,
@@ -1021,6 +1293,8 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
           const once = params.options.find(option => option.kind === 'allow_once')
           if (once?.optionId) return { outcome: { outcome: 'selected', optionId: once.optionId } }
         }
+        // A permission wait is the user's time, not the model's.
+        pauseModelTimer(state.timer, now())
         const requestId = newApprovalId()
         const decision = new Promise<{ optionId: string | null; decidedBy: ApprovalDecision['decidedBy'] }>(
           (resolve) => {
@@ -1078,7 +1352,20 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
         const finished = new Promise<void>((resolve) => {
           settle = resolve
         })
+        // `/compact` is a whole-turn request. AGY summarises through its native
+        // compact prompt; the engine may also compact on its own, which is not
+        // this path.
+        const isCompact = antigravity && /^\/compact(?:\s+|$)/i.test(turn.text.trim())
         const state: TurnState = { channel, finished, settle, done: false }
+        if (antigravity) {
+          state.timer = { startedAt: now(), apiMs: 0, decodeMs: 0, ttftMs: 0 }
+          state.isCompact = isCompact
+          state.promptChars = turn.text.length
+          if (isCompact) {
+            state.preCompactTokens = snapshot.contextUsed
+            channel.push(stamp({ kind: 'compact.status', status: 'compacting' }, 'echoflow'))
+          }
+        }
         state.beforeTool = turn.beforeTool
         state.resolveLocalTool = turn.resolveLocalTool
         activeTurn = state

@@ -7,11 +7,11 @@ order: 6
 
 # Settings guide
 
-Click **Settings** at the bottom of the sidebar. For your first session, connect a model in **Providers**, check permissions and language in **General**, then follow [Your first session](../start/first-session.md). Open the other tabs when a task calls for them.
+Click **Settings** at the bottom of the sidebar. For your first session, connect a model in **Model Settings**, check permissions and language in **General**, then follow [Your first session](../start/first-session.md). Open the other tabs when a task calls for them.
 
-## Providers
+## Model Settings
 
-Model access. Sign in to Claude, ChatGPT, Grok, or DeepSeek with an account (no API key required), or add any Anthropic- or OpenAI-compatible service with an API key.
+Model access. The **Official sign-in** tab signs you in to Claude, ChatGPT, Grok, or DeepSeek with an account (no API key required); **Add Model** at the top right adds any Anthropic- or OpenAI-compatible service with an API key.
 
 You'll come here once during setup and rarely again. Full steps in [Connecting a model](../start/models.md).
 

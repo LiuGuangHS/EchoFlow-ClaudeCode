@@ -1,4 +1,6 @@
 import { createReadStream } from 'node:fs'
+import { promises as fsPromises } from 'node:fs'
+import * as path from 'node:path'
 import { createInterface } from 'node:readline'
 import { getImageProcessor } from '../../tools/FileReadTool/imageProcessor.js'
 import { readImageHeaderDimensions } from '../../utils/imageResizer.js'
@@ -283,6 +285,89 @@ export async function loadRenderedToolImage(
     }
   }
   return result
+}
+
+/** Raster formats served by the session media-image endpoint (never SVG). */
+const SESSION_MEDIA_MIME_TYPES: Record<string, string> = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.gif': 'image/gif',
+  '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.bmp': 'image/bmp',
+}
+const MAX_SESSION_MEDIA_IMAGE_BYTES = 50 * 1024 * 1024
+
+export function sessionMediaImageMimeType(filePath: string): string | null {
+  return SESSION_MEDIA_MIME_TYPES[path.extname(filePath).toLowerCase()] ?? null
+}
+
+function cacheRendered(key: string, result: RenderedToolImage): void {
+  if (result.bytes.length > RENDER_CACHE_BYTES / 4) return
+  const previous = rendered.get(key)
+  if (previous) {
+    rendered.delete(key)
+    renderedBytes -= previous.bytes.length
+  }
+  rendered.set(key, result)
+  renderedBytes += result.bytes.length
+  for (const [oldest, entry] of rendered) {
+    if (renderedBytes <= RENDER_CACHE_BYTES) break
+    rendered.delete(oldest)
+    renderedBytes -= entry.bytes.length
+  }
+}
+
+/** Render an already-authorized local raster image; cache key tracks mtime and size. */
+export async function loadRenderedSessionMediaImage(
+  canonicalPath: string,
+  variant: ToolImageVariant,
+): Promise<RenderedToolImage | null> {
+  const mediaType = sessionMediaImageMimeType(canonicalPath)
+  if (!mediaType) return null
+  let stat: Awaited<ReturnType<typeof fsPromises.stat>>
+  try {
+    stat = await fsPromises.stat(canonicalPath)
+  } catch {
+    return null
+  }
+  if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_SESSION_MEDIA_IMAGE_BYTES) return null
+  const key = `media\n${canonicalPath}\n${stat.mtimeMs}\n${stat.size}\n${variant}`
+  const cached = rendered.get(key)
+  if (cached) {
+    rendered.delete(key)
+    rendered.set(key, cached)
+    return cached
+  }
+  const original = await fsPromises.readFile(canonicalPath)
+  const result = variant === 'full' ? { bytes: original, mediaType } : await thumbnail(original, mediaType)
+  cacheRendered(key, result)
+  return result
+}
+
+/** Stream a JSONL transcript to verify it referenced at least one of the supplied path forms. */
+export async function transcriptMentionsAnyPath(
+  filePath: string,
+  needles: readonly string[],
+): Promise<boolean> {
+  const unique = [...new Set(needles.filter(needle => needle.length > 0))]
+  if (unique.length === 0) return false
+  const stream = createReadStream(filePath, { encoding: 'utf8' })
+  const lines = createInterface({ input: stream, crlfDelay: Infinity })
+  try {
+    for await (const line of lines) {
+      for (const needle of unique) {
+        if (line.includes(needle)) return true
+      }
+    }
+    return false
+  } catch {
+    return false
+  } finally {
+    lines.close()
+    stream.destroy()
+  }
 }
 
 /** Test seam: process-level caches outlive individual requests. */

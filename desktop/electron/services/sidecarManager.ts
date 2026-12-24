@@ -227,6 +227,99 @@ export async function reserveServerPort(
   return await reserveLocalPort(bindHost)
 }
 
+export type OrphanSidecarCleanupDeps = {
+  platform?: NodeJS.Platform
+  arch?: NodeJS.Architecture
+  env?: NodeJS.ProcessEnv
+  spawnSyncFn?: typeof spawnSync
+  /** Test seam: return candidate PIDs instead of querying the OS. */
+  listPids?: (desktopRoot: string) => number[]
+}
+
+const ORPHAN_SIDECAR_QUERY_TIMEOUT_MS = 5_000
+const ORPHAN_SIDECAR_KILL_TIMEOUT_MS = 5_000
+export const ORPHAN_SIDECAR_EXE_ENV = 'ECHOFLOW_ORPHAN_SIDECAR_EXE'
+
+function orphanSidecarPowerShell(env: NodeJS.ProcessEnv): string {
+  const systemRoot = getWindowsEnv(env, 'SystemRoot') ?? getWindowsEnv(env, 'windir') ?? 'C:\\Windows'
+  return path.win32.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+}
+
+/**
+ * Sidecars from this installation whose parent process has exited, plus
+ * children of the current process. Executable path travels in the environment
+ * so quotes in an install path cannot alter the PowerShell script. Instances
+ * owned by another running parent are left alone.
+ */
+export function listOrphanSidecarPids(
+  desktopRoot: string,
+  deps: OrphanSidecarCleanupDeps & { exclude?: readonly number[] } = {},
+): number[] {
+  const exclude = new Set([process.pid, ...(deps.exclude ?? [])])
+  const filter = (pids: readonly number[]) => [...new Set(pids)]
+    .filter(pid => Number.isSafeInteger(pid) && pid > 0 && !exclude.has(pid))
+  if (deps.listPids) return filter(deps.listPids(desktopRoot))
+  if ((deps.platform ?? process.platform) !== 'win32') return []
+  const base = path.win32.join(desktopRoot, 'src-tauri', 'binaries', `claude-sidecar-${resolveHostTriple('win32', deps.arch ?? process.arch)}`)
+  const executable = `${base}.exe`
+  const script = [
+    `$target = $env:${ORPHAN_SIDECAR_EXE_ENV}`,
+    `$self = ${process.pid}`,
+    '$procs = Get-CimInstance Win32_Process',
+    '$alive = @{}; foreach ($p in $procs) { $alive[[int]$p.ProcessId] = $true }',
+    '$procs | Where-Object { $_.ExecutablePath -and $_.ExecutablePath -ieq $target -and (-not $alive.ContainsKey([int]$_.ParentProcessId) -or [int]$_.ParentProcessId -eq $self) } | ForEach-Object { $_.ProcessId }',
+  ].join('; ')
+  try {
+    const result = (deps.spawnSyncFn ?? spawnSync)(
+      orphanSidecarPowerShell(deps.env ?? process.env),
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: ORPHAN_SIDECAR_QUERY_TIMEOUT_MS,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        env: { ...(deps.env ?? process.env), [ORPHAN_SIDECAR_EXE_ENV]: executable },
+      },
+    )
+    if (result.error || typeof result.stdout !== 'string') return []
+    return filter(result.stdout.split(/\r?\n/)
+      .map(line => line.trim())
+      .filter(line => /^\d+$/.test(line))
+      .map(line => Number.parseInt(line, 10)))
+  } catch {
+    return []
+  }
+}
+
+/** Best-effort sweep before server start and after shutdown. Never throws. */
+export function killOrphanSidecars(
+  desktopRoot: string,
+  deps: OrphanSidecarCleanupDeps & { exclude?: readonly number[] } = {},
+): number {
+  if ((deps.platform ?? process.platform) !== 'win32') return 0
+  let pids: number[]
+  try {
+    pids = listOrphanSidecarPids(desktopRoot, deps)
+  } catch {
+    return 0
+  }
+  const spawnSyncFn = deps.spawnSyncFn ?? spawnSync
+  let killed = 0
+  for (const pid of pids) {
+    try {
+      const result = spawnSyncFn(
+        resolveWindowsTaskkillExecutable(deps.env ?? process.env),
+        ['/F', '/T', '/PID', String(pid)],
+        { stdio: 'ignore', windowsHide: true, timeout: ORPHAN_SIDECAR_KILL_TIMEOUT_MS },
+      )
+      if (!result.error && result.status === 0) killed += 1
+    } catch {
+      // Process already exited or taskkill raced it.
+    }
+  }
+  return killed
+}
+
 export function claudeConfigDir(
   env: NodeJS.ProcessEnv = process.env,
   homeDir = os.homedir(),

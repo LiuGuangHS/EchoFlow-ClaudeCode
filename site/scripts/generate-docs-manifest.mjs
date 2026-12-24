@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { readImageSize } from './image-size.mjs'
+import { docGroupForRoute, docGroups, docPageForRoute, docPages } from '../src/content/docNavigation.js'
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url))
 const siteDir = path.resolve(scriptDir, '..')
@@ -32,6 +33,8 @@ export const sections = [
   { id: 'cli', zh: '命令行', en: 'Command line' },
   { id: 'internals', zh: '深入原理', en: 'Internals' }
 ]
+
+export const navigationGroups = docGroups
 
 const sectionIndex = new Map(sections.map((section, index) => [section.id, index]))
 
@@ -170,6 +173,11 @@ function buildRecord(relativePath, markdown) {
 
   const title = extractTitle(body, attributes, fallbackTitle)
   const explicitOrder = Number.parseInt(attributes.order ?? '', 10)
+  const navigationPage = docPageForRoute(route)
+  const navigationGroup = docGroupForRoute(route)
+  if (!navigationPage || !navigationGroup) {
+    throw new Error(`${route}: missing entry in site/src/content/docNavigation.js`)
+  }
 
   return {
     body,
@@ -178,6 +186,11 @@ function buildRecord(relativePath, markdown) {
     locale,
     moduleId: moduleIdFor(relativePath),
     navTitle: attributes.nav_title ? plainText(attributes.nav_title) : title,
+    navigationGroup: navigationGroup.id,
+    navigationSection: navigationPage.section,
+    navigationRank: docPages.indexOf(navigationPage),
+    navigationTitle: navigationPage[locale],
+    nextRoute: navigationPage.next,
     order: Number.isFinite(explicitOrder) ? explicitOrder : (basename === 'index' ? 0 : 900),
     path: route,
     search: searchBody(body),
@@ -192,10 +205,7 @@ function buildRecord(relativePath, markdown) {
 function sortRecords(records) {
   return [...records].sort((left, right) => {
     if (left.locale !== right.locale) return left.locale.localeCompare(right.locale)
-    if (left.sectionRank !== right.sectionRank) return left.sectionRank - right.sectionRank
-    if (left.section !== right.section) return left.section.localeCompare(right.section)
-    if (left.order !== right.order) return left.order - right.order
-    return left.title.localeCompare(right.title)
+    return left.navigationRank - right.navigationRank
   })
 }
 
@@ -255,6 +265,15 @@ export async function generateDocsManifest() {
     }
   }
 
+  for (const page of docPages) {
+    if (!records.some(record => record.locale === 'zh' && record.path === page.route)) {
+      throw new Error(`site/src/content/docNavigation.js: missing document for ${page.route}`)
+    }
+    if (!records.some(record => record.locale === 'en' && record.path === `/en${page.route}`)) {
+      throw new Error(`site/src/content/docNavigation.js: missing English document for ${page.route}`)
+    }
+  }
+
   const sorted = sortRecords(records)
 
   await fs.mkdir(generatedDir, { recursive: true })
@@ -273,7 +292,11 @@ export async function generateDocsManifest() {
   const index = sorted.map((record) => ({
     description: record.description,
     locale: record.locale,
-    navTitle: record.navTitle,
+    navTitle: record.navigationTitle,
+    navigationGroup: record.navigationGroup,
+    navigationSection: record.navigationSection,
+    navigationRank: record.navigationRank,
+    nextRoute: record.nextRoute,
     order: record.order,
     path: record.path,
     section: record.section,
@@ -293,6 +316,7 @@ export async function generateDocsManifest() {
     [
       '// 由 scripts/generate-docs-manifest.mjs 生成，请勿手工编辑。',
       `export const sections = ${JSON.stringify(sections, null, 2)}`,
+      `export const navigationGroups = ${JSON.stringify(navigationGroups, null, 2)}`,
       '',
       `export const docsIndex = ${JSON.stringify(index, null, 2)}`,
       '',

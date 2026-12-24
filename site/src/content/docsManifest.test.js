@@ -6,6 +6,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import { docPages } from './docNavigation.js'
 
 const run = promisify(execFile)
 
@@ -24,8 +25,10 @@ test('internal docs never reach generated modules or static publication', async 
   for (const name of ['generate-docs-manifest.mjs', 'image-size.mjs', 'prepare-static-output.mjs']) {
     await fs.copyFile(new URL(`../../scripts/${name}`, import.meta.url), path.join(scriptsDir, name))
   }
+  await fs.mkdir(path.join(siteDir, 'src/content'), { recursive: true })
+  await fs.copyFile(new URL('./docNavigation.js', import.meta.url), path.join(siteDir, 'src/content/docNavigation.js'))
 
-  const publicDocs = [
+  const featuredDocs = [
     ['start/index.md', '/start', '开始使用', '公开中文正文'],
     ['en/start/index.md', '/en/start', 'Get started', 'Public English body'],
     ['mobile/index.md', '/mobile', '移动端', '公开移动端正文'],
@@ -33,6 +36,14 @@ test('internal docs never reach generated modules or static publication', async 
     ['internals/index.md', '/internals', '深入原理', '公开架构正文'],
     ['en/internals/index.md', '/en/internals', 'Internals', 'Public architecture body'],
   ]
+  const publicDocs = docPages.flatMap(page => ['', 'en/'].map(locale => {
+    const stem = page.route.slice(1)
+    const relative = `${locale}${stem}${page.route.split('/').length === 2 ? '/index' : ''}.md`
+    const featured = featuredDocs.find(([candidate]) => candidate === relative)
+    if (featured) return featured
+    const title = page[locale ? 'en' : 'zh']
+    return [relative, `${locale ? '/en' : ''}${page.route}`, title, `Public fixture body for ${page.route}`]
+  }))
   const internalDocs = ['_internal/design.md', 'en/_internal/design.md', 'start/_internal/draft.md']
   for (const [relative, , title, body] of [
     ...publicDocs,
@@ -47,7 +58,7 @@ test('internal docs never reach generated modules or static publication', async 
   const expectedRoutes = publicDocs.map(([, route]) => route).sort()
 
   await t.test('index, lazy content and search include only public Chinese and English docs', async () => {
-    const { docsIndex, docsContent, sections } = await import(pathToFileURL(path.join(generatedDir, 'docs-index.js')))
+    const { docsIndex, docsContent, navigationGroups, sections } = await import(pathToFileURL(path.join(generatedDir, 'docs-index.js')))
     const { default: searchIndex } = await import(pathToFileURL(path.join(generatedDir, 'search-index.js')))
     assert.deepEqual(docsIndex.map((record) => record.path).sort(), expectedRoutes)
     assert.deepEqual(Object.keys(docsContent).sort(), expectedRoutes)
@@ -67,6 +78,20 @@ test('internal docs never reach generated modules or static publication', async 
       assert.ok(searchIndex.find((record) => record.p === route).x.includes(body))
     }
     assert.ok(!JSON.stringify(searchIndex).includes('UNPUBLISHED_INTERNAL_BODY'))
+    assert.equal(navigationGroups.length, 8)
+    for (const locale of ['zh', 'en']) {
+      const records = docsIndex.filter((record) => record.locale === locale)
+      assert.deepEqual(records.map((record) => record.navigationRank), docPages.map((_, index) => index))
+      assert.deepEqual(records.map((record) => record.navTitle), docPages.map((page) => page[locale]))
+    }
+    assert.equal(docsIndex.find((record) => record.path === '/start/account').nextRoute, null)
+    assert.equal(docsIndex.find((record) => record.path === '/desktop/deepseek-harness').nextRoute, '/start/first-session')
+    assert.equal(docsIndex.find((record) => record.path === '/start').nextRoute, null)
+    assert.equal(docsIndex.find((record) => record.path === '/start/models').nextRoute, null)
+    assert.equal(docsIndex.find((record) => record.path === '/start/first-session').nextRoute, '/cases')
+    assert.equal(docsIndex.find((record) => record.path === '/desktop/workspace').nextRoute, '/desktop/settings')
+    assert.equal(docsIndex.find((record) => record.path === '/desktop/pets').nextRoute, '/desktop/agents')
+    assert.equal(docsIndex.find((record) => record.path === '/internals/contributing').nextRoute, null)
   })
 
   for (const locale of ['', 'en/']) {
@@ -205,18 +230,24 @@ test('internal docs never reach generated modules or static publication', async 
       assert.ok(internalQA.includes(`| ${id} |`), `missing preserved QA case ${id}`)
     }
     await fs.writeFile(path.join(root, 'docs/_internal/computer-use-native-manual-qa.md'), internalQA)
+    await run(process.execPath, [path.join(scriptsDir, 'generate-docs-manifest.mjs')], { cwd: root })
     await run(process.execPath, [path.join(scriptsDir, 'prepare-static-output.mjs')], { cwd: root })
-    const indexURL = pathToFileURL(path.join(generatedDir, 'docs-index.js')).href
-    const { docsIndex, docsContent } = await import(`${indexURL}?computer-use`)
-    const { default: searchIndex } = await import(`${pathToFileURL(path.join(generatedDir, 'search-index.js'))}?computer-use`)
-    assert.deepEqual(docsIndex.filter((doc) => doc.path.includes('/computer-use')).map((doc) => doc.path).sort(), routes.sort())
+    const freshGeneratedDir = path.join(siteDir, 'src/generated-computer-use')
+    await fs.cp(generatedDir, freshGeneratedDir, { recursive: true })
+    const indexURL = pathToFileURL(path.join(freshGeneratedDir, 'docs-index.js')).href
+    const { docsIndex, docsContent } = await import(indexURL)
+    const { default: searchIndex } = await import(pathToFileURL(path.join(freshGeneratedDir, 'search-index.js')))
+    assert.deepEqual(docsIndex.filter((doc) => doc.path.includes('/internals/computer-use')).map((doc) => doc.path).sort(), routes.sort())
 
     // Load the production router against this fixture without Vite or shared generated output.
     const routerSource = (await fs.readFile(new URL('./docs.js', import.meta.url), 'utf8'))
       .replace('import.meta.env.BASE_URL', "'/'")
-      .replace("'../generated/docs-index'", JSON.stringify(`${indexURL}?computer-use`))
+      .replace("'../generated/docs-index'", JSON.stringify(indexURL))
       .replace("'marked'", JSON.stringify(import.meta.resolve('marked')))
       .replace("'dompurify'", JSON.stringify(import.meta.resolve('dompurify')))
+      .replace("'react'", JSON.stringify(import.meta.resolve('react')))
+      .replace("'react-dom/server'", JSON.stringify(import.meta.resolve('react-dom/server')))
+      .replace("'lucide-react'", JSON.stringify(import.meta.resolve('lucide-react')))
     const router = await import(`data:text/javascript;base64,${Buffer.from(routerSource).toString('base64')}`)
     const anchors = new Map()
     for (const route of routes) {
@@ -259,7 +290,7 @@ test('internal docs never reach generated modules or static publication', async 
     }
     const sitemap = await fs.readFile(path.join(distDir, 'sitemap.xml'), 'utf8')
     const published = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map((match) => new URL(match[1]).pathname)
-    assert.deepEqual(published.filter((route) => route.includes('/computer-use')).sort(), routes)
+    assert.deepEqual(published.filter((route) => route.includes('/internals/computer-use')).sort(), routes.sort())
     assert.ok(!JSON.stringify(docsIndex).includes('_internal'))
     assert.ok(!JSON.stringify(searchIndex).includes('focusSettleMs = 800'))
   })

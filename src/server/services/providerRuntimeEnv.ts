@@ -289,6 +289,7 @@ export function normalizeSavedProvider(provider: SavedProvider): SavedProvider {
   const imageGeneration = normalizeImageGeneration(rawImageGeneration)
   const proxy = normalizeProviderProxyConfig(rawProxy)
   const source = provider.credentialSource
+  if (source?.kind === 'echoflow-main-free') rest.apiKey = ''
   if (source?.kind === 'echoflowsihub-app-oauth') {
     rest.apiKey = ''
     if (rest.name === 'echoflowsihub') rest.name = ECHOFLOWSIHUB_DISPLAY_NAME
@@ -604,6 +605,7 @@ export function providerNeedsProxy(
 
 export function savedProviderNeedsProxy(provider: SavedProvider): boolean {
   return provider.credentialSource?.kind === 'echoflowsihub-app-oauth'
+    || provider.credentialSource?.kind === 'echoflow-main-free'
     || providerNeedsProxy(resolveProviderApiFormat(provider), provider.supportsNestedToolResultMedia)
 }
 

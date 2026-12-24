@@ -53,7 +53,10 @@ if (!config.telegram.botToken) {
 export const bot = new Bot(config.telegram.botToken)
 bot.use((_ctx, next) => adapterMigrationLifecycle.isQuiescing ? Promise.resolve() : adapterMigrationLifecycle.track(next()))
 const bridge = new WsBridge(config.serverUrl, 'tg')
-const streamDelivery = new TelegramStreamDelivery(bot.api)
+const streamDelivery = new TelegramStreamDelivery({
+  sendMessage: (chatId, text, options, signal) => bot.api.sendMessage(chatId, text, options, signal),
+  editMessageText: (chatId, messageId, text, options, signal) => bot.api.editMessageText(chatId, messageId, text, options, signal),
+})
 const dedup = new MessageDedup()
 const sessionStore = new SessionStore()
 const { httpClient, defaultWorkDir, enqueue } = createAdapterClient(config, config.telegram)
@@ -281,7 +284,7 @@ async function dispatchOutboundMedia(chatId: string, pending: PendingUpload): Pr
   const numericChatId = Number(chatId)
   try {
     const loaded = await sendSafeOutboundImage(pending, sessionStore.get(chatId)?.workDir, (buffer) => media.sendPhoto(numericChatId, buffer, pending.alt))
-    if (!loaded.ok) console.warn('[Telegram] Outbound image rejected:', loaded.reason)
+    if (loaded.ok !== true) console.warn('[Telegram] Outbound image rejected:', loaded.reason)
   } catch (err) {
     console.error(
       '[Telegram] dispatchOutboundMedia failed:',
@@ -611,7 +614,7 @@ async function collectAttachmentsFromCtx(
     try {
       const local = await media.downloadFile(fileId, sessionId, { fileName, mimeType })
       const check = checkAttachmentLimit(local.kind, local.size, local.mimeType)
-      if (!check.ok) {
+      if (check.ok !== true) {
         rejections.push(check.hint)
         return
       }

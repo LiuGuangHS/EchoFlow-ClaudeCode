@@ -17,8 +17,11 @@ export type TeamSummary = {
  * `stopped` is a member whose process is gone (the user's Stop, a crash, a
  * closed lead). Unlike `exited`, it is still on the team: a message restarts it
  * from its saved conversation.
+ *
+ * `restarting` is a stopped member whose process the runtime is bringing back
+ * right now. Nothing is needed from the user.
  */
-export type TeamMemberActivity = 'active' | 'idle' | 'exited' | 'stopped' | 'unknown'
+export type TeamMemberActivity = 'active' | 'idle' | 'exited' | 'stopped' | 'restarting' | 'unknown'
 
 /** An automatic continuation the server scheduled after a transient provider failure. */
 export type TeamMemberAutoRetry = {

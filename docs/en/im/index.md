@@ -60,7 +60,7 @@ Paired accounts appear under **Paired Users**, where **Unbind** revokes one of t
 
 ## Default project decides where work happens
 
-**Default Project** is the working directory for new IM sessions. With it set, the first message from your phone opens a session in that directory. Left empty, the bot lists recent projects and asks you to choose.
+**Default Project** is the working directory for new IM sessions. With it set, the first message from your phone opens a session in that directory. Left empty, it uses the current user's working directory, usually your home directory. Select a directory here when you need a specific project.
 
 Later messages in the same chat reuse that session, and the mapping survives a Desktop restart. `/new` changes the directory; `/clear` empties the context while keeping the project binding.
 

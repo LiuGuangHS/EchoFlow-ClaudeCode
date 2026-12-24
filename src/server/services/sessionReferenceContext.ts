@@ -79,8 +79,18 @@ function recent(text: string, limit: number) {
 }
 
 function suffix(text: string, limit: number) {
-  const start = Math.max(0, text.length - limit)
-  return text.slice(/[\uDC00-\uDFFF]/.test(text[start] ?? '') ? start + 1 : start)
+  const start = suffixStart(text, limit)
+  return text.slice(start)
+}
+
+function suffixStart(text: string, limit: number) {
+  const raw = Math.max(0, text.length - Math.max(0, limit))
+  return alignBoundary(text, raw)
+}
+
+function alignBoundary(text: string, offset: number) {
+  const index = Math.max(0, Math.min(text.length, offset))
+  return index > 0 && index < text.length && /[\uDC00-\uDFFF]/.test(text[index]!) ? index - 1 : index
 }
 
 /** Project only conversation text. Keep tool payloads, thinking, media and
@@ -89,61 +99,81 @@ export async function projectReferenceHistory(
   source: ReferencePage,
   options: { limit?: number; includeOutputs?: boolean; maxOutputCharsPerItem?: number; budgetChars?: number; fragmentEnd?: number } = {},
 ) {
-  const { projectCollaborationHistory } = await import('./sessionCollaborationService.js')
-  const messages: VisibleMessage[] = []
-  const positions: Array<{ index: number; length: number }> = []
+  type Candidate = { item: VisibleMessage; index: number; body: string; output: boolean }
   const budget = Math.max(256, Math.min(24_000, options.budgetChars ?? 24_000))
+  const itemLimit = Math.min(8_000, Math.max(100, options.maxOutputCharsPerItem ?? 2_000))
+  const visible: Candidate[] = []
   for (const [index, message] of source.messages.entries()) {
     if (message.isSidechain || !['user', 'assistant', 'tool_use', 'tool_result'].includes(message.type)) continue
     const output = message.type === 'tool_result'
     if (output && !options.includeOutputs) continue
-    const visible = visibleText(message.content, output)
-    const body = message.type === 'user' ? splitSessionReferenceContext(visible).content : visible
-    const text = index === source.messages.length - 1 ? body.slice(0, options.fragmentEnd) : body
-    if (!text) continue
-    const content = output ? text : suffix(text, budget)
-    positions.push({ index, length: text.length })
-    messages.push({
-      id: typeof message.id === 'string' ? message.id.slice(0, 200) : undefined,
-      type: message.type, content,
-      ...(message.bodyTruncated || content.length < body.length ? { bodyTruncated: true } : {}),
+    const rawText = visibleText(message.content, output)
+    const body = message.type === 'user' ? splitSessionReferenceContext(rawText).content : rawText
+    if (body || index === source.messages.length - 1) visible.push({
+      item: { id: typeof message.id === 'string' ? message.id.slice(0, 200) : undefined, type: message.type, content: '' },
+      index, body, output,
     })
   }
-  // Let the existing collaboration projection select turns and limit output
-  // items. Apply the total budget backwards to keep the final answer.
-  const selected = projectCollaborationHistory({ messages }, { ...options, budgetChars: Number.MAX_SAFE_INTEGER }) as {
-    messages: VisibleMessage[]; truncated: boolean
+  // A fragment cursor refers to the tail message of the current page. Its
+  // unread range is the prefix ending at fragmentEnd, so adjacent pages
+  // concatenate back to the exact original body.
+  if (options.fragmentEnd !== undefined && visible.length) {
+    const last = visible.at(-1)!
+    const end = alignBoundary(last.body, Math.max(0, Math.min(last.body.length, Math.floor(options.fragmentEnd))))
+    last.body = last.body.slice(0, end)
   }
-  let truncated = selected.truncated || !!source.page?.contentTruncated || !!source.page?.omittedOversizedEntries
-  const kept: VisibleMessage[] = []
+  const turns: Candidate[][] = []
+  for (const entry of visible) {
+    if (entry.item.type === 'user' || turns.length === 0) turns.push([])
+    turns.at(-1)!.push(entry)
+  }
+  const limit = Math.min(10, Math.max(1, options.limit ?? 1))
+  const selectedTurns = turns.slice(-limit)
+  const selected = selectedTurns.flat()
+  let truncated = selectedTurns.length < turns.length || !!source.page?.contentTruncated || !!source.page?.omittedOversizedEntries
+  const kept: Array<{ item: VisibleMessage; index: number; start: number }> = []
   let remaining = budget - 2
-  for (const message of selected.messages.toReversed()) {
-    let size = JSON.stringify(message).length + 1
-    if (size > remaining) {
+  for (let i = selected.length - 1; i >= 0; i--) {
+    const entry = selected[i]!
+    const { body, output, item } = entry
+    const capped = output && body.length > itemLimit ? body.slice(0, itemLimit) : body
+    const wasCapped = output && body.length > itemLimit
+    const overhead = JSON.stringify({ ...item, bodyTruncated: true }).length + 1
+    if (overhead + 1 > remaining) {
       truncated = true
-      if (kept.length) break
-      message.bodyTruncated = true
-      while (size > remaining && message.content.length > 48) {
-        message.content = suffix(message.content, Math.floor(message.content.length * 0.8))
-        size = JSON.stringify(message).length + 1
-      }
-      if (size > remaining) break
+      break
     }
-    truncated ||= !!message.bodyTruncated
-    remaining -= size
-    kept.unshift(message)
+    const maxChars = output ? Math.min(itemLimit, remaining - overhead) : Math.max(0, remaining - overhead)
+    const rawStart = output ? 0 : suffixStart(capped, maxChars)
+    // Align the end boundary too when a fragment ends inside a surrogate pair.
+    const sliceEnd = alignBoundary(capped, output ? Math.min(capped.length, itemLimit) : capped.length)
+    const start = output ? 0 : alignBoundary(capped, rawStart > sliceEnd ? sliceEnd : rawStart)
+    const content = capped.slice(start, sliceEnd)
+    const truncatedItem = wasCapped || start > 0 || entry.body.length < visibleText((source.messages[entry.index] ?? {}).content, output).length
+      || source.messages[entry.index]?.bodyTruncated === true
+    item.content = content
+    if (truncatedItem) item.bodyTruncated = true
+    remaining -= JSON.stringify(item).length + 1
+    if (truncatedItem) truncated = true
+    kept.unshift({ item, index: entry.index, start })
+    if (remaining <= 0 || start > 0) {
+      if (i > 0 || start > 0) truncated = true
+      break
+    }
   }
-  const first = messages.length - kept.length
-  const position = positions[first]
-  // Retain the unread prefix of a long message for an explicit older-page
-  // request. Opt-in tool output has a separate, hard per-item cap.
-  const fragmentEnd = position && kept[0]?.type !== 'tool_result'
-    ? position.length - kept[0]!.content.length : 0
+  const firstKept = kept[0]
+  const hasOlderInPage = firstKept !== undefined && source.messages.slice(0, firstKept.index).length > 0
+  const fragmentEnd = firstKept && firstKept.item.type !== 'tool_result' && firstKept.start > 0
+    ? firstKept.start : undefined
+  const olderEnd = firstKept === undefined ? undefined
+    : fragmentEnd !== undefined ? firstKept.index + 1
+    : hasOlderInPage ? firstKept.index : undefined
   return {
-    messages: kept, truncated, historyComplete: source.page?.historyComplete === true && !truncated,
-    turnsIncluded: Math.max(kept.length ? 1 : 0, kept.filter(row => row.type === 'user').length),
-    olderEnd: fragmentEnd > 0 ? position!.index + 1 : first > 0 ? position?.index : undefined,
-    fragmentEnd: fragmentEnd || undefined,
+    messages: kept.map(entry => entry.item), truncated,
+    historyComplete: source.page?.historyComplete === true && !truncated,
+    turnsIncluded: kept.filter(row => row.item.type === 'user').length || (kept.length ? 1 : 0),
+    olderEnd,
+    fragmentEnd,
   }
 }
 

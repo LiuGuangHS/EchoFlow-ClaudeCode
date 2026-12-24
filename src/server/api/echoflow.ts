@@ -1,14 +1,19 @@
 import { timingSafeEqual } from 'node:crypto'
 import { z } from 'zod'
-import { ECHOFLOW_BASE_URLS, EchoFlowApiError, EchoFlowApiService, maskKey, usableKey } from '../services/echoflowApiService.js'
+import { ECHOFLOW_BASE_URLS, echoFlowAccountService as service, EchoFlowApiError, maskKey, usableKey } from '../services/echoflowApiService.js'
 import { ProviderService, toPublicProvider } from '../services/providerService.js'
+import { EchoFlowMainFreeError, echoFlowMainFreeService } from '../services/echoFlowMainFreeService.js'
 import { fetchProviderModels } from '../services/providerModelCatalog.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { ApiFormatSchema, CreateProviderSchema, TestProviderSchema, type CreateProviderInput } from '../types/provider.js'
 
-const service = new EchoFlowApiService()
 const providerService = new ProviderService()
 const ECHOFLOW_PRESET_ID = 'echoflowai'
+const FreeProviderSchema = z.object({
+  tokenId: z.string().trim().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+  name: z.string().trim().min(1).max(120).optional(),
+})
 
 const headerString = (max: number) => z.string().max(max).regex(/^[\x20-\x7e]+$/).trim().min(1)
 const userIdSchema = headerString(128)
@@ -256,7 +261,7 @@ export async function handleEchoFlowApi(
   try {
     const action = segments[2]
 
-    if (context.remoteBrowser && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
+    if (context.remoteBrowser && (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || action === 'free-tier')) {
       return Response.json({ error: 'desktop_only' }, { status: 403 })
     }
 
@@ -311,6 +316,7 @@ export async function handleEchoFlowApi(
       }
       if (req.method === 'DELETE') {
         const input = z.object({ endpoint: z.enum(['main', 'dedicated']).default('main') }).parse(await req.json().catch(() => ({})))
+        if (input.endpoint === 'main') await echoFlowMainFreeService.revoke()
         await service.disconnectAccount(input.endpoint)
         return Response.json({ ok: true })
       }
@@ -345,6 +351,48 @@ export async function handleEchoFlowApi(
         return providerService.getProvider(id)
       })
       return Response.json({ provider: toPublicProvider(provider) }, { status: 201 })
+    }
+
+    if (action === 'free-tier' && req.method === 'GET') {
+      return Response.json(
+        { status: await echoFlowMainFreeService.status(_url.searchParams.get('refresh') === '1', req.signal) },
+        { headers: { 'Cache-Control': 'no-store' } },
+      )
+    }
+
+    if (action === 'free-provider' && req.method === 'POST') {
+      const input = FreeProviderSchema.parse(await req.json())
+      const prepareSignal = AbortSignal.any([req.signal, service.accountCredentialSignal('main')])
+      const prepared = await echoFlowMainFreeService.prepareProvider(input, prepareSignal)
+      const signal = AbortSignal.any([req.signal, service.accountSignal('main')])
+      signal.throwIfAborted()
+      const account = await service.getAccount('main')
+      if (!account || account.live === false || account.userId !== prepared.source.accountId) {
+        throw new EchoFlowApiError('token_invalid', undefined, 'the signed-in account changed; refresh the account')
+      }
+      await service.selectAccountToken('main', prepared.source.tokenId, prepared.source.accountId)
+      signal.throwIfAborted()
+      const id = await commitChannel(() => providerService.configureEchoFlowMainFree(
+        prepared.source,
+        prepared.main,
+        signal,
+        input.name ?? `EchoFlow · ${prepared.source.tokenName}`,
+      ))
+      const provider = await providerService.getProvider(id)
+      return Response.json({ provider: toPublicProvider(provider) }, { status: 201 })
+    }
+
+    if (action === 'reset-token-key' && req.method === 'POST') {
+      const input = z.object({
+        endpoint: z.literal('main').default('main'),
+        tokenId: z.string().trim().min(1),
+      }).parse(await req.json())
+      const token = await service.resetAccountTokenKey(input.endpoint, input.tokenId)
+      const account = await service.getAccount(input.endpoint)
+      if (account) {
+        await providerService.updateEchoFlowAccountTokenKey(input.endpoint, token.id, account.userId, token.key)
+      }
+      return Response.json({ token: { id: token.id, name: token.name, keyPreview: maskKey(token.key) } })
     }
 
     if (action === 'create-token' && req.method === 'POST') {
@@ -411,6 +459,15 @@ export async function handleEchoFlowApi(
   } catch (error) {
     if (error instanceof z.ZodError) {
       return Response.json({ error: 'invalid_request' }, { status: 400 })
+    }
+    if (error instanceof EchoFlowMainFreeError) {
+      const httpStatus = error.code === 'model_not_free' ? 400
+        : error.code === 'session_required' || error.code === 'token_unavailable' ? 400
+          : 502
+      return Response.json(
+        { error: error.code, ...(error.detail ? { detail: error.detail } : {}) },
+        { status: httpStatus },
+      )
     }
     if (error instanceof EchoFlowApiError) {
       return Response.json(

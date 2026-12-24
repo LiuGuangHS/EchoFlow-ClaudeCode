@@ -11,7 +11,7 @@ import { handleApiRequest } from '../router.js'
 import { echoFlowSiHubOAuthService } from '../services/echoFlowSiHubOAuthService.js'
 import { ProviderService } from '../services/providerService.js'
 import { activeProviderNeedsProxy, readSavedProviderRuntime } from '../services/providerRuntimeEnv.js'
-import { resetPersistentStorageMigrationsForTests } from '../services/persistentStorageMigrations.js'
+import { CURRENT_PROVIDER_INDEX_SCHEMA_VERSION, resetPersistentStorageMigrationsForTests } from '../services/persistentStorageMigrations.js'
 
 const issuer = 'https://expapi.echoflowai.cc'
 const clientId = 'app_81d7e757b3248c5a7a2c'
@@ -533,7 +533,7 @@ describe('echoflowsihub app OAuth', () => {
     expect(saved).toMatchObject({ name: 'EchoFlow SiHub', apiKey: '', baseUrl: issuer, apiFormat: 'anthropic',
       credentialSource: { kind: 'echoflowsihub-app-oauth', subject: profile.sub, bindingId: 'b_1', models: catalog } })
     const index = JSON.parse(await readFile(file, 'utf8'))
-    expect(index).toMatchObject({ schemaVersion: 11, future: 1, activeId: 'old' })
+    expect(index).toMatchObject({ schemaVersion: CURRENT_PROVIDER_INDEX_SCHEMA_VERSION, future: 1, activeId: 'old' })
     expect(index.providers).toHaveLength(2)
     expect(index.providers[0]).toMatchObject(legacy)
     expect(index.providerOrder.slice(0, 2)).toEqual(['old', saved.id])

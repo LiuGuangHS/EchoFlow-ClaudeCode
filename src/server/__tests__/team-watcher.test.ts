@@ -162,6 +162,14 @@ describe('TeamWatcher.extractMemberStatuses', () => {
     Object.assign(worker!, { terminated: false, lastError: 'API Error: 401 authentication_error' })
     expect(watcher.extractMemberStatuses(config)[1]).toMatchObject({ status: 'error', activity: 'idle', lastError: 'API Error: 401 authentication_error' })
 
+    // A member whose process the runtime is bringing back is neither working
+    // (its entry already says isActive) nor stopped; the UI shows it restarting.
+    Object.assign(worker!, { isActive: true, terminated: false, restarting: true, lastError: undefined })
+    expect(watcher.extractMemberStatuses(config)[1]).toMatchObject({ status: 'running', activity: 'restarting', lastError: null })
+    // Being terminated outranks a stale restarting marker.
+    Object.assign(worker!, { terminated: true })
+    expect(watcher.extractMemberStatuses(config)[1]).toMatchObject({ activity: 'stopped' })
+
     Object.assign(lead!, { isActive: false, lastError: 'stream_truncated', autoRetry: { attempt: 1, max: 5, nextAt: 123 } })
     expect(watcher.extractMemberStatuses(config)[0]).toMatchObject({ status: 'idle', lastError: 'stream_truncated', autoRetry: { attempt: 1, max: 5, nextAt: 123 } })
   })

@@ -376,7 +376,11 @@ export class WorkspaceService {
       }
     }
 
-    const statusEntries = await this.getStatusEntries(repoInfo.repoRoot)
+    const workspacePathspec = this.toWorkspacePathspec(
+      repoInfo.repoRoot,
+      workspaceInfo.canonicalWorkspaceRoot,
+    )
+    const statusEntries = await this.getStatusEntries(repoInfo.repoRoot, workspacePathspec)
     if (statusEntries.kind === 'error') {
       return {
         state: 'error',
@@ -393,7 +397,7 @@ export class WorkspaceService {
       repoInfo.repoRoot,
       workspaceInfo.canonicalWorkspaceRoot,
     )
-    const trackedStats = await this.getTrackedDiffStats(repoInfo.repoRoot, scopedEntries)
+    const trackedStats = await this.getTrackedDiffStats(repoInfo.repoRoot, scopedEntries, workspacePathspec)
     if (trackedStats.kind === 'error') {
       return {
         state: 'error',
@@ -1676,6 +1680,21 @@ export class WorkspaceService {
     return rebasedPath
   }
 
+  /**
+   * Limits git status/diff to the workspace directory when it is a
+   * subdirectory of the repository. The `:(literal)` prefix keeps directory
+   * names containing glob or magic characters (`*`, `?`, `:`, `!`, ...) from
+   * being interpreted as pathspec syntax.
+   */
+  private toWorkspacePathspec(
+    repoRoot: string,
+    workspaceRoot: string,
+  ): string | undefined {
+    const workspaceFromRepo = this.normalizeRelativePath(path.relative(repoRoot, workspaceRoot))
+    if (!workspaceFromRepo) return undefined
+    return `:(literal)${workspaceFromRepo}`
+  }
+
   private toRepoRelativePath(
     repoRoot: string,
     canonicalTargetPath: string,
@@ -1761,20 +1780,23 @@ export class WorkspaceService {
 
   private async getStatusEntries(
     workDir: string,
+    pathspec?: string,
   ): Promise<{ kind: 'ok'; entries: StatusEntry[] } | { kind: 'error'; message: string }> {
-    const result = await this.runGit(workDir, [
+    const args = [
       'status',
       '--porcelain=v1',
       '-z',
       '--untracked-files=all',
-    ])
+      ...(pathspec ? ['--', pathspec] : []),
+    ]
+    const result = await this.runGit(workDir, args)
 
     if (result.code !== 0) {
       return {
         kind: 'error',
         message: this.formatGitError(
           'Failed to read git status',
-          ['status', '--porcelain=v1', '-z', '--untracked-files=all'],
+          args,
           workDir,
           result,
         ),
@@ -1880,33 +1902,29 @@ export class WorkspaceService {
   private async getTrackedDiffStats(
     workDir: string,
     entries: ScopedStatusEntry[],
+    pathspec?: string,
   ): Promise<DiffStatsByRepoPathResult> {
     if (!entries.some((entry) => entry.status !== 'untracked')) {
       return { kind: 'ok', statsByRepoPath: new Map() }
     }
 
-    const result = await this.runGit(workDir, [
+    const args = [
       'diff',
       '--numstat',
       '--find-renames',
       '--find-copies',
       'HEAD',
       '--',
-    ])
+    ...(pathspec ? [pathspec] : []),
+    ]
+    const result = await this.runGit(workDir, args)
 
     if (result.code !== 0) {
       return {
         kind: 'error',
         message: this.formatGitError(
           'Failed to read git diff stats',
-          [
-            'diff',
-            '--numstat',
-            '--find-renames',
-            '--find-copies',
-            'HEAD',
-            '--',
-          ],
+          args,
           workDir,
           result,
         ),

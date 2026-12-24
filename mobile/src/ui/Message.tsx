@@ -14,6 +14,7 @@ import {
   naturalColumnWidths,
   parseInline,
   parseMarkdown,
+  sessionMediaImageUrl,
   windowMarkdown,
   type MarkdownBlock,
   type MarkdownLimit,
@@ -53,8 +54,13 @@ function InlineLink({ href, text }: { href: string; text: string }) {
   )
 }
 
-/** One bounded gallery for visible Markdown, excluding fenced code and third-party images. */
-function MarkdownImages({ blocks }: { blocks: MarkdownBlock[] }) {
+/**
+ * One bounded gallery for visible Markdown, excluding fenced code and third-party images.
+ * Workspace-relative paths use the workspace preview; other local paths (`file://`, `~/`,
+ * absolute, Windows drive) go through the computer's session `media-image` route, which
+ * validates them against the session before serving bytes.
+ */
+function MarkdownImages({ blocks, cacheVersion }: { blocks: MarkdownBlock[]; cacheVersion?: string }) {
   const files = useContext(ToolImageLoaderContext)
   if (!files) return null
   const images = new Map<string, NamedToolImage>()
@@ -66,13 +72,28 @@ function MarkdownImages({ blocks }: { blocks: MarkdownBlock[] }) {
       if (!line.includes('![')) continue
       for (const part of parseInline(line)) {
         if (part.type !== 'image') continue
-        const target = markdownTarget(part.href, files.workDir)
-        if (target?.kind !== 'file' || images.has(target.path)) continue
-        const format = /\.(png|jpe?g|gif|webp|apng|avif)$/i.exec(target.path)?.[1]?.toLowerCase()
+        const format = /\.(png|jpe?g|gif|webp|apng|avif|bmp)$/i.exec(part.href.split(/[?#]/, 1)[0]!)?.[1]?.toLowerCase()
         if (!format) continue
-        images.set(target.path, {
-          name: part.text || target.path.split('/').pop()!,
-          image: { mimeType: 'image/' + (format === 'jpg' ? 'jpeg' : format), workspacePath: target.path },
+        const target = markdownTarget(part.href, files.workDir)
+        if (target?.kind === 'file') {
+          if (images.has(target.path)) continue
+          images.set(target.path, {
+            name: part.text || target.path.split('/').pop()!,
+            image: { mimeType: 'image/' + (format === 'jpg' ? 'jpeg' : format), workspacePath: target.path },
+          })
+          continue
+        }
+        // Outside the workspace or without a workDir: the computer decides whether this
+        // session may see the file (the same checks as its own Markdown image rendering).
+        const url = sessionMediaImageUrl(files.sessionId, part.href)
+        if (!url || images.has(url)) continue
+        images.set(url, {
+          name: part.text || part.href.split('/').pop()!,
+          image: {
+            mimeType: 'image/' + (format === 'jpg' ? 'jpeg' : format),
+            url,
+            ...(cacheVersion ? { version: cacheVersion } : {}),
+          },
         })
       }
     }
@@ -189,11 +210,14 @@ export function Markdown({
   selectable = true,
   limit = MARKDOWN_LIMIT,
   expandable = true,
+  cacheVersion,
 }: {
   text: string
   selectable?: boolean
   limit?: MarkdownLimit
   expandable?: boolean
+  /** 消息 id 等分代键：同名截图被覆盖后新消息重新拉取。 */
+  cacheVersion?: string
 }) {
   const colors = useColors()
   const [extra, setExtra] = useState(0)
@@ -273,7 +297,7 @@ export function Markdown({
         </Text>
       )}
       {shown.tail.map((block, index) => render(block, `t${tailStart + index}`))}
-      {text.includes('![') ? <MarkdownImages blocks={[...shown.head, ...shown.tail]} /> : null}
+      {text.includes('![') ? <MarkdownImages blocks={[...shown.head, ...shown.tail]} cacheVersion={cacheVersion} /> : null}
     </View>
   )
 }
@@ -404,7 +428,7 @@ export const Message = memo(function Message({
       delayLongPress={400}
     >
       <View ref={bubble} collapsable={false} style={{ gap: 10 }}>
-        {text ? <Markdown text={text} selectable={inlineSelectable} /> : null}
+        {text ? <Markdown text={text} selectable={inlineSelectable} cacheVersion={item.sourceMessageId ?? item.id} /> : null}
         <Attachments item={item} />
       </View>
     </Pressable>

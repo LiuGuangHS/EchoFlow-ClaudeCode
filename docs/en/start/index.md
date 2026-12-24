@@ -48,11 +48,24 @@ If you'd rather stay in the terminal, the CLI is still there: see [Command line]
 
 Work through these in order; about twenty minutes gets you to a working first session.
 
-1. [Download and install](./install.md) — installers for all three platforms, and what to do when the OS blocks them.
-2. [Connect a model](./models.md) — official accounts, third-party APIs, or local models. Pick one.
-3. [Run your first session](./first-session.md) — pick a folder, set permissions, state a goal, watch it work, review the diff.
-4. [Desktop feature map](../desktop/index.md) — once it's running, see what else is in the box.
+:::steps
+1. **[Download and install](./install.md)**
 
-For a goal you can practice end to end, continue with the [practical guides](../cases/index.md): explore an unfamiliar project, fix a bug, preview a page, schedule a review, and continue on your phone.
+   Installers for all three platforms, and what to do when the OS blocks them.
+
+2. **[Choose and connect a model](./models.md)**
+
+   Five access methods: the recommended EchoFlow SiHub service, official Claude/ChatGPT/Grok/DeepSeek sign-in, third-party API keys, local models via LM Studio or Ollama, and the Magpie gateway. Pick the one that matches what you already have; the full SiHub sign-in flow is in [Sign in to EchoFlow SiHub](./account.md).
+
+3. **[Run your first session](./first-session.md)**
+
+   Pick a folder, set permissions, state a goal, watch it work, review the diff.
+
+4. **Review the changes, then pick a guide**
+
+   Review diffs file by file and leave line comments in the [workspace](../desktop/workspace.md); to practice toward a concrete goal, pick a path from the [practical guides](../cases/index.md).
+:::
+
+Once it's running, the [desktop feature map](../desktop/index.md) shows what else is in the box.
 
 Stuck along the way? [Won't install, won't open, won't connect](./troubleshooting.md) is organized by symptom.

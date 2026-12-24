@@ -583,7 +583,7 @@ export class ImChatRuntime {
     if (!send) return
     try {
       const loaded = await loadSafeOutboundImage(pending, this.sessionStore.get(chatId)?.workDir)
-      if (!loaded.ok) {
+      if (loaded.ok !== true) {
         console.warn(`${this.port.logPrefix} Outbound image rejected:`, loaded.reason)
         return
       }

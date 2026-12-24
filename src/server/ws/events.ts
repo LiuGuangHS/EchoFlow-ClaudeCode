@@ -31,6 +31,7 @@ export type ClientMessage =
       updatedInput?: Record<string, unknown>
       denyMessage?: string
       permissionUpdates?: unknown[]
+      attachments?: AttachmentRef[]
       // Optional execution-model switch applied together with an approval
       // (currently honored for ExitPlanMode only): same-provider switches are
       // applied in-process via the SDK set_model control request before the
@@ -252,7 +253,7 @@ export type TeamMemberStatus = {
    * Omitted when the watcher cannot tell, so a receiver keeps whatever the last
    * full team read established rather than being told the member went quiet.
    */
-  activity?: 'active' | 'idle' | 'exited' | 'stopped' | 'unknown'
+  activity?: 'active' | 'idle' | 'exited' | 'stopped' | 'restarting' | 'unknown'
   currentTask?: string
   /**
    * Why the member's last turn failed; `null` says it has recovered. Only the

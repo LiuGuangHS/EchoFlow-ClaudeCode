@@ -459,6 +459,7 @@ export type AskUserQuestionDraft = {
   activeTab: number
   selections: Record<number, string[]>
   freeTexts: Record<number, string>
+  images?: Record<number, ComposerAttachment[]>
   /**
    * Terminal states only this renderer knows about. The server records neither,
    * so without them a remount would resurrect an answerable form — and let the
@@ -514,6 +515,7 @@ type ChatStore = {
       updatedInput?: Record<string, unknown>
       denyMessage?: string
       permissionUpdates?: PermissionUpdate[]
+      attachments?: AttachmentRef[]
       /** Execution-model switch applied together with an ExitPlanMode approval. */
       runtimeOverride?: RuntimeSelection
     },
@@ -3260,6 +3262,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       // entry behind for every question the user never touched.
       const isEmpty = Object.keys(draft.selections).length === 0 &&
         Object.keys(draft.freeTexts).length === 0 &&
+        Object.keys(draft.images ?? {}).length === 0 &&
         !draft.sentAsMessage &&
         !draft.handedOff
       if (isEmpty) {
@@ -3784,6 +3787,7 @@ export const useChatStore = create<ChatStore>((setState, get) => {
       ...(options?.rule ? { rule: options.rule } : {}),
       ...(options?.updatedInput ? { updatedInput: options.updatedInput } : {}),
       ...(options?.denyMessage ? { denyMessage: options.denyMessage } : {}),
+      ...(options?.attachments?.length ? { attachments: options.attachments } : {}),
       ...(options?.permissionUpdates?.length ? { permissionUpdates: options.permissionUpdates } : {}),
       ...(options?.runtimeOverride ? { runtimeOverride: options.runtimeOverride } : {}),
     })
@@ -6292,6 +6296,13 @@ export const useChatStore = create<ChatStore>((setState, get) => {
         if (!session || session.chatState !== 'idle' || session.queuedUserMessages?.length) break
         if (session.promptSuggestion === msg.suggestion) break
         update(() => ({ promptSuggestion: msg.suggestion }))
+        break
+      }
+      case 'theme_preview': {
+        if (!isSideChatSession(sessionId)) break
+        void import('./themeStore').then(({ useThemeStore }) => {
+          useThemeStore.getState().applyStudioPreview(msg.draft)
+        })
         break
       }
       case 'session_title_updated':

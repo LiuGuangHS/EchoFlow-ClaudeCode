@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Autocomplete } from '@base-ui/react/autocomplete'
 import { ArrowRight, ArrowUpDown, CircleAlert, CircleX, CornerDownLeft, Search } from 'lucide-react'
-import { findDoc, getSections, toSiteHref } from '../content/docs'
+import { findDoc, getDocSection, toSiteHref } from '../content/docs'
 import { highlightParts, queryTerms, searchEntries, shouldOpenSearchResult } from './searchResults'
 import { IconButton } from './ui/Button'
 import { Modal } from './ui/Modal'
@@ -61,12 +61,6 @@ export default function SearchDialog({ locale = 'zh', onClose }) {
   const [loadFailed, setLoadFailed] = useState(false)
   const inputRef = useRef(null)
   const c = copy[locale] || copy.zh
-
-  const sectionLabels = useMemo(() => {
-    const map = new Map()
-    for (const section of getSections()) map.set(section.id, section[locale] || section.id)
-    return map
-  }, [locale])
 
   useEffect(() => {
     let cancelled = false
@@ -158,7 +152,7 @@ export default function SearchDialog({ locale = 'zh', onClose }) {
             >
               <span className="search-result__heading">
                 <span className="search-result__title"><Highlight text={result.title} terms={terms} /></span>
-                <span className="search-result__section">{sectionLabels.get(result.section) || result.section}</span>
+                <span className="search-result__section">{getDocSection(result.path, locale)?.group || result.section}</span>
               </span>
               {result.excerpt && (
                 <span className="search-result__excerpt"><Highlight text={result.excerpt} terms={terms} /></span>

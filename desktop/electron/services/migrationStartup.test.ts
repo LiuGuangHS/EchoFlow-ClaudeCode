@@ -39,6 +39,7 @@ function startupFixture(
     idlePowerService: { stop: vi.fn(), start: vi.fn(), getState: vi.fn(() => ({ countdown: { id: 'fixture' } })), cancel: vi.fn() },
     screen: { on: vi.fn() }, mainWindow: null, workspaceBrowserService: null,
     getServerRuntime: () => runtime, serverRuntime: runtime as typeof runtime | null,
+    killOrphanSidecars: vi.fn(() => 0), unpackedRoot: () => '/fixture/desktop',
     getPublicAccessManager: vi.fn(() => ({
       getStatus: () => ({ autoStart: options.autoStart }),
       restore: async () => { step('publicAccess'); await options.restore },

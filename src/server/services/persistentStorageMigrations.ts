@@ -11,14 +11,14 @@ import {
   GROK_OFFICIAL_PROVIDER_ID,
   OPENAI_OFFICIAL_PROVIDER_ID,
   PROVIDER_DEEPSEEK_ACCOUNT_MODEL_IDS_SCHEMA_VERSION,
-  PROVIDER_ECHOFLOWSIHUB_OAUTH_SCHEMA_VERSION,
+  PROVIDER_ECHOFLOW_MAIN_FREE_SCHEMA_VERSION,
   PROVIDER_IMAGE_PROTOCOL_SCHEMA_VERSION,
   PROVIDER_TOOL_SEARCH_OPT_IN_SCHEMA_VERSION,
 } from '../types/provider.js'
 
-// v11 allows a server-owned OAuth reference. Existing dedicated keys and their
-// provider IDs stay independent until a user explicitly authorizes the app.
-export const CURRENT_PROVIDER_INDEX_SCHEMA_VERSION = PROVIDER_ECHOFLOWSIHUB_OAUTH_SCHEMA_VERSION
+// v12 adds the main-station desktop free tier reference. The main-station
+// session and free-tier credential stay in their own files, never in the index.
+export const CURRENT_PROVIDER_INDEX_SCHEMA_VERSION = PROVIDER_ECHOFLOW_MAIN_FREE_SCHEMA_VERSION
 
 type MigrationReport = {
   migratedEntries: string[]

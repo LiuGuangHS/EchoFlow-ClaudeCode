@@ -28,9 +28,11 @@ import { ApiError } from '@/api/client'
 import {
   buildSidebarTaskGroups,
   getSessionProjectKey,
+  getSessionProjectCompareKey,
   getSessionWorkspaceLabel,
   isWorktreeSession,
   normalizePathForCompare,
+  normalizePathKey,
   projectTitle,
 } from './sidebarTaskGroups'
 import { sessionsApi } from '../../api/sessions'
@@ -2170,18 +2172,26 @@ function groupByProject(
 ): ProjectGroup[] {
   const groupsByKey = new Map<string, SessionListItem[]>()
   for (const session of sessions) {
-    const key = getSessionProjectKey(session)
-    const items = groupsByKey.get(key) ?? []
-    items.push(session)
-    groupsByKey.set(key, items)
+    const compareKey = getSessionProjectCompareKey(session)
+    const existing = groupsByKey.get(compareKey)
+    if (existing) {
+      existing.push(session)
+    } else {
+      groupsByKey.set(compareKey, [session])
+    }
   }
   for (const [root, count] of Object.entries(archivedTotals)) {
-    if (count > 0 && !groupsByKey.has(root)) groupsByKey.set(root, [])
+    if (count <= 0) continue
+    const compareKey = normalizePathKey(root)
+    if (!groupsByKey.has(compareKey)) groupsByKey.set(compareKey, [])
   }
 
-  const groups = [...groupsByKey.entries()].map(([key, items]) => {
+  // Map 的 key 是折叠大小写后的比较 key；对外的 group key 保留首次出现
+  // 的原始拼写，这样持久化的顺序 / 置顶 / 隐藏偏好仍按原样匹配。
+  const groups = [...groupsByKey.entries()].map(([compareKey, items]) => {
     const sortedSessions = [...items].sort((a, b) => compareSessionsByTimestamp(a, b, sortBy))
     const newest = sortedSessions[0]
+    const key = newest ? getSessionProjectKey(newest) : compareKey
     const projectRoot = newest?.projectRoot || newest?.workDir || key
     return {
       key,

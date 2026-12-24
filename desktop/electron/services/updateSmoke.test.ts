@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { createUpdateSmokeUpdaterFromEnv, parseUpdateSmokeEnv } from './updateSmoke'
 import { ElectronUpdaterService } from './updater'
 
@@ -39,6 +39,11 @@ describe('Electron update smoke updater', () => {
         { event: 'Progress', data: { chunkLength: 100 } },
         { event: 'Finished' },
       ])
+      // The service subscribes to 'error' on construction and the smoke mock
+      // must accept it like the real electron-updater.
+      const errorHandler = vi.fn()
+      expect(updater!.on('error', errorHandler)).toBe(updater)
+      expect(updater!.off('error', errorHandler)).toBe(updater)
       const logEvents = readFileSync(logPath, 'utf8')
         .trim()
         .split('\n')
@@ -47,5 +52,15 @@ describe('Electron update smoke updater', () => {
     } finally {
       rmSync(tempDir, { recursive: true, force: true })
     }
+  })
+
+  it('accepts and releases error listeners without touching progress', () => {
+    const updater = createUpdateSmokeUpdaterFromEnv({ CC_HAHA_ELECTRON_UPDATE_SMOKE_VERSION: '1.0.0' })!
+    const errorHandler = vi.fn()
+    const progressHandler = vi.fn()
+    updater.on('error', errorHandler)
+    updater.on('download-progress', progressHandler)
+    expect(updater.off('error', errorHandler)).toBe(updater)
+    expect(updater.off('download-progress', progressHandler)).toBe(updater)
   })
 })

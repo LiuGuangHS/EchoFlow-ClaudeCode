@@ -140,6 +140,7 @@ function normalizeMemberActivity(activity: unknown): TeamMemberActivity | undefi
     activity === 'idle' ||
     activity === 'exited' ||
     activity === 'stopped' ||
+    activity === 'restarting' ||
     activity === 'unknown'
     ? activity
     : undefined

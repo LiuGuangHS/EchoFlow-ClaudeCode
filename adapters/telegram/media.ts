@@ -42,7 +42,7 @@ export class TelegramMediaService {
     sessionId: string,
     hint: DownloadHint = {},
   ): Promise<LocalAttachment> {
-    const file = await withDeadline('Telegram getFile', signal => this.bot.api.getFile(fileId, signal), this.options)
+    const file = await withDeadline('Telegram getFile', signal => this.bot.api.getFile(fileId, signal as never), this.options)
     if (!file.file_path) {
       throw new Error(`[TelegramMedia] getFile returned no file_path for ${fileId}`)
     }
@@ -51,14 +51,14 @@ export class TelegramMediaService {
     const fallbackName = file.file_path.split('/').pop() || fileId
     const name = hint.fileName ?? fallbackName
     const { buffer, mime, kind } = await withDeadline('Telegram download', async signal => {
-      const resp = await fetch(url, { signal })
+      const resp = await fetch(url, { signal: signal as RequestInit['signal'] })
       if (!resp.ok) {
         void resp.body?.cancel().catch(() => {})
         throw new Error(`[TelegramMedia] fetch failed: ${resp.status}`)
       }
       const mime = hint.mimeType ?? resp.headers.get('content-type')?.split(';')[0] ?? undefined
       const kind = classifyKind(mime, name)
-      const buffer = await readResponseBytes(resp, signal, kind === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES)
+      const buffer = await readResponseBytes(resp, signal as never, kind === 'image' ? IMAGE_MAX_BYTES : FILE_MAX_BYTES)
       return { buffer, mime, kind }
     }, this.options)
     const target = this.store.resolvePath('telegram', sessionId, name)
@@ -78,7 +78,7 @@ export class TelegramMediaService {
       chatId,
       new InputFile(buffer),
       caption ? { caption } : undefined,
-      signal,
+      signal as never,
     ), this.options)
   }
 
@@ -92,7 +92,7 @@ export class TelegramMediaService {
       chatId,
       new InputFile(buffer, fileName),
       caption ? { caption } : undefined,
-      signal,
+      signal as never,
     ), this.options)
   }
 }

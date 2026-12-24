@@ -4,6 +4,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot.js'
 import { diagnosticsService } from './diagnosticsService.js'
+import { getNetworkProxyFetchOptions, loadNetworkSettings } from './networkSettings.js'
 
 export type EchoFlowApiErrorCode = 'token_invalid' | 'service_unavailable' | 'invalid_response'
 
@@ -138,6 +139,10 @@ export class EchoFlowApiService {
     return AbortSignal.any([this.credentialSignal(endpoint), this.tokenVersions[endpoint].signal])
   }
 
+  accountCredentialSignal(endpoint: EchoFlowEndpoint): AbortSignal {
+    return this.credentialSignal(endpoint)
+  }
+
   private getBaseUrl(endpoint?: EchoFlowEndpoint): string {
     if (!endpoint) return this.defaultBaseUrl
     return ECHOFLOW_BASE_URLS[endpoint] || this.defaultBaseUrl
@@ -172,6 +177,101 @@ export class EchoFlowApiService {
     this.rejectedCredentials.add(endpoint)
     this.pendingCredentials.delete(endpoint)
     this.credentials.delete(endpoint)
+  }
+
+  /** Live session credential for main-station device credentials; never persisted to providers.json. */
+  liveSessionCredential(endpoint: EchoFlowEndpoint = 'main'): Extract<EchoFlowCredential, { kind: 'session' }> | null {
+    const credential = this.credentials.get(endpoint)
+    if (!credential || credential.kind !== 'session' || !this.credentialSignalSafe(endpoint)) return null
+    return credential
+  }
+
+  private credentialSignalSafe(endpoint: EchoFlowEndpoint): boolean {
+    try {
+      this.credentialSignal(endpoint)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /** Main-station request with the live session cookie and browser fingerprint, through the desktop network bridge when active. */
+  async requestWithSession<T>(
+    pathname: string,
+    init: { method?: string; body?: string; headers?: Record<string, string>; signal?: AbortSignal } = {},
+  ): Promise<{ status: number; data: T }> {
+    const credential = this.liveSessionCredential('main')
+    if (!credential) throw new EchoFlowApiError('token_invalid')
+    const signal = init.signal ? AbortSignal.any([init.signal, this.credentialSignal('main')]) : this.credentialSignal('main')
+    const baseUrl = this.getBaseUrl('main')
+    const bridge = siteNetworkBridgeConfig()
+    const extraHeaders = init.headers ?? {}
+    if (bridge) {
+      const response = await fetch(`${bridge.url}/fetch`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-echoflow-site-bridge': bridge.token },
+        body: JSON.stringify({
+          url: `${baseUrl}${pathname}`,
+          method: init.method ?? 'GET',
+          ...(init.body === undefined ? {} : { body: init.body }),
+          headers: {
+            ...sessionHeaders(baseUrl, credential),
+            ...extraHeaders,
+          },
+        }),
+        signal,
+      }).catch(() => { throw new EchoFlowApiError('service_unavailable') })
+      if (!response.ok) throw failureFromUpstream(response.status, await response.text().catch(() => ''), credential)
+      const relay = await response.json().catch(() => null) as { status?: unknown; body?: unknown } | null
+      const status = typeof relay?.status === 'number' ? relay.status : 0
+      const text = typeof relay?.body === 'string' ? relay.body : ''
+      if (status === 401 || status === 403) {
+        const failure = failureFromUpstream(status, text, credential)
+        if (failure.code === 'token_invalid') this.clearCredential('main')
+        throw failure
+      }
+      if (status < 200 || status >= 300) {
+        if (status === 503) {
+          const message = parseUpstreamMessage(text)
+          throw new EchoFlowApiError('service_unavailable', status, safeGatewayDetail(message, credential))
+        }
+        throw failureFromUpstream(status, text, credential)
+      }
+      try {
+        return { status, data: JSON.parse(text) as T }
+      } catch {
+        throw new EchoFlowApiError('invalid_response', status)
+      }
+    }
+    const response = await fetch(`${baseUrl}${pathname}`, {
+      method: init.method ?? 'GET',
+      headers: { 'content-type': 'application/json', ...sessionHeaders(baseUrl, credential), ...extraHeaders },
+      ...(init.body === undefined ? {} : { body: init.body }),
+      signal,
+      ...getNetworkProxyFetchOptions(await loadNetworkSettings(), `${baseUrl}${pathname}`),
+    }).catch((error) => {
+      if (signal.aborted) throw new EchoFlowApiError('token_invalid')
+      if (error instanceof EchoFlowApiError) throw error
+      throw new EchoFlowApiError('service_unavailable')
+    })
+    const text = await response.text().catch(() => '')
+    if (response.status === 401 || response.status === 403) {
+      const failure = failureFromUpstream(response.status, text, credential)
+      if (failure.code === 'token_invalid') this.clearCredential('main')
+      throw failure
+    }
+    if (!response.ok) {
+      if (response.status === 503) {
+        const message = parseUpstreamMessage(text)
+        throw new EchoFlowApiError('service_unavailable', response.status, safeGatewayDetail(message, credential))
+      }
+      throw failureFromUpstream(response.status, text, credential)
+    }
+    try {
+      return { status: response.status, data: JSON.parse(text) as T }
+    } catch {
+      throw new EchoFlowApiError('invalid_response', response.status)
+    }
   }
 
   async setCredential(endpoint: EchoFlowEndpoint, credential: EchoFlowCredential): Promise<EchoFlowAccount> {
@@ -478,6 +578,37 @@ export class EchoFlowApiService {
       accounts.accounts[endpoint] = null
       await this.writeAccounts(accounts, accountPath)
     })
+  }
+
+  /** Rotate a main-station token's key on the gateway and capture the newly returned plaintext. */
+  async resetAccountTokenKey(endpoint: EchoFlowEndpoint, tokenId: string): Promise<{ id: string; name: string; key: string }> {
+    if (endpoint !== 'main') throw new EchoFlowApiError('token_invalid', undefined, 'resetting keys is only supported on the main station')
+    const version = this.credentialSignal(endpoint)
+    const account = (await this.readAccounts()).accounts[endpoint]
+    if (!account || !this.isLive(endpoint, account)) throw new EchoFlowApiError('token_invalid')
+    const credential = storedCredential(account) ?? this.credentials.get(endpoint)
+    if (!credential) throw new EchoFlowApiError('token_invalid')
+    const target = account.tokens?.find(item => publicTokenId(item) === tokenId)
+    if (!target) throw new EchoFlowApiError('token_invalid', undefined, 'the token is not in this account')
+    const rawId = /^\d+$/.test(target.id) ? target.id : undefined
+    if (!rawId) throw new EchoFlowApiError('token_invalid', undefined, 'this token entry does not carry a gateway id')
+    const response = await this.fetchManagementApi<{ success?: boolean; message?: string; data?: unknown }>(
+      `/api/token/${rawId}/reset_key`, credential, endpoint, { method: 'POST' },
+    )
+    version.throwIfAborted()
+    const refusal = response && typeof response === 'object' ? gatewayRefusal(response) : undefined
+    if (refusal) throw gatewayError(refusal, credential)
+    const raw = response.data && typeof response.data === 'object' && 'key' in response.data
+      ? (response.data as { key?: unknown }).key
+      : response.data
+    const clean = typeof raw === 'string' ? raw.trim().replace(/^sk-/, '') : ''
+    const rotated = usableKey(clean ? `sk-${clean}` : undefined)
+    if (!rotated) throw new EchoFlowApiError('invalid_response', undefined, 'the gateway did not return the new key')
+    const refreshed = await this.refreshTokens(endpoint, version, credential, undefined, {
+      id: rawId, name: target.name, key: rotated,
+    })
+    const current = refreshed.tokens?.find(item => publicTokenId(item) === tokenId)
+    return { id: tokenId, name: current?.name ?? target.name, key: rotated }
   }
 
   async validateManagementToken(userId: string, token: string, endpoint: EchoFlowEndpoint = 'main'): Promise<EchoFlowUserInfo> {
@@ -1118,3 +1249,5 @@ function booleanFrom(value: unknown): boolean | undefined {
 function isAuthFailure(message: string | undefined): boolean {
   return /unauthorized|not authenticated|(?:invalid|expired|revoked|missing) (?:access |api )?(?:token|session|credentials?)|(?:token|session|credentials?) (?:is |has )?(?:invalid|expired|revoked)|未登录|无权进行此操作|未授权|(?:令牌|凭据|会话)(?:无效|已?过期)|(?:认证|鉴权)失败/i.test(message ?? '')
 }
+
+export const echoFlowAccountService = new EchoFlowApiService()

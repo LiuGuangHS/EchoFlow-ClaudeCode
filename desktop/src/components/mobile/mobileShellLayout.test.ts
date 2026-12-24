@@ -39,4 +39,41 @@ describe('resolveMobileShellLayout', () => {
     // A desktop, or a laptop whose screen also takes touch: mouse or trackpad first.
     expect(resolveMobileShellLayout({ desktopRuntime: false, coarsePointer: false, narrow: false })).toBe('desktop')
   })
+
+  it('keeps a touch-screen laptop with a fine primary pointer on the desktop shell', () => {
+    // A wide browser window, a mouse/trackpad as the primary pointer, and a
+    // touchscreen: matchMedia reports a fine pointer, so the shell stays desktop.
+    document.documentElement.removeAttribute('data-touch-h5')
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(pointer: fine)',
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    const hook = renderHook(() => useMobileShellLayout(false))
+    try {
+      expect(hook.result.current).toBe('desktop')
+    } finally {
+      hook.unmount()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('falls back to the tablet shell when touch-H5 marked the document', () => {
+    // Browsers without pointer media queries: touchH5.ts marks the document
+    // through maxTouchPoints, and the shell must agree with that marker.
+    document.documentElement.setAttribute('data-touch-h5', 'true')
+    vi.stubGlobal('matchMedia', () => ({
+      matches: false,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    const hook = renderHook(() => useMobileShellLayout(false))
+    try {
+      expect(hook.result.current).toBe('tablet')
+    } finally {
+      hook.unmount()
+      document.documentElement.removeAttribute('data-touch-h5')
+      vi.unstubAllGlobals()
+    }
+  })
 })

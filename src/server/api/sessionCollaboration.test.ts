@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { handleSessionCollaborationApi, handleSessionCollaborationUiApi } from './sessionCollaboration.js'
 import type { SessionCollaborationService } from '../services/sessionCollaborationService.js'
+import { ApiError } from '../middleware/errorHandler.js'
 
 const request = (body: unknown) => new Request('http://127.0.0.1/api/session-collaboration/send', { method: 'POST', body: JSON.stringify(body) })
 
@@ -26,7 +27,21 @@ test('tool API derives message sender from authenticated caller, not request bod
   const service = { send: async (...input: unknown[]) => { args = input; return { id: 'm' } } } as unknown as SessionCollaborationService
   const response = await handleSessionCollaborationApi(request({ sourceSessionId: 'spoofed', targetSessionId: 'target', content: 'text', messageId: 'm' }), 'send', 'authenticated', service)
   expect(response.status).toBe(200)
-  expect(args).toEqual(['authenticated', 'target', 'text', 'm'])
+  expect(args).toEqual(['authenticated', 'target', 'text', 'm', { callerSessionId: 'authenticated' }])
+})
+
+test('tool API refuses sessions outside the authenticated caller scope and maps the service 403', async () => {
+  const service = {
+    list: async (...args: unknown[]) => { expect(args[1]).toEqual({ callerSessionId: 'caller' }); return { sessions: [] } },
+    read: async (...args: unknown[]) => { expect(args[2]).toEqual({ callerSessionId: 'caller' }); throw new ApiError(403, 'Session outside the current collaboration scope', 'FORBIDDEN') },
+    status: async () => ({ revision: 1 }),
+    wait: async (...args: unknown[]) => { expect(args.at(-1)).toEqual({ callerSessionId: 'caller' }); return {} },
+  } as unknown as SessionCollaborationService
+  expect((await handleSessionCollaborationApi(request({ query: 'x' }), 'list', 'caller', service)).status).toBe(200)
+  const refused = await handleSessionCollaborationApi(request({ sessionId: 'other' }), 'read', 'caller', service)
+  expect(refused.status).toBe(403)
+  expect(await refused.json()).toMatchObject({ error: 'FORBIDDEN', message: 'Session outside the current collaboration scope' })
+  expect((await handleSessionCollaborationApi(request({ sessionIds: ['peer'] }), 'wait', 'caller', service)).status).toBe(200)
 })
 
 test('tool API rejects malformed read/wait inputs before invoking the service', async () => {

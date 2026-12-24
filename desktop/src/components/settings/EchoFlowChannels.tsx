@@ -2,17 +2,19 @@ import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type 
 import { Boxes, ChevronsUpDown, Ellipsis, ExternalLink, KeyRound, Layers, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import {
   echoflowApi, ECHOFLOW_BASE_URLS, type EchoFlowAccount, type EchoFlowCatalog, type EchoFlowChannelSource,
-  type EchoFlowEndpoint, type EchoFlowSiHubStatus, type EchoFlowTokenOption, type EchoFlowTokenSource,
+  type EchoFlowEndpoint, type EchoFlowFreeTierStatus, type EchoFlowSiHubStatus, type EchoFlowTokenOption, type EchoFlowTokenSource,
 } from '@/api/echoflow'
-import { BrandSeal } from '@/components/composite/BrandSeal'
 import { ActionDialog } from '@/components/ui/ActionDialog'
+import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
 import { SearchField } from '@/components/ui/SearchField'
 import { SelectField } from '@/components/ui/SelectField'
 import { useTranslation, type TranslationKey } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
+import { publicAssetPath } from '@/lib/publicAsset'
 import { useProviderStore } from '@/stores/providerStore'
 import type { ApiFormat, SavedProvider } from '@/types/provider'
 
@@ -36,7 +38,7 @@ type Props = {
   actions?: ReactNode
   feedback?: ReactNode
   busy: boolean
-  refresh?: () => void
+  refresh?: () => void | Promise<void>
   createToken?: (name: string) => Promise<boolean>
   onAddFromToken: (token: EchoFlowTokenSource) => void
   onChannelSaved?: (kind: EchoFlowChannelSource['kind']) => void
@@ -328,7 +330,8 @@ export function EchoFlowChannels({
   const t = useTranslation()
   const dedicated = endpoint === 'dedicated'
   const connected = !!oauth?.loggedIn || (!!account && account.live !== false)
-  const name = dedicated ? t('echoflowApiOfficialLogin.endpointDedicated') : t('echoflowsihub.main')
+  const name = dedicated ? t('echoflowsihub.expressName') : t('echoflowsihub.sihubName')
+  const logoSrc = publicAssetPath('echoflowsihub-logo.png')
   const title = useId()
   const panelId = useId()
   const manageButton = useRef<HTMLButtonElement>(null)
@@ -339,6 +342,14 @@ export function EchoFlowChannels({
   const [panel, setPanel] = useState<'manage' | 'more' | null>(null)
   const [edit, setEdit] = useState<CredentialEdit>()
   const [consoleFailed, setConsoleFailed] = useState(false)
+  const [freeTier, setFreeTier] = useState<EchoFlowFreeTierStatus>()
+  const [freeTierLoading, setFreeTierLoading] = useState(false)
+  const [freeTierError, setFreeTierError] = useState(false)
+  const [freeProviderBusy, setFreeProviderBusy] = useState(false)
+  const [freeProviderAdded, setFreeProviderAdded] = useState(false)
+  const [resetTarget, setResetTarget] = useState<EchoFlowTokenOption>()
+  const [resetBusy, setResetBusy] = useState(false)
+  const [resetError, setResetError] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState('')
@@ -347,6 +358,27 @@ export function EchoFlowChannels({
     setPersonal(items => items.map(item => item.id === token.id ? { ...item, group } : item))
     setFilter(current => current === token.group ? '' : current)
   }, [])
+  const reloadFreeTier = useCallback(async (force = false) => {
+    setFreeTierLoading(true)
+    setFreeTierError(false)
+    try {
+      const { status } = await echoflowApi.freeTier(force)
+      setFreeTier(status)
+    } catch {
+      setFreeTierError(true)
+    } finally {
+      setFreeTierLoading(false)
+    }
+  }, [])
+  const chatFreeModels = freeTier?.chatFreeModels ?? freeTier?.freeModels ?? []
+  const noChatFreeModels = (freeTier?.freeModels ?? []).filter(model => !chatFreeModels.includes(model))
+  useEffect(() => {
+    if (dedicated || !account?.live) {
+      setFreeTier(undefined)
+      return
+    }
+    void reloadFreeTier()
+  }, [account?.live, account?.userId, dedicated, reloadFreeTier])
   useEffect(() => {
     if (!dedicated) return
     let cancelled = false
@@ -429,6 +461,35 @@ export function EchoFlowChannels({
     setConsoleFailed(false)
     void getDesktopHost().shell.open(url).catch(() => setConsoleFailed(true))
   }
+  const addFreeProvider = async () => {
+    setFreeProviderBusy(true)
+    setFreeProviderAdded(false)
+    setFreeTierError(false)
+    try {
+      await echoflowApi.createFreeProvider()
+      await useProviderStore.getState().fetchProviders()
+      setFreeProviderAdded(true)
+      await reloadFreeTier(true)
+    } catch {
+      setFreeTierError(true)
+    } finally {
+      setFreeProviderBusy(false)
+    }
+  }
+  const resetAccountToken = async () => {
+    if (!resetTarget) return
+    setResetBusy(true)
+    setResetError(false)
+    try {
+      await echoflowApi.resetTokenKey(resetTarget.id)
+      await refresh?.()
+      setResetTarget(undefined)
+    } catch {
+      setResetError(true)
+    } finally {
+      setResetBusy(false)
+    }
+  }
 
   const consoleButton = <Button variant="ghost" size="sm" icon={<ExternalLink size={14} strokeWidth={1.75} />} onClick={openConsole}>
     {t('echoflowApiOfficialLogin.openConsole')}
@@ -453,7 +514,8 @@ export function EchoFlowChannels({
   return (
     <section aria-labelledby={title} className="flex min-w-0 flex-col gap-3 p-4">
       <div className="flex flex-wrap items-center gap-2">
-        <BrandSeal size="sm" />
+        <img aria-hidden="true" alt="" draggable={false} src={logoSrc}
+          className="h-7 w-7 flex-shrink-0 rounded-md object-contain" />
         <div className="min-w-0 flex-[1_1_170px]">
           <div className="flex flex-wrap items-center gap-2">
             <h3 id={title} className="text-sm font-semibold">{name}</h3>
@@ -479,6 +541,40 @@ export function EchoFlowChannels({
       </div>}
       {feedback}
       {consoleFailed && <p role="alert">{t('echoflowsihub.unavailable')}</p>}
+      {!dedicated && connected && <section aria-label={t('settings.echoflowAPIOfficialLogin.freeTier')}
+        className="flex min-w-0 flex-col gap-2 border-t border-[var(--color-border-separator)] pt-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h4 className="min-w-0 flex-1 text-sm font-semibold">{t('settings.echoflowAPIOfficialLogin.freeTier')}</h4>
+          {freeTier?.enabled && <Badge tone="success">{t('echoflowsihub.connected')}</Badge>}
+          <Button variant="ghost" size="sm" icon={<RefreshCw size={14} strokeWidth={1.75} />}
+            disabled={freeTierLoading || busy} onClick={() => void reloadFreeTier(true)}>
+            {t('settings.echoflowAPIOfficialLogin.freeRefresh')}
+          </Button>
+        </div>
+        {freeTierLoading && !freeTier && <p role="status" className="text-xs text-[var(--color-text-secondary)]">{t('common.loading')}</p>}
+        {freeTier && <div className="flex min-w-0 flex-col gap-1 text-xs text-[var(--color-text-secondary)]">
+          <div className="flex flex-wrap gap-x-3 gap-y-1">
+            {freeTier.remainingToday !== undefined && <span>{t('settings.echoflowAPIOfficialLogin.freeRemaining', { remaining: String(freeTier.remainingToday) })}</span>}
+            {freeTier.perDay !== undefined && <span>{t('settings.echoflowAPIOfficialLogin.freeDaily', { limit: String(freeTier.perDay) })}</span>}
+            {freeTier.perMinute !== undefined && <span>{t('settings.echoflowAPIOfficialLogin.freeRpm', { limit: String(freeTier.perMinute) })}</span>}
+          </div>
+          {freeTier.freeModels.length > 0
+            ? <p className="break-words">{t('settings.echoflowAPIOfficialLogin.freeModels', { models: freeTier.freeModels.join('、') })}</p>
+            : <p>{t('settings.echoflowAPIOfficialLogin.freeNoModels')}</p>}
+          {noChatFreeModels.length > 0 && <p className="break-words text-[var(--color-warning)]">
+            {t('settings.echoflowAPIOfficialLogin.freeNoChatModels', { models: noChatFreeModels.join('、') })}
+          </p>}
+          {freeTier.message && !freeTier.enabled && <p>{t('settings.echoflowAPIOfficialLogin.freeStatusFailed')}</p>}
+        </div>}
+        {freeTierError && <p role="alert" className="text-xs text-[var(--color-error)]">{t('settings.echoflowAPIOfficialLogin.freeStatusFailed')}</p>}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" disabled={!freeTier?.enabled || !chatFreeModels.length || freeProviderBusy || busy}
+            loading={freeProviderBusy} onClick={() => void addFreeProvider()} icon={<Plus size={14} strokeWidth={1.75} />}>
+            {t('settings.echoflowAPIOfficialLogin.freeAdd')}
+          </Button>
+          {freeProviderAdded && <p role="status" className="text-xs text-[var(--color-success)]">{t('settings.echoflowAPIOfficialLogin.freeAdded')}</p>}
+        </div>
+      </section>}
       {dedicated && oauth?.loggedIn && !oauth.bindingId && <p className="text-sm text-[var(--color-text-secondary)]">
         {t('echoflowsihub.auth')} · {t('echoflowsihub.unavailable')}
       </p>}
@@ -529,6 +625,10 @@ export function EchoFlowChannels({
               endpoint, userId: account?.userId, tokenId: token.id, tokenName: token.name,
               keyPreview: token.keyPreview, remainQuota: token.remainQuota, unlimitedQuota: token.unlimitedQuota,
             })}>{t('echoflowsihub.advanced')}</Button>}
+            {!dedicated && item.source.kind === 'account' && <Button variant="ghost" size="sm" disabled={busy || resetBusy}
+              onClick={() => { setResetTarget(token); setResetError(false) }}>
+              {t('settings.echoflowAPIOfficialLogin.freeReset')}
+            </Button>}
           </div>
         })}
         {!visible.length && (!dedicated || keysState === 'ready') && <p role="status" className="text-sm text-[var(--color-text-secondary)]">
@@ -553,6 +653,13 @@ export function EchoFlowChannels({
         }} />}
       {edit && <CredentialDialog edit={edit} dedicated={dedicated} busy={busy} createToken={createToken}
         close={() => setEdit(undefined)} changed={credentialChanged} />}
+      <ConfirmDialog open={!!resetTarget} onClose={() => { if (!resetBusy) setResetTarget(undefined) }}
+        onConfirm={resetAccountToken} title={t('settings.echoflowAPIOfficialLogin.freeResetTitle')}
+        body={<div className="flex flex-col gap-2">
+          <p>{t('settings.echoflowAPIOfficialLogin.freeResetWarning')}</p>
+          {resetError && <p role="alert" className="text-sm text-[var(--color-error)]">{t('settings.echoflowAPIOfficialLogin.freeStatusFailed')}</p>}
+        </div>}
+        confirmLabel={t('settings.echoflowAPIOfficialLogin.freeReset')} cancelLabel={t('common.cancel')} loading={resetBusy} />
     </section>
   )
 }

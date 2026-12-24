@@ -202,4 +202,20 @@ describe('theme store connection lifetime', () => {
     expect(read().snapshot?.activeId).toBe('ocean')
     expect(api.post).toHaveBeenCalledTimes(1)
   })
+
+  it('previews an AI theme studio draft live and closes it when the tool preview ends', async () => {
+    await start()
+    const incoming = parseTheme({
+      schemaVersion: 1, name: 'Sea breeze', baseGround: 'dark', base: 'dark',
+      tokens: { '--cc-t1': '#FAFAFA' },
+    })
+    read().applyStudioPreview(incoming)
+    expect(read().draft).toMatchObject({ name: 'Sea breeze', base: 'dark' })
+    expect(read().targetId).toBeUndefined()
+    expect(read().preview).toBe(true)
+    read().applyStudioPreview(null)
+    expect(read().draft).toBeNull()
+    expect(read().preview).toBe(false)
+    await vi.waitFor(() => expect(api.get).toHaveBeenCalled())
+  })
 })

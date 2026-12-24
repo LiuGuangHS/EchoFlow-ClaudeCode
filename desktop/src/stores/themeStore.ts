@@ -40,6 +40,7 @@ type ThemeState = {
   refresh: () => Promise<void>
   start: (base: ThemeBase, name: string) => void
   edit: (id: string) => void
+  applyStudioPreview: (draft: ThemeManifest | null) => void
   patch: (patch: Partial<ThemeManifest>) => void
   prompt: (text: string) => boolean
   undo: () => void
@@ -186,6 +187,21 @@ export function createThemeStore() {
       edit(id) {
         const entry = get().snapshot?.themes.find(theme => theme.id === id)
         if (entry) begin(entry.manifest, id)
+      },
+      applyStudioPreview(next) {
+        if (next) {
+          try {
+            const parsed = parseTheme({ ...next, schemaVersion: 1 })
+            begin(parsed)
+          } catch {
+            set({ error: 'invalid' })
+          }
+          return
+        }
+        // A null draft clears the tool's live preview (after save or turn
+        // cleanup). Reload the library and close the studio draft preview.
+        void get().refresh()
+        if (get().draft && !get().targetId) set({ ...closedEditor, error: null })
       },
       patch(patch) {
         const { draft } = get()

@@ -38,6 +38,22 @@ export interface EchoFlowAccount {
   live?: boolean
 }
 
+export type EchoFlowFreeTierStatus = {
+  signedIn: boolean
+  ready: boolean
+  enabled: boolean
+  expiresAt?: number
+  freeModels: string[]
+  /** Free models the station also delivers for chat; every free model when the station declares none. */
+  chatFreeModels: string[]
+  perMinute?: number
+  perDay?: number
+  usedToday?: number
+  remainingToday?: number
+  resetAt?: number
+  message?: string
+}
+
 export type EchoFlowTokenSource = {
   endpoint: EchoFlowEndpoint
   tokenId: string
@@ -104,6 +120,12 @@ export const echoflowApi = {
     api.post<{ token: { id: string; name: string; key: string } }>('/api/echoflow/token', { endpoint, tokenId }),
   createToken: (endpoint: EchoFlowEndpoint, name?: string) =>
     api.post<{ account: EchoFlowAccount }>('/api/echoflow/create-token', { endpoint, ...(name ? { name } : {}) }),
+  freeTier: (force = false) =>
+    api.get<{ status: EchoFlowFreeTierStatus }>(`/api/echoflow/free-tier${force ? '?refresh=1' : ''}`),
+  createFreeProvider: (input: { tokenId?: string; model?: string; name?: string } = {}) =>
+    api.post<{ provider: SavedProvider }>('/api/echoflow/free-provider', input),
+  resetTokenKey: (tokenId: string) =>
+    api.post<{ token: Pick<EchoFlowTokenOption, 'id' | 'name' | 'keyPreview'> }>('/api/echoflow/reset-token-key', { endpoint: 'main', tokenId }),
   createProviderFromToken: (input: EchoFlowProviderCreateInput) =>
     api.post<{ provider: SavedProvider }>('/api/echoflow/provider', input),
   testProviderFromToken: (input: EchoFlowProviderTestInput) =>

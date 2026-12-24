@@ -50,6 +50,16 @@ describe('projectDisplayNameStore', () => {
     expect(resolveProjectDisplayName('/workspace/project')).toBeNull()
   })
 
+  it('resolves a Windows display name when only the drive or path casing differs', async () => {
+    const projectKey = 'D:\\Work\\Demo'
+    updateProjectDisplayName.mockResolvedValue({ ok: true, projectKey, displayName: 'Demo alias' })
+
+    await setProjectDisplayName(projectKey, 'Demo alias')
+
+    expect(resolveProjectDisplayName('d:/work/demo')).toBe('Demo alias')
+    expect(resolveProjectDisplayName('/work/Demo')).toBeNull()
+  })
+
   it('notifies subscribers when the resolved display name changes', async () => {
     const listener = vi.fn()
     const unsubscribe = subscribeProjectDisplayNameChanges(listener)

@@ -696,6 +696,29 @@ describe('getMemberWorkState', () => {
     }))).toBe('exited')
   })
 
+  it('shows a member whose process the runtime is bringing back as restarting', () => {
+    // The runtime already marks the entry active so the lead keeps the team
+    // alive; the restarting marker keeps the UI from reading that as work.
+    expect(getMemberWorkState(member({ status: 'running', activity: 'restarting' }))).toBe('restarting')
+    // A restart the runtime never finished leaves the member stopped, and the
+    // stale failure reason must not turn the restart into a retry or an error.
+    expect(getMemberWorkState(member({
+      status: 'running',
+      activity: 'restarting',
+      lastError: 'The member process exited',
+      autoRetry: retry,
+    }))).toBe('restarting')
+    const restarting = member({ activity: 'restarting' })
+    const snapshot = {
+      version: 'v1',
+      generatedAt: '2026-08-08T07:00:00.000Z',
+      team: { name: 'team-a', members: [restarting] },
+      tasks: [{ id: '1', subject: 'Build', description: '', owner: 'builder', status: 'in_progress', blocks: [], blockedBy: [], taskListId: 'list' }],
+      messages: [],
+    } satisfies TeamWorkbenchSnapshot
+    expect(stalledTaskOwnerState(snapshot.tasks[0]!, snapshot)).toBeUndefined()
+  })
+
   it('reads the lead from its own session, not from member turn markers', () => {
     const lead = member({ agentId: 'lead@team-a', activity: 'stopped', autoRetry: retry })
     expect(getMemberWorkState(lead, { isLead: true, leadIsStreaming: true })).toBe('working')

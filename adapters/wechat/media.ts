@@ -55,7 +55,7 @@ export class WechatMediaService {
     const encrypted = await withDeadline('WeChat download', signal => fetchWechatMediaBytes(candidate, signal), this.options)
     const buffer = candidate.aesKey ? decryptAesEcb(encrypted, parseAesKey(candidate.aesKey)) : encrypted
     const limit = checkAttachmentLimit(candidate.kind, buffer.byteLength, candidate.mimeType)
-    if (!limit.ok) throw Error(limit.hint)
+    if (limit.ok !== true) throw Error(limit.hint)
     const target = this.store.resolvePath('wechat', sessionId, candidate.name)
     const path = await this.store.write(target, buffer)
     return {

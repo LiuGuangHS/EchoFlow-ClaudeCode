@@ -1,7 +1,7 @@
 ---
 title: Mobile App, H5, and IM
 nav_title: Phone and IM
-description: Open Phone connection to continue tasks in a browser, check mobile app availability, and set up access away from home.
+description: Enable LAN H5 on the desktop, pair remote browsers, and configure access away from home.
 order: 9
 ---
 
@@ -9,15 +9,7 @@ order: 9
 
 A task is running on your computer and you want to check on it, or add one more instruction, from your phone. Open **Phone connection** in the desktop's left sidebar, or go to **Settings → Phone connection**. You can install the EchoFlow Code mobile app, or connect with your phone's browser.
 
-## EchoFlow Code mobile app availability
-
-| How to open EchoFlow Code on your phone | Availability | How to get started |
-|---|---|---|
-| Android app | Check the EchoFlow release page for availability | Use artifacts actually listed in [EchoFlow Releases](https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest); upstream APKs are not an EchoFlow distribution channel |
-| iPhone / iPad app | No EchoFlow distribution channel verified | This page does not link the upstream TestFlight group; use the phone browser instead |
-| Phone browser (H5) | Available now | Select **Use phone browser**, then enable the connection and scan as described below |
-
-Use the corresponding EchoFlow release notes to determine mobile and desktop compatibility. The upstream desktop v0.7.6 requirement is not an EchoFlow minimum-version commitment and does not establish whether v0.7.4 is compatible. See [Mobile overview](../mobile/index.md) for the mobile and H5 capability boundaries. The interface is currently Chinese only.
+See [Mobile overview](../mobile/index.md) for access choices, distribution status, and the mobile and H5 capability boundaries. This page maintains the computer-side steps for enabling connections, browser pairing, and the remote entry. The interface is currently Chinese only.
 
 **Use phone browser** selects **Same Wi-Fi**. You still need to read the notice and enable the connection yourself. Connect directly when your phone and computer share a trusted Wi-Fi network. Use **Cloudflare remote connection** below over cellular data or another Wi-Fi network. Neither method needs another VPN app on the phone.
 
@@ -25,7 +17,7 @@ Keep the computer on, awake, and running EchoFlow Code. Tasks always execute on 
 
 Approval, completion and error alerts after you leave the app need no setup on the computer. On iPhone, the Expo push service relays system notifications, so the computer must be able to reach `exp.host`. On Android, the persistent 「正在值守」 (on duty) notification keeps a direct connection to the computer without Google services; on Xiaomi, Huawei, OPPO, vivo and similar phones, also tap 「允许后台运行」 (allow background running) under the app's 设置 → 通知, and allow EchoFlow Code to auto-start and stay locked in recent apps in the system settings.
 
-To chat from WeChat, DingTalk, WhatsApp, Telegram, or Feishu, see **IM Adapters** at the end of this page.
+To chat from an IM app, go to **Settings → IM Adapters**; setup for all eight platforms lives in the [messaging guide](../im/index.md).
 
 ## H5 Access
 
@@ -38,7 +30,7 @@ To chat from WeChat, DingTalk, WhatsApp, Telegram, or Feishu, see **IM Adapters*
 
 If an older configuration has no saved token, click **Generate token** to show a new QR code.
 
-The scanned link carries the server address and token. Scan with your phone camera and open it in your usual Safari, Chrome, or system browser. Successful verification stores the connection in that browser's localStorage and removes the token from the address bar. Scanning again or opening a bookmark reconnects automatically. Temporary network failures do not forget pairing; choose **Retry** to use the saved credential. A revoked or regenerated token requires a fresh QR code.
+The scanned link carries the server address and token. Scan with your phone camera and open it in your usual Safari, Chrome, or system browser. After successful verification, when the browser allows local storage, the connection is stored in that browser's localStorage and the token is removed from the address bar. Scanning again or opening a bookmark reconnects automatically, and the token is used only for the same server. Temporary network failures do not forget pairing; choose **Retry** to use the saved credential. When the browser restricts storage or a write fails, the verified current connection still works, but a refresh or reopening may require reconnecting. A revoked or regenerated token requires a fresh QR code.
 
 ![A sample H5 phone-browser conversation showing completed release notes (Chinese-only interface)](../../images/app/en/h5-session.webp)
 
@@ -162,36 +154,4 @@ Phone pairing and access restrictions still apply. Traffic passes through Cloudf
 
 ## IM Adapters
 
-![Settings → IM Adapters: the unpaired Telegram setup form](../../images/app/en/settings-im.webp)
-
-**Settings → IM Adapters** supports eight platforms, each connected differently. These are the common setup paths; see the [messaging guide](../im/index.md) for full steps:
-
-| Platform | How to connect |
-|---|---|
-| WeChat | Generate a QR code in settings and scan it with WeChat to bind the account |
-| DingTalk | Scan to create and authorize a bot in one step, or fill in Client ID / Secret manually |
-| WhatsApp | Generate a QR code and scan it under **Linked devices** in WhatsApp |
-| Telegram | Get a bot token from @BotFather and paste it in |
-| Feishu | Enter an App ID and App Secret; if you don't have a bot, the page can create one from a template |
-| WeCom | Scan in settings to create an intelligent bot |
-| QQ | Scan to authorize, then provide the App ID and App Secret |
-| Slack | Create an app from the supplied manifest, then enter two tokens |
-
-### Binding an account is not the same as allowing a person
-
-This is the step people miss: **scanning only binds the account's messaging capability. Who is allowed to talk to the bot is a separate question.**
-
-Under **Pairing**, click **Generate pairing code**, then send that code to the bot in a direct message from your own IM account. That completes the binding. Alternatively, list user IDs under **Allowed users**.
-
-When both are empty, everyone is denied — that's deliberate, not a bug.
-
-Paired users are listed below and can be unbound at any time; unbinding requires pairing again.
-
-### Other settings
-
-- **Default project** — the working directory for new IM sessions. Left empty, it uses your current user working directory. It's only a starting point — it doesn't restrict which projects the bot can reach.
-- **Allowed project directories** — the boundary for the bot: `/projects` only lists projects inside these directories. Left empty, it defaults to your home directory (plus the default project, if it is outside home).
-- **Streaming card mode** — updates the message content live, so it reads more like watching it type.
-- **Permission requests** — DingTalk can use an interactive card template ID for button-based approval. Without it, every platform falls back to the `/allow`, `/always`, and `/deny` text commands.
-
-For each platform's application flow, permission configuration, and troubleshooting, see [IM integrations](../im/index.md).
+**Settings → IM Adapters** supports eight platforms: WeChat, DingTalk, WhatsApp, Telegram, Feishu, WeCom, QQ, and Slack. Platform credential setup, pairing codes, allowed project directories, permission approval, and troubleshooting are maintained in the [messaging guide](../im/index.md).

@@ -23,7 +23,7 @@ export async function loadSafeOutboundImage(
     const mime = pending.source.mime
     const estimatedBytes = Math.ceil(pending.source.data.length * 3 / 4)
     const preflight = checkAttachmentLimit('image', estimatedBytes, mime)
-    if (!preflight.ok) return { ok: false, reason: preflight.hint }
+    if (preflight.ok !== true) return { ok: false, reason: preflight.hint }
 
     const buffer = Buffer.from(pending.source.data, 'base64')
     const exact = checkAttachmentLimit('image', buffer.length, mime)
@@ -64,7 +64,7 @@ export async function loadSafeOutboundFile(
       return { ok: false, reason: 'image path is not a regular file' }
     }
     const preflight = checkAttachmentLimit(kind, stat.size, mime)
-    if (!preflight.ok) return { ok: false, reason: preflight.hint }
+    if (preflight.ok !== true) return { ok: false, reason: preflight.hint }
 
     const chunks: Buffer[] = []
     let total = 0
@@ -91,7 +91,7 @@ export async function sendSafeOutboundImage(
   send: (buffer: Buffer, mime: string) => Promise<unknown>,
 ): Promise<SafeOutboundImage> {
   const loaded = await loadSafeOutboundImage(pending, sessionWorkDir)
-  if (!loaded.ok) return loaded
+  if (loaded.ok !== true) return loaded
   await send(loaded.buffer, loaded.mime)
   return loaded
 }

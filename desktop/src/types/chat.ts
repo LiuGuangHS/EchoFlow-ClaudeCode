@@ -174,6 +174,7 @@ export type ServerMessage =
   | { type: 'session_title_updated'; sessionId: string; title: string }
   /** Predicted next user prompt for the composer; sent after a turn ends. */
   | { type: 'prompt_suggestion'; suggestion: string }
+  | { type: 'theme_preview'; draft: import('@/api/themes').ThemeManifest | null }
 
 export type CompactProgress = {
   /** Cumulative summary characters for the current compaction attempt; restarts from 0 on a CLI retry. */

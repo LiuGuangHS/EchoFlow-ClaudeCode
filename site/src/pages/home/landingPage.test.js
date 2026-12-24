@@ -21,7 +21,7 @@ async function loadSite(t) {
       },
       load(id) {
         if (id === '\0fixture-docs-index') return `
-          export const docsContent = {}, imageSizes = {}, sections = []
+          export const docsContent = {}, imageSizes = {}, navigationGroups = [], sections = []
           export const docsIndex = [
             { path: '/start', locale: 'zh', sourcePath: 'docs/start/index.md', title: '开始使用', section: 'start' },
             { path: '/en/start', locale: 'en', sourcePath: 'docs/en/start/index.md', title: 'Get started', section: 'start' }
@@ -84,7 +84,8 @@ test('home, docs and download navigation share localized routes under a site pre
       const header = html.match(/<header class="site-header".*?<\/header>/s)?.[0]
       assert.ok(header, Page.name)
       const section = Page === HomePage ? '' : home
-      for (const href of [section + '#discover', section + '#mobile', docs, section + '#faqs']) {
+      const faq = Page === HomePage ? section + '#faqs' : `/preview${prefix}/start/faq`
+      for (const href of [section + '#discover', section + '#mobile', docs, faq]) {
         assert.ok(header.includes(`href="${href}"`), `${Page.name} ${locale} ${href}`)
       }
       assert.ok(header.includes('aria-keyshortcuts="Control+k Meta+k"'))
@@ -98,7 +99,7 @@ test('home, docs and download navigation share localized routes under a site pre
       if (Page === DocPage) {
         assert.ok(header.includes(`href="${alternate}/start"`))
         const shortcuts = html.match(/<div class="doc-nav__shortcuts">(.*?)<\/div>/s)?.[1]
-        for (const route of ['/start', '/cases', '/desktop/settings', '/desktop']) {
+        for (const route of ['/start', '/start/models', '/mobile', '/start/troubleshooting']) {
           assert.ok(shortcuts?.includes(`href="/preview${prefix}${route}"`), route)
         }
         const toolbar = html.match(/<div class="doc-mobilebar">(.*?)<\/div>/s)?.[1]

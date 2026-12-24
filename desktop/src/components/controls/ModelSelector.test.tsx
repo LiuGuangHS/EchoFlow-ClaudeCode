@@ -553,7 +553,8 @@ describe('ModelSelector', () => {
 
     render(<ModelSelector runtimeKey="claude-login-session" />)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Configure model provider' }))
+      // 预检发现 Claude 已登录后，入口不再显示「配置」而是 Claude 模型名。
+      fireEvent.click(await screen.findByRole('button', { name: /Claude Official/ }))
       await Promise.resolve()
     })
 
@@ -600,7 +601,8 @@ describe('ModelSelector', () => {
 
     render(<ModelSelector runtimeKey="provider-loading-session" />)
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Configure model provider' }))
+      // 加载中按钮显示 Loading…，但点击仍要能触发拉取。
+      fireEvent.click(screen.getByRole('button', { name: 'Loading...' }))
       await Promise.resolve()
     })
 
@@ -608,6 +610,98 @@ describe('ModelSelector', () => {
     expect(within(dropdown).getByRole('button', { name: /late-main/ })).toBeInTheDocument()
     expect(fetchProviders).toHaveBeenCalledTimes(1)
     expect(useUIStore.getState().pendingSettingsTab).toBeNull()
+  })
+
+  it('does not show the configure-provider state while saved providers are still loading', async () => {
+    const fetchProviders = vi.fn(async () => {})
+    useSettingsStore.setState({ locale: 'en', activeProviderName: null })
+    useProviderStore.setState({
+      providers: [],
+      activeId: null,
+      hasLoadedProviders: false,
+      isLoading: true,
+      fetchProviders,
+    })
+
+    render(<ModelSelector runtimeKey="cold-start-loading-session" />)
+
+    expect(screen.getByRole('button', { name: 'Loading...' })).toBeInTheDocument()
+    expect(screen.queryByText('Configure model provider')).not.toBeInTheDocument()
+  })
+
+  it('shows the configure-provider state only after providers and OAuth status have settled with none available', async () => {
+    let settleClaudeStatus!: () => void
+    const fetchClaudeStatus = vi.fn(async () => {
+      await new Promise<void>((resolve) => { settleClaudeStatus = resolve })
+      useHahaOAuthStore.setState({ status: { loggedIn: false } })
+    })
+    const fetchOpenAIStatus = vi.fn(async () => {
+      useHahaOpenAIOAuthStore.setState({ status: { loggedIn: false } })
+    })
+    const fetchGrokStatus = vi.fn(async () => {
+      useHahaGrokOAuthStore.setState({ status: { loggedIn: false } })
+    })
+    const fetchDeepSeekStatus = vi.fn(async () => {
+      useHahaDeepSeekOAuthStore.setState({ status: { loggedIn: false } })
+    })
+    useHahaOAuthStore.setState({ fetchStatus: fetchClaudeStatus })
+    useHahaOpenAIOAuthStore.setState({ fetchStatus: fetchOpenAIStatus })
+    useHahaGrokOAuthStore.setState({ fetchStatus: fetchGrokStatus })
+    useHahaDeepSeekOAuthStore.setState({ fetchStatus: fetchDeepSeekStatus })
+    useSettingsStore.setState({ locale: 'en', activeProviderName: null })
+    useProviderStore.setState({
+      providers: [],
+      activeId: null,
+      hasLoadedProviders: true,
+      isLoading: false,
+    })
+
+    render(<ModelSelector runtimeKey="cold-start-empty-session" />)
+
+    // providers 已就绪但 OAuth 状态未就绪：仍在检查，不能闪现配置入口。
+    expect(screen.queryByText('Configure model provider')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Loading...' })).toBeInTheDocument()
+
+    await act(async () => {
+      settleClaudeStatus()
+      await Promise.resolve()
+    })
+
+    expect(await screen.findByRole('button', { name: 'Configure model provider' })).toBeInTheDocument()
+    expect(fetchClaudeStatus).toHaveBeenCalledTimes(1)
+    expect(fetchDeepSeekStatus).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries a failed provider fetch with backoff instead of showing the configure-provider state', async () => {
+    vi.useFakeTimers()
+    try {
+      const fetchProviders = vi.fn(async () => {
+        useProviderStore.setState({ error: 'network down' })
+      })
+      useProviderStore.setState({
+        providers: [],
+        activeId: null,
+        hasLoadedProviders: false,
+        isLoading: false,
+        error: null,
+        fetchProviders,
+      })
+      useSettingsStore.setState({ locale: 'en', activeProviderName: null })
+
+      render(<ModelSelector runtimeKey="provider-retry-session" />)
+      await act(async () => { await Promise.resolve() })
+
+      expect(screen.queryByText('Configure model provider')).not.toBeInTheDocument()
+      expect(fetchProviders).toHaveBeenCalledTimes(1)
+
+      await act(async () => { vi.advanceTimersByTime(1_000) })
+      expect(fetchProviders).toHaveBeenCalledTimes(2)
+
+      await act(async () => { vi.advanceTimersByTime(2_000) })
+      expect(fetchProviders).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('uses controlled model selection without mutating settings directly', async () => {

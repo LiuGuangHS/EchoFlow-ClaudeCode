@@ -30,7 +30,7 @@ To learn by doing, choose a task from the [practical guides](../cases/index.md).
 - [Subagents](./agents.md) — when to delegate, which agents ship built in, how to write your own.
 - [Skills and the Skills Market](./skills.md) — what a skill is, how it differs from an agent, what to check before installing one.
 - [Scheduled tasks](./schedule.md) — have Claude review yesterday's commits every morning.
-- [Computer Use](./computer-use.md) — control other desktop apps; macOS 14.4+ supports background input without taking over your mouse or keyboard, Windows uses system input, and Linux is not supported.
+- [Computer Use](./computer-use.md) — control other desktop apps; macOS 14.4+ supports background input without taking over your mouse or keyboard, Windows uses system input, and since v0.7.7 Linux has native support through AT-SPI, with different input limits on X11 and Wayland.
 
 ## Continuing somewhere else
 

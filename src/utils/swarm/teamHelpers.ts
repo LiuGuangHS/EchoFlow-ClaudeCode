@@ -117,6 +117,12 @@ export type TeamFile = {
      * members written before this was recorded, which were all instructed.
      */
     awaitingDependencies?: boolean
+    /**
+     * The supervisor is bringing the member's process back (crash restart,
+     * lead restart, resume). Until the process is up the member is neither
+     * working nor stopped, and a restart that fails clears this again.
+     */
+    restarting?: boolean
   }>
 }
 

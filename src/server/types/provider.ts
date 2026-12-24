@@ -20,6 +20,7 @@ export const PROVIDER_DEEPSEEK_ACCOUNT_MODEL_IDS_SCHEMA_VERSION = 8
 export const PROVIDER_PROXY_CONFIG_SCHEMA_VERSION = 9
 export const PROVIDER_ECHOFLOW_CREDENTIAL_SOURCE_SCHEMA_VERSION = 10
 export const PROVIDER_ECHOFLOWSIHUB_OAUTH_SCHEMA_VERSION = 11
+export const PROVIDER_ECHOFLOW_MAIN_FREE_SCHEMA_VERSION = 12
 export const BUILT_IN_PROVIDER_IDS = [
   CLAUDE_OFFICIAL_PROVIDER_ID,
   OPENAI_OFFICIAL_PROVIDER_ID,
@@ -177,8 +178,16 @@ export const EchoFlowSiHubSourceSchema = z.object({
   models: z.array(EchoFlowSiHubModelSchema).min(1),
 })
 export type EchoFlowSiHubSource = z.infer<typeof EchoFlowSiHubSourceSchema>
+export const EchoFlowMainFreeSourceSchema = z.object({
+  kind: z.literal('echoflow-main-free'),
+  tokenId: z.string().min(1),
+  tokenName: z.string().min(1),
+  accountId: z.string().min(1).optional(),
+  freeModels: z.array(z.string().trim().min(1)).min(1),
+})
+export type EchoFlowMainFreeSource = z.infer<typeof EchoFlowMainFreeSourceSchema>
 export const ProviderCredentialSourceSchema = z.discriminatedUnion('kind', [
-  EchoFlowTokenSourceSchema, EchoFlowSiHubSourceSchema,
+  EchoFlowTokenSourceSchema, EchoFlowSiHubSourceSchema, EchoFlowMainFreeSourceSchema,
 ])
 export type ProviderCredentialSource = z.infer<typeof ProviderCredentialSourceSchema>
 

@@ -58,6 +58,7 @@ type PendingTelegramSelection = {
   title: string
   items: TelegramSelectionItem[]
   page: number
+  footer?: string
   expiresAt: number
 }
 
@@ -601,15 +602,17 @@ export function createTelegramCommandController(deps: TelegramCommandControllerD
         return
       }
 
+      const footer = scopeNotice(scope)
       await sendSelection(chatId, {
         kind: 'resume_project',
-        title: ['选择要恢复的项目：', hint].filter(Boolean).join('\n'),
+        title: ['选择要恢复的项目：'].join('\n'),
         items: projects.map((project) => ({
           label: `${project.projectName}${project.branch ? ` (${project.branch})` : ''}`,
           value: project.realPath,
           description: `${project.realPath} · ${project.sessionCount} 个会话`,
         })),
         page: 0,
+        ...(footer ? { footer: '\n\n' + footer } : {}),
       })
     } catch (err) {
       await sendError(deps.api, chatId, '无法获取项目列表', err)
@@ -846,8 +849,9 @@ export function renderSelectionView(selection: PendingTelegramSelection): {
       : `${number}. ${item.label}`
   })
   const pageSuffix = page.totalPages > 1 ? `\n\n第 ${page.page + 1}/${page.totalPages} 页` : ''
+  const footer = selection.footer ?? ''
   return {
-    text: `${selection.title}\n\n${lines.join('\n\n')}${pageSuffix}`,
+    text: `${selection.title}\n\n${lines.join('\n\n')}${pageSuffix}${footer}`,
     replyMarkup: {
       inline_keyboard: page.rows.map((row) => row.map((button) => ({
         text: button.text,

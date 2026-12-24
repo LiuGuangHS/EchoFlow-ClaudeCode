@@ -27,9 +27,49 @@ const TIME_GROUP_ORDER: readonly SidebarTaskGroupId[] = [
 ]
 
 const DAY_MS = 24 * 60 * 60 * 1000
+const WINDOWS_DRIVE_PATH_PATTERN = /^[a-zA-Z]:(?:\/|$)/
+const WINDOWS_UNC_PATH_PATTERN = /^\/\/[^/]/
 
 export function getSessionProjectKey(session: SessionListItem): string {
   return session.projectRoot || session.workDir || session.projectPath || 'unknown'
+}
+
+/**
+ * Windows 盘符路径（`C:\` / `D:/`）或 UNC 路径（`\\server\share`）。
+ * 这两类路径在文件系统上大小写不敏感，比较时需要折叠大小写。
+ */
+export function isWindowsPathLike(pathLike: string): boolean {
+  const withSlashes = pathLike.replace(/\\/g, '/')
+  return WINDOWS_DRIVE_PATH_PATTERN.test(withSlashes) || WINDOWS_UNC_PATH_PATTERN.test(withSlashes)
+}
+
+/**
+ * 路径比较 key。统一分隔符、去尾斜杠；Windows 盘符与 UNC 路径折叠大小写，
+ * POSIX 路径保持大小写敏感（`/Foo` 与 `/foo` 是不同目录）。需要保留显示
+ * 大小写时仍用 `normalizePathForCompare`。
+ */
+export function normalizePathKey(pathLike: string): string {
+  const withSlashes = pathLike.replace(/\\/g, '/')
+  const isUnc = WINDOWS_UNC_PATH_PATTERN.test(withSlashes)
+  if (!isUnc && !WINDOWS_DRIVE_PATH_PATTERN.test(withSlashes)) {
+    const normalized = withSlashes.replace(/\/+$/, '')
+    // POSIX 根 `/` 与仅由斜杠组成的路径保留为 `/`。
+    return normalized || (withSlashes ? '/' : '')
+  }
+  let normalized: string
+  if (isUnc) {
+    // 保留 UNC 前导 `//`，只折叠其后的重复分隔符。
+    normalized = `//${withSlashes.slice(2).replace(/\/{2,}/g, '/')}`
+  } else {
+    normalized = withSlashes.replace(/\/{2,}/g, '/')
+  }
+  normalized = normalized.replace(/\/+$/, '')
+  if (/^[a-zA-Z]:$/.test(normalized)) normalized = `${normalized}/`
+  return normalized.toLowerCase()
+}
+
+export function getSessionProjectCompareKey(session: SessionListItem): string {
+  return normalizePathKey(getSessionProjectKey(session))
 }
 
 export function projectTitle(pathLike: string | null | undefined): string {
@@ -57,15 +97,17 @@ function stripPrivateAlias(pathLike: string): string {
 }
 
 export function isSameOrChildPath(childPath: string, parentPath: string): boolean {
-  const child = stripPrivateAlias(normalizePathForCompare(childPath))
-  const parent = stripPrivateAlias(normalizePathForCompare(parentPath))
-  return child === parent || child.startsWith(`${parent}/`)
+  const child = stripPrivateAlias(normalizePathKey(childPath))
+  const parent = stripPrivateAlias(normalizePathKey(parentPath))
+  if (!child || !parent) return false
+  const prefix = parent.endsWith('/') ? parent : `${parent}/`
+  return child === parent || child.startsWith(prefix)
 }
 
 export function isWorktreeSession(session: SessionListItem): boolean {
   if (!session.workDir) return false
   if (/[\\/]\.claude[\\/]worktrees[\\/]/.test(session.workDir)) return true
-  if (!session.projectRoot || session.workDir === session.projectRoot) return false
+  if (!session.projectRoot || normalizePathKey(session.workDir) === normalizePathKey(session.projectRoot)) return false
   return !isSameOrChildPath(session.workDir, session.projectRoot)
 }
 

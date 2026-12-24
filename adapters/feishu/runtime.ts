@@ -183,7 +183,7 @@ async function dispatchOutboundImage(chatId: string, pending: PendingUpload): Pr
 
   try {
     const loaded = await loadSafeOutboundImage(pending, sessionStore.get(chatId)?.workDir)
-    if (!loaded.ok) {
+    if (loaded.ok !== true) {
       logger.warn('[Feishu] Outbound image rejected:', loaded.reason)
       return
     }
@@ -1104,7 +1104,7 @@ async function handleMessage(data: any): Promise<void> {
           }
           const local = result.value
           const check = checkAttachmentLimit(local.kind, local.size, local.mimeType)
-          if (!check.ok) {
+          if (check.ok !== true) {
             await sendText(chatId, check.hint)
             continue
           }

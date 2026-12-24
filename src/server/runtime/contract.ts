@@ -183,7 +183,7 @@ export type RuntimeQuestion = {
 }
 
 export type RuntimeToolPreview = {
-  name: 'Edit' | 'Write' | 'Bash' | 'Read' | 'Agent'
+  name: 'Edit' | 'Write' | 'Bash' | 'Read' | 'Agent' | 'Glob' | 'Grep' | 'TodoWrite'
   input: Record<string, unknown>
 }
 
@@ -301,8 +301,10 @@ export type RuntimeEventBody =
   | { kind: 'assistant.thinking'; text: string }
   | { kind: 'assistant.message'; text: string; native: unknown }
   | { kind: 'tool.started'; toolCallId: string; toolUseId?: string; parentToolUseId?: string; name: string; input: unknown; preview?: RuntimeToolPreview; native: unknown }
-  | { kind: 'tool.updated'; toolCallId: string; native: unknown }
-  | { kind: 'tool.completed'; toolCallId: string; output: unknown; isError: boolean; incomplete?: boolean; resultSummary?: string; native: unknown }
+  | { kind: 'tool.updated'; toolCallId: string; name?: string; preview?: RuntimeToolPreview; parentToolUseId?: string; native: unknown }
+  | { kind: 'tool.completed'; toolCallId: string; output: unknown; isError: boolean; incomplete?: boolean; resultSummary?: string; durationMs?: number; native: unknown }
+  | { kind: 'compact.status'; status: 'compacting' | null }
+  | { kind: 'compact.boundary'; preTokens?: number; contextUsed?: number; contextSize?: number; native: unknown }
   | { kind: 'commands.changed'; commands: RuntimeCommand[] }
   | { kind: 'session.title'; title: string }
   | { kind: 'plan'; entries: RuntimePlanItem[]; planId?: string; removed?: boolean; native: unknown }
@@ -310,11 +312,18 @@ export type RuntimeEventBody =
   | { kind: 'approval.resolved'; requestId: string; decision: ApprovalDecision }
   | { kind: 'file.changed'; paths: string[]; patch?: string; native: unknown }
   | { kind: 'usage'; contextUsed?: number; contextSize?: number; cost?: { amount: number; currency: string }; native: unknown }
-  | { kind: 'turn.completed'; reason: 'end_turn' | 'cancelled' | 'error' | 'max_tokens' | 'refusal'; sessionUsage?: { inputTokens: number; outputTokens: number }; native: unknown }
+  | { kind: 'turn.completed'; reason: 'end_turn' | 'cancelled' | 'error' | 'max_tokens' | 'refusal'; sessionUsage?: { inputTokens: number; outputTokens: number }; timing?: RuntimeTurnTiming; native: unknown }
   | { kind: 'engine.exited'; code: number | null; signal: string | null }
   | { kind: 'diagnostic'; level: 'info' | 'warn' | 'error'; code: string; message: string; native?: unknown }
 
 export type RuntimeEvent = RuntimeEventEnvelope & RuntimeEventBody
+
+export type RuntimeTurnTiming = {
+  duration_ms: number
+  duration_api_ms: number
+  ttft_ms: number
+  decode_ms: number
+}
 
 // --- Driver interfaces (spec §3.3) ---
 

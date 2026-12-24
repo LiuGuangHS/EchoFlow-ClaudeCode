@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import { Check } from 'lucide-react'
+import { Check, Sparkles } from 'lucide-react'
 import { resolveThemeColors, themePalettes, type SavedTheme, type ThemeManifest } from '@/api/themes'
 import {
   SettingsBlock, SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSection, SettingsSwitchRow,
@@ -7,9 +7,12 @@ import {
 import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { Input } from '@/components/ui/Input'
+import { Modal } from '@/components/ui/Modal'
 import { SelectField } from '@/components/ui/SelectField'
+import { SideChatSurface } from '@/components/sideChat/SideChatSurface'
 import { downloadTheme } from '@/features/theme/themePack'
 import { useTranslation, type TranslationKey } from '@/i18n'
+import { useSideChatStore } from '@/stores/sideChatStore'
 import { draftFailure, useThemeStore } from '@/stores/themeStore'
 import { useUIStore } from '@/stores/uiStore'
 import { THEME_MODES, type ThemeMode } from '@/types/settings'
@@ -31,6 +34,7 @@ const fields = [
 type ThemeLabel = typeof fields[number][1] | 'title' | 'new' | 'base' | 'saveApply' | 'copy' | 'restore'
   | 'export' | 'wallpaper' | 'mascot' | 'prompt' | 'hint' | 'invalid' | 'contrast' | 'conflict'
   | 'deleteConfirm' | 'unavailable'
+  | 'studio' | 'studioPrompt' | 'studioError'
 
 function themeKey(label: ThemeLabel) {
   return ('settings.themes.' + label) as TranslationKey
@@ -170,12 +174,34 @@ function ThemeLibrary() {
   const base = useUIStore(state => state.theme)
   const [pending, setPending] = useState<{ entry: SavedTheme; revision: number }>()
   const [exportFailed, setExportFailed] = useState(false)
+  const [studioChatId, setStudioChatId] = useState<string>()
+  const [studioBusy, setStudioBusy] = useState(false)
+  const [studioError, setStudioError] = useState(false)
   const issue = exportFailed ? 'unavailable' : error
   return (
     <SettingsGroup>
       <SettingsBlock className="flex flex-wrap items-center gap-2">
         <Button disabled={!snapshot || saving} onClick={() => start(base, t(themeKey('new')))}>
           {t(themeKey('new'))}
+        </Button>
+        <Button
+          variant="secondary"
+          disabled={saving || studioBusy}
+          onClick={async () => {
+            setStudioError(false)
+            setStudioBusy(true)
+            try {
+              const id = await useSideChatStore.getState().open('theme-studio')
+              setStudioChatId(id)
+            } catch {
+              setStudioError(true)
+            } finally {
+              setStudioBusy(false)
+            }
+          }}
+        >
+          <Sparkles size={14} aria-hidden="true" />
+          {t(themeKey('studio'))}
         </Button>
         <FilePicker disabled={!snapshot || saving} />
         {snapshot?.activeId && (
@@ -184,6 +210,7 @@ function ThemeLibrary() {
           </Button>
         )}
         {loading && !snapshot && <span role="status">{t('common.loading')}</span>}
+        {studioError && <span role="alert" className="text-sm text-[var(--color-on-error-container)]">{t(themeKey('studioError'))}</span>}
         {issue && (
           <>
             <span role="alert" className="text-sm text-[var(--color-on-error-container)]">{t(themeKey(issue))}</span>
@@ -254,6 +281,26 @@ function ThemeLibrary() {
           }}
         />
       )}
+      <Modal
+        open={!!studioChatId}
+        onClose={() => {
+          const closing = studioChatId
+          setStudioChatId(undefined)
+          if (closing) void useSideChatStore.getState().close(closing)
+        }}
+        title={t(themeKey('studio'))}
+        width={860}
+        typography="interface"
+      >
+        {studioChatId && (
+          <div className="flex h-[70vh] min-h-0 flex-col gap-3">
+            <p className="text-sm text-[var(--color-text-secondary)]">{t(themeKey('studioPrompt'))}</p>
+            <div className="min-h-0 flex-1 overflow-hidden rounded-[var(--radius-md)] border border-[var(--color-border)]">
+              <SideChatSurface parentSessionId="theme-studio" sideChatId={studioChatId} />
+            </div>
+          </div>
+        )}
+      </Modal>
     </SettingsGroup>
   )
 }

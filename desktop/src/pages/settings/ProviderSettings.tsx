@@ -232,6 +232,7 @@ function providerBadge(provider: SavedProvider, preset: ProviderPreset | undefin
   if (source?.kind === 'echoflow-token') {
     return t(source.endpoint === 'main' ? 'echoflowsihub.main' : 'echoflowApiOfficialLogin.endpointDedicated')
   }
+  if (source?.kind === 'echoflow-main-free') return t('settings.echoflowAPIOfficialLogin.freeTier')
   if (source?.kind === 'echoflowsihub-app-oauth') return t('echoflowsihub.authGroup')
   return preset && preset.id !== 'custom' ? preset.name : ''
 }
@@ -625,7 +626,10 @@ export function ProviderSettings({ browserMode = false, loginPaneHost, onLoginAc
           <div className="flex items-center gap-2 pb-3">
             <span data-testid="echoflow-account-status" className={`h-2.5 w-2.5 shrink-0 rounded-full ${echoFlowHasAccount ? 'bg-[var(--color-success)]' : 'bg-[var(--color-text-tertiary)]'}`} />
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold text-[var(--color-text-primary)]">{t('settings.providers.echoflowAPIOfficialName')}</div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-semibold text-[var(--color-text-primary)]">{t('settings.providers.echoflowAPIOfficialName')}</span>
+                <Badge tone="neutral" variant="outline" size="xs">{t('settings.providers.sponsoredBadge')}</Badge>
+              </div>
             </div>
           </div>
           <div>

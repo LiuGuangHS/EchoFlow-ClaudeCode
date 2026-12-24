@@ -45,6 +45,8 @@ function request(pathname: string, method: string, body?: unknown, remoteBrowser
 
 describe('EchoFlow remote browser authorization', () => {
   test.each([
+    ['/api/echoflow/free-provider', { model: 'free-model' }],
+    ['/api/echoflow/reset-token-key', { endpoint: 'main', tokenId: 'token-1' }],
     ['/api/echoflow/token', { endpoint: 'main', tokenId: 'token-1' }],
     ['/api/echoflow/create-token', { endpoint: 'main', name: 'new-token' }],
     ['/api/echoflow/account', { userId: '123', managementToken: 'management-secret' }],
@@ -69,6 +71,18 @@ describe('EchoFlow remote browser authorization', () => {
     expect(fetchCalls).toBe(0)
     expect((await new EchoFlowApiService().getAccounts()).main).toBeNull()
     expect(await fs.readdir(path.join(configDir, 'echoflow-code')).catch(() => [])).toEqual([])
+  })
+
+  test('blocks remote free-tier status reads before reading the account', async () => {
+    let fetchCalls = 0
+    globalThis.fetch = mock(async () => {
+      fetchCalls += 1
+      return Response.json({})
+    }) as typeof fetch
+    const response = await request('/api/echoflow/free-tier', 'GET', undefined, true)
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'desktop_only' })
+    expect(fetchCalls).toBe(0)
   })
 
   test('keeps local token retrieval and account binding functional', async () => {

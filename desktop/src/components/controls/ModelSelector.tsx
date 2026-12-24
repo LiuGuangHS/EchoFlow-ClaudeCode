@@ -120,6 +120,7 @@ const DROPDOWN_GAP = 8
 const VIEWPORT_MARGIN = 16
 const DROPDOWN_MAX_HEIGHT = 420
 const DROPDOWN_MIN_HEIGHT = 180
+const PROVIDER_RETRY_DELAYS_MS = [1_000, 2_000, 4_000]
 function officialChoices(
   providerId: string | null,
   models: ModelInfo[],
@@ -382,10 +383,17 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
   const [effortOpen, setEffortOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
   const [dropdownPosition, setDropdownPosition] = useState<DropdownPosition | null>(null)
+  const [providerRetryTick, setProviderRetryTick] = useState(0)
+  const [providerRetryScheduled, setProviderRetryScheduled] = useState(false)
+  const [providerLoadError, setProviderLoadError] = useState(false)
+  const [oauthStatusCheckSettled, setOauthStatusCheckSettled] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const effortButtonRef = useRef<HTMLButtonElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
+  const mountedRef = useRef(true)
   const requestedProvidersRef = useRef(false)
+  const providerRetryAttemptRef = useRef(0)
+  const providerRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const requestedOAuthStatusRef = useRef(false)
 
   const EFFORT_OPTIONS: { value: ReasoningEffortLevel; label: string }[] = [
@@ -409,34 +417,85 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     (runtimeKey !== undefined || onRuntimeSelectionChange !== undefined)
   const canEditRuntimeEffort = runtimeKey !== undefined || effortEditable
 
+  const clearProviderRetryTimer = useCallback(() => {
+    if (providerRetryTimerRef.current !== null) {
+      clearTimeout(providerRetryTimerRef.current)
+      providerRetryTimerRef.current = null
+    }
+  }, [])
+
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearProviderRetryTimer()
+    }
+  }, [clearProviderRetryTimer])
+
+  useEffect(() => {
+    if (hasLoadedProviders) {
+      providerRetryAttemptRef.current = 0
+      setProviderRetryScheduled(false)
+      setProviderLoadError(false)
+      clearProviderRetryTimer()
+      return
+    }
     if (
       runtimeChoices !== undefined ||
       !isRuntimeScoped ||
-      hasLoadedProviders ||
       providersLoading ||
-      requestedProvidersRef.current
+      providerRetryTimerRef.current !== null ||
+      providerRetryAttemptRef.current > PROVIDER_RETRY_DELAYS_MS.length
     ) return
     requestedProvidersRef.current = true
-    void fetchProviders()
-  }, [fetchProviders, hasLoadedProviders, isRuntimeScoped, providersLoading, runtimeChoices])
+    setProviderRetryScheduled(false)
+    setProviderLoadError(false)
+    let threw = false
+    const trackedRequest = Promise.resolve(fetchProviders())
+      .catch(() => {
+        threw = true
+      })
+    void trackedRequest.then(() => {
+      if (!mountedRef.current) return
+      const latest = useProviderStore.getState()
+      if (latest.hasLoadedProviders) {
+        providerRetryAttemptRef.current = 0
+        setProviderLoadError(false)
+        return
+      }
+      const failed = threw || latest.error !== null
+      if (!failed) return
 
-  useEffect(() => {
-    if (runtimeChoices !== undefined || savedProvidersOnly || !isRuntimeScoped || !open || requestedOAuthStatusRef.current) return
+      const delayMs = PROVIDER_RETRY_DELAYS_MS[providerRetryAttemptRef.current]
+      providerRetryAttemptRef.current += 1
+      if (delayMs === undefined) return
+
+      setProviderLoadError(true)
+      setProviderRetryScheduled(true)
+      providerRetryTimerRef.current = setTimeout(() => {
+        providerRetryTimerRef.current = null
+        if (!mountedRef.current) return
+        setProviderRetryScheduled(false)
+        setProviderRetryTick((tick) => tick + 1)
+      }, delayMs)
+    })
+  }, [clearProviderRetryTimer, fetchProviders, hasLoadedProviders, isRuntimeScoped, providerRetryTick, providersLoading, runtimeChoices])
+
+  const fetchAllOAuthStatuses = useCallback((): Promise<void> => {
     requestedOAuthStatusRef.current = true
-    void fetchClaudeOAuthStatus()
-    void fetchOpenAIOAuthStatus()
-    void fetchGrokOAuthStatus()
-    void fetchDeepSeekOAuthStatus()
+    return Promise.allSettled([
+      fetchClaudeOAuthStatus(),
+      fetchOpenAIOAuthStatus(),
+      fetchGrokOAuthStatus(),
+      fetchDeepSeekOAuthStatus(),
+    ]).then(() => {
+      if (mountedRef.current) setOauthStatusCheckSettled(true)
+    })
   }, [
     fetchClaudeOAuthStatus,
     fetchDeepSeekOAuthStatus,
     fetchGrokOAuthStatus,
     fetchOpenAIOAuthStatus,
-    isRuntimeScoped,
-    runtimeChoices,
-    savedProvidersOnly,
-    open,
   ])
 
   const closeSelector = useCallback(() => setOpen(false), [])
@@ -669,10 +728,64 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     (selectedRuntimeProvider.apiFormat ?? 'anthropic') === 'anthropic' &&
     !isOpenAIReasoningModel(selectedRuntimeModel?.id ?? '')
 
-  const needsProviderConfiguration = isRuntimeScoped && !activeRuntimeSelection && providerChoices.length === 0
+  // 冷启动时，只有 providers 已加载完且为空、且没有任何官方登录态时，
+  // 才需要提前查 OAuth 状态，否则「配置模型供应商」会在状态未就绪时闪现。
+  const shouldFetchOAuthForColdStart = Boolean(
+    isRuntimeScoped &&
+    runtimeChoices === undefined &&
+    !savedProvidersOnly &&
+    hasLoadedProviders &&
+    !providersLoading &&
+    !activeRuntimeSelection &&
+    providerChoices.length === 0 &&
+    claudeOAuthStatus === null &&
+    openAIOAuthStatus === null &&
+    grokOAuthStatus === null &&
+    deepSeekOAuthStatus === null,
+  )
+
+  useEffect(() => {
+    if (runtimeChoices !== undefined || !isRuntimeScoped || requestedOAuthStatusRef.current) return
+    if (!open && !shouldFetchOAuthForColdStart) return
+    void fetchAllOAuthStatuses()
+  }, [fetchAllOAuthStatuses, isRuntimeScoped, open, runtimeChoices, shouldFetchOAuthForColdStart])
+
+  const allOAuthStatusesKnown =
+    savedProvidersOnly ||
+    (
+      claudeOAuthStatus !== null &&
+      openAIOAuthStatus !== null &&
+      grokOAuthStatus !== null &&
+      deepSeekOAuthStatus !== null
+    )
+  const oauthCheckReady = allOAuthStatusesKnown || oauthStatusCheckSettled
+  const providerChecksComplete =
+    runtimeChoices !== undefined ||
+    (hasLoadedProviders && !providersLoading && oauthCheckReady)
+  const isCheckingProviders =
+    isRuntimeScoped &&
+    runtimeChoices === undefined &&
+    !activeRuntimeSelection &&
+    (
+      providersLoading ||
+      providerRetryScheduled ||
+      (!hasLoadedProviders && !providerLoadError) ||
+      (providerChoices.length === 0 && !oauthCheckReady)
+    )
+  const needsProviderConfiguration =
+    isRuntimeScoped &&
+    !activeRuntimeSelection &&
+    providerChoices.length === 0 &&
+    providerChecksComplete
   const buttonModelLabel = isRuntimeScoped
     ? selectedRuntimeModel?.name
-      ?? (needsProviderConfiguration ? t('model.configureProvider') : t('model.selectModel'))
+      ?? (
+        isCheckingProviders
+          ? t('common.loading')
+          : needsProviderConfiguration
+            ? t('model.configureProvider')
+            : t('model.selectModel')
+      )
     : selectedModel?.name ?? t('model.selectModel')
   const buttonProviderLabel = isRuntimeScoped
     ? selectedProviderChoice?.providerName ?? null
@@ -749,13 +862,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
         return
       }
 
-      requestedOAuthStatusRef.current = true
-      await Promise.all([
-        fetchClaudeOAuthStatus(),
-        fetchOpenAIOAuthStatus(),
-        fetchGrokOAuthStatus(),
-        fetchDeepSeekOAuthStatus(),
-      ])
+      await fetchAllOAuthStatuses()
       const hasOfficialLogin = [
         useHahaOAuthStore.getState().status,
         useHahaOpenAIOAuthStore.getState().status,
@@ -770,10 +877,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     })()
   }, [
     disabled,
-    fetchClaudeOAuthStatus,
-    fetchDeepSeekOAuthStatus,
-    fetchGrokOAuthStatus,
-    fetchOpenAIOAuthStatus,
+    fetchAllOAuthStatuses,
     isRuntimeScoped,
     navigateToProviderSettings,
     providerChoices.length,

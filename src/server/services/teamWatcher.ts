@@ -437,9 +437,11 @@ export class TeamWatcher {
         // it restarts it from its saved conversation.
         ...(m.terminated === true
           ? { activity: 'stopped' as const }
-          : typeof m.isActive === 'boolean'
-            ? { activity: m.isActive ? 'active' as const : 'idle' as const }
-            : {}),
+          : m.restarting === true
+            ? { activity: 'restarting' as const }
+            : typeof m.isActive === 'boolean'
+              ? { activity: m.isActive ? 'active' as const : 'idle' as const }
+              : {}),
         currentTask: (m.currentTask as string) || undefined,
         // Always present so a recovered member clears what the last read set.
         lastError: failure.lastError ?? null,

@@ -258,10 +258,9 @@ export class SessionSelectionController {
       picker.kind === 'projects' ? '选择历史会话所在的项目：' : `历史会话：${picker.project}`,
       `第 ${picker.page + 1}/${Math.ceil(items.length / PAGE_SIZE)} 页`,
       '', ...lines, '',
-      ...(picker.kind === 'projects' && picker.filteredCount ? [scopeNotice(picker)] : []),
       picker.kind === 'projects' ? '回复编号查看会话。' : '回复编号或 /resume <编号> 继续旧会话。',
       '翻页：/sessions next、/sessions prev',
       '/cancel 取消；列表 15 分钟内有效。',
-    ].join('\n'))
+    ].join('\n') + (picker.kind === 'projects' && picker.filteredCount ? '\n' + scopeNotice(picker) : ''))
   }
 }

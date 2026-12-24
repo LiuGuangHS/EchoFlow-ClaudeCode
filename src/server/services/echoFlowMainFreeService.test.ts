@@ -1,0 +1,172 @@
+import { afterEach, beforeEach, describe, expect, mock, test } from 'bun:test'
+import * as fs from 'node:fs/promises'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { EchoFlowApiError, type EchoFlowApiService } from './echoflowApiService.js'
+import { EchoFlowMainFreeService } from './echoFlowMainFreeService.js'
+import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot.js'
+
+let configDir: string
+let oldConfigDir: string | undefined
+let oldHome: string | undefined
+let oldFetch: typeof fetch
+
+beforeEach(async () => {
+  configDir = await fs.mkdtemp(path.join(os.tmpdir(), 'echoflow-main-free-'))
+  oldConfigDir = process.env.CLAUDE_CONFIG_DIR
+  oldHome = process.env.HOME
+  process.env.CLAUDE_CONFIG_DIR = configDir
+  process.env.HOME = path.join(configDir, 'home')
+  oldFetch = globalThis.fetch
+})
+
+afterEach(async () => {
+  globalThis.fetch = oldFetch
+  if (oldConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR
+  else process.env.CLAUDE_CONFIG_DIR = oldConfigDir
+  if (oldHome === undefined) delete process.env.HOME
+  else process.env.HOME = oldHome
+  await fs.rm(configDir, { recursive: true, force: true })
+})
+
+function attestKey(lifetimeMs = 7 * 24 * 60 * 60_000) {
+  const payload = Buffer.from(JSON.stringify({ exp: Math.floor((Date.now() + lifetimeMs) / 1000) })).toString('base64url')
+  return `dsk-${payload}.signature`
+}
+
+function createService(options: {
+  attestStatus?: number
+  tokenId?: string
+  tokenKey?: string
+} = {}) {
+  const session = { kind: 'session' as const, userId: '851842', cookie: 'session=live' }
+  const requests: { pathname: string; method: string }[] = []
+  const account = {
+    userId: session.userId, live: true,
+    tokens: [{ id: options.tokenId ?? '9', name: 'primary', keyPreview: 'sk-••••test', status: 'enabled' }],
+  }
+  const accounts = {
+    liveSessionCredential: mock(() => session),
+    requestWithSession: mock(async (pathname: string, init: { method?: string }) => {
+      requests.push({ pathname, method: init.method ?? 'GET' })
+      if (init.method === 'DELETE') return { status: 200, data: { success: true } }
+      if (options.attestStatus && options.attestStatus !== 200) {
+        throw new EchoFlowApiError('service_unavailable', options.attestStatus, 'station response')
+      }
+      return { status: 200, data: { success: true, data: { key: attestKey() } } }
+    }),
+    getAccount: mock(async () => account),
+    selectAccountToken: mock(async (_endpoint: string, id: string) => ({
+      id, name: 'primary', key: options.tokenKey ?? 'sk-call-key', status: 'enabled',
+    })),
+    createAccountToken: mock(async () => account),
+  } as unknown as EchoFlowApiService
+  return { service: new EchoFlowMainFreeService(accounts), accounts, requests }
+}
+
+function stubDelivery(models: string[], delivery?: { chatModels?: string[]; intentChatModels?: string[] }) {
+  const calls: string[] = []
+  globalThis.fetch = mock(async (input: string | URL | Request) => {
+    const url = String(input)
+    calls.push(url)
+    if (url.endsWith('/api/desktop-config/model-delivery')) {
+      return Response.json({
+        success: true,
+        data: {
+          free_models: models,
+          ...(delivery?.chatModels ? { chat_models: delivery.chatModels } : {}),
+          ...(delivery?.intentChatModels ? { intent: { configured: true, chat_models: delivery.intentChatModels } } : {}),
+        },
+      })
+    }
+    if (url.endsWith('/desktop/v1/free-tier/status')) {
+      return Response.json({ success: true, data: { enabled: true, free_models: models, per_user_rpm: 3, per_user_daily_requests: 100, used_today: 7, remaining_today: 93, daily_reset_at: 1_800_000_000 } })
+    }
+    return Response.json({ success: false }, { status: 404 })
+  }) as typeof fetch
+  return calls
+}
+
+describe('main free-tier service', () => {
+  test('reuses a live device credential and configures a free model using the real model id', async () => {
+    const calls = stubDelivery(['model-free-a', 'model-free-b'])
+    const { service, accounts, requests } = createService()
+    const provider = await service.prepareProvider({ model: 'model-free-b' })
+    expect(provider.main).toBe('model-free-b')
+    expect(provider.source).toMatchObject({ kind: 'echoflow-main-free', tokenId: '9', accountId: '851842' })
+    expect(requests.filter(request => request.pathname === '/api/desktop/attest')).toHaveLength(1)
+    expect(calls).toEqual(['https://api.echoflowai.cc/api/desktop-config/model-delivery'])
+    expect(await service.ensureAttest()).toMatchObject({ userId: '851842' })
+    expect(accounts.requestWithSession).toHaveBeenCalledTimes(1)
+    const state = await fs.readFile(path.join(getEchoFlowInternalDir(getEchoFlowConfigDir()), 'echoflow-main-free.json'), 'utf8')
+    expect(state).not.toContain('sk-call-key')
+    expect((await fs.stat(path.join(getEchoFlowInternalDir(getEchoFlowConfigDir()), 'echoflow-main-free.json'))).mode & 0o077).toBe(0)
+  })
+
+  test('rejects a model removed from the live server free list before inference', async () => {
+    stubDelivery(['model-removed'])
+    const { service } = createService()
+    const provider = await service.prepareProvider({})
+    globalThis.fetch = mock(async () => Response.json({ success: true, data: { free_models: ['model-still-free'] } })) as typeof fetch
+    await expect(service.resolveInference(provider.source, 'model-removed')).rejects.toMatchObject({ code: 'model_not_free' })
+  })
+
+  test('defaults to a chat-capable free model and refuses a free row without chat delivery', async () => {
+    stubDelivery(['model-free-a', 'model-free-b'], { chatModels: ['model-free-b'] })
+    const { service } = createService()
+    const provider = await service.prepareProvider({ model: 'model-free-a' })
+    expect(provider.main).toBe('model-free-b')
+    await expect(service.resolveInference(provider.source, 'model-free-a'))
+      .rejects.toMatchObject({ code: 'model_not_free' })
+  })
+
+  test('reads chat delivery from the intent block when chat_models is absent', async () => {
+    stubDelivery(['model-free-a', 'model-free-b'], { intentChatModels: ['model-free-a'] })
+    const { service } = createService()
+    const provider = await service.prepareProvider({ model: 'model-free-b' })
+    expect(provider.main).toBe('model-free-a')
+    const status = await service.status()
+    expect(status.freeModels).toEqual(['model-free-a', 'model-free-b'])
+    expect(status.chatFreeModels).toEqual(['model-free-a'])
+  })
+
+  test('keeps every free model usable when the station declares no chat delivery', async () => {
+    stubDelivery(['model-free-a'])
+    const { service } = createService()
+    const provider = await service.prepareProvider({})
+    expect(provider.main).toBe('model-free-a')
+    expect((await service.status()).chatFreeModels).toEqual(['model-free-a'])
+  })
+
+  test('reports no chat-capable free model instead of configuring an unusable provider', async () => {
+    stubDelivery(['model-free-a'], { chatModels: ['model-paid-only'] })
+    const { service } = createService()
+    await expect(service.prepareProvider({})).rejects.toMatchObject({ code: 'free_not_enabled' })
+  })
+
+  test('reports the main station free-tier-disabled response and does not write a credential', async () => {
+    const { service } = createService({ attestStatus: 503 })
+    await expect(service.ensureAttest()).rejects.toMatchObject({ code: 'free_not_enabled', status: 503 })
+    await expect(fs.readFile(path.join(getEchoFlowInternalDir(getEchoFlowConfigDir()), 'echoflow-main-free.json'), 'utf8')).rejects.toThrow()
+  })
+
+  test('preserves an unknown future local store without rewriting it', async () => {
+    const { service } = createService()
+    const directory = getEchoFlowInternalDir(getEchoFlowConfigDir())
+    const file = path.join(directory, 'echoflow-main-free.json')
+    await fs.mkdir(directory, { recursive: true })
+    const raw = JSON.stringify({ schemaVersion: 2, future: true })
+    await fs.writeFile(file, raw)
+    await expect(service.ensureAttest()).rejects.toMatchObject({ code: 'store_unreadable' })
+    expect(await fs.readFile(file, 'utf8')).toBe(raw)
+  })
+
+  test('revokes the device credential through the live session and clears local state', async () => {
+    const { service, requests } = createService()
+    await service.ensureAttest()
+    await service.revoke()
+    expect(requests).toContainEqual({ pathname: expect.stringContaining('/api/desktop/attest?device_id='), method: 'DELETE' })
+    const raw = await fs.readFile(path.join(getEchoFlowInternalDir(getEchoFlowConfigDir()), 'echoflow-main-free.json'), 'utf8')
+    expect(JSON.parse(raw)).not.toHaveProperty('attest')
+  })
+})

@@ -76,6 +76,12 @@ export type CredentialSource = {
   subject: string
   bindingId: string
   models: { id: string; protocol: 'anthropic_messages' | 'openai_responses' }[]
+} | {
+  kind: 'echoflow-main-free'
+  tokenId: string
+  tokenName: string
+  accountId?: string
+  freeModels: string[]
 }
 
 export type SavedProvider = {

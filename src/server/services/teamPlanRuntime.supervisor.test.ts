@@ -895,10 +895,13 @@ test('a member being restarted counts as running until its process is up', async
       // TeamDelete only waits for members that are not terminated, and a lead
       // whose team looks finished is told to end it.
       expect(await h.teamMember('reader')).toMatchObject({ isActive: true, terminated: false })
+      // The roster must also say the member is being restarted, so the UI
+      // does not read the entry as a member that is already working.
+      expect((await h.teamMember('reader'))?.restarting).toBe(true)
       release()
       await h.waitFor(() => h.requests.length > before, 'restarted member turn')
       await h.waitFor(async () => (await h.teamMember('reader'))?.isActive === false, 'restarted turn to end')
-      expect((await h.teamMember('reader'))?.terminated).toBe(false)
+      expect(await h.teamMember('reader')).toMatchObject({ terminated: false, restarting: false })
     } finally {
       release()
       spy.mockRestore()
@@ -931,7 +934,7 @@ test('a Stop while a member is restarting leaves that member stopped', async () 
       await h.service.waitForTeamWorkersStopped(h.parentId)
       await new Promise(resolve => setTimeout(resolve, 800))
       expect(h.service.hasSession(sessionId)).toBe(false)
-      expect((await h.teamMember('reader'))?.terminated).toBe(true)
+      expect(await h.teamMember('reader')).toMatchObject({ terminated: true, restarting: false })
     } finally {
       spy.mockRestore()
     }

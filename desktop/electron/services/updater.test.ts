@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { CancellationError } from 'builder-util-runtime'
-import { DesktopNsisUpdater, ElectronUpdaterService, normalizeUpdateInfo, updaterSessionProxyConfig, type ElectronUpdaterLike } from './updater'
+import { DesktopNsisUpdater, ElectronUpdaterService, normalizeUpdateInfo, sanitizeUpdaterDiagnostic, updaterSessionProxyConfig, type ElectronUpdaterLike } from './updater'
 import { DIRECT_GITHUB_RELEASE_FEED_URL, resolveUpdateFeedConfig } from './updateFeed'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -10,12 +10,15 @@ import { join } from 'node:path'
 
 function fakeUpdater(): ElectronUpdaterLike & {
   emitProgress(progress: { transferred?: number, total?: number }): void
+  emitError(error: unknown): void
+  errorListenerCount(): number
   checkForUpdates: ReturnType<typeof vi.fn>
   downloadUpdate: ReturnType<typeof vi.fn>
   quitAndInstall: ReturnType<typeof vi.fn>
   setFeedURL: ReturnType<typeof vi.fn>
 } {
   let progressHandler: ((progress: { transferred?: number, total?: number }) => void) | null = null
+  const errorHandlers = new Set<(error: unknown) => void>()
   const updater = {
     autoDownload: true,
     autoInstallOnAppQuit: true,
@@ -23,19 +26,29 @@ function fakeUpdater(): ElectronUpdaterLike & {
     downloadUpdate: vi.fn(),
     quitAndInstall: vi.fn(),
     setFeedURL: vi.fn(),
-    on: vi.fn((_event, handler) => {
-      progressHandler = handler
+    on: vi.fn((event: string, handler: (...args: never[]) => void) => {
+      if (event === 'download-progress') progressHandler = handler as typeof progressHandler
+      else if (event === 'error') errorHandlers.add(handler as (error: unknown) => void)
       return updater
     }),
-    off: vi.fn((_event, handler) => {
-      if (progressHandler === handler) progressHandler = null
+    off: vi.fn((event: string, handler: (...args: never[]) => void) => {
+      if (event === 'download-progress' && progressHandler === handler) progressHandler = null
+      else if (event === 'error') errorHandlers.delete(handler as (error: unknown) => void)
       return updater
     }),
     emitProgress(progress) {
       progressHandler?.(progress)
     },
+    emitError(error: unknown) {
+      for (const handler of errorHandlers) handler(error)
+    },
+    errorListenerCount() {
+      return errorHandlers.size
+    },
   } as ElectronUpdaterLike & {
     emitProgress(progress: { transferred?: number, total?: number }): void
+    emitError(error: unknown): void
+    errorListenerCount(): number
     checkForUpdates: ReturnType<typeof vi.fn>
     downloadUpdate: ReturnType<typeof vi.fn>
     quitAndInstall: ReturnType<typeof vi.fn>
@@ -447,8 +460,10 @@ describe('Electron updater service', () => {
     let finish!: () => void
     local.downloadUpdate.mockReturnValue(new Promise<void>(resolve => { finish = resolve }))
     const download = service.downloadUpdate(() => {})
-    await expect(service.checkForUpdates()).rejects.toThrow('in progress')
-    await expect(service.downloadUpdate(() => {})).rejects.toThrow('in progress')
+    // A same-version recheck reuses the active download instead of failing.
+    await expect(service.checkForUpdates()).resolves.toEqual({ version: '0.9.0', body: null })
+    expect(local.checkForUpdates).toHaveBeenCalledTimes(1)
+    expect(() => service.stageDownloadedUpdate()).toThrow('has not finished downloading')
     finish()
     await download
     expect(service.hasDownloadedUpdate()).toBe(true)
@@ -483,6 +498,127 @@ describe('Electron updater service', () => {
     expect(service.hasStagedUpdate()).toBe(false)
     expect(() => service.quitAndInstallDownloadedUpdate({})).toThrow('has not been requested')
     expect(localUpdater.quitAndInstall).not.toHaveBeenCalled()
+  })
+
+  it('joins a concurrent download and replays the current progress to the late subscriber', async () => {
+    const local = fakeUpdater()
+    let finishDownload!: () => void
+    local.checkForUpdates.mockResolvedValue({ updateInfo: { version: '1.2.4', body: 'Fixes' } })
+    local.downloadUpdate.mockImplementation(() => new Promise<void>(resolve => { finishDownload = resolve }))
+    const logs: string[] = []
+    const service = new ElectronUpdaterService(local, undefined, { log: message => logs.push(message) })
+    await service.checkForUpdates()
+
+    const firstEvents: unknown[] = []
+    const secondEvents: unknown[] = []
+    const firstDownload = service.downloadUpdate(event => firstEvents.push(event), { subscriberKey: 'a' })
+    await Promise.resolve()
+    local.emitProgress({ transferred: 40, total: 100 })
+    expect(firstEvents).toHaveLength(2)
+
+    const secondDownload = service.downloadUpdate(event => secondEvents.push(event), { subscriberKey: 'b' })
+    expect(secondEvents).toEqual([
+      { event: 'Started', data: { contentLength: 100 } },
+      { event: 'Progress', data: { chunkLength: 40 } },
+    ])
+
+    local.emitProgress({ transferred: 100, total: 100 })
+    finishDownload()
+    await Promise.all([firstDownload, secondDownload])
+
+    expect(local.downloadUpdate).toHaveBeenCalledTimes(1)
+    expect(local.off).toHaveBeenCalledTimes(1)
+    expect(firstEvents.at(-1)).toEqual({ event: 'Finished' })
+    expect(secondEvents.at(-1)).toEqual({ event: 'Finished' })
+    expect(service.hasDownloadedUpdate()).toBe(true)
+    expect(logs).toContain('download_start version=1.2.4 platform=' + process.platform)
+    expect(logs.some(line => line.startsWith('download_join version=1.2.4 transferred=40 total=100'))).toBe(true)
+    expect(logs.some(line => line.startsWith('download_progress version=1.2.4 percent=100'))).toBe(true)
+    expect(logs.some(line => line.startsWith('download_complete version=1.2.4'))).toBe(true)
+  })
+
+  it('reuses the active download for a same-proxy recheck without hitting electron-updater', async () => {
+    const local = fakeUpdater()
+    let finishDownload!: () => void
+    local.checkForUpdates.mockResolvedValue({ updateInfo: { version: '1.2.4', body: 'Fixes' } })
+    local.downloadUpdate.mockImplementation(() => new Promise<void>(resolve => { finishDownload = resolve }))
+    const service = new ElectronUpdaterService(local)
+    await service.checkForUpdates()
+    const downloading = service.downloadUpdate(() => {})
+
+    await expect(service.checkForUpdates()).resolves.toEqual({ version: '1.2.4', body: 'Fixes' })
+    expect(local.checkForUpdates).toHaveBeenCalledTimes(1)
+
+    finishDownload()
+    await downloading
+    expect(service.hasDownloadedUpdate()).toBe(true)
+  })
+
+  it('keeps a completed download cached across a same-version, same-proxy recheck', async () => {
+    const local = fakeUpdater()
+    local.checkForUpdates.mockResolvedValue({ updateInfo: { version: '1.2.4', body: 'Fixes' } })
+    local.downloadUpdate.mockResolvedValue(undefined)
+    const service = new ElectronUpdaterService(local)
+    await service.checkForUpdates()
+    await service.downloadUpdate(() => {})
+    expect(service.hasDownloadedUpdate()).toBe(true)
+
+    await service.checkForUpdates()
+    expect(service.hasDownloadedUpdate()).toBe(true)
+    const events: unknown[] = []
+    await service.downloadUpdate(event => events.push(event))
+    expect(events).toEqual([{ event: 'Finished' }])
+    expect(local.downloadUpdate).toHaveBeenCalledTimes(1)
+  })
+
+  it('drops a completed download when the recheck selects a different version', async () => {
+    const local = fakeUpdater()
+    local.checkForUpdates
+      .mockResolvedValueOnce({ updateInfo: { version: '1.2.4', body: 'Fixes' } })
+      .mockResolvedValueOnce({ updateInfo: { version: '1.2.5', body: 'Newer' } })
+    local.downloadUpdate.mockResolvedValue(undefined)
+    const service = new ElectronUpdaterService(local)
+    await service.checkForUpdates()
+    await service.downloadUpdate(() => {})
+
+    await service.checkForUpdates()
+    expect(service.hasDownloadedUpdate()).toBe(false)
+    expect(() => service.stageDownloadedUpdate()).toThrow('has not finished downloading')
+    await service.downloadUpdate(() => {})
+    expect(local.downloadUpdate).toHaveBeenCalledTimes(2)
+  })
+
+  it('logs updater errors without leaking the proxy credentials or URL query', async () => {
+    const local = fakeUpdater()
+    const logs: string[] = []
+    const apply = vi.fn().mockResolvedValue(undefined)
+    const service = new ElectronUpdaterService(local, { apply }, { log: message => logs.push(message) })
+    await service.checkForUpdates({ proxy: 'http://bob:secret@proxy.test:8080' })
+    local.emitError(new Error('proxy http://bob:secret@proxy.test:8080 rejected Basic Ym9iOnNlY3JldA== and socks5://alice:pw@other.test'))
+    const errorLine = logs.find(line => line.startsWith('updater_error'))!
+    expect(errorLine).toBeDefined()
+    expect(errorLine).not.toContain('secret')
+    expect(errorLine).not.toContain('Ym9iOnNlY3JldA==')
+    expect(errorLine).not.toContain('bob')
+    expect(errorLine).not.toContain('alice')
+    expect(errorLine).not.toContain('pw')
+    expect(local.errorListenerCount()).toBe(1)
+  })
+
+  it('sanitizes proxy URL credentials, query strings and known secrets in diagnostics', () => {
+    expect(sanitizeUpdaterDiagnostic('get http://user:pw@proxy.test:3128/feed?sig=1 failed'))
+      .toBe('get http://[REDACTED]@proxy.test:3128/feed?[REDACTED] failed')
+    expect(sanitizeUpdaterDiagnostic('token=abc123 retry', ['abc123'])).toBe('token=[REDACTED] retry')
+    expect(sanitizeUpdaterDiagnostic('line1\nline2')).toBe('line1 line2')
+    expect(sanitizeUpdaterDiagnostic('see https://example.com/a?b=c#d')).toBe('see https://example.com/a?[REDACTED]#[REDACTED]')
+  })
+
+  it('does not throw when the diagnostic log sink fails', async () => {
+    const local = fakeUpdater()
+    local.checkForUpdates.mockResolvedValue({ updateInfo: { version: '1.2.4' } })
+    const service = new ElectronUpdaterService(local, undefined, { log: () => { throw new Error('disk full') } })
+    await expect(service.checkForUpdates()).resolves.toEqual({ version: '1.2.4', body: null })
+    local.emitError(new Error('boom'))
   })
 
   it('keeps the complete root while retiring old mode flags for the spawned installer', async () => {

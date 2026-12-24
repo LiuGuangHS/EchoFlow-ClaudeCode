@@ -294,7 +294,8 @@ export async function providerTextCompletion(
     if (!provider.baseUrl) return failure('upstream', 'The provider has no base URL')
     const apiKey = resolveProviderApiKey(provider, getPresetDefaultEnv(provider.presetId))
     if (!apiKey && !accountHeaders && !supportsEnvironmentAuth(resolveProviderApiFormat(provider)) &&
-        provider.credentialSource?.kind !== 'echoflowsihub-app-oauth') {
+        provider.credentialSource?.kind !== 'echoflowsihub-app-oauth' &&
+        provider.credentialSource?.kind !== 'echoflow-main-free') {
       return failure('auth', 'The provider has no credentials')
     }
 

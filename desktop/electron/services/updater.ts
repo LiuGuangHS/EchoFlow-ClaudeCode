@@ -125,7 +125,13 @@ export type ElectronUpdaterLike = {
   downloadUpdate(): Promise<unknown>
   quitAndInstall(isSilent?: boolean, isForceRunAfter?: boolean): void
   on(event: 'download-progress', handler: (progress: { transferred?: number, total?: number }) => void): ElectronUpdaterLike
+  on(event: 'error', handler: (error: unknown) => void): ElectronUpdaterLike
   off(event: 'download-progress', handler: (progress: { transferred?: number, total?: number }) => void): ElectronUpdaterLike
+  off(event: 'error', handler: (error: unknown) => void): ElectronUpdaterLike
+}
+
+export type ElectronUpdateDownloadOptions = {
+  subscriberKey?: string
 }
 
 export type ElectronUpdateMetadata = {
@@ -151,6 +157,7 @@ export type ElectronUpdaterProxyController = {
 
 export type ElectronUpdaterRuntimeOptions = {
   updateConfigPath?: string
+  log?: (message: string) => void
   feedUrl?: string
   feedUrls?: string[]
   metadataFeedUrl?: string
@@ -160,6 +167,16 @@ export type ElectronUpdaterRuntimeOptions = {
   differentialDownloadFeedUrls?: string[]
   differentialDownloadContracts?: UpdateFeedConfig['differentialDownloadContracts']
   differentialDownloadContract?: UpdateFeedConfig['differentialDownloadContracts'][string]
+}
+
+type ActiveDownloadState = {
+  version: string
+  proxyKey: string | null
+  promise: Promise<void>
+  started: boolean
+  total: number | null
+  transferred: number
+  subscribers: Map<unknown, (event: DesktopUpdateDownloadEvent) => void>
 }
 
 export type UpdaterSessionProxyConfig = {
@@ -224,9 +241,34 @@ function getErrorMessage(error: unknown): string {
   }
 }
 
+export function sanitizeUpdaterDiagnostic(text: string, knownSecrets: Iterable<string> = []): string {
+  // Feeds and proxy rules carry credentials or signed query strings. Never
+  // let them reach the host diagnostics file.
+  let sanitized = text.replace(/[\r\n]+/g, ' ')
+  for (const secret of [...knownSecrets].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    sanitized = sanitized.replaceAll(secret, '[REDACTED]')
+  }
+  return sanitized.replace(/[a-z][a-z0-9+.-]*:\/\/[^\s<>"'`)\]}]+/gi, candidate => {
+    let parsed: URL
+    try {
+      parsed = new URL(candidate)
+    } catch {
+      return '[REDACTED_URL]'
+    }
+    const auth = parsed.username || parsed.password ? '[REDACTED]@' : ''
+    const query = parsed.search ? '?[REDACTED]' : ''
+    const hash = parsed.hash ? '#[REDACTED]' : ''
+    return `${parsed.protocol}//${auth}${parsed.host}${parsed.pathname}${query}${hash}`
+  }).trim()
+}
+
+function diagnosticErrorDetail(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
 function formatFeedAttempt(attempt: ElectronUpdateFeedAttempt): string {
   const feedLabel = attempt.feedUrl ?? 'default feed'
-  const error = attempt.error ? ` (${attempt.error})` : ''
+  const error = attempt.error ? ` (${sanitizeUpdaterDiagnostic(attempt.error)})` : ''
   return `${feedLabel}: ${attempt.result}${error}`
 }
 
@@ -303,6 +345,7 @@ export class ElectronUpdaterService {
   private readonly updater: ElectronUpdaterLike
   private readonly proxyController?: ElectronUpdaterProxyController
   private readonly updateConfigPath?: string
+  private readonly log?: (message: string) => void
   private readonly metadataFeedUrl?: string
   private readonly metadataFallbackUrls: string[]
   private readonly downloadFeedUrls: string[]
@@ -316,6 +359,8 @@ export class ElectronUpdaterService {
   private installVerification?: AbortController
   private busy = false
   private proxyKey: string | null = null
+  private readonly knownProxySecrets = new Set<string>
+  private activeDownload: ActiveDownloadState | null = null
 
   constructor(
     updater: ElectronUpdaterLike,
@@ -325,6 +370,7 @@ export class ElectronUpdaterService {
     this.updater = updater
     this.proxyController = proxyController
     this.updateConfigPath = runtimeOptions.updateConfigPath
+    this.log = runtimeOptions.log
     this.metadataFeedUrl = runtimeOptions.metadataFeedUrl?.trim() || undefined
     this.metadataFallbackUrls = dedupeFeedUrls(runtimeOptions.metadataFallbackUrls ?? [])
     this.downloadFeedUrls = dedupeFeedUrls(
@@ -355,18 +401,60 @@ export class ElectronUpdaterService {
       runtimeOptions.differentialDownload === true && !!verifiedFeed
     )
     this.updater.logger = null
+    this.updater.on('error', error => {
+      this.writeLog(`updater_error platform=${process.platform} message=${this.sanitize(diagnosticErrorDetail(error))}`)
+    })
     enableFullUpdateResume(updater, () => this.pendingUpdate?.files)
   }
 
-  private async applyProxy(options?: ElectronUpdateCheckOptions) {
-    if (!this.proxyController) return
+  private sanitize(message: string) {
+    return sanitizeUpdaterDiagnostic(message, this.knownProxySecrets)
+  }
 
+  private writeLog(message: string) {
+    try {
+      this.log?.(message)
+    } catch {
+      // Diagnostics must never disrupt the update flow.
+    }
+  }
+
+  private async applyProxy(options?: ElectronUpdateCheckOptions) {
     const proxy = options?.proxy?.trim() || null
+    if (proxy) this.rememberProxySecrets(proxy)
     const nextProxyKey = proxy ? `manual:${proxy}` : 'system'
+    if (!this.proxyController) {
+      this.proxyKey = nextProxyKey
+      return
+    }
     if (this.proxyKey === nextProxyKey) return
 
     await this.proxyController.apply(proxy)
     this.proxyKey = nextProxyKey
+  }
+
+  private rememberProxySecrets(proxy: string) {
+    this.knownProxySecrets.add(proxy)
+    try {
+      const parsed = new URL(proxy)
+      if (parsed.host) this.knownProxySecrets.add(parsed.host)
+      for (const part of [parsed.username, parsed.password, parsed.search]) {
+        if (part) this.knownProxySecrets.add(part)
+      }
+      const decoded = [parsed.username, parsed.password].map(part => {
+        try {
+          return decodeURIComponent(part)
+        } catch {
+          return part
+        }
+      })
+      if (decoded[0] || decoded[1]) {
+        for (const part of decoded) if (part) this.knownProxySecrets.add(part)
+        this.knownProxySecrets.add(Buffer.from(`${decoded[0]}:${decoded[1]}`).toString('base64'))
+      }
+    } catch {
+      // The raw proxy string is still redacted literally.
+    }
   }
 
   private setFeedUrl(feedUrl?: string) {
@@ -403,14 +491,22 @@ export class ElectronUpdaterService {
   }
 
   checkForUpdates(options?: ElectronUpdateCheckOptions): Promise<ElectronUpdateMetadata | null> {
+    if (this.activeDownload && this.pendingUpdate && this.activeDownload.proxyKey === this.proxyKey) {
+      this.writeLog(`check_reused_active_download version=${this.pendingUpdate.version}`)
+      return Promise.resolve(this.pendingUpdate)
+    }
     return this.exclusive(() => this.selectUpdate(options))
   }
 
   private async selectUpdate(options?: ElectronUpdateCheckOptions): Promise<ElectronUpdateMetadata | null> {
+    const previousDownloaded = this.downloaded
+    const previousVersion = this.pendingUpdate?.version ?? null
+    const previousProxyKey = this.proxyKey
     this.installRequested = false
     this.pendingUpdate = null
     this.downloaded = false
     this.lastFeedAttempts = []
+    this.writeLog(`check_start proxy=${options?.proxy ? 'manual' : 'system'} platform=${process.platform}`)
 
     // Without an explicit feed configuration, behave as a single-source
     // updater: no feed switching, no diagnostics fields on the result. This
@@ -429,6 +525,13 @@ export class ElectronUpdaterService {
         result = null
       }
       this.pendingUpdate = result?.isUpdateAvailable === false ? null : normalizeUpdateInfo(result?.updateInfo)
+      this.downloaded = !!this.pendingUpdate && previousDownloaded
+        && this.pendingUpdate.version === previousVersion && previousProxyKey === this.proxyKey
+      if (this.pendingUpdate) {
+        this.writeLog(`check_available version=${this.pendingUpdate.version} cached=${this.downloaded}`)
+      } else {
+        this.writeLog('check_up_to_date')
+      }
       return this.pendingUpdate
     }
 
@@ -459,6 +562,8 @@ export class ElectronUpdaterService {
         const metadata = withFeedDiagnostics(update, feedUrl ?? 'default feed', attempts)
         this.lastFeedAttempts = metadata.feedAttempts ?? []
         this.pendingUpdate = metadata
+        this.downloaded = previousDownloaded && metadata.version === previousVersion && previousProxyKey === this.proxyKey
+        this.writeLog(`check_available version=${metadata.version} cached=${this.downloaded} feed=${this.sanitize(feedUrl ?? 'default feed')}`)
         return metadata
       } catch (error) {
         if (error instanceof CancellationError) throw error
@@ -474,55 +579,136 @@ export class ElectronUpdaterService {
 
     this.lastFeedAttempts = attempts
     if (firstError !== null) {
+      this.writeLog(`check_error message=${this.sanitize(getErrorMessage(firstError))}`)
       throw withFeedAttemptErrorMessage(firstError, attempts)
     }
+    this.writeLog('check_up_to_date')
     return null
   }
 
-  downloadUpdate(emit: (event: DesktopUpdateDownloadEvent) => void): Promise<void> {
-    return this.exclusive(() => this.downloadSelection(emit))
-  }
-
-  private async downloadSelection(emit: (event: DesktopUpdateDownloadEvent) => void): Promise<void> {
+  async downloadUpdate(
+    emit: (event: DesktopUpdateDownloadEvent) => void,
+    options?: ElectronUpdateDownloadOptions,
+  ): Promise<void> {
     if (!this.pendingUpdate) {
       throw new Error('No Electron update is available to download')
     }
-    if (this.downloaded) {
+    // DesktopNsisUpdater revalidates its staged file on disk and repairs it via
+    // differential/full download when corrupt; never skip it on a cached flag.
+    if (this.downloaded && !(this.updater instanceof DesktopNsisUpdater)) {
+      this.writeLog(`download_cached version=${this.pendingUpdate.version}`)
       emit({ event: 'Finished' })
       return
     }
 
+    const subscriberKey = options?.subscriberKey ?? emit
+    const version = this.pendingUpdate.version
+    const proxyKey = this.proxyKey
+
+    if (this.activeDownload) {
+      const active = this.activeDownload
+      if (active.version === version && active.proxyKey === proxyKey) {
+        this.writeLog(`download_join version=${version} transferred=${active.transferred} total=${active.total ?? 'unknown'}`)
+        active.subscribers.set(subscriberKey, emit)
+        if (active.started) {
+          emit({ event: 'Started', data: { contentLength: active.total } })
+          if (active.transferred > 0) {
+            emit({ event: 'Progress', data: { chunkLength: active.transferred } })
+          }
+        }
+        try {
+          await active.promise
+        } finally {
+          if (active.subscribers.get(subscriberKey) === emit) active.subscribers.delete(subscriberKey)
+        }
+        return
+      }
+      // electron-updater shares one underlying download. Wait for the superseded
+      // transfer before starting a fresh one for the new selection.
+      this.writeLog(`download_wait_superseded previousVersion=${active.version} nextVersion=${version}`)
+      await active.promise.catch(() => undefined)
+      if (!this.pendingUpdate || this.pendingUpdate.version !== version || this.proxyKey !== proxyKey) {
+        throw new Error('Electron update selection changed during download')
+      }
+      return this.downloadUpdate(emit, options)
+    }
+
+    return this.exclusive(() => this.runDownload(emit, subscriberKey, version, proxyKey))
+  }
+
+  private async runDownload(
+    emit: (event: DesktopUpdateDownloadEvent) => void,
+    subscriberKey: unknown,
+    version: string,
+    proxyKey: string | null,
+  ): Promise<void> {
+    const activeState: ActiveDownloadState = {
+      version,
+      proxyKey,
+      promise: Promise.resolve(),
+      started: false,
+      total: null,
+      transferred: 0,
+      subscribers: new Map([[subscriberKey, emit]]),
+    }
+    this.activeDownload = activeState
+    // Defer so the state carries its real promise before any listener fires.
+    const downloadPromise = Promise.resolve().then(() => this.transferSelectedUpdate(activeState))
+    activeState.promise = downloadPromise
+    return downloadPromise
+  }
+
+  private async transferSelectedUpdate(activeState: ActiveDownloadState): Promise<void> {
+    const { version } = activeState
     let lastTransferred = 0
     let started = false
+    const selectedUpdate = this.pendingUpdate
     let progressError: Error | undefined
-    const notifyProgress = (event: DesktopUpdateDownloadEvent) => {
-      if (progressError) return
-      try {
-        emit(event)
-      } catch (error) {
-        // Throwing into the executor would abort the transfer and retry it.
-        progressError = error instanceof Error ? error : new Error(String(error))
+    const broadcast = (event: DesktopUpdateDownloadEvent) => {
+      for (const subscriber of activeState.subscribers.values()) {
+        if (progressError) return
+        try {
+          subscriber(event)
+        } catch (error) {
+          // Throwing into the executor would abort the transfer and retry it.
+          progressError = error instanceof Error ? error : new Error(String(error))
+        }
       }
     }
+    let nextMilestone = 25
     const onProgress = (progress: { transferred?: number, total?: number }) => {
       const transferred = Math.max(0, progress.transferred ?? 0)
       if (!started || transferred < lastTransferred) {
         lastTransferred = 0
         started = true
-        notifyProgress({ event: 'Started', data: { contentLength: progress.total ?? null } })
+        activeState.total = progress.total ?? null
+        activeState.started = true
+        broadcast({ event: 'Started', data: { contentLength: activeState.total } })
       }
       const chunkLength = Math.max(0, transferred - lastTransferred)
       lastTransferred = transferred
+      activeState.transferred = transferred
       if (chunkLength > 0) {
-        notifyProgress({ event: 'Progress', data: { chunkLength } })
+        broadcast({ event: 'Progress', data: { chunkLength } })
+      }
+      if (activeState.total && activeState.total > 0) {
+        const percent = Math.floor((transferred / activeState.total) * 100)
+        if (percent >= nextMilestone && nextMilestone < 100) {
+          this.writeLog(`download_progress version=${version} percent=${percent} transferred=${transferred} total=${activeState.total}`)
+          while (nextMilestone <= percent) nextMilestone += 25
+        }
       }
     }
 
+    const startedAt = Date.now()
+    this.writeLog(`download_start version=${version} platform=${process.platform}`)
     this.updater.on('download-progress', onProgress)
     try {
       // A null feed keeps the provider already selected by electron-updater.
       const feeds = this.downloadFeedUrls.length ? this.downloadFeedUrls : [null]
-      const expectedFingerprint = this.downloadFeedUrls.length ? updateMetadataFingerprint(this.pendingUpdate) : null
+      const expectedFingerprint = this.downloadFeedUrls.length && selectedUpdate
+        ? updateMetadataFingerprint(selectedUpdate)
+        : null
       const attempts = this.lastFeedAttempts
       let lastError: unknown = null
       for (const feedUrl of feeds) {
@@ -558,13 +744,23 @@ export class ElectronUpdaterService {
         // the file. Keep the successful download available for a retry.
         this.downloaded = true
         if (progressError) throw progressError
-        if (!started) emit({ event: 'Started', data: { contentLength: null } })
-        emit({ event: 'Finished' })
+        if (!started) {
+          started = true
+          activeState.started = true
+          broadcast({ event: 'Started', data: { contentLength: null } })
+        }
+        broadcast({ event: 'Finished' })
+        if (progressError) throw progressError
+        this.writeLog(`download_complete version=${version} transferred=${activeState.transferred} total=${activeState.total ?? 'unknown'} durationMs=${Date.now() - startedAt}`)
         return
       }
       throw withFeedAttemptErrorMessage(lastError ?? new Error('Update download failed'), attempts)
+    } catch (error) {
+      this.writeLog(`download_error version=${version} message=${this.sanitize(getErrorMessage(error))}`)
+      throw error
     } finally {
       this.updater.off('download-progress', onProgress)
+      if (this.activeDownload === activeState) this.activeDownload = null
     }
   }
 
@@ -572,6 +768,7 @@ export class ElectronUpdaterService {
     // The renderer retains the downloaded update on an install/relaunch
     // failure. Revoke the install request, but keep the download retryable.
     this.installRequested = false
+    this.writeLog(`cancel_install version=${this.pendingUpdate?.version ?? 'none'}`)
     this.installVerification?.abort()
   }
 
@@ -582,6 +779,7 @@ export class ElectronUpdaterService {
     if (!this.downloaded) {
       throw new Error('Electron update has not finished downloading')
     }
+    this.writeLog(`stage_install version=${this.pendingUpdate.version}`)
     const updater = this.updater
     if (updater instanceof DesktopNsisUpdater) {
       return this.exclusive(async () => {
@@ -617,6 +815,7 @@ export class ElectronUpdaterService {
     if (!this.hasStagedUpdate()) {
       throw new Error('Electron update installation has not been requested')
     }
+    this.writeLog(`quit_and_install version=${this.pendingUpdate?.version ?? 'unknown'} platform=${process.platform}`)
     clearAppManagedPortableEnv(env)
     this.updater.quitAndInstall(false, true)
   }

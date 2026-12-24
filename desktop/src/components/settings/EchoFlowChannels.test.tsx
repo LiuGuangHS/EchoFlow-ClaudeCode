@@ -24,6 +24,9 @@ const dedicated = { ...props, endpoint: 'dedicated' as const, account: null }
 const channel = vi.mocked(echoflowApi.channel)
 const listKeys = vi.mocked(echoflowApi.personalKeys)
 const changeKey = vi.mocked(echoflowApi.changePersonalKey)
+const freeTier = vi.mocked(echoflowApi.freeTier)
+const createFreeProvider = vi.mocked(echoflowApi.createFreeProvider)
+const resetTokenKey = vi.mocked(echoflowApi.resetTokenKey)
 const fetchProviders = vi.fn<() => Promise<void>>()
 
 function provider(id: string): SavedProvider {
@@ -76,6 +79,69 @@ describe('EchoFlowChannels', () => {
     channel.mockReset().mockResolvedValue({ models: [model] })
     listKeys.mockReset().mockResolvedValue({ keys: [] })
     changeKey.mockReset()
+    freeTier.mockReset().mockResolvedValue({ status: {
+      signedIn: true, ready: true, enabled: true, freeModels: ['free-model-a', 'free-model-b'],
+      chatFreeModels: ['free-model-a', 'free-model-b'],
+      remainingToday: 73, perDay: 100, perMinute: 4, usedToday: 27,
+    } })
+    createFreeProvider.mockReset().mockResolvedValue({ provider: provider('free-provider') })
+    resetTokenKey.mockReset().mockResolvedValue({ token: { id: first.id, name: first.name, keyPreview: 'sk-…9876' } })
+  })
+
+  it('renders each line with its own brand name and logo', () => {
+    const { rerender } = render(<EchoFlowChannels {...props} />)
+    const mainRegion = screen.getByRole('region', { name: 'EchoFlowSiHub' })
+    expect(within(mainRegion).getByRole('heading', { name: 'EchoFlowSiHub' })).toBeInTheDocument()
+    expect(mainRegion.querySelector('img')).toHaveAttribute('src', expect.stringContaining('echoflowsihub-logo.png'))
+
+    rerender(<EchoFlowChannels {...dedicated} oauth={{ loggedIn: false }} />)
+    const dedicatedRegion = screen.getByRole('region', { name: 'EchoFlowSiHub-Express' })
+    expect(within(dedicatedRegion).getByRole('heading', { name: 'EchoFlowSiHub-Express' })).toBeInTheDocument()
+    expect(dedicatedRegion.querySelector('img')).toHaveAttribute('src', expect.stringContaining('echoflowsihub-logo.png'))
+  })
+
+  it('shows free-tier allowance and adds the free provider', async () => {
+    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} />)
+    expect(await screen.findByText(l('settings.echoflowAPIOfficialLogin.freeRemaining').replace('{remaining}', '73'))).toBeVisible()
+    expect(screen.getByText(/free-model-a、free-model-b/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: l('settings.echoflowAPIOfficialLogin.freeAdd') }))
+    await waitFor(() => expect(createFreeProvider).toHaveBeenCalledExactlyOnceWith())
+    expect(fetchProviders).toHaveBeenCalled()
+    expect(await screen.findByText(l('settings.echoflowAPIOfficialLogin.freeAdded'))).toBeVisible()
+  })
+
+  it('confirms a call-token key reset and refreshes the account afterwards', async () => {
+    const refresh = vi.fn()
+    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} refresh={refresh} />)
+    fireEvent.click(screen.getByRole('button', { name: l('echoflowsihub.tokens') }))
+    const resetButtons = await screen.findAllByRole('button', { name: l('settings.echoflowAPIOfficialLogin.freeReset') })
+    fireEvent.click(resetButtons[0]!)
+    const confirm = screen.getByRole('dialog')
+    expect(within(confirm).getByText(l('settings.echoflowAPIOfficialLogin.freeResetWarning'))).toBeVisible()
+    fireEvent.click(within(confirm).getByRole('button', { name: l('settings.echoflowAPIOfficialLogin.freeReset') }))
+    await waitFor(() => expect(resetTokenKey).toHaveBeenCalledExactlyOnceWith(first.id))
+    expect(refresh).toHaveBeenCalledExactlyOnceWith()
+  })
+
+  it('marks free models the station does not deliver for chat', async () => {
+    freeTier.mockResolvedValue({ status: {
+      signedIn: true, ready: true, enabled: true, freeModels: ['free-model-a', 'free-model-b'],
+      chatFreeModels: ['free-model-a'], remainingToday: 73, perDay: 100, perMinute: 4,
+    } })
+    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} />)
+    expect(await screen.findByText(l('settings.echoflowAPIOfficialLogin.freeNoChatModels').replace('{models}', 'free-model-b'))).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: l('settings.echoflowAPIOfficialLogin.freeAdd') }))
+    await waitFor(() => expect(createFreeProvider).toHaveBeenCalledExactlyOnceWith())
+  })
+
+  it('disables adding a free provider when no free model supports chat', async () => {
+    freeTier.mockResolvedValue({ status: {
+      signedIn: true, ready: true, enabled: true, freeModels: ['free-model-a'],
+      chatFreeModels: [], remainingToday: 73, perDay: 100, perMinute: 4,
+    } })
+    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} />)
+    expect(await screen.findByText(l('settings.echoflowAPIOfficialLogin.freeNoChatModels').replace('{models}', 'free-model-a'))).toBeVisible()
+    expect(screen.getByRole('button', { name: l('settings.echoflowAPIOfficialLogin.freeAdd') })).toBeDisabled()
   })
 
   afterEach(() => {

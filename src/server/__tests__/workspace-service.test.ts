@@ -280,6 +280,64 @@ describe('WorkspaceService', () => {
     expect(diff.diff?.length).toBeGreaterThan(0)
   })
 
+  it('scopes status and numstat to a nested workDir when files move across the workspace boundary', async () => {
+    const { repoDir, workDir } = await createNestedGitWorkspace()
+    await fs.writeFile(path.join(repoDir, 'incoming.txt'), 'incoming one\nincoming two\n')
+    git(repoDir, 'add', 'incoming.txt')
+    git(repoDir, 'commit', '-m', 'incoming')
+    git(repoDir, 'mv', 'subdir/sub.txt', 'moved-out.txt')
+    await fs.writeFile(path.join(repoDir, 'moved-out.txt'), 'sub original\nsub changed\n')
+    git(repoDir, 'mv', 'incoming.txt', 'subdir/incoming.txt')
+    const diffStatCalls: string[][] = []
+    const service = new WorkspaceService(async () => workDir) as WorkspaceService & {
+      runGit: (workDir: string, args: string[]) => Promise<{
+        stdout: string
+        stderr: string
+        code: number
+      }>
+    }
+    const realRunGit = service.runGit.bind(service)
+    service.runGit = async (cwd, args) => {
+      if (args[0] === 'diff' && args.includes('--numstat')) diffStatCalls.push(args)
+      return realRunGit(cwd, args)
+    }
+
+    const status = await service.getStatus('session-1')
+
+    expect(status.state).toBe('ok')
+    expect(status.changedFiles).toEqual([
+      { path: 'incoming.txt', oldPath: undefined, status: 'added', additions: 2, deletions: 0 },
+      { path: 'sub.txt', oldPath: undefined, status: 'deleted', additions: 0, deletions: 1 },
+    ])
+    expect(diffStatCalls).toHaveLength(1)
+    expect(diffStatCalls[0]!.slice(-2)).toEqual(['--', ':(literal)subdir'])
+  })
+
+  it('treats a nested workDir pathspec literally when the directory name contains glob and magic characters', async () => {
+    const repoDir = await makeTempDir('workspace-service-literal-pathspec-')
+    const workDir = path.join(repoDir, '[a]*')
+    const siblingDir = path.join(repoDir, 'a')
+    git(repoDir, 'init')
+    git(repoDir, 'config', 'user.email', 'workspace-service@example.com')
+    git(repoDir, 'config', 'user.name', 'Workspace Service')
+    await fs.mkdir(workDir)
+    await fs.mkdir(siblingDir)
+    await fs.writeFile(path.join(workDir, 'inside.txt'), 'inside\n')
+    await fs.writeFile(path.join(siblingDir, 'sibling.txt'), 'sibling\n')
+    git(repoDir, 'add', '.')
+    git(repoDir, 'commit', '-m', 'initial')
+    await fs.writeFile(path.join(workDir, 'inside.txt'), 'inside\nchanged\n')
+    await fs.writeFile(path.join(siblingDir, 'sibling.txt'), 'sibling\nchanged\n')
+    const service = new WorkspaceService(async () => workDir)
+
+    const status = await service.getStatus('session-1')
+
+    expect(status.state).toBe('ok')
+    expect(status.changedFiles).toEqual([
+      { path: 'inside.txt', oldPath: undefined, status: 'modified', additions: 1, deletions: 0 },
+    ])
+  })
+
   it('prefers the live git diff over stale transcript edits for a currently changed file', async () => {
     const repoDir = await createGitWorkspace()
     const service = new WorkspaceService(

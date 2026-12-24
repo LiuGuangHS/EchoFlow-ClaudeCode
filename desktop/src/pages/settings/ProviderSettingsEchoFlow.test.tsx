@@ -52,8 +52,10 @@ vi.mock('../../api/echoflow', async (importOriginal) => {
 const L = (key: Parameters<typeof translate>[1]) => translate('en', key)
 const endpointTab = (endpoint: 'main' | 'dedicated') =>
   L(endpoint === 'main' ? 'echoflowsihub.main' : 'echoflowApiOfficialLogin.endpointDedicated')
+const accountName = (endpoint: 'main' | 'dedicated') =>
+  L(endpoint === 'main' ? 'echoflowsihub.sihubName' : 'echoflowsihub.expressName')
 function mainMenu() {
-  fireEvent.click(screen.getByRole('button', { name: translate('en', 'echoflowsihub.more', { name: endpointTab('main') }) }))
+  fireEvent.click(screen.getByRole('button', { name: translate('en', 'echoflowsihub.more', { name: accountName('main') }) }))
 }
 
 const mainAccount: EchoFlowAccount = {
@@ -158,7 +160,7 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     const activate = within(authCard).getByRole('button', { name: L('settings.providers.setDefault') })
     await waitFor(() => expect(activate).toBeEnabled())
     apiMocks.echoflowsihubLogout.mockResolvedValue({ revoked: true })
-    fireEvent.click(screen.getByRole('button', { name: translate('en', 'echoflowsihub.more', { name: endpointTab('dedicated') }) }))
+    fireEvent.click(screen.getByRole('button', { name: translate('en', 'echoflowsihub.more', { name: accountName('dedicated') }) }))
     fireEvent.click(screen.getByRole('button', { name: L('echoflowsihub.logout') }))
     await waitFor(() => expect(activate).toBeDisabled())
     expect(authCard).toHaveTextContent(L('echoflowsihub.loginRequired'))
@@ -172,8 +174,8 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     render(<ProviderSettings />)
     await screen.findByText(/main-user/)
     const card = within(screen.getByTestId('echoflow-api-official-provider'))
-    expect(card.getByRole('region', { name: endpointTab('main') })).toBeInTheDocument()
-    expect(card.getByRole('region', { name: endpointTab('dedicated') })).toBeInTheDocument()
+    expect(card.getByRole('region', { name: accountName('main') })).toBeInTheDocument()
+    expect(card.getByRole('region', { name: accountName('dedicated') })).toBeInTheDocument()
   })
 
   it('signs in with the selected endpoint and refreshes that account', async () => {
@@ -208,7 +210,7 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     expect(hostMocks.cancelLogin).toHaveBeenCalledExactlyOnceWith(firstId)
     expect(scroller).not.toHaveAttribute('inert')
     expect(scroller.scrollTop).toBe(90)
-    expect(screen.getByRole('region', { name: endpointTab('dedicated') })).toBeVisible()
+    expect(screen.getByRole('region', { name: accountName('dedicated') })).toBeVisible()
     expect(signIn).toHaveFocus()
 
     fireEvent.click(signIn)
@@ -257,7 +259,7 @@ describe('ProviderSettings EchoFlow official account entry', () => {
 
     expect(await screen.findByText(L('echoflowApiOfficialLogin.needsRelogin'))).toBeInTheDocument()
     expect(screen.getByTestId('echoflow-account-status')).not.toHaveClass('bg-[var(--color-success)]')
-    expect(within(screen.getByRole('region', { name: endpointTab('main') })).queryByText(L('echoflowsihub.connected'))).not.toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: accountName('main') })).queryByText(L('echoflowsihub.connected'))).not.toBeInTheDocument()
     expect(apiMocks.getAccounts).toHaveBeenCalledTimes(1)
 
     await act(async () => { resolveRestore(true) })

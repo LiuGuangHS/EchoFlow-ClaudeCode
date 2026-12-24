@@ -28,7 +28,7 @@ function harness() {
   const events: ServerMessage[] = []
   const fetches: number[] = []
   const state = {
-    sessions: [session('old', tmp)], projects: [project('demo', tmp)],
+    sessions: [session('old', tmp)], projects: [project('demo', tmp)], filteredCount: 0,
     exists: true, open: true, busy: false, now: 0, clears: 0, projectClears: 0,
     preflightError: false, fetchError: false, busyDuringPreflight: false,
     handler: undefined as ((message: ServerMessage) => void) | undefined,
@@ -43,6 +43,7 @@ function harness() {
         return { sessions: state.sessions.slice(offset, offset + (options?.limit ?? 20)), total: state.sessions.length }
       },
       async listRecentProjects() { return state.projects },
+      async listRecentProjectsWithScope() { return { projects: state.projects, filteredCount: state.filteredCount } },
       async matchProject(query) {
         const matches = state.projects.filter((p) => p.projectName === query || p.realPath === query)
         return matches.length === 1 ? { project: matches[0] } : matches.length ? { ambiguous: matches } : {}
@@ -211,5 +212,46 @@ describe('IM history selection (#1286)', () => {
     expect(h.notices.at(-1)).toContain('offline')
     expect(h.store.get('chat')?.sessionId).toBe('current')
     expect(h.resets).toEqual([])
+  })
+
+  it('appends the out-of-scope footer to mixed project pickers across pagination and omits it when not applicable', async () => {
+    const h = harness()
+    h.store.delete('chat')
+
+    await h.controller.handleInput('chat', '/sessions')
+    expect(h.notices.at(-1)).toContain('选择历史会话所在的项目：')
+    expect(h.notices.at(-1)).not.toContain('另有')
+
+    h.state.projects = Array.from({ length: 10 }, (_, i) => project(`demo-${i + 1}`, path.join(tmp, `demo-${i + 1}`)))
+    h.state.projects[0] = project('demo-1', tmp)
+    h.state.filteredCount = 2
+    await h.controller.handleInput('chat', '/sessions')
+    expect(h.notices.at(-1)).toContain('1. demo-1')
+    expect(h.notices.at(-1)).toEndWith('另有 2 个项目在当前 IM 访问范围外，已隐藏。请在 EchoFlow 设置 → IM 中检查允许访问的项目目录（allowedProjectRoots）。')
+
+    await h.controller.handleInput('chat', '/sessions next')
+    expect(h.notices.at(-1)).toContain('第 2/2 页')
+    expect(h.notices.at(-1)).toContain('9. demo-9')
+    expect(h.notices.at(-1)).toContain('另有 2 个项目在当前 IM 访问范围外')
+
+    await h.controller.handleInput('chat', '/sessions prev')
+    expect(h.notices.at(-1)).toContain('第 1/2 页')
+    expect(h.notices.at(-1)).toContain('另有 2 个项目在当前 IM 访问范围外')
+
+    await h.controller.handleInput('chat', '1')
+    expect(h.notices.at(-1)).toContain('历史 old')
+    expect(h.notices.at(-1)).not.toContain('当前 IM 访问范围外')
+
+    h.store.set('chat', 'current', tmp)
+    h.state.filteredCount = 3
+    await h.controller.handleInput('chat', '/sessions projects')
+    expect(h.notices.at(-1)).toContain('选择历史会话所在的项目：')
+    expect(h.notices.at(-1)).toContain('另有 3 个项目在当前 IM 访问范围外')
+
+    h.state.projects = []
+    h.state.filteredCount = 2
+    await h.controller.handleInput('chat', '/sessions projects')
+    expect(h.notices.at(-1)).toContain('最近项目全部在当前 IM 访问范围外')
+    expect(h.notices.at(-1)).not.toContain('另有 2 个项目')
   })
 })

@@ -150,8 +150,10 @@ export type ToolImage = {
   mimeType: string
   /** Markdown workspace image. Relative to the current session only. */
   workspacePath?: string
-  /** 电脑上的读取地址（/api/sessions/:id/tool-images/...）。 */
+  /** 电脑上的读取地址（/api/sessions/:id/tool-images/... 或 /media-image?...）。 */
   url?: string
+  /** 缓存分代键（如所属消息 id）：同名截图被覆盖后，下一条消息重新拉取。 */
+  version?: string
   /** 旧版电脑内联的 base64。 */
   data?: string
   width?: number

@@ -48,11 +48,24 @@ Claude Code 是 Anthropic 出的命令行编程 Agent，跑在终端里。EchoFl
 
 按顺序走，大约二十分钟能跑通第一条会话：
 
-1. [下载与安装](./install.md) — 三个平台的安装包，以及系统拦下来时怎么办。
-2. [连接模型服务](./models.md) — 官方账号、第三方 API、本地模型，三种接法挑一种。
-3. [跑通第一条会话](./first-session.md) — 选目录、选权限、说目标、看它干活、审改动。
-4. [桌面端功能地图](../desktop/index.md) — 跑通之后，看看还有哪些能力可以用上。
+:::steps
+1. **[下载与安装](./install.md)**
 
-想带着具体目标练习，接着看[实战案例](../cases/index.md)：从读懂陌生项目到修 Bug、预览页面、定时审查和手机接力。
+   三个平台的安装包，以及系统拦下来时怎么办。
+
+2. **[选择并连接模型](./models.md)**
+
+   EchoFlow SiHub 推荐接入、Claude/ChatGPT/Grok/DeepSeek 官方登录、第三方 API Key、LM Studio/Ollama 本地模型、Magpie 网关，五种接法按手上的资源挑一种；SiHub 登录的完整步骤见[登录 EchoFlow SiHub](./account.md)。
+
+3. **[跑通第一条会话](./first-session.md)**
+
+   选目录、选权限、说目标、看它干活、审改动。
+
+4. **审阅改动，再挑一个案例**
+
+   在[工作区](../desktop/workspace.md)逐文件看 Diff、留行级评论；想带着具体目标练习，从[实战案例](../cases/index.md)挑一条路径。
+:::
+
+跑通之后，用[桌面端功能地图](../desktop/index.md)看看还有哪些能力可以用上。
 
 中途卡住了，去 [装不上 / 打不开 / 连不上](./troubleshooting.md) 按症状找。

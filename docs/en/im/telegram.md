@@ -7,7 +7,7 @@ order: 2
 
 # Telegram Integration
 
-The fastest of the five to set up: ask `@BotFather` for a token, paste it into Desktop, done. Permission requests come back as native buttons. It accepts private chats only; groups are not supported.
+A short setup: ask `@BotFather` for a token, paste it into Desktop, done. Permission requests come back as native buttons. It accepts private chats only; groups are not supported.
 
 ## Create a bot
 

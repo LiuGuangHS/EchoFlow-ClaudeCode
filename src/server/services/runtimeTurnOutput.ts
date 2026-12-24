@@ -11,6 +11,9 @@ export const runtimeIncomplete = {
 
 type Tool = { id: string; parentToolUseId?: string }
 
+/** Bound the largest unflushed text segment so a stalled stream still has durable output. */
+export const RUNTIME_TEXT_CHECKPOINT_CHARS = 16_000
+
 /** The visible blocks and the existing session writer share one set of UUIDs. */
 export function runtimeTurnOutput(
   sessions: SessionService, sessionId: string, owner: RuntimeSession, emit: (frame: ServerMessage) => void,
@@ -22,9 +25,14 @@ export function runtimeTurnOutput(
   let reply = ''
   let title: string | undefined
   let usageChanged = false
+  let compactRequested = false
+  let compactBoundary: { preTokens?: number; contextUsed?: number; contextSize?: number } | undefined
+  let timing: Extract<RuntimeEvent, { kind: 'turn.completed' }>['timing']
+  let failureMessage: string | undefined
   let hadTools = false
   let hasFileOperations = false
   let failed = false
+  let lostBatch = false
   let failure: Extract<ServerMessage, { type: 'error' }> | undefined
   let writes = Promise.resolve()
   let reason: Extract<RuntimeEvent, { kind: 'turn.completed' }>['reason'] = 'error'
@@ -36,19 +44,23 @@ export function runtimeTurnOutput(
   }
 
   function flush(final: boolean, fileHistory?: FileHistorySnapshot) {
-    const usage = final && usageChanged ? owner.snapshot : undefined
-    if (failed || (!blocks.length && !usage && !fileHistory)) return
-    const batch = blocks.splice(0)
-    // Keep reading the driver during disk I/O. A process can exit immediately
-    // after reporting a known result, which must beat the unknown-outcome fallback.
+    const usage = final && usageChanged && !compactRequested ? owner.snapshot : undefined
+    const boundary = final && compactBoundary ? compactBoundary : undefined
+    if (!current()) return
+    if (!blocks.length && !usage && !fileHistory && !boundary) return
+    const batch = boundary ? [] : blocks.splice(0)
+    // Keep reading the driver during disk I/O. A batch that failed to append is
+    // never replayed (it may have partially landed), but later new blocks still
+    // get a chance to persist after a transient write failure.
     writes = writes.then(async () => {
-      if (failed) return
+      if (!current()) return
       try {
-        await sessions.appendRuntimeMessage(sessionId, owner, { blocks: batch, parentUuid, usage, fileHistory }, current)
+        await sessions.appendRuntimeMessage(sessionId, owner, { blocks: batch, parentUuid, ...(usage ? { usage } : {}), ...(fileHistory ? { fileHistory } : {}), ...(boundary ? { compactBoundary: boundary } : {}) }, current)
         parentUuid = batch.at(-1)?.uuid ?? parentUuid
+        failed = false
       } catch {
-        // An append can have partially succeeded. Never replay it or link past it.
         failed = true
+        lostBatch = true
       }
     })
   }
@@ -61,10 +73,11 @@ export function runtimeTurnOutput(
         break
       case 'request.failed':
         failure = { type: 'error', code: event.failure.code, message: event.failure.message, retryable: false }
+        failureMessage = event.failure.message
         break
       case 'assistant.message':
       case 'assistant.delta': {
-        if (!event.text) break
+        if (compactRequested || !event.text) break
         const last = blocks.at(-1)
         if (last?.type === 'text') last.text += event.text
         else {
@@ -74,9 +87,35 @@ export function runtimeTurnOutput(
         }
         reply += event.text
         emit({ type: 'content_delta', text: event.text })
+        const tailBlock = blocks.at(-1)
+        if (tailBlock?.type === 'text' && tailBlock.text.length >= RUNTIME_TEXT_CHECKPOINT_CHARS) {
+          flush(false)
+        }
+        break
+      }
+      case 'compact.status': {
+        if (event.status === 'compacting') {
+          compactRequested = true
+          emit({ type: 'status', state: 'compacting', verb: 'Compacting conversation' })
+        } else if (compactRequested) {
+          emit({ type: 'status', state: 'idle' })
+        }
+        break
+      }
+      case 'compact.boundary': {
+        compactBoundary = {
+          ...(event.preTokens !== undefined && event.preTokens > 0 ? { preTokens: event.preTokens } : {}),
+          ...(event.contextUsed !== undefined ? { contextUsed: event.contextUsed } : {}),
+          ...(event.contextSize !== undefined ? { contextSize: event.contextSize } : {}),
+        }
+        emit({
+          type: 'system_notification', subtype: 'compact_boundary', message: 'Context compacted',
+          data: { trigger: 'manual', ...(compactBoundary.preTokens !== undefined ? { pre_tokens: compactBoundary.preTokens } : {}) },
+        })
         break
       }
       case 'tool.started': {
+        if (compactRequested) break
         const id = event.toolUseId ?? randomUUID()
         const name = runtimeToolName(event.name)
         const input = event.preview?.input ?? {}
@@ -89,6 +128,7 @@ export function runtimeTurnOutput(
         return flush(false)
       }
       case 'tool.completed': {
+        if (compactRequested) break
         const tool = tools.get(event.toolCallId)
         if (!tool) break
         tools.delete(event.toolCallId)
@@ -123,12 +163,28 @@ export function runtimeTurnOutput(
         break
       case 'turn.completed':
         reason = event.reason
-        usageChanged ||= Boolean(event.sessionUsage)
+        timing = event.timing
+        if (reason !== 'end_turn' || event.reason === 'cancelled') {
+          compactBoundary = undefined
+          if (compactRequested && reason === 'error') emit({ type: 'error', code: 'COMPACT_FAILED', message: 'Conversation compaction failed. Try again later.', retryable: true })
+        }
         break
     }
   }
 
   async function finish(cancelled: boolean, fileHistory?: FileHistorySnapshot) {
+    if (compactRequested) {
+      blocks.length = 0
+      const ok = !cancelled && reason === 'end_turn' && Boolean(compactBoundary)
+      if (!ok) {
+        compactBoundary = undefined
+        emit({ type: 'status', state: 'idle' })
+      }
+      flush(true)
+      await writes
+      return { completed: !lostBatch && reason === 'end_turn' && Boolean(compactBoundary) && !cancelled,
+        saved: !lostBatch, title, reply: ok ? '' : failureMessage ?? '', timing, compacted: ok }
+    }
     for (const form of questions.values()) result(form, 'Question cancelled.', true)
     for (const tool of tools.values()) result(tool, 'Tool outcome unknown.', true)
     if (reason === 'error' && !cancelled && hadTools) {
@@ -136,7 +192,7 @@ export function runtimeTurnOutput(
     }
     flush(true, fileHistory)
     await writes
-    return { completed: !failed && reason === 'end_turn', saved: !failed, title, reply }
+    return { completed: !lostBatch && reason === 'end_turn', saved: !lostBatch, title, reply, timing, compacted: false }
   }
 
   function guide(uuid: string, content: string | Record<string, unknown>[]) {
@@ -149,5 +205,7 @@ export function runtimeTurnOutput(
     get error() { return failed ? runtimeIncomplete : failure ?? runtimeIncomplete },
     get hadTools() { return hadTools },
     get hasFileOperations() { return hasFileOperations },
+    get compactRequested() { return compactRequested },
+    get timing() { return timing },
   }
 }

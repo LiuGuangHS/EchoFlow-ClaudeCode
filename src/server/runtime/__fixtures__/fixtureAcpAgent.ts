@@ -5,7 +5,18 @@
  * is proven against a separate process, not an in-process fake. Scripted by the
  * prompt text: `hello`, `needs-approval`, `slow`, `slow-chatty`, `unresponsive`,
  * `stray-permission`, `schedule-fired`, `schedule-failed`, `close-stdin`, `die`,
- * `die-midturn`, `die-midturn-leaky`, `reject-prompt`, `config-update`, `flood`.
+ * `die-midturn`, `die-midturn-leaky`, `reject-prompt`, `config-update`, `flood`,
+ * `/compact`, `/compact fail`, `/compact checkpoint`, `/compact silent`,
+ * `/compact followup`, `/compact authoritative`, `compact-fail`, `timing-script`,
+ * `projection-script`.
+ *
+ * The compact variants mirror what real `agy acp` does around a CHECKPOINT
+ * summary: `checkpoint` emits the summary request's own pre-compact usage,
+ * `silent` emits no usage update at all, `followup` runs `/compact keep going`
+ * with a stale reading followed by a real post-compact one, and
+ * `authoritative` sends a post-compact update alongside a stale request total.
+ * `grow-context` and `first-turn` are the ordinary turns that establish the
+ * window before a compact.
  */
 import { spawn } from 'node:child_process'
 import { appendFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -308,6 +319,149 @@ app.onRequest(AGENT_METHODS.session_prompt, async (ctx) => {
     case 'hello':
       await send('hello from fixture')
       return { stopReason: 'end_turn' as const }
+
+    // The first turn's prompt usage fixes the system-prompt part of the window.
+    case 'first-turn': {
+      await send('Initial reply')
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'usage_update', used: 26_000, size: 1_048_576 },
+      })
+      return { stopReason: 'end_turn', usage: { inputTokens: 26_000, outputTokens: 200 } }
+    }
+
+    // A later turn whose context has grown to half the window.
+    case 'grow-context': {
+      await send('Heavy analysis done')
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'usage_update', used: 508_514, size: 1_048_576 },
+      })
+      return {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 2_406, cachedReadTokens: 505_181, outputTokens: 927, totalTokens: 508_514 },
+      }
+    }
+
+    // Real agy 1.5.27 CHECKPOINT summarization: the usage_update and the prompt
+    // usage both describe the summarization request, so `used` is the
+    // pre-compact window plus the summary (49%!), with no text chunks.
+    case '/compact checkpoint': {
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'usage_update', used: 512_967, size: 1_048_576 },
+      })
+      return {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 3_132, cachedReadTokens: 506_292, outputTokens: 3_543, thoughtTokens: 65, totalTokens: 512_967 },
+      }
+    }
+
+    // Fallback compaction: no usage_update and no prompt usage, only a summary reply.
+    case '/compact silent': {
+      await send('Summary written')
+      return { stopReason: 'end_turn', usage: { inputTokens: 0, outputTokens: 0 } }
+    }
+
+    // `/compact keep going`: the stale CHECKPOINT reading, a real reply, then the
+    // authoritative post-compact reading that must win.
+    case '/compact followup': {
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'usage_update', used: 512_967, size: 1_048_576 },
+      })
+      await send('Continuing after compact.')
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'usage_update', used: 33_299, size: 1_048_576 },
+      })
+      return {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 35_680, cachedReadTokens: 506_292, outputTokens: 4_294, totalTokens: 546_266 },
+      }
+    }
+
+    // A newer agy that publishes the compacted window directly while the prompt
+    // usage still carries the stale summarization total.
+    case '/compact authoritative': {
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'usage_update', used: 30_500, size: 1_048_576 },
+      })
+      return {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 3_132, cachedReadTokens: 506_292, outputTokens: 3_543, thoughtTokens: 65, totalTokens: 512_967 },
+      }
+    }
+
+    // `/compact` goes through the native summarising prompt. A successful run
+    // reports the compacted window; a failed one rejects the prompt instead.
+    case '/compact':
+    case '/compact fail': {
+      if (text !== '/compact') {
+        await send('starting summary')
+        throw new Error('the summary could not be written')
+      }
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'usage_update', used: 4200, size: 200_000 },
+      })
+      await send('summary written')
+      return { stopReason: 'end_turn' as const }
+    }
+
+    // A tool and a permission wait between two model phases, so the request
+    // timer has to exclude both. Delays are real so the measured spans are honest.
+    case 'timing-script': {
+      const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'planning' } },
+      })
+      await pause(40)
+      await send('first ')
+      await pause(30)
+      await send('part')
+      const slowTool = {
+        sessionUpdate: 'tool_call' as const, toolCallId: 'slow-tool', title: 'Slow tool', status: 'in_progress' as const,
+        rawInput: { CommandLine: 'sleep 1', toolSummary: 'Slow' },
+      }
+      await ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update: slowTool })
+      const permission = await ctx.client.request<RequestPermissionResponse>(CLIENT_METHODS.session_request_permission, {
+        sessionId, toolCall: { toolCallId: 'slow-tool', title: 'Slow tool' }, options,
+      })
+      record('permission/outcome', permission.outcome)
+      await pause(60)
+      await ctx.client.notify(CLIENT_METHODS.session_update, {
+        sessionId, update: { sessionUpdate: 'tool_call_update', toolCallId: 'slow-tool', status: 'completed' },
+      })
+      await pause(20)
+      await send(' done')
+      return { stopReason: 'end_turn' as const }
+    }
+
+    // Projection targets: list_dir/grep_search become Glob/Grep, a sparse
+    // update_steps diff folds into the earlier list, and a subagent call is
+    // parented to its Agent invocation.
+    case 'projection-script': {
+      const notify = (update: Record<string, unknown>) =>
+        ctx.client.notify(CLIENT_METHODS.session_update, { sessionId, update })
+      await notify({ sessionUpdate: 'tool_call', toolCallId: 'ls-1', title: 'list_dir', status: 'completed',
+        rawInput: { DirectoryPath: 'src/', Pattern: '*.ts' } })
+      await notify({ sessionUpdate: 'tool_call', toolCallId: 'grep-1', title: 'grep_search', status: 'completed',
+        rawInput: { Query: 'compact', SearchPath: 'src/server' } })
+      await notify({ sessionUpdate: 'tool_call', toolCallId: 'steps-1', title: 'update_steps', status: 'in_progress',
+        rawInput: { steps: [
+          { title: 'Read files', status: 'completed' },
+          { title: 'Edit code', status: 'in_progress' },
+          { title: 'Run tests', status: 'pending' },
+        ] } })
+      // A sparse diff: only the step whose status changed.
+      await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'steps-1', status: 'in_progress',
+        rawInput: { steps: [{ title: 'Edit code', status: 'done' }] } })
+      await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'steps-1', status: 'completed' })
+      const invoke = { sessionUpdate: 'tool_call' as const, toolCallId: 'delegate-2', title: 'invoke_subagent', status: 'completed' as const,
+        rawInput: { Role: 'Explorer', TypeName: 'research', Prompt: 'Check files' },
+        content: [{ type: 'content' as const, content: { type: 'text' as const, text: JSON.stringify({ conversationId: 'child-2', role: 'Explorer' }) } }] }
+      await notify(invoke)
+      await notify({ sessionUpdate: 'tool_call', toolCallId: 'child-2:call_shell', title: 'Run', kind: 'execute',
+        rawInput: { CommandLine: 'echo ok' }, status: 'in_progress' })
+      await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'child-2:call_shell', status: 'completed' })
+      await send('projected')
+      return { stopReason: 'end_turn' as const }
+    }
 
     case '/review': {
       await ctx.client.notify(CLIENT_METHODS.session_update, {

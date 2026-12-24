@@ -20,7 +20,7 @@ function Navigation({ locale, homePage, active, onNavigate }) {
     ['discover', home + '#discover', en ? 'Features' : '产品功能'],
     ['mobile', home + '#mobile', en ? 'Phone access' : '手机接力'],
     ['docs', en ? '/en/start' : '/start', en ? 'Docs' : '使用文档'],
-    ['faqs', home + '#faqs', en ? 'FAQs' : '常见问题']
+    ['faqs', homePage ? '#faqs' : (en ? '/en/start/faq' : '/start/faq'), en ? 'FAQs' : '常见问题']
   ]
   return (
     <nav className="site-nav" aria-label={en ? 'Main navigation' : '主导航'}>

@@ -1,18 +1,34 @@
+import { tutorialAliases } from './searchAliases.js'
+
+const tutorialsByLocale = new Map(
+  Object.entries(tutorialAliases).map(([locale, tutorials]) => [
+    locale,
+    new Map(tutorials.map((tutorial, rank) => [
+      tutorial.path,
+      { rank, terms: tutorial.terms.map((term) => term.toLowerCase()) }
+    ]))
+  ])
+)
+
 export function queryTerms(query) {
   return [...new Set(query.trim().toLowerCase().split(/\s+/).filter(Boolean))]
 }
 
-function score(entry, terms) {
+function score(entry, terms, tutorial) {
   const title = entry.t.toLowerCase()
   const description = (entry.d || '').toLowerCase()
   const body = (entry.x || '').toLowerCase()
+  const aliases = tutorial?.terms || []
+  const phrase = terms.join(' ')
   let total = 0
   for (const term of terms) {
     if (title.includes(term)) total += title.startsWith(term) ? 12 : 8
+    else if (aliases.some((alias) => alias.includes(term))) total += 6
     else if (description.includes(term)) total += 4
     else if (body.includes(term)) total += 2
     else return 0
   }
+  if (aliases.includes(phrase)) total += 1
   return total
 }
 
@@ -29,11 +45,15 @@ function excerpt(entry, terms) {
 
 export function searchEntries(index, locale, terms, limit = 12) {
   if (!index || terms.length === 0) return { results: [], total: 0 }
+  const tutorials = tutorialsByLocale.get(locale) || new Map()
   const matches = index
     .filter((entry) => entry.l === locale)
-    .map((entry) => ({ entry, value: score(entry, terms) }))
+    .map((entry) => {
+      const tutorial = tutorials.get(entry.p)
+      return { entry, value: score(entry, terms, tutorial), rank: tutorial?.rank ?? tutorials.size }
+    })
     .filter((item) => item.value > 0)
-    .sort((left, right) => right.value - left.value)
+    .sort((left, right) => right.value - left.value || left.rank - right.rank)
   return {
     total: matches.length,
     results: matches.slice(0, limit).map(({ entry }) => ({

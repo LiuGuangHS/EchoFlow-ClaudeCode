@@ -776,6 +776,29 @@ describe('chatStore prompt suggestions', () => {
     store.clearMessages(TEST_SESSION_ID)
     expect(suggestionOf()).toBeNull()
   })
+
+  it('applies theme_preview only from side chats and ignores ordinary sessions', async () => {
+    const { useThemeStore } = await import('./themeStore')
+    const draft = {
+      schemaVersion: 1 as const, name: 'Studio draft', baseGround: 'dark' as const, base: 'dark' as const,
+      tokens: { '--cc-t1': '#FAFAFA' },
+    }
+    useThemeStore.setState({ draft: null, preview: false })
+    useChatStore.getState().handleServerMessage(TEST_SESSION_ID, { type: 'theme_preview', draft })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(useThemeStore.getState().draft).toBeNull()
+
+    const sideId = 'side-theme-studio-test'
+    registerSideChatSession(sideId, 'theme-studio')
+    try {
+      useChatStore.getState().handleServerMessage(sideId, { type: 'theme_preview', draft })
+      await vi.waitFor(() => expect(useThemeStore.getState().draft?.name).toBe('Studio draft'))
+      expect(useThemeStore.getState().preview).toBe(true)
+    } finally {
+      unregisterSideChatSession(sideId)
+      useThemeStore.setState({ draft: null, preview: false })
+    }
+  })
 })
 
 // #1108: a background (async) agent's tool activity bubbles into the main

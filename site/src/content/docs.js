@@ -1,6 +1,9 @@
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { CircleAlert, Info, Lightbulb, TriangleAlert } from 'lucide-react'
 import { Marked, Renderer } from 'marked'
 import DOMPurify from 'dompurify'
-import { docsContent, docsIndex, imageSizes, sections } from '../generated/docs-index'
+import { docsContent, docsIndex, imageSizes, navigationGroups } from '../generated/docs-index'
 
 const EXTERNAL_PROTOCOL = /^(?:[a-z][a-z\d+.-]*:|\/\/)/i
 const SITE_BASE = `/${String(import.meta.env.BASE_URL || '/').replace(/^\/+|\/+$/g, '')}`
@@ -125,36 +128,49 @@ export function getAllDocs(locale) {
   return docsIndex.filter((doc) => !locale || doc.locale === locale)
 }
 
-export function getSections() {
-  return sections
+export function getDocSection(route, locale = 'zh') {
+  const doc = typeof route === 'string' ? findDoc(route) : route
+  if (!doc) return null
+  const group = navigationGroups.find(candidate => candidate.id === doc.navigationGroup)
+  const section = group?.sections.find(candidate => candidate.id === doc.navigationSection)
+  return group && section ? {
+    group: group[locale] || group.id,
+    groupId: group.id,
+    section: section[locale] || section.id,
+    sectionId: section.id
+  } : null
 }
 
-/** 侧边栏：按登记好的分区顺序分组，组内按 frontmatter 的 order。 */
+/** 侧边栏、上下篇和面包屑共用一份双语目录，公开 URL 保持原路径。 */
 export function getDocNavigation(locale = 'zh') {
-  const grouped = new Map()
+  return navigationGroups.map(group => {
+    const sections = group.sections.map(section => ({
+      id: section.id,
+      label: section[locale] || section.id,
+      items: section.pages.flatMap(page => {
+        const route = locale === 'en' ? `/en${page.route}` : page.route
+        const item = navigationItem(findDoc(route), locale)
+        return item ? [item] : []
+      })
+    }))
+    return {
+      id: group.id,
+      label: group[locale] || group.id,
+      separate: Boolean(group.separate),
+      sections,
+      items: sections.flatMap(section => section.items)
+    }
+  })
+}
 
-  for (const doc of getAllDocs(locale)) {
-    if (!grouped.has(doc.section)) grouped.set(doc.section, [])
-    grouped.get(doc.section).push(doc)
+function navigationItem(doc, locale) {
+  if (!doc) return null
+  return {
+    label: doc.navTitle || doc.title,
+    route: doc.path,
+    section: getDocSection(doc, locale)?.group,
+    title: doc.title
   }
-
-  const known = sections
-    .filter((section) => grouped.has(section.id))
-    .map((section) => ({ id: section.id, label: section[locale] || section.id }))
-  const extras = [...grouped.keys()]
-    .filter((id) => !sections.some((section) => section.id === id))
-    .sort()
-    .map((id) => ({ id, label: id }))
-
-  return [...known, ...extras].map(({ id, label }) => ({
-    id,
-    items: grouped.get(id).map((doc) => ({
-      label: doc.navTitle || doc.title,
-      route: doc.path,
-      title: doc.title
-    })),
-    label
-  }))
 }
 
 export function alternateLocaleRoute(doc) {
@@ -169,14 +185,19 @@ export function alternateLocaleRoute(doc) {
 }
 
 export function getAdjacentDocs(doc, navigation) {
-  const flat = navigation.flatMap((group) =>
-    group.items.map((item) => ({ ...item, section: group.label }))
-  )
-  const index = flat.findIndex((item) => item.route === doc.path)
+  const group = navigation.find(candidate => candidate.id === doc?.navigationGroup)
+  if (!group) return { next: null, previous: null }
+  const index = group.items.findIndex(item => item.route === doc.path)
+  const nextRoute = docsByRoute.get(doc.path.toLowerCase())?.nextRoute
+  const explicitNext = nextRoute
+    ? findDoc(doc.locale === 'en' ? `/en${nextRoute}` : nextRoute)
+    : null
+  const next = explicitNext || findDoc(group.items[index + 1]?.route)
+  const previous = findDoc(group.items[index - 1]?.route)
 
   return {
-    next: index >= 0 && index + 1 < flat.length ? flat[index + 1] : null,
-    previous: index > 0 ? flat[index - 1] : null
+    next: navigationItem(next, doc.locale),
+    previous: navigationItem(previous, doc.locale)
   }
 }
 
@@ -278,15 +299,30 @@ const CALLOUT_HEADINGS = {
   en: { danger: 'Important', info: 'Note', tip: 'Tip', warning: 'Warning' }
 }
 
+const CALLOUT_ICONS = {
+  info: Info,
+  tip: Lightbulb,
+  warning: TriangleAlert,
+  danger: CircleAlert
+}
+
 function preprocessDirectives(markdown, locale = 'zh') {
   const headings = CALLOUT_HEADINGS[locale] || CALLOUT_HEADINGS.zh
-  // 围栏行与 kind/表头之间只吃空格与制表符，避免把正文首行吞成表头。
-  return markdown.replace(
+  const steps = markdown.replace(
+    /^(:{3,})[ \t]*steps[ \t]*\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
+    (_, _fence, content) => `<div class="doc-steps">\n\n${content.trim()}\n\n</div>\n\n`
+  )
+  const cards = steps.replace(
+    /^(:{3,})[ \t]*cards[ \t]*\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
+    (_, _fence, content) => `<div class="doc-cards">\n\n${content.trim()}\n\n</div>\n\n`
+  )
+  return cards.replace(
     /^(:{3,})[ \t]*(info|tip|warning|danger)?[ \t]*([^\n]*)\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
     (_, _fence, kind = 'info', label, content) => {
       const safeKind = kind || 'info'
       const heading = label.trim() || headings[safeKind]
-      return `<aside class="doc-callout doc-callout--${safeKind}">\n<strong>${escapeAttribute(heading)}</strong>\n\n${content.trim()}\n</aside>\n\n`
+      const icon = renderToStaticMarkup(createElement(CALLOUT_ICONS[safeKind], { size: 18, strokeWidth: 1.75, 'aria-hidden': true }))
+      return `<aside class="doc-callout doc-callout--${safeKind}">\n<strong>${icon}<span>${escapeAttribute(heading)}</span></strong>\n\n${content.trim()}\n</aside>\n\n`
     }
   )
 }
@@ -439,8 +475,15 @@ export function renderMarkdown(doc, markdown) {
       'height',
       'loading',
       'target',
-      'width'
+      'width',
+      'viewbox',
+      'd',
+      'cx',
+      'cy',
+      'r',
+      'aria-hidden'
     ],
+    ADD_TAGS: ['svg', 'circle', 'path', 'line', 'polyline', 'polygon', 'rect'],
     FORBID_TAGS: ['embed', 'form', 'iframe', 'input', 'object', 'script', 'style', 'textarea']
   })
 

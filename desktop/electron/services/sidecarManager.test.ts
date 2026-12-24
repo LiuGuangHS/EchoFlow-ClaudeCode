@@ -31,7 +31,9 @@ import {
   HOST_DIAGNOSTICS_LINE_LIMIT,
   installRemoteImHost,
   installWorkspaceBrowserSidecar,
+  killOrphanSidecars,
   killSidecar,
+  listOrphanSidecarPids,
   parseH5FixedPort,
   preferredServerPorts,
   pushStartupLog,
@@ -915,5 +917,47 @@ describe('adapter flag parity across the launch path', () => {
 
     const missing = ADAPTER_FLAGS.filter((flag) => !quoted(source, flag))
     expect(missing).toEqual([])
+  })
+})
+
+describe('orphan sidecar cleanup', () => {
+  it('matches only this installation path and parent-dead or self-parented PIDs without splicing the path into the script', () => {
+    const spawnSyncFn = vi.fn(() => ({
+      stdout: `4321\r\n4321\r\njunk\n4321abc\n${process.pid}\n9999\n`,
+    }))
+    const pids = listOrphanSidecarPids('C:\\Apps\\O\'Brien “Echo”', {
+      platform: 'win32',
+      arch: 'x64',
+      spawnSyncFn: spawnSyncFn as never,
+      exclude: [9999],
+    })
+    expect(pids).toEqual([4321])
+    const [command, args, options] = spawnSyncFn.mock.calls[0] as unknown as [
+      string, string[], { timeout: number; env: NodeJS.ProcessEnv },
+    ]
+    expect(command.toLowerCase()).toContain('powershell.exe')
+    expect(args.join(' ')).toContain('Win32_Process')
+    expect(args.join(' ')).not.toContain('claude-sidecar')
+    expect(options.env.ECHOFLOW_ORPHAN_SIDECAR_EXE).toBe(
+      'C:\\Apps\\O\'Brien “Echo”\\src-tauri\\binaries\\claude-sidecar-x86_64-pc-windows-msvc.exe',
+    )
+    expect(options.timeout).toBeGreaterThan(0)
+  })
+
+  it('ignores non-Windows hosts, probe errors and failing taskkill calls', () => {
+    const spawnSyncFn = vi.fn(() => ({ stdout: '1\n' }))
+    expect(listOrphanSidecarPids('/app', { platform: 'linux', spawnSyncFn: spawnSyncFn as never })).toEqual([])
+    expect(spawnSyncFn).not.toHaveBeenCalled()
+    expect(killOrphanSidecars('/app', { platform: 'darwin' })).toBe(0)
+    expect(listOrphanSidecarPids('C:\\app', {
+      platform: 'win32',
+      spawnSyncFn: vi.fn(() => { throw new Error('timeout') }) as never,
+    })).toEqual([])
+    const mixed = vi.fn()
+      .mockImplementationOnce(() => ({ stdout: '101\n102\n103\n' }))
+      .mockImplementationOnce(() => ({ error: undefined, status: 1 }))
+      .mockImplementationOnce(() => ({ error: undefined, status: 0 }))
+      .mockImplementationOnce(() => { throw new Error('exited') })
+    expect(killOrphanSidecars('C:\\app', { platform: 'win32', spawnSyncFn: mixed as never })).toBe(1)
   })
 })

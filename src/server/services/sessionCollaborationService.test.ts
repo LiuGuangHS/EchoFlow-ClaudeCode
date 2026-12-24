@@ -30,6 +30,46 @@ beforeEach(async () => {
 afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 
 describe('session collaboration', () => {
+  test('tool API scope: isolated callers cannot list, read or message unrelated sessions', async () => {
+    const reads: string[] = []
+    deps.sessions.list = async () => ({ sessions: [
+      { id: 'root', title: 'Main', workDir: '/fixture', modifiedAt: 'now' },
+      { id: 'other-root', title: 'Other project', workDir: '/other', modifiedAt: 'now' },
+    ] })
+    deps.sessions.read = async id => {
+      reads.push(id)
+      return { messages: [{ id: 'u1', type: 'user', content: 'private' }], page: { historyComplete: true } }
+    }
+    const child = await service.create('root', { prompt: 'work' })
+    const scope = { callerSessionId: 'root' }
+    // Same root collaboration group stays reachable in both directions.
+    expect((await service.read(child.sessionId, { limit: 1 }, scope) as { messages: unknown[] }).messages).toHaveLength(1)
+    expect(reads).toContain(child.sessionId)
+    await service.send('root', child.sessionId, 'follow-up', 'same-group', scope)
+    // An unrelated session is invisible to list and refused for read / send.
+    const listed = await service.list({}, scope) as { sessions: Array<{ id: string }> }
+    expect(listed.sessions.map(session => session.id).sort()).toEqual([child.sessionId, 'root'])
+    await expect(service.read('other-root', {}, scope)).rejects.toThrow('Session outside')
+    await expect(service.send('root', 'other-root', 'hello', 'x1', scope)).rejects.toThrow('Session outside')
+    expect(reads).not.toContain('other-root')
+    expect(started.some(message => message.targetSessionId === 'other-root')).toBe(false)
+    expect(injected.some(message => message.targetSessionId === 'other-root')).toBe(false)
+  })
+
+  test('tool API scope: explicit references and established message relations allow cross-group access', async () => {
+    deps.sessions.read = async id => ({ messages: id === 'root'
+      ? [{ id: 'u1', type: 'user', content: 'look at this', sessionReferences: [{ sessionId: 'refd' }] }]
+      : [{ id: 'm', type: 'user', content: 'body' }], page: { historyComplete: true } })
+    const scope = { callerSessionId: 'root' }
+    expect(await service.read('refd', {}, scope)).toMatchObject({ messages: [{ content: 'body' }] })
+    await expect(service.read('stranger', {}, scope)).rejects.toThrow('Session outside')
+    // A peer that messaged the caller earlier has an established relation.
+    await service.send('peer', 'root', 'hi', 'p1')
+    expect(await service.read('peer', {}, scope)).toMatchObject({ messages: [{ content: 'body' }] })
+    await service.send('root', 'peer', 'reply', 'p2', scope)
+    expect(started.some(message => message.targetSessionId === 'peer')).toBe(true)
+  })
+
   test('suggestions project current member status without materializing message history', async () => {
     await service.onSessionState('root', 'blocked')
     service.status = async () => { throw new Error('Suggestions must not clone the full collaboration history') }

@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
+import { docPages } from './docNavigation.js'
 
 const run = promisify(execFile)
 
@@ -20,8 +21,13 @@ test('the docs CLI checks all README links and screenshot locales', async (t) =>
     await fs.mkdir(path.join(root, 'site/scripts'), { recursive: true })
     await fs.copyFile(new URL(`../../scripts/${name}`, import.meta.url), path.join(root, 'site/scripts', name))
   }
-  for (const relative of ['start/index.md', 'en/start/index.md']) {
-    await write(`docs/${relative}`, '---\ntitle: Start\nnav_title: Start\ndescription: Start here\norder: 0\n---\n# Start\n')
+  await write('site/src/content/docNavigation.js', await fs.readFile(new URL('./docNavigation.js', import.meta.url), 'utf8'))
+  for (const page of docPages) {
+    for (const locale of ['', 'en/']) {
+      const stem = page.route.slice(1)
+      const relative = `${locale}${stem}${page.route.split('/').length === 2 ? '/index' : ''}.md`
+      await write(`docs/${relative}`, '---\ntitle: Start\nnav_title: Start\ndescription: Start here\norder: 0\n---\n# Start\n')
+    }
   }
   await write('product.json', JSON.stringify({ docsUrl: 'https://docs.example.test' }))
   await write('site/src/lib/locale.js', "const LOCALE_STORAGE_KEY = 'locale'\nconst DEFAULT_LOCALE = 'en'\n")
