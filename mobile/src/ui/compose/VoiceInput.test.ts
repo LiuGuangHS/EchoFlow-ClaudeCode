@@ -31,7 +31,7 @@ test('the recording surface gives measured audio its own wide trace and freezes 
     mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({ Linking: {}, Pressable: 'Pressable', View: 'View' }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
-      Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner',
+      Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', TextButton: 'TextButton',
       useColors: () => ({ run: 'blue', runTint: 'pale-blue', ink2: 'gray', faint: 'faint' }),
     }))
     const { VoiceRecordingBar } = await import(${JSON.stringify(import.meta.resolve('./VoiceInput'))})

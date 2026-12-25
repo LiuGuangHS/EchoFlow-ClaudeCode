@@ -3,6 +3,7 @@ import { View } from 'react-native'
 import { elapsedLabel } from '../../core/dashboard'
 import { captionTokens, formatTokenCount, pushRateSample, streamRate, type RateSample } from '../../core/streamRate'
 import { HaloDot, Mono, Spinner, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { captionParts } from './captionModel'
 import type { StepLabel } from './steps'
@@ -44,12 +45,12 @@ function LiveMeta({
   return (
     <>
       {since !== undefined ? (
-        <Mono style={{ flexShrink: 0, fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+        <Mono style={{ flexShrink: 0, ...type.meta, color: colors.ink3 }}>
           {`· ${elapsedLabel(since, now)}`}
         </Mono>
       ) : null}
       {stats ? (
-        <Mono style={{ flexShrink: 0, fontSize: 12, lineHeight: 18, color: colors.ink3 }}>{`· ${stats}`}</Mono>
+        <Mono style={{ flexShrink: 0, ...type.caption, color: colors.ink3 }}>{`· ${stats}`}</Mono>
       ) : null}
     </>
   )
@@ -104,8 +105,7 @@ export function StatusCaption({
       <Text
         style={{
           flexShrink: 0,
-          fontSize: 13,
-          lineHeight: 18,
+          ...type.meta,
           fontWeight: attention ? '600' : '400',
           color: attention ? colors.attn : colors.ink3,
         }}
@@ -117,14 +117,14 @@ export function StatusCaption({
           <Mono
             numberOfLines={1}
             ellipsizeMode="tail"
-            style={{ flexShrink: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: attention ? colors.attn : colors.ink2 }}
+            style={{ flexShrink: 1, minWidth: 0, ...type.meta, color: attention ? colors.attn : colors.ink2 }}
           >
             {parts.object}
           </Mono>
         ) : (
           <Text
             numberOfLines={1}
-            style={{ flexShrink: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: attention ? colors.attn : colors.ink2 }}
+            style={{ flexShrink: 1, minWidth: 0, ...type.meta, color: attention ? colors.attn : colors.ink2 }}
           >
             {parts.object}
           </Text>

@@ -3,6 +3,7 @@ import { Modal, Platform, Pressable, ScrollView, TextInput, View } from 'react-n
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import type { PermissionRequest } from '../../core/types'
 import { Button, HaloDot, Icon, Sheet, Spinner, TextButton, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { KeyboardViewport } from '../KeyboardViewport'
 import {
@@ -131,7 +132,7 @@ function OptionRow({
   const [fullHeight, setFullHeight] = useState(0)
   const [previewHeight, setPreviewHeight] = useState(0)
   const truncated = previewHeight > 0 && fullHeight > previewHeight + 1
-  const descriptionStyle = { fontSize: 13, lineHeight: 18, color: colors.ink3 }
+  const descriptionStyle = { ...type.meta, color: colors.ink3 }
   return (
     <View
       style={{
@@ -161,7 +162,7 @@ function OptionRow({
         <Mark multiple={multiple} selected={selected} />
         <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Text style={{ flexShrink: 1, fontSize: 17, lineHeight: 22, fontWeight: '500', color: colors.ink }}>
+            <Text style={{ flexShrink: 1, ...type.nav, fontWeight: '500', color: colors.ink }}>
               {display.label}
             </Text>
             {display.recommended ? (
@@ -448,8 +449,7 @@ export function QuestionPage({
                               minHeight: 24,
                               maxHeight: 160,
                               padding: 0,
-                              fontSize: 16,
-                              lineHeight: 24,
+                              ...type.body,
                               color: colors.ink,
                             },
                             webNoOutline,
@@ -484,7 +484,7 @@ export function QuestionPage({
                   </View>
                 </>
               ) : (
-                <Text style={{ fontSize: 16, lineHeight: 24, color: colors.ink2 }}>
+                <Text style={{ ...type.body, color: colors.ink2 }}>
                   电脑没有提供可以回答的问题，请在电脑上处理。
                 </Text>
               )}
@@ -503,70 +503,36 @@ export function QuestionPage({
               ) : (
                 <View style={{ flexDirection: 'row', gap: 8 }}>
                   {model.canBack ? (
-                    <Pressable
-                      accessibilityRole="button"
-                      accessibilityLabel="上一题"
+                    <Button
+                      title="上一题"
+                      variant="secondary"
+                      size="xl"
                       onPress={back}
-                      style={({ pressed }) => ({
-                        flex: 1,
-                        height: 52,
-                        borderRadius: 16,
-                        backgroundColor: colors.fill,
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        opacity: pressed ? 0.7 : 1,
-                      })}
-                    >
-                      <Text style={{ fontSize: 16, fontWeight: '600', color: colors.ink }}>上一题</Text>
-                    </Pressable>
+                      style={{ flex: 1 }}
+                    />
                   ) : null}
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={model.primaryLabel}
-                    accessibilityState={{ disabled: !model.primaryEnabled }}
+                  <Button
+                    title={model.primaryLabel}
+                    size="xl"
                     disabled={!model.primaryEnabled}
                     onPress={primary}
-                    style={({ pressed }) => ({
-                      flex: model.canBack ? 1.6 : 1,
-                      height: 52,
-                      borderRadius: 16,
-                      backgroundColor: model.primaryEnabled ? colors.btn : colors.fill,
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      opacity: pressed ? 0.8 : 1,
-                    })}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 16,
-                        fontWeight: '600',
-                        color: model.primaryEnabled ? colors.btnInk : colors.ink3,
-                      }}
-                    >
-                      {model.primaryLabel}
-                    </Text>
-                  </Pressable>
+                    style={{ flex: model.canBack ? 1.6 : 1 }}
+                  />
                 </View>
               )}
               <View style={{ minHeight: 56, alignItems: 'center', justifyContent: 'flex-start', paddingTop: 2 }}>
-                <Pressable
-                  accessibilityRole="button"
+                <TextButton
+                  title="先讨论一下"
                   accessibilityLabel="先讨论一下"
-                  accessibilityState={{ disabled: !model.discussEnabled }}
                   disabled={!model.discussEnabled}
                   onPress={() => {
                     activity()
                     setDiscussOpen(true)
                   }}
-                  style={({ pressed }) => ({
-                    height: 44,
-                    paddingHorizontal: 16,
-                    justifyContent: 'center',
-                    opacity: !model.discussEnabled ? 0.4 : pressed ? 0.6 : 1,
-                  })}
-                >
-                  <Text style={{ fontSize: 15, color: colors.ink2 }}>先讨论一下</Text>
-                </Pressable>
+                  fontSize={type.callout.fontSize}
+                  hitSlop={0}
+                  style={{ paddingHorizontal: 16 }}
+                />
               </View>
             </View>
           </View>
@@ -590,7 +556,7 @@ export function QuestionPage({
             />
           }
         >
-          <Text style={{ fontSize: 14, lineHeight: 21, color: colors.ink2 }}>
+          <Text style={{ ...type.sub, color: colors.ink2 }}>
             说明会发给电脑上的任务，这一轮提问先不作答。
           </Text>
           <NoteInput

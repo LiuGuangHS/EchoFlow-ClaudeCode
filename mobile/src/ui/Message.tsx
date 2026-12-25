@@ -2,6 +2,7 @@ import { memo, useContext, useMemo, useRef, useState, type ComponentRef } from '
 import * as Native from 'react-native'
 import { Image, Keyboard, Platform, Pressable, ScrollView, View, type TextStyle } from 'react-native'
 import { Text } from './Text'
+import { type } from './palette'
 import type { ChatItem } from '../core/types'
 import { visibleMessageText } from '../core/chatComposer'
 import { userMessageDisplay, type UserMessageCapability } from '../core/userMessageDisplay'
@@ -167,7 +168,7 @@ function MarkdownTable({
       <Inline
         text={text}
         selectable={selectable}
-        style={{ fontSize: 14, lineHeight: 20, color: colors.ink, ...(head ? { fontWeight: '600' } : {}) }}
+        style={{ ...type.sub, color: colors.ink, ...(head ? { fontWeight: '600' } : {}) }}
       />
     </View>
   )
@@ -228,7 +229,7 @@ export function Markdown({
     () => windowMarkdown(blocks, { head, tail: limit.tail }),
     [blocks, head, limit.tail]
   )
-  const body: TextStyle = { fontSize: 16, lineHeight: 25, color: colors.ink }
+  const body: TextStyle = { ...type.reading, color: colors.ink }
   const render = (block: MarkdownBlock, key: string) => {
     switch (block.type) {
       case 'code':
@@ -289,10 +290,10 @@ export function Markdown({
           onPress={() => setExtra((value) => value + limit.head)}
           style={{ alignSelf: 'flex-start', paddingVertical: 4 }}
         >
-          <Text style={{ fontSize: 14, lineHeight: 20, color: colors.run }}>{`… ${omitted}，点按展开`}</Text>
+          <Text style={{ ...type.sub, color: colors.run }}>{`… ${omitted}，点按展开`}</Text>
         </Pressable>
       ) : (
-        <Text style={{ fontSize: 14, lineHeight: 20, color: colors.ink3 }}>
+        <Text style={{ ...type.sub, color: colors.ink3 }}>
           {expandable ? `… ${omitted}，太长了，完整内容请在电脑上查看` : `… ${omitted}`}
         </Text>
       )}
@@ -377,7 +378,7 @@ export const Message = memo(function Message({
     return <Callout tone="error">{item.text}</Callout>
   if (item.type === 'system')
     return (
-      <Text selectable style={{ fontSize: 13, lineHeight: 19, color: colors.ink3 }}>
+      <Text selectable style={{ ...type.meta, color: colors.ink3 }}>
         {item.text}
       </Text>
     )
@@ -410,12 +411,12 @@ export const Message = memo(function Message({
         ) : null}
         {browserActions}
         {item.pending ? (
-          <Text style={{ fontSize: 12.5, lineHeight: 17, color: colors.ink3 }}>
+          <Text style={{ ...type.meta, color: colors.ink3 }}>
             已发出，等待电脑处理
           </Text>
         ) : null}
         {item.delivery === 'uncertain' ? (
-          <Text style={{ fontSize: 12.5, lineHeight: 17, color: colors.attn, textAlign: 'right' }}>
+          <Text style={{ ...type.meta, color: colors.attn, textAlign: 'right' }}>
             未确认送达，请核对会话后再决定是否重发。
           </Text>
         ) : null}
@@ -475,7 +476,7 @@ export function UserBubble({
       {display.text ? (
         <Text
           selectable={selectable}
-          style={{ fontSize: 16, lineHeight: 23, color: colors.ink }}
+          style={{ ...type.body, color: colors.ink }}
         >
           {display.text}
         </Text>
@@ -499,7 +500,7 @@ function MessageCapability({ capability }: { capability: UserMessageCapability }
       ) : (
         <Icon name={capability.kind === 'team' ? 'users' : capability.kind === 'command' ? 'terminal' : 'sparkle'} size={13} color={colors.run} />
       )}
-      <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12.5, lineHeight: 17, fontWeight: '600', color: colors.run }}>
+      <Text numberOfLines={1} style={{ flexShrink: 1, ...type.section, color: colors.run }}>
         {capability.label}
       </Text>
     </View>

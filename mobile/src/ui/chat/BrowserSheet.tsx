@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { AppState, Image, Pressable, TextInput, View } from 'react-native'
+import { AppState, Image, Pressable, View } from 'react-native'
 import { useFocusEffect } from 'expo-router'
 import {
   BrowserViewer, browserKey, browserPicture, initialBrowserView, type BrowserFrame, type BrowserTab,
 } from '../../core/browserUse'
 import type { ApiClient } from '../../core/client'
-import { Button, Callout, Card, Sheet, Spinner, TextButton, useColors } from '../kit'
+import { Button, Callout, Card, Input, Sheet, Spinner, TextButton, useColors } from '../kit'
 import { Text } from '../Text'
 
 const stateNames = { active: '实况', paused: '人工接管中', closed: '已结束' }
@@ -168,10 +168,9 @@ function BrowserScreen({ client, tab, replay, endedLive, onReplay, onRefresh, on
                         onPress={() => void viewer.current?.input(current, { kind: 'key', key })} />
                     ))}
                   </View>
-                  <TextInput value={draft} onChangeText={setDraft} maxLength={8192}
-                    accessibilityLabel="浏览器输入" placeholder="文字或完整网址" placeholderTextColor={colors.ink3}
-                    autoCorrect={false} autoCapitalize="none" autoComplete="off"
-                    style={{ minHeight: 44, paddingHorizontal: 12, borderRadius: 12, color: colors.ink, backgroundColor: colors.fill }} />
+                  <Input value={draft} onChangeText={setDraft} maxLength={8192}
+                    accessibilityLabel="浏览器输入" placeholder="文字或完整网址"
+                    autoCorrect={false} autoCapitalize="none" autoComplete="off" />
                   <View style={{ flexDirection: 'row', justifyContent: 'space-around' }}>
                     <TextButton title="输入文字" disabled={!ready || !draft} onPress={() => enter(false)} />
                     <TextButton title="前往网址" disabled={!ready || !url} onPress={() => enter(true)} />

@@ -1,11 +1,12 @@
 import type { ReactNode } from 'react'
-import { TextInput, View } from 'react-native'
+import { View } from 'react-native'
 import { Text } from '../Text'
 import {
   Button,
   Callout,
   Footnote,
   InlineError,
+  Input,
   Sheet,
   TextButton,
   type,
@@ -21,7 +22,7 @@ function SheetHeading({ title, detail }: { title: string; detail?: string }) {
         {title}
       </Text>
       {detail ? (
-        <Text style={{ fontSize: 14, lineHeight: 20, color: colors.ink2 }}>{detail}</Text>
+        <Text style={{ ...type.sub, color: colors.ink2 }}>{detail}</Text>
       ) : null}
     </View>
   )
@@ -101,50 +102,6 @@ export function ConfirmSheet({
   )
 }
 
-function Input({
-  value,
-  onChangeText,
-  label,
-  multiline,
-  editable,
-  autoFocus,
-}: {
-  value: string
-  onChangeText(value: string): void
-  label: string
-  multiline?: boolean
-  editable?: boolean
-  autoFocus?: boolean
-}) {
-  const colors = useColors()
-  return (
-    <TextInput
-      accessibilityLabel={label}
-      value={value}
-      onChangeText={onChangeText}
-      editable={editable}
-      autoFocus={autoFocus}
-      multiline={multiline}
-      selectTextOnFocus={!multiline}
-      placeholder={label}
-      placeholderTextColor={colors.ink3}
-      style={{
-        minHeight: multiline ? 132 : 50,
-        maxHeight: multiline ? 260 : undefined,
-        borderRadius: 14,
-        backgroundColor: colors.card,
-        paddingHorizontal: 14,
-        paddingTop: multiline ? 12 : 0,
-        paddingBottom: multiline ? 12 : 0,
-        fontSize: 16,
-        lineHeight: multiline ? 23 : undefined,
-        color: colors.ink,
-        textAlignVertical: multiline ? 'top' : 'center',
-      }}
-    />
-  )
-}
-
 export function RenameSheet({
   visible,
   onClose,
@@ -170,7 +127,16 @@ export function RenameSheet({
       title="重命名"
       left={<TextButton title="取消" onPress={onClose} disabled={busy} />}
     >
-      <Input value={value} onChangeText={onChange} label="会话名称" editable={!busy} autoFocus />
+      <Input
+        variant="card"
+        value={value}
+        onChangeText={onChange}
+        accessibilityLabel="会话名称"
+        placeholder="会话名称"
+        editable={!busy}
+        selectTextOnFocus
+        autoFocus
+      />
       <InlineError text={error} />
       <Button title="保存" size="lg" busy={busy} disabled={!value.trim()} onPress={onSave} />
     </Sheet>
@@ -199,7 +165,7 @@ export function SelectTextSheet({
       right={<TextButton title="复制全部" onPress={onCopy} />}
     >
       <View style={{ backgroundColor: colors.card, borderRadius: 16, padding: 14 }}>
-        <Text selectable style={{ fontSize: 16, lineHeight: 25, color: colors.ink }}>
+        <Text selectable style={{ ...type.reading, color: colors.ink }}>
           {text || '这条消息只有附件，没有文字。'}
         </Text>
       </View>
@@ -248,7 +214,16 @@ export function EditResendSheet({
       <Callout>
         {`会删掉从这条消息开始的 ${removed} 条对话记录，再发出修改后的内容。`}
       </Callout>
-      <Input value={value} onChangeText={onChange} label="修改后的消息" multiline editable={!busy} />
+      <Input
+        variant="card"
+        value={value}
+        onChangeText={onChange}
+        accessibilityLabel="修改后的消息"
+        placeholder="修改后的消息"
+        multiline
+        selectTextOnFocus={false}
+        editable={!busy}
+      />
       {disabledReason ? <Footnote style={{ paddingTop: 0 }}>{disabledReason}</Footnote> : null}
       <InlineError text={error} />
       <SheetButtons

@@ -1,8 +1,9 @@
 import { memo, type ReactNode } from 'react'
 import { Pressable, View } from 'react-native'
 import { Text } from '../Text'
+import { radius, type } from '../palette'
 import type { ChatItem } from '../../core/types'
-import { DiffView, HaloDot, Icon, Mono, Spinner, useColors } from '../kit'
+import { DiffView, Group, HaloDot, Icon, Mono, Spinner, useColors } from '../kit'
 import {
   activityLabel,
   describeStep,
@@ -180,7 +181,7 @@ function CodeText({ children }: { children: ReactNode }) {
         paddingHorizontal: 12,
       }}
     >
-      <Mono selectable style={{ fontSize: 12.5, lineHeight: 19, color: colors.ink2 }}>
+      <Mono selectable style={{ ...type.code, color: colors.ink2 }}>
         {children}
       </Mono>
     </View>
@@ -203,7 +204,7 @@ function StepDetail({ item, state }: { item: ChatItem; state: StepState }) {
     return (
       <Text
         selectable
-        style={{ fontSize: 14, lineHeight: 21, color: colors.ink2, paddingHorizontal: 12, paddingBottom: 12 }}
+        style={{ ...type.sub, color: colors.ink2, paddingHorizontal: 12, paddingBottom: 12 }}
       >
         {item.text}
       </Text>
@@ -215,7 +216,7 @@ function StepDetail({ item, state }: { item: ChatItem; state: StepState }) {
     state === 'running' ? '正在运行…' : state === 'missing' ? '没有拿到结果' : '（没有输出）'
   if (name === 'AskUserQuestion' && output.text && !item.isError) {
     return (
-      <Text selectable style={{ fontSize: 14, lineHeight: 21, color: colors.ink, paddingHorizontal: 12, paddingBottom: 12 }}>
+      <Text selectable style={{ ...type.sub, color: colors.ink, paddingHorizontal: 12, paddingBottom: 12 }}>
         <Omitted count={output.omitted} />{output.text}
       </Text>
     )
@@ -254,7 +255,7 @@ function StepDetail({ item, state }: { item: ChatItem; state: StepState }) {
             }
           />
           {item.isError && output.text ? (
-            <Mono selectable style={{ fontSize: 12.5, lineHeight: 19, color: colors.err, padding: 12 }}>
+            <Mono selectable style={{ ...type.code, color: colors.err, padding: 12 }}>
               {output.text}
             </Mono>
           ) : null}
@@ -298,7 +299,7 @@ function StepCard({
   const label = describeStep(item, context.workDir)
   const state = stepState(item, live, context)
   return (
-    <View style={{ backgroundColor: colors.card, borderRadius: 14, overflow: 'hidden' }}>
+    <Group style={{ borderRadius: radius.compactGroup }}>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={[label.verb, label.object].filter(Boolean).join(' ')}
@@ -336,7 +337,7 @@ function StepCard({
         <Icon name="chevron-up" size={14} color={colors.ink3} strokeWidth={2.2} />
       </Pressable>
       <StepDetail item={item} state={state} />
-    </View>
+    </Group>
   )
 }
 

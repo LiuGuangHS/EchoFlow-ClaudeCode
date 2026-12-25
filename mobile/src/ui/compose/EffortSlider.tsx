@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Animated, PanResponder, View } from 'react-native'
 import { LinearGradient } from 'expo-linear-gradient'
 import { Text } from '../Text'
+import { type } from '../palette'
 import { useColors } from '../kit'
 import { effortStopAt, effortStopX } from './runLogic'
 
@@ -244,8 +245,7 @@ export function EffortSlider({
                   left: effortStopX(index, geometry) - 32,
                   width: 64,
                   textAlign: 'center',
-                  fontSize: 13,
-                  lineHeight: 18,
+                  ...type.meta,
                   fontWeight: index === active ? '600' : '400',
                   color: index === active ? colors.ink : colors.ink3,
                 }}

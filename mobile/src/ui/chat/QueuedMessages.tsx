@@ -1,6 +1,7 @@
-import { Pressable, View } from 'react-native'
+import { View } from 'react-native'
 import { Text } from '../Text'
-import { useColors } from '../kit'
+import { type } from '../palette'
+import { TextButton, useColors } from '../kit'
 import type { QueuedMessage } from './queue'
 
 /**
@@ -31,7 +32,7 @@ export function QueuedMessages({
   return (
     <View style={{ gap: 6 }}>
       {paused ? (
-        <Text style={{ fontSize: 12.5, lineHeight: 17, color: colors.attn, paddingHorizontal: 4 }}>
+        <Text style={{ ...type.meta, color: colors.attn, paddingHorizontal: 4 }}>
           {paused}
         </Text>
       ) : null}
@@ -52,12 +53,12 @@ export function QueuedMessages({
           }}
         >
           <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-            <Text style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>
+            <Text style={{ ...type.caption, color: colors.ink3 }}>
               {paused ? '排队中 · 暂停' : '排队中 · 这一轮结束后发送'}
               {item.attachments.length ? ` · ${item.attachments.length} 个材料` : ''}
               {item.team ? ' · 团队' : ''}
             </Text>
-            <Text numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, color: colors.ink }}>
+            <Text numberOfLines={1} style={{ ...type.sub, color: colors.ink }}>
               {item.text || item.references?.map((reference) => `@${reference.displayName || reference.name}`).join(' ') || '（只有材料）'}
             </Text>
           </View>
@@ -92,25 +93,16 @@ function QueueAction({
   disabled?: boolean
   a11y: string
 }) {
-  const colors = useColors()
   return (
-    <Pressable
-      accessibilityRole="button"
+    <TextButton
+      title={label}
       accessibilityLabel={a11y}
-      accessibilityState={{ disabled }}
+      strong={strong}
       disabled={disabled}
       hitSlop={6}
+      fontSize={type.sub.fontSize}
+      style={{ height: 36, paddingHorizontal: 10 }}
       onPress={onPress}
-      style={({ pressed }) => ({
-        height: 36,
-        paddingHorizontal: 10,
-        justifyContent: 'center',
-        opacity: disabled ? 0.4 : pressed ? 0.5 : 1,
-      })}
-    >
-      <Text style={{ fontSize: 14, fontWeight: strong ? '600' : '400', color: strong ? colors.ink : colors.ink2 }}>
-        {label}
-      </Text>
-    </Pressable>
+    />
   )
 }

@@ -12,7 +12,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import Svg, { Circle, Path } from 'react-native-svg'
 import { HaloDot, Mono, Spinner, useColors } from '../kit'
 import { Text } from '../Text'
-import { monoFont } from '../palette'
+import { monoFont, type } from '../palette'
 import { simulatedPhoneChrome } from '../webChrome'
 
 /** web 的 textarea 自带 focus ring（outline-style:auto 不受宽度影响），由我们自己画描边。 */
@@ -81,8 +81,8 @@ export function DecisionHeader({
           numberOfLines={1}
           style={
             titleStyle === 'quiet'
-              ? { flex: 1, fontSize: 14, lineHeight: 20, color: colors.ink2 }
-              : { flex: 1, fontSize: 16, lineHeight: 22, fontWeight: '600', color: colors.ink }
+              ? { flex: 1, ...type.sub, color: colors.ink2 }
+              : { flex: 1, ...type.headline, color: colors.ink }
           }
         >
           {title}
@@ -94,7 +94,7 @@ export function DecisionHeader({
       {position && position.total > 1 ? (
         <Mono
           accessibilityLabel={`第 ${position.index} 个，共 ${position.total} 个`}
-          style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}
+          style={{ ...type.meta, color: colors.ink3 }}
         >
           {position.index} / {position.total}
         </Mono>
@@ -204,8 +204,7 @@ export function NoteInput({
           paddingHorizontal: 14,
           paddingTop: 12,
           paddingBottom: 12,
-          fontSize: 16,
-          lineHeight: 23,
+          ...type.body,
           color: colors.ink,
         },
         webNoOutline,
@@ -225,7 +224,7 @@ export function SubmittedRow({ text = '已提交，正在等待电脑确认。' 
       style={{ minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}
     >
       <Spinner size={16} />
-      <Text style={{ fontSize: 14, lineHeight: 20, color: colors.ink2 }}>{text}</Text>
+      <Text style={{ ...type.sub, color: colors.ink2 }}>{text}</Text>
     </View>
   )
 }

@@ -20,8 +20,8 @@ test('the actual composer wires microphone, recording controls, transcript feedb
     mock.module(${JSON.stringify(import.meta.resolve('expo-linear-gradient'))}, () => ({ LinearGradient: 'LinearGradient' }))
     mock.module(${JSON.stringify(import.meta.resolve('./Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('./kit'))}, () => ({
-      Button: 'Button', TextButton: 'TextButton', Callout: 'Callout', Card: 'Card', Sheet: 'Sheet',
-      Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
+      Button: 'Button', TextButton: 'Pressable', Callout: 'Callout', Card: 'Card', Sheet: 'Sheet',
+      Icon: 'Icon', Input: 'TextInput', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
     }))
     mock.module(${JSON.stringify(import.meta.resolve('./theme'))}, () => ({ errorText: String }))
     mock.module(${JSON.stringify(import.meta.resolve('./chatMaterials'))}, () => ({ pickChatMaterial: async () => [] }))

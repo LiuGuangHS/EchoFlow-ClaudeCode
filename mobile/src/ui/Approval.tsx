@@ -7,6 +7,7 @@ import type {
   RuntimeConfig,
 } from '../core/types'
 import { Card, Mono, useColors } from './kit'
+import { type } from './palette'
 import { Text } from './Text'
 import { decisionResponse } from './approvalData'
 import { PlanDecision } from './decision/PlanDecision'
@@ -31,7 +32,7 @@ export function PlanPreview({ request }: { request: PermissionRequest }) {
       {text ? (
         <PlanDocument text={text} />
       ) : (
-        <Text style={{ fontSize: 16, lineHeight: 25, color: colors.ink2 }}>{MISSING_PLAN_TEXT}</Text>
+        <Text style={{ ...type.reading, color: colors.ink2 }}>{MISSING_PLAN_TEXT}</Text>
       )}
       {path ? (
         <Mono selectable style={{ fontSize: 12, color: colors.ink3 }}>

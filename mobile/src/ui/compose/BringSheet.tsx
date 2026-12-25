@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react'
 import { Pressable, TextInput, View } from 'react-native'
 import { Text } from '../Text'
+import { radius, type } from '../palette'
 import { DetentSheet } from '../DetentSheet'
 import type { Detent } from '../detents'
-import { Button, Callout, Dot, Icon, Mono, Spinner, useColors, type IconName } from '../kit'
+import { Button, Callout, Dot, Group, Icon, IconButton, Mono, SearchField, Spinner, TextButton, useColors, type IconName } from '../kit'
 import { Glyph } from './glyphs'
 import { ConnectorIcon } from '../ConnectorIcon'
 import type { ApiClient } from '../../core/client'
@@ -80,7 +81,7 @@ function SectionTitle({ title, count }: { title: string; count?: number }) {
   return (
     <Text
       accessibilityRole="header"
-      style={{ paddingTop: 12, paddingBottom: 6, paddingHorizontal: 4, fontSize: 13, lineHeight: 18, fontWeight: '600', color: colors.ink2 }}
+      style={{ paddingTop: 12, paddingBottom: 6, paddingHorizontal: 4, ...type.section, color: colors.ink2 }}
     >
       {title}
       {count !== undefined ? <Mono style={{ fontWeight: '400', color: colors.ink3 }}> · {count}</Mono> : null}
@@ -90,7 +91,7 @@ function SectionTitle({ title, count }: { title: string; count?: number }) {
 
 function Card({ children }: { children: React.ReactNode }) {
   const colors = useColors()
-  return <View style={{ backgroundColor: colors.card, borderRadius: 14 }}>{children}</View>
+  return <View style={{ backgroundColor: colors.card, borderRadius: radius.compactGroup }}>{children}</View>
 }
 
 function Divider({ inset }: { inset: number }) {
@@ -149,13 +150,13 @@ function ResultRow({ hit, selected, onPress, onNotice }: {
           text={item.token}
           ranges={hit.titleRanges}
           mono={mono}
-          style={{ fontSize: 14, lineHeight: 20, fontWeight: '500', color: colors.ink }}
+          style={{ ...type.sub, fontWeight: '500', color: colors.ink }}
         />
         {item.description ? (
           <Highlighted
             text={item.description}
             ranges={hit.descriptionRanges}
-            style={{ fontSize: 13, lineHeight: 18, color: item.tone === 'attn' ? colors.attnInk : colors.ink3 }}
+            style={{ ...type.meta, color: item.tone === 'attn' ? colors.attnInk : colors.ink3 }}
           />
         ) : null}
       </View>
@@ -192,16 +193,15 @@ function ResultList({ hits, selected, onToggle, onNotice }: {
   onToggle(item: BringItem): void
   onNotice(text: string): void
 }) {
-  const colors = useColors()
   return (
-    <View style={{ backgroundColor: colors.card, borderRadius: 14, overflow: 'hidden' }}>
+    <Group style={{ borderRadius: radius.compactGroup }}>
       {hits.map((hit, index) => (
         <View key={hit.item.key}>
           {index > 0 ? <Divider inset={14} /> : null}
           <ResultRow hit={hit} selected={isBringSelected(selected, hit.item)} onPress={() => onToggle(hit.item)} onNotice={onNotice} />
         </View>
       ))}
-    </View>
+    </Group>
   )
 }
 
@@ -323,61 +323,28 @@ function SearchBar({ value, onChange, focused, onFocus, onBlur, onCancel, inputR
   onCancel(): void
   inputRef: React.RefObject<ComponentRef<typeof TextInput> | null>
 }) {
-  const colors = useColors()
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-      <View
-        style={{
-          flex: 1,
-          minWidth: 0,
-          height: 44,
-          borderRadius: 12,
-          backgroundColor: focused ? colors.card : colors.fill,
-          borderWidth: 1.5,
-          borderColor: focused ? colors.run : 'transparent',
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 8,
-          paddingLeft: 12,
-        }}
-      >
-        <Icon name="search" size={18} color={colors.ink3} strokeWidth={2} />
-        <TextInput
-          ref={inputRef}
-          accessibilityLabel="搜索技能、命令、连接器、Agent"
-          value={value}
-          onChangeText={onChange}
-          onFocus={onFocus}
-          onBlur={onBlur}
-          placeholder="搜技能、命令、连接器、Agent"
-          placeholderTextColor={colors.ink3}
-          autoCapitalize="none"
-          autoCorrect={false}
-          returnKeyType="search"
-          style={{ flex: 1, minWidth: 0, fontSize: 16, color: colors.ink, paddingVertical: 8 }}
-        />
-        {value ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="清除搜索"
-            onPress={() => onChange('')}
-            style={{ width: 44, height: 44, marginRight: -4, alignItems: 'center', justifyContent: 'center' }}
-          >
-            <View style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: colors.chevron, alignItems: 'center', justifyContent: 'center' }}>
-              <Icon name="x" size={10} color="#FFFFFF" strokeWidth={3.5} />
-            </View>
-          </Pressable>
-        ) : null}
-      </View>
+      <SearchField
+        variant="outlined"
+        focused={focused}
+        inputRef={inputRef}
+        accessibilityLabel="搜索技能、命令、连接器、Agent"
+        value={value}
+        onChangeText={onChange}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        placeholder="搜技能、命令、连接器、Agent"
+        style={{ flex: 1, minWidth: 0 }}
+      />
       {focused || value ? (
-        <Pressable
-          accessibilityRole="button"
+        <TextButton
+          title="取消"
           accessibilityLabel="取消搜索"
           onPress={onCancel}
-          style={{ height: 44, paddingLeft: 10, paddingRight: 4, justifyContent: 'center' }}
-        >
-          <Text style={{ fontSize: 16, color: colors.ink2 }}>取消</Text>
-        </Pressable>
+          hitSlop={0}
+          style={{ paddingLeft: 10, paddingRight: 4 }}
+        />
       ) : null}
     </View>
   )
@@ -528,14 +495,7 @@ export function BringSheet({
       title={page !== 'root' ? bringEntryTitle[page] : undefined}
       left={
         page !== 'root' ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="返回"
-            onPress={back}
-            style={{ width: 44, height: 44, marginLeft: -12, alignItems: 'center', justifyContent: 'center' }}
-          >
-            <Icon name="chevron-left" size={22} color={colors.ink} strokeWidth={2.2} />
-          </Pressable>
+          <IconButton icon="chevron-left" label="返回" onPress={back} strokeWidth={2.2} hitSlop={0} style={{ marginLeft: -12 }} />
         ) : undefined
       }
       header={

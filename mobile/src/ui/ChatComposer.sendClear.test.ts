@@ -49,7 +49,7 @@ test('on Android the keyboard racing the send can neither drop a key nor put the
     mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 34 }) }))
     mock.module('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
     mock.module(${JSON.stringify(import.meta.resolve('./Text'))}, () => ({ Text: 'Text' }))
-    mock.module(${JSON.stringify(import.meta.resolve('./kit'))}, () => ({ Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', TextButton: 'TextButton', Button: 'Button', Sheet: 'Sheet', Card: 'Card', Callout: 'Callout', useColors: () => ({}) }))
+    mock.module(${JSON.stringify(import.meta.resolve('./kit'))}, () => ({ Icon: 'Icon', Input: 'TextInput', Mono: 'Mono', Spinner: 'Spinner', TextButton: 'TextButton', Button: 'Button', Sheet: 'Sheet', Card: 'Card', Callout: 'Callout', useColors: () => ({}) }))
     mock.module(${JSON.stringify(import.meta.resolve('./theme'))}, () => ({ errorText: String }))
     mock.module(${JSON.stringify(import.meta.resolve('./chatMaterials'))}, () => ({ pickChatMaterial: async () => [] }))
     mock.module(${JSON.stringify(import.meta.resolve('./compose/BringSheet'))}, () => ({ BringSheet: 'BringSheet' }))

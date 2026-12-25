@@ -2,6 +2,7 @@ import { Fragment } from 'react'
 import { Modal, Pressable, ScrollView, View, useWindowDimensions } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Text } from '../Text'
+import { type } from '../palette'
 import type { ChatItem } from '../../core/types'
 import { visibleMessageText } from '../../core/chatComposer'
 import { Icon, Spinner, useColors, type IconName } from '../kit'
@@ -136,7 +137,7 @@ export function MessageMenu({
                     {action.label}
                   </Text>
                   {action.detail ? (
-                    <Text style={{ fontSize: 12.5, lineHeight: 17, color: colors.ink3 }}>{action.detail}</Text>
+                    <Text style={{ ...type.meta, color: colors.ink3 }}>{action.detail}</Text>
                   ) : null}
                 </View>
                 {action.busy ? (

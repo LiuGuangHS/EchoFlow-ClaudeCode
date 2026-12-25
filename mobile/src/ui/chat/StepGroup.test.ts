@@ -8,7 +8,7 @@ test('live tool groups show every step inline and keep the reader disclosure cho
     mock.module('react-native', () => ({ Pressable: 'Pressable', View: 'View' }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
-      DiffView: 'DiffView', HaloDot: 'HaloDot', Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
+      DiffView: 'DiffView', Group: 'Group', HaloDot: 'HaloDot', Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
     }))
     mock.module(${JSON.stringify(import.meta.resolve('./ToolImages'))}, () => ({ ToolImageStrip: 'ToolImageStrip' }))
     const { StepGroup } = require(${JSON.stringify(import.meta.resolve('./StepGroup'))})

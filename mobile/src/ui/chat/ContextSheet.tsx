@@ -5,7 +5,7 @@ import type { ApiClient } from '../../core/client'
 import { formatRate, formatTokenCount } from '../../core/streamRate'
 import type { TokenUsage } from '../../core/types'
 import { DetentSheet } from '../DetentSheet'
-import { Callout, Icon, Mono, Spinner, useColors } from '../kit'
+import { Callout, Icon, Mono, Spinner, TextButton, useColors } from '../kit'
 import { type } from '../palette'
 import { Text } from '../Text'
 import {
@@ -258,15 +258,16 @@ export function ContextSheet({
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4 }}>
             <Text style={[type.caption, { flex: 1, color: colors.ink3 }]}>暂时读不到电脑上的上下文用量。</Text>
             {onRetry ? (
-              <Pressable
-                accessibilityRole="button"
+              <TextButton
+                title="重试"
                 accessibilityLabel="重新读取上下文用量"
                 onPress={onRetry}
-                hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-                style={{ minHeight: 44, minWidth: 44, alignItems: 'center', justifyContent: 'center' }}
-              >
-                <Text style={{ fontSize: 14, fontWeight: '600', color: colors.run }}>重试</Text>
-              </Pressable>
+                strong
+                color={colors.run}
+                fontSize={type.sub.fontSize}
+                hitSlop={12}
+                style={{ minWidth: 44, minHeight: 44, height: 'auto', alignItems: 'center' }}
+              />
             ) : null}
           </View>
         ) : null}
@@ -335,7 +336,7 @@ export function ContextMenuHeader({
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
         <Text
           numberOfLines={1}
-          style={{ flex: 1, minWidth: 0, fontSize: 12.5, lineHeight: 17, fontWeight: summary.tone === 'ok' || summary.tone === 'unknown' ? '400' : '600', color }}
+          style={{ flex: 1, minWidth: 0, ...type.meta, fontWeight: summary.tone === 'ok' || summary.tone === 'unknown' ? '400' : '600', color }}
         >
           {line}
         </Text>

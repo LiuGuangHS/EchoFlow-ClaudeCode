@@ -30,7 +30,6 @@ test('the Git sheet distinguishes pending and active worktrees and removes old p
 
 test('context detail uses matching successful trajectory requests when an older host only exposes a TTFT sum', () => {
   phoneScreen(`
-    mock.module('./src/ui/palette', () => ({ type: {} }))
     const { useContextInspection, ContextSheet } = require('./src/ui/chat/ContextSheet')
     const requests = []
     const client = { async get(path) {
@@ -88,7 +87,6 @@ test('the chat hooks ignore late results across hosts, recover after refresh and
     mock.module('react-native', () => ({ View: 'View', Pressable: 'Pressable' }))
     mock.module('./src/ui/Text', () => ({ Text: 'Text' }))
     mock.module('./src/ui/DetentSheet', () => ({ DetentSheet: 'DetentSheet' }))
-    mock.module('./src/ui/palette', () => ({ type: {} }))
     mock.module('./src/ui/kit', () => ({
       useColors: () => ({}), Sheet: 'Sheet', Card: 'Card', TextButton: 'TextButton', Mono: 'Mono',
       Spinner: 'Spinner', Icon: 'Icon', Callout: 'Callout',

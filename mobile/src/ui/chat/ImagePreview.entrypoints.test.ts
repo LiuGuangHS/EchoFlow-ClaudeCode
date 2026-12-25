@@ -26,7 +26,7 @@ function checkEntryPoint(entry: 'composer' | 'message') {
     mock.module('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
-      Callout: 'Callout', CodeBlock: 'CodeBlock', Icon: 'Icon', InlineCode: 'InlineCode', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
+      Callout: 'Callout', CodeBlock: 'CodeBlock', Icon: 'Icon', Input: 'TextInput', InlineCode: 'InlineCode', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
       Sheet: 'Sheet', Card: 'Card', Button: 'Button', TextButton: 'TextButton',
     }))
     mock.module(${JSON.stringify(import.meta.resolve('../theme'))}, () => ({ errorText: String }))

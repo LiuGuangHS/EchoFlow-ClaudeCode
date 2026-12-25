@@ -34,7 +34,7 @@ test('on the web the composer leaves the caret to the browser while typing and m
     mock.module('expo-linear-gradient', () => ({ LinearGradient: 'LinearGradient' }))
     mock.module(${JSON.stringify(import.meta.resolve('./Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('./kit'))}, () => ({
-      Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
+      Icon: 'Icon', Input: 'TextInput', Mono: 'Mono', Spinner: 'Spinner', useColors: () => ({}),
       TextButton: 'TextButton', Sheet: 'Sheet', Button: 'Button', Callout: 'Callout', Card: 'Card',
     }))
     mock.module(${JSON.stringify(import.meta.resolve('./theme'))}, () => ({ errorText: String }))

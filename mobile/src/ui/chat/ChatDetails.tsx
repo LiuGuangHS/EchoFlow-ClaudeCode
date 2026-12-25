@@ -5,6 +5,7 @@ import { gitStatusRows, loadChatGit, loadWorktree, worktreeRows, type ChatGitSta
 import { loadWorkflowHistory, mergeWorkflowHistory, workflowNotifications, type ChatWorkflow } from '../../core/chatWorkflows'
 import type { ApiClient } from '../../core/client'
 import { Callout, Card, Mono, Sheet, Spinner, TextButton, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 
 type Source = {
@@ -65,7 +66,7 @@ export function GitSheet({ client, sessionId, git, reload, onClose }: {
           {[...gitStatusRows(git), ...details].map(([label, value]) => (
             <View key={label} style={{ minHeight: 44, gap: 4 }}>
               <Text style={{ fontSize: 13, color: colors.ink3 }}>{label}</Text>
-              <Mono selectable style={{ fontSize: 14, lineHeight: 20, color: colors.ink }}>{value}</Mono>
+              <Mono selectable style={{ ...type.sub, color: colors.ink }}>{value}</Mono>
             </View>
           ))}
         </Card>
@@ -111,7 +112,7 @@ function WorkflowCard({ run, initial, onAgent }: { run: ChatWorkflow; initial: b
             const phase = agent.phaseTitle ?? phases.get(agent.phaseIndex ?? -1)
             return (
               <View key={agent.index} style={{ gap: 3 }}>
-                <Text style={{ color: colors.ink, fontSize: 14, lineHeight: 21 }}>
+                <Text style={{ color: colors.ink, ...type.sub }}>
                   {[phase, agent.label, agent.skipped ? '已跳过' : steps[agent.state]].filter(Boolean).join(' · ')}
                 </Text>
                 {agent.error ? <Text selectable style={{ color: colors.err }}>{agent.error}</Text> : null}

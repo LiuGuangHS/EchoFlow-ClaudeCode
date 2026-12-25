@@ -22,7 +22,7 @@ test('computer-use chips belong to the current message, clear with references an
     mock.module(${JSON.stringify(import.meta.resolve('react-native-safe-area-context'))}, () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 34 }) }))
     mock.module(${JSON.stringify(import.meta.resolve('expo-linear-gradient'))}, () => ({ LinearGradient: 'LinearGradient' }))
     mock.module(${JSON.stringify(import.meta.resolve('./Text'))}, () => ({ Text: 'Text' }))
-    mock.module(${JSON.stringify(import.meta.resolve('./kit'))}, () => ({ Button: 'Button', Icon: 'Icon', Mono: 'Mono', Spinner: 'Spinner', TextButton: 'TextButton', Callout: 'Callout', Card: 'Card', Sheet: 'Sheet', useColors: () => ({}) }))
+    mock.module(${JSON.stringify(import.meta.resolve('./kit'))}, () => ({ Button: 'Button', Icon: 'Icon', Input: 'TextInput', Mono: 'Mono', Spinner: 'Spinner', TextButton: 'TextButton', Callout: 'Callout', Card: 'Card', Sheet: 'Sheet', useColors: () => ({}) }))
     mock.module(${JSON.stringify(import.meta.resolve('./theme'))}, () => ({ errorText: String }))
     mock.module(${JSON.stringify(import.meta.resolve('./chatMaterials'))}, () => ({ pickChatMaterial: async () => [] }))
     mock.module(${JSON.stringify(import.meta.resolve('./compose/BringSheet'))}, () => ({ BringSheet: 'BringSheet' }))

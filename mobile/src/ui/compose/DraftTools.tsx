@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
-import { Pressable, TextInput, View } from 'react-native'
+import { Pressable, View } from 'react-native'
 import { ApiError, type ApiClient } from '../../core/client'
 import { optimizeDraft } from '../../core/chatComposer'
 import type { RuntimeConfig } from '../../core/types'
 import { loadSessionChoices, type ComposerReference } from '../../core/composerReferences'
-import { Button, Callout, Card, Sheet, Spinner, TextButton, useColors } from '../kit'
+import { Button, Callout, Card, Input, Sheet, Spinner, TextButton, useColors } from '../kit'
 import { Text } from '../Text'
 import { errorText } from '../theme'
 
@@ -76,9 +76,8 @@ export function DraftTools({ tool, sessionId, onSelect, onApply, onClose }: {
       right={<TextButton title="取消" onPress={onClose} />}>
       {error ? <Callout tone="error">{error}</Callout> : sessions && rows ? (
         <View style={{ gap: 12 }}>
-          <TextInput value={query} onChangeText={setQuery} placeholder="查找这台电脑上的最近会话"
-            accessibilityLabel="查找会话" placeholderTextColor={colors.ink3}
-            style={{ minHeight: 44, paddingHorizontal: 12, borderRadius: 12, color: colors.ink, backgroundColor: colors.fill }} />
+          <Input value={query} onChangeText={setQuery} placeholder="查找这台电脑上的最近会话"
+            accessibilityLabel="查找会话" />
           {!rows.length ? <Callout>没有匹配的会话。</Callout> : (
             <Card>
               {rows.map(ref => (

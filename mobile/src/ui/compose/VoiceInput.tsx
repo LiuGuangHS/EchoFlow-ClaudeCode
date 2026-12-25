@@ -2,7 +2,8 @@ import { useEffect, useState } from 'react'
 import { Linking, Pressable, View } from 'react-native'
 import type { ComposerVoiceDictation } from '../../core/useVoiceDictation'
 import { Text } from '../Text'
-import { Icon, Mono, Spinner, useColors } from '../kit'
+import { type } from '../palette'
+import { Icon, Mono, Spinner, TextButton, useColors } from '../kit'
 
 export function VoiceMicrophone({ blocked, onPress }: { blocked: boolean, onPress(): void }) {
   const colors = useColors()
@@ -89,7 +90,7 @@ export function VoiceRecordingBar({ voice, canSend }: { voice: ComposerVoiceDict
           {starting || transcribing
             ? <Spinner size={14} color={colors.run} />
             : <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: colors.run }} />}
-          <Text accessibilityLiveRegion="polite" style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, fontWeight: '500', color: colors.run }}>{label}</Text>
+          <Text accessibilityLiveRegion="polite" style={{ flexShrink: 1, ...type.sub, fontWeight: '500', color: colors.run }}>{label}</Text>
         </View>
         <Mono style={{ fontSize: 13, color: countingDown ? colors.attn : colors.ink3 }}>
           {countingDown ? `剩余 ${voiceClock(Math.ceil(remaining))}` : voiceClock(elapsed)}
@@ -117,7 +118,7 @@ export function VoiceRecordingBar({ voice, canSend }: { voice: ComposerVoiceDict
           style={({ pressed }) => ({ flex: 1, minHeight: 44, paddingHorizontal: 12, paddingVertical: 10, borderRadius: 22, backgroundColor: colors.fill, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, opacity: starting || transcribing ? 0.5 : pressed ? 0.6 : 1 })}
         >
           <Icon name="check" size={18} color={colors.ink} />
-          <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: '500', color: colors.ink }}>完成</Text>
+          <Text style={{ ...type.sub, fontWeight: '500', color: colors.ink }}>完成</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -141,11 +142,17 @@ export function VoiceFeedback({ voice, blocked, onError }: { voice: ComposerVoic
     <View style={{ paddingHorizontal: 10, paddingVertical: 8, gap: 6 }}>
       {voice.issue ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <Text accessibilityRole="alert" style={{ flex: 1, fontSize: 13, lineHeight: 19, color: colors.err }}>{voice.issue.message}</Text>
+          <Text accessibilityRole="alert" style={{ flex: 1, ...type.meta, color: colors.err }}>{voice.issue.message}</Text>
           {voice.issue.code === 'permission' ? (
-            <Pressable accessibilityRole="button" accessibilityLabel="打开麦克风权限设置" onPress={() => { void Linking.openSettings().catch(() => onError('无法打开系统设置，请手动允许麦克风权限。')) }} style={{ paddingVertical: 10 }}>
-              <Text style={{ fontSize: 13, color: colors.run }}>设置</Text>
-            </Pressable>
+            <TextButton
+              title="设置"
+              accessibilityLabel="打开麦克风权限设置"
+              onPress={() => { void Linking.openSettings().catch(() => onError('无法打开系统设置，请手动允许麦克风权限。')) }}
+              fontSize={type.meta.fontSize}
+              color={colors.run}
+              hitSlop={0}
+              style={{ height: 'auto', paddingVertical: 10 }}
+            />
           ) : null}
           <Pressable accessibilityRole="button" accessibilityLabel="关闭语音提示" onPress={voice.dismissIssue} hitSlop={10}>
             <Icon name="x" size={16} color={colors.ink3} />
@@ -155,14 +162,27 @@ export function VoiceFeedback({ voice, blocked, onError }: { voice: ComposerVoic
       {voice.pendingText !== null ? (
         <View style={{ gap: 4 }}>
           <Text style={{ fontSize: 12, color: colors.ink3 }}>转写完成，文字已保留</Text>
-          <Text selectable style={{ fontSize: 14, lineHeight: 21, color: colors.ink }}>{voice.pendingText}</Text>
+          <Text selectable style={{ ...type.sub, color: colors.ink }}>{voice.pendingText}</Text>
           <View style={{ flexDirection: 'row', gap: 20 }}>
-            <Pressable accessibilityRole="button" accessibilityLabel="插入转写文字" accessibilityState={{ disabled: blocked }} disabled={blocked} onPress={voice.insertPending} style={{ minHeight: 44, justifyContent: 'center', opacity: blocked ? 0.4 : 1 }}>
-              <Text style={{ color: colors.run, fontSize: 14 }}>插入文字</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="丢弃转写文字" onPress={voice.dismissPending} style={{ minHeight: 44, justifyContent: 'center' }}>
-              <Text style={{ color: colors.ink3, fontSize: 14 }}>取消</Text>
-            </Pressable>
+            <TextButton
+              title="插入文字"
+              accessibilityLabel="插入转写文字"
+              onPress={voice.insertPending}
+              disabled={blocked}
+              fontSize={type.sub.fontSize}
+              color={colors.run}
+              hitSlop={0}
+              style={{ minHeight: 44, height: 'auto' }}
+            />
+            <TextButton
+              title="取消"
+              accessibilityLabel="丢弃转写文字"
+              onPress={voice.dismissPending}
+              fontSize={type.sub.fontSize}
+              color={colors.ink3}
+              hitSlop={0}
+              style={{ minHeight: 44, height: 'auto' }}
+            />
           </View>
         </View>
       ) : null}

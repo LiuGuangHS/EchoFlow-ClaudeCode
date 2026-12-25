@@ -10,6 +10,7 @@ import {
   Mono,
   useColors,
 } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import {
   appendSuggestion,
@@ -78,15 +79,15 @@ export function ToolDecision({
     return (
       <DecisionSurface label="拒绝并说明">
         <View style={{ gap: 4 }}>
-          <Text accessibilityRole="header" style={{ fontSize: 16, lineHeight: 22, fontWeight: '600', color: colors.ink }}>
+          <Text accessibilityRole="header" style={{ ...type.headline, color: colors.ink }}>
             {denyTitle(toolName)}
           </Text>
-          <Mono numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 17, color: colors.ink3 }}>
+          <Mono numberOfLines={1} style={{ ...type.meta, color: colors.ink3 }}>
             {denySummary(toolName, input)}
           </Mono>
         </View>
         <View style={{ gap: 6 }}>
-          <Text style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+          <Text style={{ ...type.meta, color: colors.ink3 }}>
             告诉它该怎么做（可以不填）
           </Text>
           <NoteInput
@@ -165,7 +166,7 @@ export function ToolDecision({
             selectable
             numberOfLines={1}
             ellipsizeMode="head"
-            style={{ flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 19, color: colors.ink }}
+            style={{ flex: 1, minWidth: 0, ...type.sub, color: colors.ink }}
           >
             {change.path ? relativePath(change.path, workDir) : toolName}
           </Mono>
@@ -205,7 +206,7 @@ export function ToolDecision({
     <DecisionSurface label="审批">
       <DecisionHeader title={approvalTitle(toolName)} position={position} />
       {description ? (
-        <Text style={{ fontSize: 14, lineHeight: 21, color: colors.ink2 }}>{description}</Text>
+        <Text style={{ ...type.sub, color: colors.ink2 }}>{description}</Text>
       ) : null}
       <ScrollView style={{ maxHeight: height * 0.32, flexGrow: 0 }}>
         <CodeBlock

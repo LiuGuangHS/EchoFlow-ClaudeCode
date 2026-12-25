@@ -18,6 +18,7 @@ import {
   TextButton,
   useColors,
 } from '../kit'
+import { type } from '../palette'
 import { planExecutionModes } from '../modes'
 import { RuntimeSheet } from '../RuntimePicker'
 import { EffortControl } from '../EffortControl'
@@ -96,7 +97,7 @@ export function PlanDecision({
   return (
     <DecisionSurface label="批准计划">
       <DecisionHeader title="计划写好了，等你确认" position={position} />
-      <Text numberOfLines={2} style={{ fontSize: 14, lineHeight: 21, color: colors.ink2 }}>
+      <Text numberOfLines={2} style={{ ...type.sub, color: colors.ink2 }}>
         {text ? planExcerpt(text) : MISSING_PLAN_TEXT}
       </Text>
       {sent ? (
@@ -119,12 +120,12 @@ export function PlanDecision({
             {text ? (
               <PlanDocument text={text} />
             ) : (
-              <Text style={{ fontSize: 16, lineHeight: 25, color: colors.ink2 }}>
+              <Text style={{ ...type.reading, color: colors.ink2 }}>
                 {MISSING_PLAN_TEXT}
               </Text>
             )}
             {path ? (
-              <Mono selectable style={{ fontSize: 12, lineHeight: 17, color: colors.ink3, paddingTop: 4 }}>
+              <Mono selectable style={{ ...type.caption, color: colors.ink3, paddingTop: 4 }}>
                 {path}
               </Mono>
             ) : null}
@@ -140,7 +141,7 @@ export function PlanDecision({
               backgroundColor: colors.card,
             }}
           >
-            <Text style={{ fontSize: 13, lineHeight: 18, fontWeight: '600', color: colors.ink3 }}>
+            <Text style={{ ...type.section, color: colors.ink3 }}>
               批准后怎么执行
             </Text>
             <Segmented<PlanExecutionMode>
@@ -181,7 +182,7 @@ export function PlanDecision({
             </View>
             {feedbackOpen ? (
               <View style={{ gap: 6 }}>
-                <Text style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>需要调整的地方</Text>
+                <Text style={{ ...type.meta, color: colors.ink3 }}>需要调整的地方</Text>
                 <NoteInput
                   accessibilityLabel="需要调整的地方"
                   placeholder="把修改意见告诉它"

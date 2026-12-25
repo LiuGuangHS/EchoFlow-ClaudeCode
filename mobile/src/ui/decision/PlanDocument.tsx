@@ -1,6 +1,6 @@
 import { View } from 'react-native'
 import { CodeBlock, Mono, useColors } from '../kit'
-import { monoFont } from '../palette'
+import { monoFont, type } from '../palette'
 import { Text } from '../Text'
 import { planBlocks, planSpans, type PlanItem } from './planText'
 
@@ -38,7 +38,7 @@ function Items({ items, ordered }: { items: PlanItem[]; ordered: boolean }) {
     <View style={{ gap: 9 }}>
       {items.map((item, index) => (
         <View key={index} style={{ flexDirection: 'row', gap: 12 }}>
-          <Mono style={{ width, fontSize: 16, lineHeight: 23, color: colors.ink3 }}>
+          <Mono style={{ width, ...type.body, color: colors.ink3 }}>
             {item.marker}
           </Mono>
           <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
@@ -47,8 +47,7 @@ function Items({ items, ordered }: { items: PlanItem[]; ordered: boolean }) {
                 key={lineIndex}
                 selectable
                 style={{
-                  fontSize: lineIndex ? 14 : 16,
-                  lineHeight: lineIndex ? 21 : 23,
+                  ...(lineIndex ? type.sub : type.body),
                   color: lineIndex ? colors.ink2 : colors.ink,
                 }}
               >
@@ -85,14 +84,14 @@ export function PlanDocument({ text }: { text: string }) {
               <Text
                 key={index}
                 accessibilityRole="header"
-                style={{ fontSize: 13, lineHeight: 18, fontWeight: '600', color: colors.ink3, paddingTop: 4 }}
+                style={{ ...type.section, color: colors.ink3, paddingTop: 4 }}
               >
                 {block.text}
               </Text>
             )
           case 'paragraph':
             return (
-              <Text key={index} selectable style={{ fontSize: 16, lineHeight: 25, color: colors.ink2 }}>
+              <Text key={index} selectable style={{ ...type.reading, color: colors.ink2 }}>
                 <Spans text={block.text} size={16} />
               </Text>
             )

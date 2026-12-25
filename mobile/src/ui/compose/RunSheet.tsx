@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Pressable, View } from 'react-native'
 import { Text } from '../Text'
+import { type } from '../palette'
 import { DetentSheet } from '../DetentSheet'
-import { Button, Callout, Footnote, Icon, InlineError, Segmented, Spinner, useColors } from '../kit'
+import { Button, Callout, Footnote, Group, Icon, InlineError, Segmented, Spinner, useColors } from '../kit'
 import { Glyph } from './glyphs'
 import { EffortSlider } from './EffortSlider'
 import type { ApiClient } from '../../core/client'
@@ -27,7 +28,7 @@ function Section({ title, children }: { title: string; children: React.ReactNode
     <View>
       <Text
         accessibilityRole="header"
-        style={{ paddingTop: 14, paddingBottom: 6, paddingHorizontal: 4, fontSize: 13, lineHeight: 18, fontWeight: '600', color: colors.ink2 }}
+        style={{ paddingTop: 14, paddingBottom: 6, paddingHorizontal: 4, ...type.section, color: colors.ink2 }}
       >
         {title}
       </Text>
@@ -40,7 +41,7 @@ function Tag({ text, tone }: { text: string; tone: 'attn' | 'err' }) {
   const colors = useColors()
   return (
     <View style={{ borderRadius: 6, paddingHorizontal: 6, paddingVertical: 1, backgroundColor: tone === 'err' ? colors.errSoft : colors.attnSoft }}>
-      <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: '600', color: tone === 'err' ? colors.err : colors.attn }}>{text}</Text>
+      <Text style={{ ...type.caption, fontWeight: '600', color: tone === 'err' ? colors.err : colors.attn }}>{text}</Text>
     </View>
   )
 }
@@ -91,11 +92,11 @@ function ModeRow({ id, title, description, selected, disabled, onPress }: {
       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
           {danger ? <Glyph name="shield-alert" size={16} color={colors.err} strokeWidth={2} /> : null}
-          <Text style={{ fontSize: 16, lineHeight: 21, fontWeight: '500', color: danger ? colors.err : colors.ink }}>{title}</Text>
+          <Text style={{ ...type.body, fontWeight: '500', color: danger ? colors.err : colors.ink }}>{title}</Text>
           {id === 'auto' ? <Tag text="需同意" tone="attn" /> : null}
           {danger ? <Tag text="有风险" tone="err" /> : null}
         </View>
-        {disabled || description ? <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>{disabled ?? description}</Text> : null}
+        {disabled || description ? <Text numberOfLines={1} style={{ ...type.meta, color: colors.ink3 }}>{disabled ?? description}</Text> : null}
       </View>
     </Pressable>
   )
@@ -292,7 +293,7 @@ export function RunSheet({
       footer={<Button title="完成" size="lg" onPress={close} />}
     >
       <Section title="权限">
-        <View accessibilityRole="radiogroup" accessibilityLabel="权限" style={{ backgroundColor: colors.card, borderRadius: 16, overflow: 'hidden' }}>
+        <Group accessibilityRole="radiogroup" accessibilityLabel="权限">
           {modes.map((item, index) => (
             <View key={item.id}>
               {index > 0 ? <View style={{ height: 1, backgroundColor: colors.hair, marginLeft: 48 }} /> : null}
@@ -306,7 +307,7 @@ export function RunSheet({
               />
             </View>
           ))}
-        </View>
+        </Group>
         {reasons.mode ? <Footnote>{reasons.mode}</Footnote> : null}
       </Section>
 
