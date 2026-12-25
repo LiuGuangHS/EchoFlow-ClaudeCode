@@ -56,7 +56,8 @@ describe('desktop cold storage discovery', () => {
     put(root, sentinel, 'unchanged')
     const assertQuiescent = vi.fn(async () => { throw new Error('must not start a migration') })
     const validate = vi.fn(async () => { throw new Error('must not require a migration validation') })
-    vi.stubEnv('LOCALAPPDATA', env.LOCALAPPDATA)
+    const previousLocalAppData = process.env.LOCALAPPDATA
+    process.env.LOCALAPPDATA = env.LOCALAPPDATA!
     try {
       for (let launchNumber = 0; launchNumber < 2; launchNumber++) {
         const launch = discoverDesktopStorage(app, env, 'win32', home)
@@ -69,7 +70,8 @@ describe('desktop cold storage discovery', () => {
         expect(existsSync(path.join(env.LOCALAPPDATA!, PRODUCT_IDENTITY.name))).toBe(false)
       }
     } finally {
-      vi.unstubAllEnvs()
+      if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = previousLocalAppData
     }
   })
 
