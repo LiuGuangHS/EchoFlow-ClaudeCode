@@ -2003,6 +2003,8 @@ async function rewindSession(req: Request, sessionId: string): Promise<Response>
 
 async function branchSession(req: Request, sessionId: string): Promise<Response> {
   if (isSideChatId(sessionId)) throw ApiError.conflict('Temporary side chats cannot be branched')
+  const launchInfo = await sessionService.getSessionLaunchInfo(sessionId)
+  if (launchInfo?.agentProfile === 'lean') throw ApiError.conflict('Forking is unavailable in lean sessions')
   let body: { targetMessageId?: unknown; title?: unknown }
   try {
     body = (await req.json()) as { targetMessageId?: unknown; title?: unknown }
@@ -2018,12 +2020,9 @@ async function branchSession(req: Request, sessionId: string): Promise<Response>
     throw ApiError.badRequest('title must be a string')
   }
 
-  const launchInfo = await sessionService.getSessionLaunchInfo(sessionId)
   if (!launchInfo) {
     throw ApiError.notFound(`Session not found: ${sessionId}`)
   }
-
-  if (launchInfo.agentProfile === 'lean') throw ApiError.conflict('Forking is unavailable in lean sessions')
   const original = launchInfo.executionBinding
   const antigravity = original?.driverId === 'antigravity-acp'
     ? { original, child: inheritAntigravityBinding(sessionId, launchInfo) }

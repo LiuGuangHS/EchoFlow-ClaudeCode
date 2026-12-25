@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test'
-import { resolveSessionReferenceContext, runtimeReferenceContext, splitSessionReferenceContext } from './sessionReferenceContext.js'
+import { projectReferenceHistory, resolveSessionReferenceContext, runtimeReferenceContext, splitSessionReferenceContext } from './sessionReferenceContext.js'
 
 describe('session reference context', () => {
   it('resolves identifiers only and discards client-authored instructions', async () => {
@@ -36,6 +36,20 @@ describe('session reference context', () => {
 })
 
 describe('runtime session reference context', () => {
+  it('applies the remaining budget to assistant output and keeps surrogate pairs intact', async () => {
+    const projection = await projectReferenceHistory({
+      messages: [
+        { type: 'user', content: 'question' },
+        { type: 'assistant', content: '😀'.repeat(2_000) },
+      ],
+    }, { budgetChars: 600, maxOutputCharsPerItem: 2_000 })
+    const assistant = projection.messages.find(message => message.type === 'assistant')
+    expect(assistant).toBeDefined()
+    expect(assistant!.content.length).toBeLessThan(300)
+    expect(assistant!.content.endsWith('\uD83D')).toBe(false)
+    expect(JSON.stringify(projection.messages).length).toBeLessThanOrEqual(598)
+  })
+
   it('fails closed on an invalid envelope budget and never injects a nested reference request', async () => {
     const references = [{ sessionId: 'one' }]
     const nested = await resolveSessionReferenceContext('decision', [{ sessionId: 'private-reference' }], async () => true)

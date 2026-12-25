@@ -615,7 +615,7 @@ export class SessionCollaborationService {
     const result = await this.deps.sessions.list({ ...options, limit: Math.min(100, Math.max(1, options.limit ?? 30)), offset: Math.max(0, options.offset ?? 0) })
     options.signal?.throwIfAborted()
     if (!scope) return result
-    const allowed = await this.accessibleSessionIds(scope)
+    const allowed = await this.readableSessionIds(scope)
     const page = result as { sessions?: Array<Record<string, unknown>>; total?: number; hasMore?: boolean }
     const sessions = (page.sessions ?? []).filter(session => allowed.has(String(session.sessionId ?? session.id)))
     const listed = new Set(sessions.map(session => String(session.sessionId ?? session.id)))
@@ -630,12 +630,8 @@ export class SessionCollaborationService {
     return { ...page, sessions, total: sessions.length, hasMore: false }
   }
 
-  /**
-   * Sessions this caller may reach through the agent bridge: its own root group
-   * (delegated children and siblings), sessions the human explicitly referenced,
-   * and peers it already exchanged collaboration messages with.
-   */
-  private async accessibleSessionIds(scope: CollaborationCallerScope): Promise<Set<string>> {
+  // Check group membership and established peers again inside the serialized write.
+  private writableSessionIds(scope: CollaborationCallerScope): Set<string> {
     const caller = this.store.members[scope.callerSessionId]
     const root = caller?.rootSessionId ?? scope.callerSessionId
     const ids = new Set<string>(Object.values(this.store.members)
@@ -644,11 +640,15 @@ export class SessionCollaborationService {
       if (message.sourceSessionId === scope.callerSessionId) ids.add(message.targetSessionId)
       else if (message.targetSessionId === scope.callerSessionId) ids.add(message.sourceSessionId)
     }
-    if (this.deps.sessions.referencedSessionIds) {
-      for (const id of await Promise.resolve(this.deps.sessions.referencedSessionIds(scope.callerSessionId)).catch(() => [])) ids.add(id)
-    } else {
-      for (const id of await this.transcriptReferenceIds(scope.callerSessionId)) ids.add(id)
-    }
+    return ids
+  }
+
+  private async readableSessionIds(scope: CollaborationCallerScope): Promise<Set<string>> {
+    const ids = this.writableSessionIds(scope)
+    const references = this.deps.sessions.referencedSessionIds
+      ? await Promise.resolve(this.deps.sessions.referencedSessionIds(scope.callerSessionId)).catch(() => [])
+      : await this.transcriptReferenceIds(scope.callerSessionId)
+    for (const id of references) ids.add(id)
     return ids
   }
 
@@ -668,9 +668,13 @@ export class SessionCollaborationService {
     return [...ids]
   }
 
-  private async authorizeTarget(sessionId: string, scope?: CollaborationCallerScope): Promise<void> {
+  private async authorizeTarget(sessionId: string, scope?: CollaborationCallerScope, permission: 'read' | 'write' = 'read'): Promise<void> {
     if (!scope || sessionId === scope.callerSessionId) return
-    if ((await this.accessibleSessionIds(scope)).has(sessionId)) return
+    if (permission === 'write' && this.writableSessionIds(scope).has(sessionId)) return
+    if ((await this.readableSessionIds(scope)).has(sessionId)) {
+      if (permission === 'read') return
+      throw new ApiError(403, 'The referenced session is read-only; sending messages is not allowed', 'FORBIDDEN')
+    }
     throw new ApiError(403, 'Session outside the current collaboration scope', 'FORBIDDEN')
   }
 
@@ -837,9 +841,12 @@ export class SessionCollaborationService {
   async send(callerSessionId: string, targetSessionId: string, content: string, messageId?: string, scope?: CollaborationCallerScope): Promise<CollaborationMessage> {
     if (!content?.trim()) throw ApiError.badRequest('content is required')
     if (callerSessionId === targetSessionId) throw ApiError.badRequest('A session cannot send a message to itself')
-    await this.authorizeTarget(targetSessionId, scope)
+    await this.authorizeTarget(targetSessionId, scope, 'write')
     if (!await this.deps.sessions.exists(targetSessionId)) throw ApiError.notFound('Target session not found')
     const message = await this.mutate(() => {
+      if (scope && !this.writableSessionIds(scope).has(targetSessionId)) {
+        throw new ApiError(403, 'Session outside the current collaboration scope', 'FORBIDDEN')
+      }
       if (this.ensureMember(callerSessionId).stopped) throw ApiError.conflict('Caller session was stopped; new user input is required')
       this.ensureMember(targetSessionId)
       const message = this.append(callerSessionId, targetSessionId, content, 'message', messageId)
@@ -886,7 +893,7 @@ export class SessionCollaborationService {
     const noteTimeout = (snapshot: CollaborationSnapshot): CollaborationSnapshot => requestedTimeoutMs === clampedTimeoutMs ? snapshot : { ...snapshot, requestedTimeoutMs, timeoutMs: clampedTimeoutMs, guidance: [`Requested timeout of ${requestedTimeoutMs}ms was clamped to ${clampedTimeoutMs}ms.`, snapshot.guidance].filter(Boolean).join('\n\n') }
     const inputVersion = callerSessionId ? this.userInputs.get(callerSessionId) ?? 0 : 0
     // The agent bridge names its caller: waits never report on sessions outside its scope.
-    const allowed = scope ? await this.accessibleSessionIds(scope) : undefined
+    const allowed = scope ? await this.readableSessionIds(scope) : undefined
     if (allowed && sessionIds?.some(id => !allowed.has(id))) throw new ApiError(403, 'Session outside the current collaboration scope', 'FORBIDDEN')
     const current = await this.status(allowed && !sessionIds ? [...allowed] : sessionIds)
     if (sessionIds?.length && callerSessionId && this.deps.sessions.teamMemberIdentities) {
