@@ -1590,6 +1590,30 @@ fi
     expect(recoveryHelper).toContain('Run-SelfTest')
   })
 
+  test('Linux package managers upgrade the existing package despite the scoped npm name', () => {
+    const { build } = JSON.parse(readFileSync('desktop/package.json', 'utf8'))
+    const { configDir } = JSON.parse(readFileSync('brand/product.json', 'utf8'))
+    for (const target of ['deb', 'rpm']) {
+      expect(build[target]?.packageName).toBe(configDir)
+      expect(build[target].packageName).toMatch(/^[a-z0-9][a-z0-9+.-]+$/)
+    }
+  })
+
+  test('both Windows architectures and native Unix builds exercise the 0.7.7 upgrade', () => {
+    const build = parse(readReleaseWorkflow()).jobs.build
+    const steps = build.steps
+    const previous = steps.find((step: { id?: string }) => step.id === 'previous-installer')
+    expect(previous.if).toContain("steps.version.outputs.value == '0.8.0'")
+    expect(previous.run).toContain('scripts/quality-gate/package-smoke/previous.ts')
+    const windows = steps.find((step: { name?: string }) => step.name === 'Verify Windows installer execution')
+    expect(windows.run).toContain('-PreviousInstallerSha256')
+    expect(windows.run).toContain('-ExpectedInstallerSha256')
+    const unix = steps.find((step: { name?: string }) => step.name === 'Verify native Unix upgrade')
+    expect(unix.run).toContain('scripts/quality-gate/package-smoke/upgrade.ts')
+    expect(unix.run).toContain('xvfb-run')
+    expect(build.strategy.matrix.include.find((row: MatrixRow) => row.label === 'macOS-x64').platform).toMatch(/-intel$/)
+  })
+
   test('Windows build and release jobs execute helper and compiled-installer smoke tests', () => {
     const devWorkflow = readFileSync('.github/workflows/build-desktop-dev.yml', 'utf8')
     const releaseWorkflow = readFileSync('.github/workflows/release-desktop.yml', 'utf8')
