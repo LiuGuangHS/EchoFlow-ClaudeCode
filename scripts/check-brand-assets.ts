@@ -113,6 +113,21 @@ for (const [relative, size, background] of rasterAssets) {
   assert.deepEqual(actualPixels, expectedPixels, relative + ' differs from the canonical SVG rendering')
 }
 
+// Android masks a 108 dp layer. Keep the whole mark inside the central 66 dp circle.
+const foreground = sharp(path.join(root, 'mobile/assets/icon-foreground.png'))
+const { data: alpha, info } = await foreground.extractChannel('alpha').raw().toBuffer({ resolveWithObject: true })
+assert.equal(info.width, info.height)
+const center = info.width / 2
+const safeRadius = info.width * 33 / 108
+let outerRadius = 0
+for (let index = 0; index < alpha.length; index++) {
+  if (alpha[index] === 0) continue
+  const x = index % info.width + 0.5 - center
+  const y = Math.floor(index / info.width) + 0.5 - center
+  outerRadius = Math.max(outerRadius, Math.hypot(x, y))
+}
+assert.ok(outerRadius > 0 && outerRadius <= safeRadius, 'Android foreground is empty or exceeds the adaptive icon safe zone')
+
 const logoData = 'data:image/svg+xml;base64,' + source.toString('base64')
 for (const relative of ['docs/images/logo-horizontal.svg', 'docs/images/logo-horizontal-dark.svg']) {
   assert.ok((await readFile(path.join(root, relative), 'utf8')).includes(logoData), relative + ' does not embed the canonical SVG mark')

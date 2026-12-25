@@ -62,7 +62,6 @@ export const RETIRED_BRAND_TEST_ALLOWLIST: Readonly<Record<string, string>> = {
   "desktop/src/stores/sessionStore.test.ts": "Compatibility/migration regression fixture for legacy persisted state, paths, env, or ids.",
   "desktop/src/stores/settingsStore.test.ts": "Compatibility/migration regression fixture for legacy persisted state, paths, env, or ids.",
   "desktop/src/stores/uiStore.test.ts": "Compatibility/migration regression fixture for legacy persisted state, paths, env, or ids.",
-  "mobile/plugins/pushBuildConfig.test.ts": "Compatibility/migration regression fixture for legacy persisted state, paths, env, or ids.",
   "mobile/src/core/androidUpdate.test.ts": "Compatibility/migration regression fixture for legacy persisted state, paths, env, or ids.",
   "mobile/src/ui/home/homeModel.test.ts": "Compatibility/migration regression fixture for legacy persisted state, paths, env, or ids.",
   "mobile/src/ui/profile/profileModel.test.ts": "Compatibility/migration regression fixture for legacy persisted state, paths, env, or ids.",
