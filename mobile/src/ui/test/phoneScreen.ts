@@ -70,8 +70,8 @@ export function phoneScreen(scenario: string) {
     stub('./src/ui/DetentSheet', 'DetentSheet')
     mock.module('./src/ui/theme', () => ({ errorText: e => e.message }))
     mock.module('./src/ui/kit', () => ({
-      useColors: () => ({}), Sheet: 'Sheet', Button: 'Button', TextButton: 'TextButton', Spinner: 'Spinner',
-      InlineError: 'InlineError', Callout: 'Callout', Footnote: 'Footnote', Card: 'Card', Icon: 'Icon',
+      useColors: () => ({}), Input: 'TextInput', Sheet: 'Sheet', Button: 'Button', TextButton: 'TextButton', Spinner: 'Spinner',
+      InlineError: 'InlineError', Callout: 'Callout', Footnote: 'Footnote', Card: 'Card', Group: 'Group', Icon: 'Icon',
       Segmented: 'Segmented', Mono: 'Mono', goBack() {},
       CodeBlock: 'CodeBlock', InlineCode: 'InlineCode',
     }))

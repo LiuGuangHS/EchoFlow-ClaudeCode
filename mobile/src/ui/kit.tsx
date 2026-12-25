@@ -16,6 +16,7 @@ import {
   type TextInputProps,
   type TextProps,
   type TextStyle,
+  type ViewProps,
   type ViewStyle,
 } from 'react-native'
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
@@ -25,7 +26,7 @@ import { Text } from './Text'
 import { KeyboardViewport } from './KeyboardViewport'
 import { Icon, type IconName } from './icons'
 import { useTheme, type Colors } from './theme'
-import { monoFont, type } from './palette'
+import { monoFont, radius, type } from './palette'
 import type { DiffLine } from '../core/operations'
 import { simulatedPhoneChrome } from './webChrome'
 
@@ -159,9 +160,7 @@ export function NavBar({
               numberOfLines={1}
               style={{
                 maxWidth: '100%',
-                fontSize: 16,
-                lineHeight: 21,
-                fontWeight: '600',
+                ...type.headline,
                 color: colors.ink,
               }}
             >
@@ -172,7 +171,7 @@ export function NavBar({
             typeof subtitle === 'string' ? (
               <Text
                 numberOfLines={1}
-                style={{ maxWidth: '100%', fontSize: 12, lineHeight: 16, color: colors.ink3 }}
+                style={{ maxWidth: '100%', ...type.caption, color: colors.ink3 }}
               >
                 {subtitle}
               </Text>
@@ -229,8 +228,8 @@ export function NavBar({
           <TitleText
             numberOfLines={1}
             style={{
-              fontSize: subtitle ? (titleMono ? 15 : 16) : 17,
-              lineHeight: subtitle ? 21 : 22,
+              fontSize: subtitle ? (titleMono ? type.callout.fontSize : type.headline.fontSize) : type.nav.fontSize,
+              lineHeight: subtitle ? type.headline.lineHeight : type.nav.lineHeight,
               fontWeight: '600',
               color: colors.ink,
             }}
@@ -242,7 +241,7 @@ export function NavBar({
           typeof subtitle === 'string' ? (
             <Text
               numberOfLines={1}
-              style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}
+              style={{ ...type.caption, color: colors.ink3 }}
             >
               {subtitle}
             </Text>
@@ -270,6 +269,7 @@ export function FloatingButton({
   onPress,
   badge,
   active,
+  hitSlop = 4,
   disabled,
   children,
 }: {
@@ -279,6 +279,7 @@ export function FloatingButton({
   /** 右上角的小圆角标，数字或短文字；没有就不画。 */
   badge?: string | number
   active?: boolean
+  hitSlop?: number
   disabled?: boolean
   children?: React.ReactNode
 }) {
@@ -290,7 +291,7 @@ export function FloatingButton({
       accessibilityState={{ disabled, expanded: active }}
       disabled={disabled}
       onPress={onPress}
-      hitSlop={4}
+      hitSlop={hitSlop}
       style={({ pressed }) => ({
         width: 44,
         height: 44,
@@ -582,15 +583,13 @@ export function SectionHeader({
   )
 }
 
-export function Group({
-  children,
-  style,
-}: React.PropsWithChildren<{ style?: StyleProp<ViewStyle> }>) {
+export function Group({ children, style, ...props }: ViewProps) {
   const colors = useColors()
   return (
     <View
+      {...props}
       style={[
-        { backgroundColor: colors.card, borderRadius: 16, overflow: 'hidden' },
+        { backgroundColor: colors.card, borderRadius: radius.group, overflow: 'hidden' },
         style,
       ]}
     >
@@ -675,8 +674,8 @@ export function ListRow({
           <TitleText
             numberOfLines={1}
             style={{
-              fontSize: titleMono ? 14.5 : 16,
-              lineHeight: 21,
+              fontSize: titleMono ? 14.5 : type.body.fontSize,
+              lineHeight: type.body.lineHeight,
               color: destructive ? colors.err : (titleColor ?? colors.ink),
             }}
           >
@@ -751,7 +750,7 @@ export function Footnote({
   return (
     <Text
       style={[
-        { fontSize: 13, lineHeight: 19, color: colors.ink3, paddingHorizontal: 4, paddingTop: 8 },
+        { ...type.meta, color: colors.ink3, paddingHorizontal: 4, paddingTop: 8 },
         style,
       ]}
     >
@@ -770,12 +769,20 @@ export type ButtonVariant =
   | 'destructive'
   | 'plain'
 
+const buttonSizes = {
+  sm: { height: 34, paddingHorizontal: 12, borderRadius: 17, fontSize: type.sub.fontSize },
+  md: { height: 44, paddingHorizontal: 18, borderRadius: radius.inner, fontSize: type.callout.fontSize },
+  lg: { height: 50, paddingHorizontal: 18, borderRadius: radius.button, fontSize: type.body.fontSize },
+  xl: { height: 52, paddingHorizontal: 0, borderRadius: 16, fontSize: type.body.fontSize },
+} as const
+
 export function Button({
   title,
   onPress,
   variant = 'primary',
   size = 'md',
   icon,
+  iconSize,
   pill,
   disabled,
   busy,
@@ -786,8 +793,9 @@ export function Button({
   title: string
   onPress?(): void
   variant?: ButtonVariant
-  size?: 'sm' | 'md' | 'lg'
+  size?: keyof typeof buttonSizes
   icon?: IconName
+  iconSize?: number
   pill?: boolean
   disabled?: boolean
   busy?: boolean
@@ -796,7 +804,7 @@ export function Button({
   testID?: string
 }) {
   const colors = useColors()
-  const height = size === 'lg' ? 50 : size === 'sm' ? 34 : 44
+  const { height, paddingHorizontal, borderRadius, fontSize } = buttonSizes[size]
   const palette: Record<ButtonVariant, { bg: string; fg: string; ring?: string }> = {
     primary: { bg: colors.btn, fg: colors.btnInk },
     secondary: { bg: colors.fill, fg: colors.ink },
@@ -806,6 +814,7 @@ export function Button({
     plain: { bg: 'transparent', fg: colors.ink2 },
   }
   const tone = palette[variant]
+  const pressedOpacity = size === 'xl' && variant === 'primary' ? 0.8 : 0.7
   const inactive = disabled || busy
   return (
     <Pressable
@@ -818,8 +827,8 @@ export function Button({
       style={({ pressed }) => [
         {
           height,
-          paddingHorizontal: size === 'sm' ? 12 : 18,
-          borderRadius: pill ? height / 2 : size === 'sm' ? 17 : size === 'lg' ? 14 : 12,
+          paddingHorizontal,
+          borderRadius: pill ? height / 2 : borderRadius,
           backgroundColor:
             variant === 'primary' && inactive ? colors.fill : tone.bg,
           boxShadow: tone.ring ? `inset 0 0 0 1px ${tone.ring}` : undefined,
@@ -827,7 +836,7 @@ export function Button({
           alignItems: 'center',
           justifyContent: 'center',
           gap: 8,
-          opacity: pressed ? 0.7 : inactive && variant !== 'primary' ? 0.45 : 1,
+          opacity: pressed ? pressedOpacity : inactive && variant !== 'primary' ? 0.45 : 1,
         },
         style,
       ]}
@@ -840,21 +849,60 @@ export function Button({
       ) : icon ? (
         <Icon
           name={icon}
-          size={size === 'sm' ? 14 : 18}
+          size={iconSize ?? (size === 'sm' ? 14 : 18)}
           color={variant === 'primary' && inactive ? colors.ink3 : tone.fg}
           strokeWidth={2}
         />
       ) : null}
       <Text
-        numberOfLines={1}
+        numberOfLines={size === 'xl' ? undefined : 1}
         style={{
-          fontSize: size === 'lg' ? 16 : size === 'sm' ? 14 : 15,
+          fontSize,
           fontWeight: '600',
           color: variant === 'primary' && inactive ? colors.ink3 : tone.fg,
         }}
       >
         {title}
       </Text>
+    </Pressable>
+  )
+}
+
+/** 卡片底、红字的整行按钮（删除这个定时任务）。 */
+export function DangerRowButton({
+  title,
+  accessibilityLabel = title,
+  onPress,
+  disabled,
+  style,
+}: {
+  title: string
+  accessibilityLabel?: string
+  onPress(): void
+  disabled?: boolean
+  style?: StyleProp<ViewStyle>
+}) {
+  const colors = useColors()
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      style={({ pressed }) => [
+        {
+          minHeight: 50,
+          borderRadius: radius.button,
+          backgroundColor: pressed ? colors.fill : colors.card,
+          alignItems: 'center',
+          justifyContent: 'center',
+          opacity: disabled ? 0.45 : 1,
+        },
+        style,
+      ]}
+    >
+      <Text style={{ fontSize: type.body.fontSize, color: colors.err }}>{title}</Text>
     </Pressable>
   )
 }
@@ -869,6 +917,8 @@ export function IconButton({
   filled,
   disabled,
   strokeWidth,
+  style,
+  hitSlop = 4,
 }: {
   icon: IconName
   label: string
@@ -879,6 +929,8 @@ export function IconButton({
   filled?: boolean
   disabled?: boolean
   strokeWidth?: number
+  style?: StyleProp<ViewStyle>
+  hitSlop?: number
 }) {
   const colors = useColors()
   return (
@@ -887,17 +939,20 @@ export function IconButton({
       accessibilityLabel={label}
       accessibilityState={{ disabled }}
       disabled={disabled}
-      hitSlop={4}
+      hitSlop={hitSlop}
       onPress={onPress}
-      style={({ pressed }) => ({
-        width: size,
-        height: size,
-        borderRadius: size / 2,
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: filled ? colors.fill : 'transparent',
-        opacity: disabled ? 0.4 : pressed ? 0.5 : 1,
-      })}
+      style={({ pressed }) => [
+        {
+          width: size,
+          height: size,
+          borderRadius: size / 2,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: filled ? colors.fill : 'transparent',
+          opacity: disabled ? 0.4 : pressed ? 0.5 : 1,
+        },
+        style,
+      ]}
     >
       <Icon name={icon} size={iconSize} color={color ?? colors.ink} strokeWidth={strokeWidth} />
     </Pressable>
@@ -1158,7 +1213,7 @@ export function Checkbox({
       </View>
       <View style={{ flex: 1 }}>
         {typeof children === 'string' ? (
-          <Text style={{ fontSize: 14, lineHeight: 20, color: colors.ink2 }}>{children}</Text>
+          <Text style={{ ...type.sub, color: colors.ink2 }}>{children}</Text>
         ) : (
           children
         )}
@@ -1264,7 +1319,7 @@ export function OptionCard({
       </View>
       <View style={{ flex: 1, gap: 3 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <Text style={{ fontSize: 16, lineHeight: 22, fontWeight: '500', color: colors.ink }}>
+          <Text style={{ ...type.headline, fontWeight: '500', color: colors.ink }}>
             {title}
           </Text>
           {badge ? (
@@ -1285,7 +1340,7 @@ export function OptionCard({
           ) : null}
         </View>
         {description ? (
-          <Text style={{ fontSize: 13.5, lineHeight: 19, color: colors.ink2 }}>{description}</Text>
+          <Text style={{ ...type.sub, color: colors.ink2 }}>{description}</Text>
         ) : null}
       </View>
     </Pressable>
@@ -1328,7 +1383,7 @@ export function Callout({
         <Icon name={icon ?? (tone === 'info' ? 'info' : 'circle-alert')} size={16} color={scheme.fg} strokeWidth={2} />
       </View>
       {typeof children === 'string' ? (
-        <Text selectable style={{ flex: 1, fontSize: 13, lineHeight: 19, color: scheme.fg }}>
+        <Text selectable style={{ flex: 1, ...type.meta, color: scheme.fg }}>
           {children}
         </Text>
       ) : (
@@ -1366,7 +1421,7 @@ export function Toast({ text, top }: { text: string; top: number }) {
         }}
       >
         <Icon name="check" size={16} color={colors.btnInk} strokeWidth={2.6} />
-        <Text style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, fontWeight: '500', color: colors.btnInk }}>{text}</Text>
+        <Text style={{ flexShrink: 1, ...type.sub, fontWeight: '500', color: colors.btnInk }}>{text}</Text>
       </View>
     </View>
   )
@@ -1581,7 +1636,7 @@ export function CodeBlock({
       <Mono
         selectable
         numberOfLines={numberOfLines}
-        style={{ fontSize: 13.5, lineHeight: 20, color: colors.ink }}
+        style={{ ...type.sub, color: colors.ink }}
       >
         {prompt ? <Mono style={{ color: colors.ink3 }}>{prompt}</Mono> : null}
         {children}
@@ -1868,24 +1923,36 @@ export function TextButton({
   strong,
   disabled,
   color,
+  accessibilityLabel,
+  hitSlop = 8,
+  fontSize = type.body.fontSize,
+  style,
 }: {
   title: string
   onPress(): void
   strong?: boolean
   disabled?: boolean
   color?: string
+  accessibilityLabel?: string
+  hitSlop?: number
+  fontSize?: number
+  style?: StyleProp<ViewStyle>
 }) {
   const colors = useColors()
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
       accessibilityState={{ disabled }}
       disabled={disabled}
-      hitSlop={8}
+      hitSlop={hitSlop}
       onPress={onPress}
-      style={({ pressed }) => ({ height: 44, justifyContent: 'center', opacity: disabled ? 0.4 : pressed ? 0.5 : 1 })}
+      style={({ pressed }) => [
+        { height: 44, justifyContent: 'center', opacity: disabled ? 0.4 : pressed ? 0.5 : 1 },
+        style,
+      ]}
     >
-      <Text style={{ fontSize: 16, fontWeight: strong ? '600' : '400', color: color ?? (strong ? colors.ink : colors.ink2) }}>
+      <Text style={{ fontSize, fontWeight: strong ? '600' : '400', color: color ?? (strong ? colors.ink : colors.ink2) }}>
         {title}
       </Text>
     </Pressable>
@@ -2028,7 +2095,7 @@ export function Menu({
                 <View style={{ flex: 1, gap: 2 }}>
                   <Text style={{ fontSize: 16, color: item.destructive ? colors.err : colors.ink }}>{item.label}</Text>
                   {item.detail ? (
-                    <Text style={{ fontSize: 12.5, lineHeight: 17, color: colors.ink3 }}>{item.detail}</Text>
+                    <Text style={{ ...type.meta, color: colors.ink3 }}>{item.detail}</Text>
                   ) : null}
                 </View>
                 {item.value ? (
@@ -2051,17 +2118,49 @@ export function Menu({
 
 /* ───────────── 输入与空状态 ───────────── */
 
+export function Input({
+  style,
+  variant = 'filled',
+  ...props
+}: TextInputProps & { variant?: 'filled' | 'card' }) {
+  const colors = useColors()
+  return (
+    <TextInput
+      placeholderTextColor={colors.ink3}
+      {...props}
+      style={[
+        { color: colors.ink },
+        variant === 'card'
+          ? {
+              minHeight: props.multiline ? 132 : 50,
+              maxHeight: props.multiline ? 260 : undefined,
+              borderRadius: radius.button,
+              backgroundColor: colors.card,
+              paddingHorizontal: 14,
+              paddingVertical: props.multiline ? 12 : 0,
+              fontSize: type.body.fontSize,
+              lineHeight: props.multiline ? type.body.lineHeight : undefined,
+              textAlignVertical: props.multiline ? 'top' : 'center',
+            }
+          : { minHeight: 44, paddingHorizontal: 12, borderRadius: radius.inner, backgroundColor: colors.fill },
+        style,
+      ]}
+    />
+  )
+}
+
 /** 分组表单里的一行输入：左标签、右输入。 */
 export function FieldRow({
   label,
   trailing,
   mono,
+  compact,
   ...props
-}: TextInputProps & { label: string; trailing?: React.ReactNode; mono?: boolean }) {
+}: TextInputProps & { label: string; trailing?: React.ReactNode; mono?: boolean; compact?: boolean }) {
   const colors = useColors()
   return (
-    <View style={{ minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 14, paddingRight: trailing ? 8 : 14 }}>
-      <Text style={{ fontSize: 16, width: 72, color: colors.ink }}>{label}</Text>
+    <View style={{ minHeight: compact ? 50 : 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 14, paddingRight: trailing ? 8 : 14 }}>
+      <Text style={{ fontSize: 16, width: compact ? 64 : 72, color: colors.ink }}>{label}</Text>
       <TextInput
         accessibilityLabel={label}
         placeholderTextColor={colors.ink3}
@@ -2069,9 +2168,9 @@ export function FieldRow({
         autoCorrect={false}
         {...props}
         style={[
-          { flex: 1, minWidth: 0, fontSize: mono ? 15 : 16, color: colors.ink, paddingVertical: 12 },
+          { flex: 1, minWidth: 0, fontSize: mono || compact ? type.callout.fontSize : type.body.fontSize, color: colors.ink, paddingVertical: 12 },
           mono && { fontFamily: monoFont },
-          Platform.OS === 'web' && ({ outlineStyle: 'none' } as object),
+          !compact && Platform.OS === 'web' && ({ outlineStyle: 'none' } as object),
           props.style,
         ]}
       />
@@ -2080,51 +2179,91 @@ export function FieldRow({
   )
 }
 
+const searchSizes = {
+  default: { height: 40, icon: 17, target: 18, circle: 18, cross: 10, hitSlop: 8 },
+  outlined: { height: 44, icon: 18, target: 44, circle: 18, cross: 10, hitSlop: 0 },
+  floating: { height: 52, icon: 20, target: 36, circle: 20, cross: 11, hitSlop: 8 },
+} as const
+
 export function SearchField({
   value,
   onChangeText,
   placeholder,
+  accessibilityLabel = placeholder,
   autoFocus,
   onFocus,
+  onBlur,
   editable = true,
+  inputRef,
+  variant = 'default',
+  focused,
+  style,
 }: {
   value: string
   onChangeText(value: string): void
   placeholder: string
+  accessibilityLabel?: string
   autoFocus?: boolean
   onFocus?(): void
+  onBlur?(): void
   editable?: boolean
+  inputRef?: React.Ref<React.ComponentRef<typeof TextInput>>
+  variant?: keyof typeof searchSizes
+  focused?: boolean
+  style?: StyleProp<ViewStyle>
 }) {
   const colors = useColors()
+  const size = searchSizes[variant]
+  const floating = variant === 'floating'
+  const outlined = variant === 'outlined'
   return (
-    <View style={{ height: 40, borderRadius: 12, backgroundColor: colors.fill, flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 10 }}>
-      <Icon name="search" size={17} color={colors.ink3} strokeWidth={2} />
+    <View
+      style={[
+        {
+          height: size.height,
+          borderRadius: floating ? size.height / 2 : radius.inner,
+          backgroundColor: floating || (outlined && focused) ? colors.card : colors.fill,
+          flexDirection: 'row',
+          alignItems: 'center',
+          gap: floating ? 10 : 8,
+          paddingLeft: floating ? 18 : 12,
+          paddingRight: outlined ? 0 : floating ? 8 : 10,
+        },
+        outlined && { borderWidth: 1.5, borderColor: focused ? colors.run : 'transparent' },
+        style,
+      ]}
+    >
+      <Icon name="search" size={size.icon} color={colors.ink3} strokeWidth={2} />
       <TextInput
-        accessibilityLabel={placeholder}
+        ref={inputRef}
+        accessibilityLabel={accessibilityLabel}
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
         placeholderTextColor={colors.ink3}
         autoFocus={autoFocus}
         onFocus={onFocus}
+        onBlur={onBlur}
         editable={editable}
         autoCapitalize="none"
         autoCorrect={false}
         returnKeyType="search"
         style={[
-          { flex: 1, minWidth: 0, fontSize: 16, color: colors.ink, paddingVertical: 8 },
-          Platform.OS === 'web' && ({ outlineStyle: 'none' } as object),
+          { flex: 1, minWidth: 0, fontSize: type.body.fontSize, color: colors.ink, paddingVertical: floating ? 10 : 8 },
+          Platform.OS === 'web' && variant === 'default' && ({ outlineStyle: 'none' } as object),
         ]}
       />
       {value ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="清除搜索"
-          hitSlop={8}
+          hitSlop={size.hitSlop}
           onPress={() => onChangeText('')}
-          style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: colors.chevron, alignItems: 'center', justifyContent: 'center' }}
+          style={{ width: size.target, height: size.target, marginRight: outlined ? -4 : 0, alignItems: 'center', justifyContent: 'center' }}
         >
-          <Icon name="x" size={10} color="#FFFFFF" strokeWidth={3.5} />
+          <View style={{ width: size.circle, height: size.circle, borderRadius: size.circle / 2, backgroundColor: colors.chevron, alignItems: 'center', justifyContent: 'center' }}>
+            <Icon name="x" size={size.cross} color="#FFFFFF" strokeWidth={3.5} />
+          </View>
         </Pressable>
       ) : null}
     </View>
@@ -2152,7 +2291,7 @@ export function EmptyState({
       ) : null}
       <Text style={[type.headline, { color: colors.ink, textAlign: 'center' }]}>{title}</Text>
       {detail ? (
-        <Text style={{ fontSize: 14, lineHeight: 21, color: colors.ink3, textAlign: 'center' }}>{detail}</Text>
+        <Text style={{ ...type.sub, color: colors.ink3, textAlign: 'center' }}>{detail}</Text>
       ) : null}
       {action ? <View style={{ marginTop: 8, alignSelf: 'stretch' }}>{action}</View> : null}
     </View>

@@ -1,5 +1,3 @@
-import { Platform } from 'react-native'
-
 /**
  * 「值守」设计 token。颜色只表达状态：琥珀=等你、蓝=运行、绿=完成、红=出错；
  * 主按钮用墨色，品牌陶土色只出现在标识上。
@@ -105,11 +103,7 @@ export const dark: Palette = {
 }
 
 /** 正文用系统字体（SF Pro / PingFang / Roboto）；等宽只用于命令、路径、计时。 */
-export const monoFont = Platform.select({
-  ios: 'GeistMono',
-  android: 'GeistMono',
-  default: 'GeistMono',
-})
+export const monoFont = 'GeistMono'
 
 export const type = {
   largeTitle: { fontSize: 30, lineHeight: 36, fontWeight: '600', letterSpacing: -0.3 },
@@ -122,7 +116,9 @@ export const type = {
   sub: { fontSize: 14, lineHeight: 20 },
   meta: { fontSize: 13, lineHeight: 18 },
   caption: { fontSize: 12, lineHeight: 16 },
+  // 多行等宽输出比普通注释多留 2 点行距，方便逐行核对命令结果。
+  code: { fontSize: 12, lineHeight: 18 },
   section: { fontSize: 13, lineHeight: 18, fontWeight: '600' },
 } as const
 
-export const radius = { card: 18, group: 16, inner: 12, button: 14, sheet: 28 }
+export const radius = { card: 18, group: 16, compactGroup: 14, inner: 12, button: 14, sheet: 28 }
