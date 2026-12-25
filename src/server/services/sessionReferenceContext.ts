@@ -172,10 +172,11 @@ export async function projectReferenceHistory(
   }
   const firstKept = kept[0]
   const hasOlderInPage = firstKept !== undefined && source.messages.slice(0, firstKept.index).length > 0
-  const fragmentEnd = firstKept && firstKept.item.type !== 'tool_result' && firstKept.start > 0
-    ? firstKept.start : undefined
+  // An earlier question may have been kept for context ahead of a partial answer.
+  const fragment = kept.findLast(row => row.item.type !== 'tool_result' && row.start > 0)
+  const fragmentEnd = fragment?.start
   const olderEnd = firstKept === undefined ? undefined
-    : fragmentEnd !== undefined ? firstKept.index + 1
+    : fragment ? fragment.index + 1
     : hasOlderInPage ? firstKept.index : undefined
   return {
     messages: kept.map(entry => entry.item), truncated,

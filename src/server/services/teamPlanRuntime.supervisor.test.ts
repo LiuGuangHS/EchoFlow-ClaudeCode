@@ -1799,7 +1799,11 @@ test("a busy member's provider is not switched under it", async () => {
     const release = h.holdReplies()
     try {
       await messageMember(h, 'reader', 'team-lead', 'Review the runner')
-      await h.waitFor(async () => (await h.teamMember('reader'))?.isActive === true, 'busy turn')
+      const { memberControl } = await import('./teamRuntimeControl.js')
+      await h.waitFor(async () => {
+        const member = await h.teamMember('reader')
+        return member?.isActive === true && !memberControl(member).mailDelivery
+      }, 'busy turn after delivery acknowledgement')
       await expect(changeTeamMemberRuntime(h.teamName, `reader@${h.teamName}`, { providerId: other.id, modelId: 'other-model' })).rejects.toThrow('change its provider once it is idle')
       expect((await h.teamMember('reader'))?.model).toBe('cheap')
     } finally {
