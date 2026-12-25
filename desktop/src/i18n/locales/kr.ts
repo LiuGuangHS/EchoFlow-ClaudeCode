@@ -3332,6 +3332,7 @@ export const kr: Record<TranslationKey, string> = {
   'settings.themes.new': '새 테마',
   'settings.themes.base': '기본 색상',
   'settings.themes.saveApply': '저장 및 적용',
+  'settings.themes.redo': '다시 실행',
   'settings.themes.copy': '사본 저장',
   'settings.themes.restore': '기본 색상 복원',
   'settings.themes.export': '테마 내보내기',
