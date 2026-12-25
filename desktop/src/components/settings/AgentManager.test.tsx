@@ -870,6 +870,19 @@ describe('AgentManager', () => {
     expect(screen.queryByRole('button', { name: /Adjust the model/ })).toBeNull()
   })
 
+  it('localizes built-in agent labels and preserves user definitions with matching IDs', async () => {
+    const guide = makeBuiltInAgent({ agentType: 'claude-code-guide' })
+    const custom = makeAgent({ agentType: guide.agentType, description: 'Custom guide' })
+    const status = makeBuiltInAgent({ agentType: 'statusline-setup' })
+    const agents = [guide, status, custom]
+    await renderManager({ activeAgents: [custom, status], allAgents: agents })
+
+    expect(screen.getByText('CLI and API guide')).toBeInTheDocument()
+    expect(screen.getByText('Configures the CLI status line.')).toBeInTheDocument()
+    expect(screen.getByText('Custom guide')).toBeInTheDocument()
+    expect(screen.getByText(custom.agentType)).toBeInTheDocument()
+  })
+
   it('offers a built-in row model adjustment but never a delete', async () => {
     const builtIn = makeBuiltInAgent()
     await renderManager({ activeAgents: [builtIn], allAgents: [builtIn] })

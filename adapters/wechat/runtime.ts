@@ -611,8 +611,8 @@ async function routeUserMessage(message: WechatMessage): Promise<void> {
     await sendText(
       chatId,
       success
-        ? '配对成功！现在可以开始聊天了。\n\n发送消息即可与 Claude 对话。发送 /help 查看可用命令。'
-        : '未授权。请先在 Claude Code 桌面端完成微信扫码绑定，再生成 IM 配对码后发送给我。',
+        ? '配对成功！现在可以开始聊天了。\n\n发送消息即可与 AgentMates 对话。发送 /help 查看可用命令。'
+        : '未授权。请先在 EchoFlow AgentMates 桌面端完成微信扫码绑定，再生成 IM 配对码后发送给我。',
     )
     return
   }

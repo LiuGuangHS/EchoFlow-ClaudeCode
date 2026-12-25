@@ -4,7 +4,7 @@ import { authenticateCollaborationCaller, collaborationToolAction } from './sess
 import { handleSessionCollaborationApi } from './api/sessionCollaboration.js'
 import { handleScheduledTaskToolsApi } from './api/scheduledTaskTools.js'
 /**
- * Claude Code Desktop App — HTTP + WebSocket Server
+ * EchoFlow AgentMates Desktop App — HTTP + WebSocket Server
  *
  * 为桌面端 UI 提供 REST API 和 WebSocket 实时通信。
  * 读写与 CLI 完全相同的文件系统，确保 CLI/UI 数据互通。
@@ -966,7 +966,7 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
     )
   })
 
-  console.log(`[Server] Claude Code API server running at http://${host}:${serverPort}`)
+  console.log(`[Server] EchoFlow AgentMates API server running at http://${host}:${serverPort}`)
   return Object.assign(server, { runtimeHost })
 }
 

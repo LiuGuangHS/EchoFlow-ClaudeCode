@@ -222,11 +222,11 @@ describe('inbound admission', () => {
     await say('/help', { sender: stranger })
     await say('', { sender: stranger, type: 'image', content: { image_key: 'img_x' } })
     await say('WRONG1', { sender: stranger })
-    expect(notices()).toEqual(['🔒 未授权。请在 Claude Code 桌面端生成配对码后发送给我。', '🔒 未授权。请在 Claude Code 桌面端生成配对码后发送给我。'])
+    expect(notices()).toEqual(['🔒 未授权。请在 EchoFlow AgentMates 桌面端生成配对码后发送给我。', '🔒 未授权。请在 EchoFlow AgentMates 桌面端生成配对码后发送给我。'])
 
     sent = []
     await say('PAIR42', { sender: stranger })
-    expect(notices()).toEqual(['✅ 配对成功！现在可以开始聊天了。\n\n发送消息即可与 Claude 对话。'])
+    expect(notices()).toEqual(['✅ 配对成功！现在可以开始聊天了。\n\n发送消息即可与 AgentMates 对话。'])
 
     sent = []
     await say('/help', { sender: stranger })

@@ -1,6 +1,6 @@
 import { registerAdapterShutdown } from '../common/migration-lifecycle.js'
 /**
- * 企业微信 (Enterprise WeChat / WeCom) Adapter for Claude Code Desktop
+ * 企业微信 (Enterprise WeChat / WeCom) Adapter for EchoFlow AgentMates Desktop
  *
  * Uses the official 智能机器人 WebSocket channel (`@wecom/aibot-node-sdk`), so
  * no public callback URL is needed — the same shape as the Feishu adapter.
