@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useCallback } from 'react'
 import DOMPurify from 'dompurify'
 import mermaid from 'mermaid'
+import { Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
 import { Modal } from '@/components/ui/Modal'
-import { CopyButton } from '@/components/ui/CopyButton'
-import { CircleAlert, LoaderCircle, Maximize2, Minus, Network, Plus } from 'lucide-react'
+import { DetailCopyButton } from '@/components/chat/ChatDetailActions'
+import { CircleAlert, Maximize2, Minus, Network, Plus } from 'lucide-react'
 import { useUIStore } from '../../stores/uiStore'
 import { useTranslation } from '../../i18n'
 import { isDarkTheme, type ThemeMode } from '../../types/settings'
@@ -13,19 +14,6 @@ import { isDarkTheme, type ThemeMode } from '../../types/settings'
 type Props = {
   code: string
 }
-
-/**
- * `CopyButton` is styled by className rather than variants, so the chip it sits
- * beside — a `Button variant="ghost" size="sm"` with a hairline — is mirrored
- * here. Without this the two chips in the same row drift apart.
- */
-const COPY_CHIP_CLASS = [
-  'inline-flex h-6 items-center justify-center gap-1.5 rounded-[var(--radius-md)]',
-  'px-2 text-xs font-medium',
-  'text-[var(--color-text-secondary)] transition-colors',
-  'hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]',
-  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]',
-].join(' ')
 
 const MIN_PREVIEW_ZOOM = 0.05
 const MAX_PREVIEW_ZOOM = 3
@@ -675,8 +663,8 @@ export function MermaidRenderer({ code }: Props) {
   if (!svg) {
     return (
       <div className="my-4 flex items-center justify-center rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-container-low)] py-8">
-        <div className="flex items-center gap-2 text-xs text-[var(--color-text-tertiary)]">
-          <LoaderCircle size={14} strokeWidth={1.75} className="animate-spin" aria-hidden="true" />
+        <div role="status" className="flex items-center gap-2 text-xs text-[var(--color-text-tertiary)]">
+          <Spinner size={14} />
           {t('mermaid.rendering')}
         </div>
       </div>
@@ -701,7 +689,7 @@ export function MermaidRenderer({ code }: Props) {
             >
               {t('mermaid.preview')}
             </Button>
-            <CopyButton text={code} label={t('common.copy')} copiedLabel={t('common.copied')} className={COPY_CHIP_CLASS} />
+            <DetailCopyButton text={code} />
           </div>
         </div>
 
@@ -766,7 +754,7 @@ export function MermaidRenderer({ code }: Props) {
                   onClick={zoomIn}
                 />
               </div>
-              <CopyButton text={code} label={t('common.copy')} copiedLabel={t('common.copied')} className={COPY_CHIP_CLASS} />
+              <DetailCopyButton text={code} />
             </div>
           </div>
           <div

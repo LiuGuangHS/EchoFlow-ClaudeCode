@@ -171,6 +171,18 @@ describe('AssistantMessage file references', () => {
     },
   )
 
+  it('restores focus to the file link when Escape closes its menu', async () => {
+    render(<AssistantMessage sessionId="s1" content={'[open](docs/guide.md)'} />)
+    const link = screen.getByRole('link', { name: 'open' })
+    link.focus()
+    fireEvent.contextMenu(link)
+    const first = (await screen.findAllByRole('menuitem'))[0]!
+    await waitFor(() => expect(first).toHaveFocus())
+    fireEvent.keyDown(first, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(link).toHaveFocus()
+  })
+
   it('uses the same literal percent filename in a Markdown context menu', async () => {
     render(<AssistantMessage sessionId="s1" content={'[open](docs/literal%2520name.md:7)'} />)
     fireEvent.contextMenu(screen.getByRole('link', { name: 'open' }))

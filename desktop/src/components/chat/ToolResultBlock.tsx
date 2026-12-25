@@ -1,9 +1,10 @@
+import { DetailToggle } from '@/components/chat/ChatDetailActions'
 import { CodeViewer } from './CodeViewer'
-import { memo, useMemo, useState } from 'react'
+import { memo, useMemo } from 'react'
 import { CircleAlert, CircleCheck } from 'lucide-react'
 import { Badge } from '@/components/ui/Badge'
 import { useTranslation } from '../../i18n'
-import { getDisclosure, setDisclosure } from '../../lib/disclosureMemory'
+import { useToolDisclosure } from '@/components/chat/useToolDisclosure'
 import { extractToolResultImages } from '../../lib/toolResultContent'
 import { InlineImageGallery } from './InlineImageGallery'
 import { ToolResultImages } from './ToolResultImages'
@@ -23,8 +24,7 @@ type Props = {
  * are NOT grouped together by MessageList).
  */
 export const ToolResultBlock = memo(function ToolResultBlock({ content, isError, toolName, standalone = true, disclosureKey }: Props) {
-  const [localExpanded, setLocalExpanded] = useState(false)
-  const expanded = disclosureKey ? (getDisclosure(disclosureKey) ?? localExpanded) : localExpanded
+  const { expanded, toggleExpanded } = useToolDisclosure(disclosureKey)
   const t = useTranslation()
   const toolImages = useMemo(() => extractToolResultImages(content), [content])
 
@@ -42,11 +42,8 @@ export const ToolResultBlock = memo(function ToolResultBlock({ content, isError,
       <button
         type="button"
         data-chat-disclosure="true"
-        onClick={() => {
-        const next = !expanded
-        setLocalExpanded(next)
-        if (disclosureKey) setDisclosure(disclosureKey, next)
-      }}
+        aria-expanded={expanded}
+        onClick={toggleExpanded}
         className="flex min-h-9 w-full items-center gap-2 px-3 text-left text-[13px] transition-colors hover:bg-[var(--color-surface-hover)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]"
       >
         {isError ? (
@@ -78,7 +75,7 @@ export const ToolResultBlock = memo(function ToolResultBlock({ content, isError,
       {/* Content. A result that is only pictures has no text to preview. */}
       {!text && hasImages ? null : expanded ? (
         isError ? (
-          <div className="whitespace-pre-wrap break-words border-t border-[var(--color-border)] bg-[var(--color-error-container)] px-3 py-2.5 font-mono text-[12px] leading-[1.6] text-[var(--color-on-error-container)]">
+          <div className="whitespace-pre-wrap break-words border-t border-[var(--color-border)] bg-[var(--color-error-container)] px-3 py-2.5 font-mono text-xs leading-[1.6] text-[var(--color-on-error-container)]">
             {text}
           </div>
         ) : (
@@ -89,25 +86,16 @@ export const ToolResultBlock = memo(function ToolResultBlock({ content, isError,
           />
         )
       ) : (
-        <div className="border-t border-[var(--color-border)] bg-[var(--color-surface-container)] px-3 py-2 font-mono text-[12px] leading-[1.5] text-[var(--color-text-tertiary)]">
+        <div className="border-t border-[var(--color-border)] bg-[var(--color-surface-container)] px-3 py-2 font-mono text-xs leading-[1.6] text-[var(--color-text-tertiary)]">
           {preview}
           {hasMore ? '… (' + t('trace.truncatedShort') + ')' : ''}
         </div>
       )}
 
       {hasMore && (
-        <button
-          onClick={() => {
-            const next = !expanded
-            setLocalExpanded(next)
-            if (disclosureKey) setDisclosure(disclosureKey, next)
-          }}
-          type="button"
-          data-chat-disclosure="true"
-          className="flex h-7 w-full items-center justify-center border-t border-[var(--color-border)] text-[12px] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]"
-        >
+        <DetailToggle expanded={expanded} onToggle={toggleExpanded} transcriptDisclosure>
           {expanded ? t('tool.showLess') : t('tool.showMore', { count: text.length - preview.length })}
-        </button>
+        </DetailToggle>
       )}
     </div>
   )

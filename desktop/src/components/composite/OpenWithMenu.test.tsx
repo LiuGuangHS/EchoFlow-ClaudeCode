@@ -43,6 +43,24 @@ describe('OpenWithMenu', () => {
     expect(menuItems).toHaveLength(3)
   })
 
+  it('navigates the measured menu and dismisses once before restoring the opener', () => {
+    render(<button>Open</button>)
+    const trigger = screen.getByRole('button')
+    const onClose = vi.fn()
+    const view = render(<OpenWithMenu items={makeItems()} anchor={anchor} triggerEl={trigger} onClose={onClose} />)
+    const first = screen.getByRole('menuitem', { name: 'In-app browser' })
+    const last = screen.getByRole('menuitem', { name: 'Workspace preview' })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: 'End' })
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { key: 'ArrowDown' })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: 'Escape' })
+    expect(onClose).toHaveBeenCalledTimes(1)
+    view.unmount()
+    expect(trigger).toHaveFocus()
+  })
+
   it('clicking an item calls its onSelect and onClose', () => {
     const onClose = vi.fn()
     const onSelect1 = vi.fn()

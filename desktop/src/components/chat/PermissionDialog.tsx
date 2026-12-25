@@ -16,6 +16,7 @@ import { useProviderStore } from '../../stores/providerStore'
 import { useTranslation } from '../../i18n'
 import { Badge, StatusDot } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
+import { TextArea } from '@/components/ui/TextArea'
 import { ModelSelector } from '../controls/ModelSelector'
 import { resolveDefaultRuntimeSelection } from '../../lib/runtimeSelection'
 import type { RuntimeSelection } from '../../types/runtime'
@@ -375,12 +376,13 @@ function ExitPlanModePermissionDialog({
           requestedPermissionsTitle={t('permission.planRequestedPermissions')}
           emptyLabel={t('permission.planEmpty')}
         />
-        <textarea
+        <TextArea
+          aria-label={t('permission.planFeedbackPlaceholder')}
           value={feedback}
           onChange={(event) => setFeedback(event.target.value)}
           placeholder={t('permission.planFeedbackPlaceholder')}
           rows={3}
-          className="min-h-[72px] w-full resize-y rounded-[var(--radius-md)] border border-transparent bg-[var(--color-surface-container)] px-3 py-2.5 text-[13px] text-[var(--color-text-primary)] outline-none transition-colors placeholder:text-[var(--color-text-tertiary)] focus:border-[var(--color-outline)] focus:bg-[var(--color-surface-container-lowest)]"
+          className="min-h-[72px] resize-y"
         />
         <div className="flex items-center justify-between gap-3">
           <span className="shrink-0 text-xs text-[var(--color-text-tertiary)]">

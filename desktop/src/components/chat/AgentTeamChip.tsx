@@ -1,4 +1,5 @@
 import { Users, X } from 'lucide-react'
+import { IconButton } from '@/components/ui/IconButton'
 import { useTranslation } from '@/i18n'
 
 /**
@@ -15,14 +16,13 @@ export function AgentTeamChip({ onRemove, touch = false }: { onRemove?(): void, 
     >
       <Users size={12} strokeWidth={1.75} aria-hidden="true" />
       {t('chat.capabilities.teams')}
-      {onRemove ? <button
-        type="button"
+      {onRemove ? <IconButton
+        icon={<X size={12} strokeWidth={1.75} aria-hidden="true" />}
+        size={touch ? 'lg' : 'xs'}
+        label={t('chat.capabilities.teamRemove')}
+        showTooltip={false}
         onClick={onRemove}
-        aria-label={t('chat.capabilities.teamRemove')}
-        className={`inline-flex items-center justify-center rounded-[var(--radius-xs)] hover:bg-[var(--color-brand-soft-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${touch ? 'h-9 w-9' : 'h-6 w-6'}`}
-      >
-        <X size={12} strokeWidth={1.75} aria-hidden="true" />
-      </button> : null}
+      /> : null}
     </span>
   )
 }

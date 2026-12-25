@@ -97,9 +97,10 @@ describe('AskUserQuestion', () => {
   it('keeps a choice with its notes and lets the user finish those notes before moving', () => {
     const input = { questions: [{ question: 'How?', options: [{ label: 'A' }] }, { question: 'Why?' }] }
     render(<AskUserQuestion toolUseId="tool-1" input={input} />)
-    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'also B' } })
+    const answer = screen.getByRole('textbox', { name: 'Or type a custom response:' })
+    fireEvent.change(answer, { target: { value: 'also B' } })
     fireEvent.click(screen.getByRole('button', { name: 'A' }))
-    expect(screen.getByRole('textbox')).toHaveValue('also B')
+    expect(screen.getByRole('textbox', { name: 'Optional notes...' })).toHaveValue('also B')
     expect(screen.getByRole('button', { name: 'A' })).toHaveAttribute('aria-pressed', 'true')
     fireEvent.click(screen.getByRole('button', { name: /Next/ }))
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'proof' } })

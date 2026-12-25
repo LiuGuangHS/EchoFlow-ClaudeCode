@@ -64,6 +64,24 @@ describe('ReasoningEffortPopover', () => {
       .toEqual(['低', '中', '高', '极高', '最大'])
   })
 
+  it('focuses the slider once and flips below the anchor near the top edge', () => {
+    const { anchorRef } = renderPopover()
+    const slider = screen.getByRole('slider')
+    expect(slider).toHaveFocus()
+    const anchor = anchorRef.current!
+    const measure = vi.spyOn(anchor, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(400, 300, 40, 30))
+    fireEvent.resize(window)
+    const panel = screen.getByTestId('reasoning-effort-popover')
+    expect(panel).toHaveStyle({ bottom: `${window.innerHeight - 292}px`, left: '120px' })
+    anchor.focus()
+    measure.mockReturnValue(new DOMRect(400, 20, 40, 30))
+    fireEvent.scroll(window)
+    expect(panel).toHaveStyle({ top: '58px' })
+    expect(anchor).toHaveFocus()
+    measure.mockRestore()
+  })
+
   it('lifts only the selected segment, from tokens that survive the ink themes', () => {
     renderPopover()
 

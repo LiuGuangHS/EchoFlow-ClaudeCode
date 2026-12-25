@@ -1,3 +1,4 @@
+import { DetailToggle } from '@/components/chat/ChatDetailActions'
 import { useCallback, useId, useMemo, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { ChevronDown, ChevronRight, ChevronUp, Ellipsis, FileDiff, TriangleAlert, Undo2 } from 'lucide-react'
@@ -292,12 +293,10 @@ export function CurrentTurnChangeCard({
         </div>}
 
         {expanded && canCollapse && (
-          <button
-            type="button"
-            data-chat-disclosure="true"
-            aria-expanded={showAllFiles}
-            onClick={() => setShowAllFiles((current) => !current)}
-            className="flex h-8 w-full items-center justify-center gap-1 border-t border-[var(--color-border)] px-4 text-xs text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]"
+          <DetailToggle
+            expanded={showAllFiles}
+            onToggle={() => setShowAllFiles((current) => !current)}
+            transcriptDisclosure
           >
             {showAllFiles ? (
               <>
@@ -310,7 +309,7 @@ export function CurrentTurnChangeCard({
                 <ChevronDown size={14} strokeWidth={1.75} />
               </>
             )}
-          </button>
+          </DetailToggle>
         )}
 
       </div>

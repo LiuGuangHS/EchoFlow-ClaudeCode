@@ -2,7 +2,7 @@ import { MAX_PREVIEW_CHARS, previewHead } from './toolTextPreview'
 import { sanitizeShellOutput, stripAnsi } from '@/lib/shellOutput'
 import { SessionToolLinks, SESSION_TOOL_NAMES } from '@/components/chat/SessionToolLinks'
 import { memo, useMemo, useState, type ReactNode } from 'react'
-import { getDisclosure, setDisclosure } from '../../lib/disclosureMemory'
+import { useToolDisclosure } from '@/components/chat/useToolDisclosure'
 import {
   ChevronRight,
   Circle,
@@ -12,8 +12,6 @@ import {
   CircleStop,
   CircleX,
   ClipboardList,
-  Copy,
-  LoaderCircle,
 } from 'lucide-react'
 import { activitySegmentIcon } from './activityGroupModel'
 import { CodeViewer } from './CodeViewer'
@@ -31,9 +29,10 @@ import {
   type GrepResult,
   type TodoItem,
 } from './toolCallPresentation'
+import { Spinner } from '@/components/ui/Spinner'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
-import { CopyButton } from '@/components/ui/CopyButton'
+import { DetailCopyButton, DetailToggle } from '@/components/chat/ChatDetailActions'
 import { toolResultImagesFor } from '@/lib/toolResultContent'
 import { useTranslation } from '../../i18n'
 import type { TranslationKey } from '../../i18n'
@@ -175,13 +174,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ toolName, input, resu
   const isRow = chrome === 'row'
   const isExitPlanTool = isExitPlanModeTool(toolName)
   const isEnterPlanTool = isEnterPlanModeTool(toolName)
-  const [localExpanded, setLocalExpanded] = useState(defaultExpanded || isExitPlanTool)
-  const expanded = disclosureKey ? (getDisclosure(disclosureKey) ?? localExpanded) : localExpanded
-  const setExpanded = (next: boolean | ((value: boolean) => boolean)) => {
-    const resolved = typeof next === 'function' ? next(expanded) : next
-    setLocalExpanded(resolved)
-    if (disclosureKey) setDisclosure(disclosureKey, resolved)
-  }
+  const { expanded, toggleExpanded } = useToolDisclosure(disclosureKey, defaultExpanded || isExitPlanTool)
   const t = useTranslation()
   const obj = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
   const target = getToolTarget(toolName, obj)
@@ -281,7 +274,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ toolName, input, resu
         compact={compact}
         isPending={isPending}
         expanded={expanded}
-        onToggle={() => setExpanded((value) => !value)}
+        onToggle={toggleExpanded}
       />
     )
   }
@@ -323,11 +316,7 @@ export const ToolCallBlock = memo(function ToolCallBlock({ toolName, input, resu
         type="button"
         data-chat-disclosure="true"
         aria-expanded={expandable ? expanded : undefined}
-        onClick={() => {
-          if (expandable) {
-            setExpanded((value) => !value)
-          }
-        }}
+        onClick={expandable ? toggleExpanded : undefined}
         title={headTitle}
         className="flex min-w-0 flex-1 items-center gap-2 self-stretch text-left after:absolute after:inset-0 after:rounded-[var(--radius-sm)] after:content-[''] focus:outline-none focus-visible:after:shadow-[var(--shadow-focus-ring)]"
       >
@@ -471,14 +460,14 @@ export const ToolCallBlock = memo(function ToolCallBlock({ toolName, input, resu
 
 /** The row's node on the run's rail. */
 function ToolNode({ toolName, status }: { toolName: string; status: ToolRowStatus }) {
-  const Icon = status === 'running' ? LoaderCircle : activitySegmentIcon(toolName)
+  const Icon = activitySegmentIcon(toolName)
   return (
     <span
       aria-hidden="true"
       data-tool-node={status}
       className={`relative flex h-[22px] w-[22px] shrink-0 items-center justify-center rounded-full border ${NODE_TONE[status]}`}
     >
-      <Icon size={12} strokeWidth={2} className={status === 'running' ? 'animate-spin' : undefined} />
+      {status === 'running' ? <Spinner size={12} /> : <Icon size={12} strokeWidth={1.75} />}
     </span>
   )
 }
@@ -494,22 +483,14 @@ const NODE_TONE: Record<ToolRowStatus, string> = {
 
 /** A standalone card leads with a plain glyph; the node belongs to the rail. */
 function CardToolIcon({ toolName, status }: { toolName: string; status: ToolRowStatus }) {
-  const Icon = status === 'running' ? LoaderCircle : activitySegmentIcon(toolName)
+  if (status === 'running') return <Spinner size={14} className="text-[var(--color-info)]" />
+  const Icon = activitySegmentIcon(toolName)
   const tone = status === 'error'
     ? 'text-[var(--color-error)]'
-    : status === 'running'
-      ? 'text-[var(--color-info)]'
-      : status === 'waiting'
-        ? 'text-[var(--color-warning)]'
-        : 'text-[var(--color-text-tertiary)]'
-  return (
-    <Icon
-      size={14}
-      strokeWidth={1.75}
-      aria-hidden="true"
-      className={`shrink-0 ${tone} ${status === 'running' ? 'animate-spin' : ''}`}
-    />
-  )
+    : status === 'waiting'
+      ? 'text-[var(--color-warning)]'
+      : 'text-[var(--color-text-tertiary)]'
+  return <Icon size={14} strokeWidth={1.75} aria-hidden="true" className={`shrink-0 ${tone}`} />
 }
 
 /**
@@ -683,7 +664,7 @@ function EnterPlanModeToolCallBlock({
         </span>
         {isPending ? (
           <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-[var(--color-info)]">
-            <LoaderCircle size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+            <Spinner size={12} />
             {t('tool.preparingTool')}
           </span>
         ) : null}
@@ -752,7 +733,7 @@ function PlanToolCallBlock({
         ) : null}
         {isPending ? (
           <span className="inline-flex shrink-0 items-center gap-1 text-[12px] text-[var(--color-info)]">
-            <LoaderCircle size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+            <Spinner size={12} />
             {t('tool.preparingTool')}
           </span>
         ) : null}
@@ -782,21 +763,6 @@ function PlanToolCallBlock({
         </div>
       ) : null}
     </div>
-  )
-}
-
-/** The small "copy" action every detail block carries in its head. */
-function DetailCopyButton({ text, t }: { text: string; t?: Translate }) {
-  const label = t?.('common.copy') ?? 'Copy'
-  return (
-    <CopyButton
-      text={text}
-      label={label}
-      copiedLabel={t?.('common.copied') ?? 'Copied'}
-      displayLabel={<><Copy size={12} strokeWidth={2} aria-hidden="true" />{label}</>}
-      displayCopiedLabel={<><CircleCheck size={12} strokeWidth={2} aria-hidden="true" />{t?.('common.copied') ?? 'Copied'}</>}
-      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 text-[11px] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]"
-    />
   )
 }
 
@@ -971,7 +937,7 @@ function ShellTerminal({
           {durationSummary ? (
             <span className="font-mono text-[11px] tabular-nums text-[var(--color-text-tertiary)]">{durationSummary}</span>
           ) : null}
-          <DetailCopyButton text={output.full || command} t={t} />
+          <DetailCopyButton text={output.full || command} />
         </>
       )}
     >
@@ -1004,18 +970,13 @@ function ShellTerminal({
         )}
       </div>
       {showToggle ? (
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((value) => !value)}
-          className="flex h-7 w-full items-center justify-center border-t border-[var(--color-border)] text-[12px] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]"
-        >
+        <DetailToggle expanded={expanded} onToggle={() => setExpanded((value) => !value)}>
           {expanded
             ? t('tool.showLess')
             : output.hiddenLines
               ? t('tool.showMoreLines', { count: output.hiddenLines })
               : t('trace.truncatedShort') + ' · ' + t('tool.showMore', { count: output.full.length - output.visible.length })}
-        </button>
+        </DetailToggle>
       ) : null}
     </TerminalChrome>
   )
@@ -1275,7 +1236,7 @@ function renderResultOutput(
           className="overflow-hidden rounded-[var(--radius-md)] bg-[var(--color-error-container)]"
         >
           <DetailHead label={label} tone="error">
-            <DetailCopyButton text={text} t={t} />
+            <DetailCopyButton text={text} />
           </DetailHead>
           <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-[12px] leading-[1.6] text-[var(--color-on-error-container)]">
             {text}

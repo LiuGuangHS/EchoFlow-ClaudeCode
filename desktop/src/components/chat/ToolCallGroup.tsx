@@ -7,7 +7,6 @@ import {
   ChevronRight,
   CircleStop,
   CircleX,
-  LoaderCircle,
   Settings,
 } from 'lucide-react'
 import { ToolCallBlock, formatDuration, type ToolCallChrome } from './ToolCallBlock'
@@ -24,6 +23,7 @@ import { isImageGenerationToolName } from './imageGenerationTools'
 import { useAgentRunActivity } from './useAgentRunActivity'
 import { toolVerb } from './toolCallPresentation'
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer'
+import { Spinner } from '@/components/ui/Spinner'
 import { Badge, type Tone } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { IconButton } from '@/components/ui/IconButton'
@@ -583,7 +583,7 @@ function AgentStatusBadge({
   t: (key: TranslationKey, params?: Record<string, string | number>) => string
 }) {
   const icon = status === 'running' || status === 'starting'
-    ? <LoaderCircle size={11} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+    ? <Spinner size={11} />
     : status === 'done'
       ? <Check size={11} strokeWidth={2} aria-hidden="true" />
       : status === 'failed'
@@ -685,7 +685,6 @@ function AgentCallCard({
     typeof toolUseCount === 'number' ? t('agentStatus.toolUses', { count: toolUseCount }) : '',
     typeof elapsedMs === 'number' ? formatDuration(elapsedMs) : '',
   ].filter(Boolean).join(' · ')
-  const AvatarIcon = status === 'running' || status === 'starting' ? LoaderCircle : Bot
 
   return (
     <div data-agent-call-layout="row" data-agent-status={status}>
@@ -698,12 +697,11 @@ function AgentCallCard({
           aria-label={statusLabel}
           className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--radius-md)] ${AGENT_AVATAR_TONE[status]}`}
         >
-          <AvatarIcon
-            size={16}
-            strokeWidth={1.75}
-            aria-hidden="true"
-            className={status === 'running' || status === 'starting' ? 'animate-spin' : undefined}
-          />
+          {status === 'running' || status === 'starting' ? (
+            <Spinner size={16} />
+          ) : (
+            <Bot size={16} strokeWidth={1.75} aria-hidden="true" />
+          )}
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-baseline gap-2">

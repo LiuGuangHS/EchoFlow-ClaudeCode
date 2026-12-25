@@ -722,6 +722,20 @@ describe('PermissionModeSelector', () => {
     })
   })
 
+  it('supports keyboard navigation and returns focus on Escape without choosing a mode', () => {
+    render(<PermissionModeSelector />)
+    const trigger = screen.getByRole('button', { name: 'Ask permissions' })
+    fireEvent.click(trigger)
+    const items = screen.getAllByRole('menuitem')
+    expect(items[0]).toHaveFocus()
+    fireEvent.keyDown(items[0]!, { key: 'ArrowUp' })
+    const last = items[items.length - 1]!
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { key: 'Escape' })
+    expect(trigger).toHaveFocus()
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
   it('closes the permission menu when its trigger is clicked again', () => {
     render(<PermissionModeSelector />)
 

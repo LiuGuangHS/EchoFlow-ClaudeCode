@@ -18,6 +18,7 @@ vi.mock('../../api/filesystem', () => ({
 import { DirectoryPicker } from './DirectoryPicker'
 import { sessionsApi } from '../../api/sessions'
 import { filesystemApi } from '../../api/filesystem'
+import { invalidateRecentProjectsCache } from '@/lib/recentProjectsCache'
 import { browserHost } from '../../lib/desktopHost/browserHost'
 import {
   captureProjectDisplayNameHydrationRevision,
@@ -35,6 +36,7 @@ describe('DirectoryPicker', () => {
   })
 
   afterEach(() => {
+    invalidateRecentProjectsCache()
     act(() => {
       hydrateProjectDisplayNames({}, Number.MAX_SAFE_INTEGER)
     })
@@ -71,6 +73,65 @@ describe('DirectoryPicker', () => {
 
     expect(trigger).toHaveTextContent('Custom project')
     expect(trigger).toHaveAttribute('title', projectPath)
+  })
+
+  it('links the search to its active project and returns focus after clearing or selecting', async () => {
+    const projectPath = '/workspace/example'
+    vi.mocked(sessionsApi.getRecentProjects).mockResolvedValue({
+      projects: [{
+        projectPath, realPath: projectPath, projectName: 'example', repoName: 'example',
+        isGit: false, branch: null, modifiedAt: '', sessionCount: 1,
+      }],
+    })
+    const onChange = vi.fn()
+    render(<DirectoryPicker value="" onChange={onChange} />)
+    const trigger = screen.getByRole('button')
+    fireEvent.click(trigger)
+    const option = await screen.findByRole('option')
+    const search = screen.getByRole('combobox', { name: /搜索项目|Search projects/ })
+    await waitFor(() => expect(search).toHaveFocus())
+    expect(search).toHaveAttribute('aria-controls', screen.getByRole('listbox').id)
+    expect(search).toHaveAttribute('aria-activedescendant', option.id)
+
+    fireEvent.change(search, { target: { value: 'missing' } })
+    expect(search).not.toHaveAttribute('aria-activedescendant')
+    const clear = screen.getByRole('button', { name: /清除搜索|Clear search/ })
+    clear.focus()
+    fireEvent.click(clear)
+    expect(search).toHaveFocus()
+    expect(search).toHaveValue('')
+    fireEvent.keyDown(search, { key: 'Enter', isComposing: true })
+    expect(onChange).not.toHaveBeenCalled()
+    fireEvent.keyDown(search, { key: 'Enter' })
+    expect(onChange).toHaveBeenCalledWith(projectPath)
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('follows external scroll, skips list scrolling and releases the anchor on Escape', async () => {
+    vi.mocked(sessionsApi.getRecentProjects).mockResolvedValue({ projects: [] })
+    render(<DirectoryPicker value="/project" onChange={vi.fn()} />)
+    const trigger = screen.getByRole('button')
+    const measure = vi.spyOn(trigger, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(20, 20, 90, 30))
+    fireEvent.click(trigger)
+    const menu = await screen.findByTestId('directory-picker-menu')
+    expect(menu).toHaveStyle({ top: '54px' })
+    measure.mockClear()
+    fireEvent.scroll(screen.getByRole('listbox'))
+    expect(measure).not.toHaveBeenCalled()
+    measure.mockReturnValue(new DOMRect(20, window.innerHeight - 60, 90, 30))
+    fireEvent.scroll(window)
+    expect(menu).toHaveStyle({ bottom: '64px' })
+    expect(menu.style.top).toBe('')
+    const search = screen.getByRole('combobox')
+    search.focus()
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(trigger).toHaveFocus()
+    expect(menu).not.toBeInTheDocument()
+    measure.mockClear()
+    fireEvent.resize(window)
+    expect(measure).not.toHaveBeenCalled()
   })
 
   it('uses a custom display name for an exact recent project while selecting its real path', async () => {

@@ -120,6 +120,9 @@ describe('MobileApprovalDock', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Deny and tell Claude why' }))
     const field = screen.getByLabelText('Reason for denying')
+    expect(field).toHaveFocus()
+    fireEvent.change(field, { target: { value: '   ' } })
+    expect(screen.getByRole('button', { name: 'Deny with this reason' })).toBeDisabled()
     fireEvent.change(field, { target: { value: 'Run the tests first' } })
     fireEvent.click(screen.getByRole('button', { name: 'Deny with this reason' }))
 

@@ -1,7 +1,7 @@
 import ReactDiffViewer, { DiffMethod } from 'react-diff-viewer-continued'
 import { Highlight, type PrismTheme } from 'prism-react-renderer'
-import { CircleCheck, Copy, FileCode } from 'lucide-react'
-import { CopyButton } from '@/components/ui/CopyButton'
+import { FileCode } from 'lucide-react'
+import { DetailCopyButton } from '@/components/chat/ChatDetailActions'
 import { useTranslation } from '../../i18n'
 import { useUIStore } from '../../stores/uiStore'
 import { countDiffLines } from './toolCallPresentation'
@@ -162,13 +162,9 @@ export function DiffViewer({ filePath, oldString, newString }: Props) {
           <span className="text-[var(--color-diff-removed-text)]">−{deletions}</span>
         </span>
         <span className="flex-1" />
-        <CopyButton
+        <DetailCopyButton
           text={`--- ${filePath}\n+++ ${filePath}`}
           label={t('chat.copyPath')}
-          copiedLabel={t('common.copied')}
-          displayLabel={<><Copy size={12} strokeWidth={2} aria-hidden="true" />{t('chat.copyPath')}</>}
-          displayCopiedLabel={<><CircleCheck size={12} strokeWidth={2} aria-hidden="true" />{t('common.copied')}</>}
-          className="inline-flex h-6 shrink-0 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 text-[11px] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]"
         />
       </div>
 

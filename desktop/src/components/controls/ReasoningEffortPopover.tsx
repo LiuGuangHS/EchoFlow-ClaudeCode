@@ -1,8 +1,8 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 
 import { supportsClaudeFast, supportsClaudeXHigh, type FastModeStatus } from '../../../../src/shared/runtimeModes'
-import { useDismissable } from '@/hooks/useDismissable'
+import { usePickerPopover } from './usePickerPopover'
 import { useTranslation } from '../../i18n'
 import type { ReasoningEffortLevel } from '../../types/settings'
 import { COMPOSER_MENU_SECTION, COMPOSER_POPOVER } from '@/components/chat/composerMenuStyles'
@@ -27,16 +27,6 @@ type Props<T extends string> = {
   ariaLabel?: string
 }
 
-type PopoverPosition = {
-  bottom: number
-  left: number
-  width: number
-}
-
-const POPOVER_WIDTH = 320
-const VIEWPORT_MARGIN = 16
-const POPOVER_GAP = 8
-
 export function ReasoningEffortPopover<T extends string = ReasoningEffortLevel>({
   open,
   anchorRef,
@@ -60,57 +50,29 @@ export function ReasoningEffortPopover<T extends string = ReasoningEffortLevel>(
   const popoverRef = useRef<HTMLDivElement>(null)
   const sliderRef = useRef<HTMLDivElement>(null)
   const draggingRef = useRef(false)
-  const [position, setPosition] = useState<PopoverPosition | null>(null)
   const selectedIndex = value === null ? -1 : options.indexOf(value)
   const maxIndex = Math.max(0, options.length - 1)
-
-  useLayoutEffect(() => {
-    if (!open) {
-      setPosition(null)
-      return
-    }
-
-    const updatePosition = () => {
-      const rect = anchorRef.current?.getBoundingClientRect()
-      const viewportWidth = window.innerWidth || document.documentElement.clientWidth
-      const width = Math.min(POPOVER_WIDTH, viewportWidth - VIEWPORT_MARGIN * 2)
-      const anchorRight = rect?.right ?? viewportWidth - VIEWPORT_MARGIN
-      const anchorTop = rect?.top ?? window.innerHeight / 2
-      const left = Math.min(
-        Math.max(VIEWPORT_MARGIN, anchorRight - width),
-        Math.max(VIEWPORT_MARGIN, viewportWidth - width - VIEWPORT_MARGIN),
-      )
-      setPosition({
-        bottom: Math.max(VIEWPORT_MARGIN, window.innerHeight - anchorTop + POPOVER_GAP),
-        left,
-        width,
-      })
-    }
-
-    updatePosition()
-    window.addEventListener('resize', updatePosition)
-    window.addEventListener('scroll', updatePosition, true)
-    return () => {
-      window.removeEventListener('resize', updatePosition)
-      window.removeEventListener('scroll', updatePosition, true)
-    }
-  }, [anchorRef, open])
-
-  // Escape is taken during capture so it closes only this layer, never the
-  // dialog the popover can open inside, and focus returns to the anchor.
-  useDismissable({
-    open,
-    refs: [popoverRef],
+  const { position } = usePickerPopover({
+    open: open && options.length > 0,
     triggerRef: anchorRef,
-    onDismiss: (reason) => {
-      onClose()
-      if (reason === 'escape') anchorRef.current?.focus()
-    },
+    panelRef: popoverRef,
+    onClose,
+    align: 'end',
+    width: 320,
+    margin: 16,
+    gap: 8,
+    preferredHeight: 180,
+    preferAbove: true,
     capture: false,
-    stopEscapePropagation: true,
   })
 
-  if (!open || !position || options.length === 0) return null
+  const visible = open && !!position && options.length > 0
+  useLayoutEffect(() => {
+    if (visible) sliderRef.current?.focus({ preventScroll: true })
+    else draggingRef.current = false
+  }, [visible])
+
+  if (!visible) return null
 
   const selectFromClientX = (clientX: number) => {
     const rect = sliderRef.current?.getBoundingClientRect()
@@ -132,8 +94,7 @@ export function ReasoningEffortPopover<T extends string = ReasoningEffortLevel>(
       ref={popoverRef}
       data-testid="reasoning-effort-popover"
       className={`fixed z-[var(--z-popover)] ${COMPOSER_POPOVER}`}
-      style={{ bottom: position.bottom, left: position.left, width: position.width,
-        maxHeight: `calc(100dvh - ${position.bottom + VIEWPORT_MARGIN}px)`, overflowY: 'auto' }}
+      style={{ ...position, overflowY: 'auto' }}
     >
       <div data-testid="reasoning-effort-header" className={COMPOSER_MENU_SECTION}>
         <span data-testid="reasoning-effort-context-label">{label}</span>

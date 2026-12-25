@@ -1,4 +1,4 @@
-import { useState, useEffect, useId, useMemo, useRef, useCallback } from 'react'
+import { useState, useEffect, useId, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import {
   ArrowUp,
@@ -10,9 +10,8 @@ import {
   FolderOpen,
   FolderPlus,
   Plus,
-  Search,
 } from 'lucide-react'
-import { useDismissable } from '@/hooks/useDismissable'
+import { usePickerPopover } from '@/components/controls/usePickerPopover'
 import { sessionsApi, type RecentProject } from '../../api/sessions'
 import { filesystemApi } from '../../api/filesystem'
 import { useTranslation } from '../../i18n'
@@ -24,12 +23,12 @@ import {
 } from '../../stores/projectDisplayNameStore'
 import { getDesktopHost } from '../../lib/desktopHost'
 import { fuzzyFilter } from '../../lib/fuzzyScore'
-import { resolveVerticalPlacement } from '../../lib/verticalPlacement'
 import {
   getCachedRecentProjects,
   invalidateRecentProjectsCache,
   setCachedRecentProjects,
 } from '../../lib/recentProjectsCache'
+import { SearchField } from '@/components/ui/SearchField'
 import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -48,10 +47,6 @@ type DirEntry = { name: string; path: string; isDirectory: boolean }
 export type DirectoryPanelMode = 'recent' | 'browse'
 
 const DESKTOP_WORKTREE_MARKER = '/.claude/worktrees/'
-const DROPDOWN_WIDTH = 400
-const DROPDOWN_VIEWPORT_MARGIN = 12
-const DROPDOWN_HEIGHT = 380 // approximate max height
-const DROPDOWN_MIN_HEIGHT = 160
 
 function isDesktopRuntime() {
   return typeof window !== 'undefined' && getDesktopHost().isDesktop
@@ -188,7 +183,6 @@ export function RecentProjectsPanel({
   const [selectedIndex, setSelectedIndex] = useState(0)
   const searchRef = useRef<HTMLInputElement>(null)
   const itemRefs = useRef<(HTMLButtonElement | null)[]>([])
-  const searchInputId = useId()
   const listboxId = useId()
   const displayNameRevision = useProjectDisplayNameRevision()
 
@@ -251,26 +245,12 @@ export function RecentProjectsPanel({
 
   // Keep the keyboard-highlighted row visible while ArrowUp/Down move it.
   useEffect(() => {
-    itemRefs.current[selectedIndex]?.scrollIntoView({ block: 'nearest' })
+    itemRefs.current[selectedIndex]?.scrollIntoView?.({ block: 'nearest' })
   }, [selectedIndex])
 
-  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'ArrowDown') {
-      event.preventDefault()
-      setSelectedIndex((prev) => Math.min(prev + 1, Math.max(filteredProjects.length - 1, 0)))
-      return
-    }
-    if (event.key === 'ArrowUp') {
-      event.preventDefault()
-      setSelectedIndex((prev) => Math.max(prev - 1, 0))
-      return
-    }
-    if (event.key === 'Enter') {
-      event.preventDefault()
-      const candidate = filteredProjects[selectedIndex]
-      if (candidate) handleSelect(candidate.realPath)
-    }
-    // Escape intentionally falls through to the host's dismiss handler.
+  const navigateProjects = (direction: 'up' | 'down') => {
+    const delta = direction === 'down' ? 1 : -1
+    setSelectedIndex((index) => Math.max(0, Math.min(index + delta, filteredProjects.length - 1)))
   }
 
   const loadBrowseDir = async (path?: string) => {
@@ -313,27 +293,25 @@ export function RecentProjectsPanel({
     }
   }
 
-  const actionRowClassName = `flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2 text-left transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:bg-[var(--color-surface-hover)] focus-visible:outline-none ${
-    touch ? 'min-h-11 py-2' : 'min-h-8 py-1.5'
-  }`
-
   if (mode === 'browse') {
     return (
       <>
         <div className={`flex flex-wrap items-center gap-1 border-b border-[var(--color-border)] pb-1 ${touch ? 'px-3 pt-1' : 'px-1'}`}>
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
+            className={touch ? 'min-h-11' : 'min-h-7'}
+            icon={<ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />}
             onClick={() => setMode('recent')}
-            className="mr-1 inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
           >
-            <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />
             {t('dirPicker.recent')}
-          </button>
-          <button onClick={() => loadBrowseDir('/')} className="font-mono text-[11px] text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]">/</button>
+          </Button>
+          <button type="button" onClick={() => loadBrowseDir('/')} className="font-mono text-[11px] text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]">/</button>
           {browsePath.split('/').filter(Boolean).map((seg, i, arr) => (
             <span key={i} className="flex items-center gap-1">
               <span className="font-mono text-[11px] text-[var(--color-text-tertiary)]">/</span>
               <button
+                type="button"
                 onClick={() => loadBrowseDir('/' + arr.slice(0, i + 1).join('/'))}
                 className="font-mono text-[11px] text-[var(--color-text-accent)] hover:underline"
               >{seg}</button>
@@ -347,10 +325,16 @@ export function RecentProjectsPanel({
           ) : (
             <>
               {browseParent && browseParent !== browsePath && (
-                <button onClick={() => loadBrowseDir(browseParent)} className="flex min-h-[30px] w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left transition-colors hover:bg-[var(--color-surface-hover)]">
-                  <ArrowUp size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
-                  <span className="text-[13px] text-[var(--color-text-secondary)]">..</span>
-                </button>
+                <Button
+                  variant="ghost"
+                  size="base"
+                  block
+                  className={touch ? 'min-h-11' : undefined}
+                  icon={<ArrowUp size={14} strokeWidth={1.75} aria-hidden="true" />}
+                  onClick={() => loadBrowseDir(browseParent)}
+                >
+                  <span className="flex-1 text-left">..</span>
+                </Button>
               )}
               {browseEntries.length === 0 ? (
                 <EmptyState description={t('dirPicker.noSubdirs')} variant="plain" size="sm" />
@@ -393,26 +377,28 @@ export function RecentProjectsPanel({
           {t('dirPicker.recent')}
         </div>
       )}
-      {/* The menu-search row: a bare field over a hairline, not a boxed input
-          inside a box. */}
-      <div className={`mb-1 border-b border-[var(--color-border)] ${touch ? 'px-3' : ''}`}>
-        <div className="flex h-8 items-center gap-2 px-2">
-          <Search size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
-          <input
-            id={searchInputId}
-            ref={searchRef}
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={handleSearchKeyDown}
-            aria-controls={listboxId}
-            aria-activedescendant={filteredProjects[selectedIndex] ? `${listboxId}-option-${selectedIndex}` : undefined}
-            placeholder={t('dirPicker.searchProjects')}
-            autoComplete="off"
-            spellCheck={false}
-            className="min-w-0 flex-1 bg-transparent text-[13px] text-[var(--color-text-primary)] outline-none placeholder:text-[var(--color-text-tertiary)]"
-          />
-        </div>
-      </div>
+      <SearchField
+        ref={searchRef}
+        value={query}
+        onChange={setQuery}
+        label={t('dirPicker.searchProjects')}
+        placeholder={t('dirPicker.searchProjects')}
+        clearLabel={t('common.clearSearch')}
+        onClear={() => searchRef.current?.focus()}
+        size={touch ? 'xl' : 'md'}
+        containerClassName={touch ? 'mb-2 px-3' : 'mb-1 px-1'}
+        controlsId={listboxId}
+        activeDescendantId={filteredProjects[selectedIndex] ? `${listboxId}-option-${selectedIndex}` : undefined}
+        onNavigate={navigateProjects}
+        onKeyDown={(event) => {
+          if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          const candidate = filteredProjects[selectedIndex]
+          if (candidate) handleSelect(candidate.realPath)
+        }}
+        autoComplete="off"
+        spellCheck={false}
+      />
       <div
         id={listboxId}
         role="listbox"
@@ -445,22 +431,27 @@ export function RecentProjectsPanel({
           them as projects. */}
       <div className={`mt-1 border-t border-[var(--color-border)] pt-1 ${touch ? 'px-1.5 pb-1.5' : ''}`}>
         {onCreateProject && (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="base"
+            block
+            className={touch ? 'min-h-11' : undefined}
+            icon={<Plus size={16} strokeWidth={1.75} aria-hidden="true" />}
             onClick={onCreateProject}
-            className={actionRowClassName}
           >
-            <Plus size={16} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
-            <span className="text-[13px] text-[var(--color-text-primary)]">{t('sidebar.newProject')}</span>
-          </button>
+            <span className="flex-1 text-left">{t('sidebar.newProject')}</span>
+          </Button>
         )}
-        <button
+        <Button
+          variant="ghost"
+          size="base"
+          block
+          className={touch ? 'min-h-11' : undefined}
+          icon={<FolderPlus size={16} strokeWidth={1.75} aria-hidden="true" />}
           onClick={handleChooseFolder}
-          className={actionRowClassName}
         >
-          <FolderPlus size={16} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
-          <span className="text-[13px] text-[var(--color-text-primary)]">{t('dirPicker.chooseFolder')}</span>
-        </button>
+          <span className="flex-1 text-left">{t('dirPicker.chooseFolder')}</span>
+        </Button>
       </div>
     </>
   )
@@ -471,63 +462,25 @@ export function DirectoryPicker({ value, onChange, variant = 'chip', isGitProjec
   const [isOpen, setIsOpen] = useState(false)
   const [mode, setMode] = useState<DirectoryPanelMode>('recent')
   const [projects, setProjects] = useState<RecentProject[]>([])
-  const [dropdownPos, setDropdownPos] = useState<{ top: number; left: number; width: number; direction: 'up' | 'down'; maxHeight: number } | null>(null)
-  const ref = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
-  const isMobileBrowser = useMobileViewport() && !isDesktopRuntime()
-
   const dropdownRef = useRef<HTMLDivElement>(null)
-
-  const updateDropdownPos = useCallback(() => {
-    if (!triggerRef.current) return
-    const rect = triggerRef.current.getBoundingClientRect()
-    const { direction, edge, maxHeight } = resolveVerticalPlacement(rect, {
-      viewportHeight: window.innerHeight,
-      preferredHeight: DROPDOWN_HEIGHT,
-      gap: 4,
-      margin: DROPDOWN_VIEWPORT_MARGIN,
-      minHeight: DROPDOWN_MIN_HEIGHT,
-    })
-    const width = Math.min(DROPDOWN_WIDTH, Math.max(0, window.innerWidth - DROPDOWN_VIEWPORT_MARGIN * 2))
-    const maxLeft = Math.max(DROPDOWN_VIEWPORT_MARGIN, window.innerWidth - width - DROPDOWN_VIEWPORT_MARGIN)
-    const left = Math.min(Math.max(rect.left, DROPDOWN_VIEWPORT_MARGIN), maxLeft)
-    setDropdownPos({
-      top: edge,
-      left,
-      width,
-      direction,
-      maxHeight,
-    })
-  }, [])
-
-  const close = useCallback(() => setIsOpen(false), [])
-
-  // `ref` wraps the trigger, `dropdownRef` the portalled menu — both count as
-  // inside. `stopEscapePropagation` because this picker is used inside modals
-  // (AgentManager, McpSettings); without it one Escape would close the dialog
-  // along with the menu.
-  useDismissable({
+  const isMobileBrowser = useMobileViewport() && !isDesktopRuntime()
+  const { position, closePicker } = usePickerPopover({
     open: isOpen,
-    refs: [ref, dropdownRef],
-    onDismiss: close,
-    stopEscapePropagation: true,
+    sheet: isMobileBrowser,
+    triggerRef,
+    panelRef: dropdownRef,
+    onClose: () => setIsOpen(false),
+    align: 'start',
+    width: 400,
+    gap: 4,
+    margin: 12,
+    preferredHeight: 380,
   })
-
-  // Recalculate position on scroll/resize while open
-  useEffect(() => {
-    if (!isOpen) return
-    updateDropdownPos()
-    window.addEventListener('scroll', updateDropdownPos, true)
-    window.addEventListener('resize', updateDropdownPos)
-    return () => {
-      window.removeEventListener('scroll', updateDropdownPos, true)
-      window.removeEventListener('resize', updateDropdownPos)
-    }
-  }, [isOpen, updateDropdownPos])
 
   const handleSelect = (path: string) => {
     onChange(path)
-    setIsOpen(false)
+    closePicker()
     setMode('recent')
   }
 
@@ -537,33 +490,16 @@ export function DirectoryPicker({ value, onChange, variant = 'chip', isGitProjec
   const selectedDisplayName = useProjectDisplayName(selectedProjectKey)
   const isWorkbar = variant === 'workbar'
   const selectedLabel = selectedDisplayName || selectedProject?.repoName || selectedProject?.projectName || projectNameFromPath(value)
-  const showGitIcon = selectedProject?.isGit || isGitProject
-  // The workbar trigger is a form field (ProjectEditorModal's folder row), so it
-  // takes the geometry of the secondary button it alternates with there: h-9,
-  // 8px corner, a hairline that firms up on hover.
-  const workbarTriggerClassName = (isMobileBrowser ? 'min-h-11 ' : '') + 'group inline-flex h-9 min-w-0 items-center gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] px-3 text-sm font-medium leading-none text-[var(--color-text-primary)] transition-[background-color,color,border-color] duration-150 ease-out hover:border-[var(--color-outline)] hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface)] disabled:cursor-not-allowed disabled:opacity-50'
-  const triggerClassName = isWorkbar
-    ? 'max-w-full ' + workbarTriggerClassName
-    : 'inline-flex h-7 max-w-full items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface)] px-2 text-xs text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-outline)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]'
-  const emptyTriggerClassName = isWorkbar
-    ? workbarTriggerClassName
-    : 'inline-flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] px-1.5 text-xs text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]'
+  const ProjectIcon = selectedProject?.isGit || isGitProject ? FolderGit2 : Folder
+  const TriggerIcon = value ? ProjectIcon : FolderOpen
+  const triggerLabel = value ? selectedLabel : placeholder ?? t('dirPicker.selectProject')
+  const iconSize = isWorkbar ? 16 : 14
 
   const containerClassName = isWorkbar
     ? `relative min-w-0 ${isMobileBrowser ? 'flex-1' : 'max-w-[320px] shrink'}`
     : 'relative'
 
-  const dropdownClassName = 'flex flex-col overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1 shadow-[var(--shadow-dropdown)]'
-  const dropdownStyle = {
-    position: 'fixed' as const,
-    left: dropdownPos?.left,
-    width: dropdownPos?.width,
-    maxHeight: dropdownPos?.maxHeight,
-    ...(dropdownPos?.direction === 'down'
-      ? { top: dropdownPos.top }
-      : { bottom: window.innerHeight - (dropdownPos?.top ?? 0) }),
-    zIndex: 'var(--z-dropdown)',
-  }
+  const dropdownClassName = 'fixed z-[var(--z-dropdown)] flex flex-col overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1 shadow-[var(--shadow-dropdown)]'
   const dropdownTitle = mode === 'recent' ? t('dirPicker.recent') : t('dirPicker.chooseProjectFolder')
   const dropdownContent = (
     <RecentProjectsPanel
@@ -571,45 +507,34 @@ export function DirectoryPicker({ value, onChange, variant = 'chip', isGitProjec
       onSelect={handleSelect}
       touch={isMobileBrowser}
       showRecentHeading={!isMobileBrowser}
-      onBeforeNativeDialog={() => setIsOpen(false)}
+      onBeforeNativeDialog={closePicker}
       onModeChange={setMode}
       onProjectsChange={setProjects}
     />
   )
 
   return (
-    <div ref={ref} className={containerClassName}>
-      {/* Trigger — shows selected project chip or placeholder */}
-      {value ? (
-        <button
-          ref={triggerRef}
-          onClick={() => { setIsOpen(!isOpen); setMode('recent') }}
-          className={triggerClassName}
-          title={value}
-        >
-          {showGitIcon ? (
-            <FolderGit2 size={isWorkbar ? 16 : 14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
-          ) : (
-            <Folder size={isWorkbar ? 16 : 14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
-          )}
-          <span className="min-w-0 flex-1 truncate text-[var(--color-text-primary)]">
-            {selectedLabel}
-          </span>
-          <ChevronDown size={isWorkbar ? 16 : 14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
-        </button>
-      ) : (
-        <button
-          ref={triggerRef}
-          onClick={() => { setIsOpen(!isOpen); setMode('recent') }}
-          className={emptyTriggerClassName}
-          title={placeholder ?? t('dirPicker.selectProject')}
-        >
-          <FolderOpen size={isWorkbar ? 16 : 14} strokeWidth={1.75} aria-hidden="true" className="shrink-0" />
-          <span className="min-w-0 truncate">{placeholder ?? t('dirPicker.selectProject')}</span>
-        </button>
-      )}
+    <div className={containerClassName}>
+      <Button
+        ref={triggerRef}
+        variant={isWorkbar || value ? 'secondary' : 'ghost'}
+        size={isWorkbar ? 'md' : 'sm'}
+        aria-expanded={isOpen}
+        onClick={() => {
+          setIsOpen(!isOpen)
+          setMode('recent')
+        }}
+        className={`min-w-0 max-w-full ${isMobileBrowser ? 'min-h-11' : 'min-h-7'}`}
+        title={value || triggerLabel}
+        icon={<TriggerIcon size={iconSize} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />}
+      >
+        <span className="min-w-0 truncate">{triggerLabel}</span>
+        {value && (
+          <ChevronDown size={iconSize} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />
+        )}
+      </Button>
 
-      {isOpen && dropdownPos && (
+      {isOpen && (isMobileBrowser || position) && (
         isMobileBrowser ? (
           <MobileBottomSheet
             open={isOpen}
@@ -625,7 +550,7 @@ export function DirectoryPicker({ value, onChange, variant = 'chip', isGitProjec
             ref={dropdownRef}
             data-testid="directory-picker-menu"
             className={dropdownClassName}
-            style={dropdownStyle}
+            style={position ?? undefined}
           >
             {dropdownContent}
           </div>,

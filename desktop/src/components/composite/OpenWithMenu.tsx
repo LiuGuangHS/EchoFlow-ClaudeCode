@@ -1,7 +1,8 @@
 import { createPortal } from 'react-dom'
-import { Fragment, useCallback, useRef } from 'react'
+import { Fragment, useRef } from 'react'
 import { Globe, ExternalLink, FileText, Copy } from 'lucide-react'
 import { useAnchoredPosition } from '@/hooks/useAnchoredPosition'
+import { useMenuKeyboard } from '@/components/workbench/menuKeyboard'
 import { useDismissable } from '@/hooks/useDismissable'
 import { TargetIcon } from './TargetIcon'
 import type { OpenWithItem } from '../../lib/openWithItems'
@@ -14,6 +15,8 @@ type Props = {
   // user clicks the same trigger that opened this menu, the trigger's own
   // click handler is responsible for toggling — don't double-close here.
   triggerEl?: HTMLElement | null
+  /** Context-menu links restore focus but still dismiss on a normal click. */
+  returnFocusEl?: HTMLElement
 }
 
 function ItemIcon({ item }: { item: OpenWithItem }) {
@@ -24,9 +27,9 @@ function ItemIcon({ item }: { item: OpenWithItem }) {
   return <ExternalLink size={16} strokeWidth={1.75} />
 }
 
-export function OpenWithMenu({ items, anchor, onClose, triggerEl }: Props) {
+export function OpenWithMenu({ items, anchor, onClose, triggerEl, returnFocusEl }: Props) {
   const ref = useRef<HTMLDivElement>(null)
-  const { style: positionStyle } = useAnchoredPosition({
+  const { style: positionStyle, ready } = useAnchoredPosition({
     open: true,
     anchorRect: anchor,
     floatingRef: ref,
@@ -41,14 +44,22 @@ export function OpenWithMenu({ items, anchor, onClose, triggerEl }: Props) {
   // time, so mirroring it into a ref here is safe.
   const triggerRef = useRef<HTMLElement | null>(null)
   triggerRef.current = triggerEl ?? null
+  const focusRef = useRef<HTMLElement | null>(null)
+  focusRef.current = returnFocusEl ?? triggerEl ?? null
 
-  const dismiss = useCallback(() => onClose(), [onClose])
+  const onKeyDown = useMenuKeyboard({
+    open: ready,
+    menuRef: ref,
+    triggerRef: focusRef,
+    onClose,
+  })
 
   useDismissable({
     open: true,
     refs: [ref],
     triggerRef,
-    onDismiss: dismiss,
+    onDismiss: onClose,
+    stopEscapePropagation: true,
     // Kept on `mousedown` rather than the hook's `pointerdown` default: the
     // callers in `chat/` document this contract, so switching input events is
     // a separate change that has to land with them.
@@ -61,6 +72,7 @@ export function OpenWithMenu({ items, anchor, onClose, triggerEl }: Props) {
     <div
       ref={ref}
       role="menu"
+      onKeyDown={onKeyDown}
       className="min-w-[min(220px,calc(100vw-16px))] max-w-[min(300px,calc(100vw-16px))] overflow-y-auto overscroll-contain rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1 shadow-[var(--shadow-dropdown)]"
       style={{ ...positionStyle, zIndex: 'var(--z-dropdown)' }}
     >
@@ -72,6 +84,7 @@ export function OpenWithMenu({ items, anchor, onClose, triggerEl }: Props) {
           <button
             type="button"
             role="menuitem"
+            tabIndex={-1}
             onClick={() => { item.onSelect(); onClose() }}
             className="flex min-h-8 w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2 py-1.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:bg-[var(--color-surface-hover)] focus-visible:outline-none"
           >

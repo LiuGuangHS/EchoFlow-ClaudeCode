@@ -645,11 +645,8 @@ describe('ModelSelector', () => {
     })
 
     render(<ModelSelector runtimeKey="claude-login-session" />)
-    await act(async () => {
-      // 预检发现 Claude 已登录后，入口不再显示「配置」而是 Claude 模型名。
-      fireEvent.click(await screen.findByRole('button', { name: /Claude Official/ }))
-      await Promise.resolve()
-    })
+    const trigger = await screen.findByRole('button', { name: /Claude Official/ })
+    fireEvent.click(trigger)
 
     const dropdown = await screen.findByTestId('model-selector-dropdown')
     expect(within(dropdown).getByRole('button', { name: /Alpha/ })).toBeInTheDocument()
@@ -2002,6 +1999,56 @@ describe('ModelSelector', () => {
     expect(dropdown.textContent).not.toContain('Claude Official')
     expect(dropdown.textContent).not.toContain('ChatGPT Official')
     expect(dropdown.textContent).toContain('Provider A')
+  })
+
+  it('fits a narrow desktop window when neither side has the preferred height', async () => {
+    useSettingsStore.setState({ locale: 'en', availableModels: MODELS, currentModel: MODELS[0] })
+    vi.stubGlobal('innerWidth', 320)
+    vi.stubGlobal('innerHeight', 270)
+    try {
+      render(<ModelSelector value="alpha" onChange={vi.fn()} />)
+      const trigger = screen.getByRole('button', { name: /alpha/i })
+      vi.spyOn(trigger.parentElement!, 'getBoundingClientRect').mockReturnValue(new DOMRect(220, 145, 90, 30))
+      await clickByRole(/alpha/i)
+      expect(screen.getByTestId('model-selector-dropdown')).toHaveStyle({
+        left: '16px', width: '288px', bottom: '133px', maxHeight: '121px',
+      })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('repositions on resize and restores the model trigger only for keyboard dismissal or selection', async () => {
+    useSettingsStore.setState({ locale: 'en', availableModels: MODELS, currentModel: MODELS[0] })
+    const onChange = vi.fn()
+    render(<><ModelSelector value="alpha" onChange={onChange} /><button>Outside</button></>)
+    const trigger = screen.getByRole('button', { name: /alpha/i })
+    const anchor = vi.spyOn(trigger.parentElement!, 'getBoundingClientRect')
+      .mockReturnValue(new DOMRect(0, window.innerHeight - 50, 200, 30))
+    await clickByRole(/alpha/i)
+    const dropdown = screen.getByTestId('model-selector-dropdown')
+    expect(dropdown).toHaveStyle({ bottom: '58px', left: '16px' })
+    anchor.mockReturnValue(new DOMRect(200, 50, 200, 30))
+    fireEvent.resize(window)
+    expect(dropdown).toHaveStyle({ top: '88px', left: '40px' })
+    expect(dropdown.style.bottom).toBe('')
+    const search = screen.getByRole('searchbox')
+    expect(search).toHaveFocus()
+    fireEvent.keyDown(search, { key: 'Escape' })
+    expect(trigger).toHaveFocus()
+    expect(trigger).toHaveAttribute('aria-expanded', 'false')
+
+    await clickByRole(/alpha/i)
+    const outside = screen.getByRole('button', { name: 'Outside' })
+    outside.focus()
+    fireEvent.pointerDown(outside)
+    expect(outside).toHaveFocus()
+    expect(screen.queryByTestId('model-selector-dropdown')).not.toBeInTheDocument()
+
+    await clickByRole(/alpha/i)
+    await clickByRole(/beta/i)
+    expect(onChange).toHaveBeenCalledWith('beta')
+    expect(trigger).toHaveFocus()
   })
 
   it('portals the dropdown outside clipping containers and positions it below the trigger', async () => {

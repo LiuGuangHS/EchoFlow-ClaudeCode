@@ -2,7 +2,8 @@ import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useWorkbenchPreferences } from '@/stores/workbenchPreferences'
 import { getDisclosure, setDisclosure } from '../../lib/disclosureMemory'
 import { toolResultImagesFor, type ToolResultImageExtraction } from '@/lib/toolResultContent'
-import { Check, ChevronRight, CirclePause, CircleX, LoaderCircle } from 'lucide-react'
+import { Check, ChevronRight, CirclePause, CircleX } from 'lucide-react'
+import { Spinner } from '@/components/ui/Spinner'
 import { MobileBottomSheet } from '@/components/ui/MobileBottomSheet'
 import { ToolCallBlock, formatDuration } from './ToolCallBlock'
 import { ThinkingBlock } from './ThinkingBlock'
@@ -228,7 +229,7 @@ export const ActivityGroup = memo(function ActivityGroup({
             }`}
           >
             {awaitingCount > 0 ? <CirclePause size={12} strokeWidth={2} />
-              : showsProgress ? <LoaderCircle size={12} strokeWidth={2} className="animate-spin" />
+              : showsProgress ? <Spinner size={12} />
               : failedCount > 0 ? <CircleX size={12} strokeWidth={2} />
               : <Check size={12} strokeWidth={2} />}
           </span>
@@ -320,7 +321,7 @@ export const ActivityGroup = memo(function ActivityGroup({
             </span>
           ) : showsProgress ? (
             <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12px] text-[var(--color-info)]">
-              <LoaderCircle size={12} strokeWidth={2} className="animate-spin" aria-hidden="true" />
+              <Spinner size={12} />
               {t('agentStatus.running')}
             </span>
           ) : durationLabel ? (

@@ -61,7 +61,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const t = useTranslation()
   const workDir = useWorkspaceContentStore((s) => (sessionId ? s.statusBySession[sessionId]?.workDir : undefined))
 
-  const [openWith, setOpenWith] = useState<{ items: OpenWithItem[]; anchor: DOMRect } | null>(null)
+  const [openWith, setOpenWith] = useState<{ items: OpenWithItem[]; anchor: DOMRect; link: HTMLAnchorElement } | null>(null)
   const [viewer, setViewer] = useState<{ images: Array<{ src: string; name: string; path?: string }>; index: number } | null>(null)
 
   const handleLinkClick = useCallback(
@@ -92,11 +92,12 @@ export const AssistantMessage = memo(function AssistantMessage({
       if (!sessionId) return
       const target = event.target as HTMLElement | null
       const link = target?.closest<HTMLAnchorElement>('a[data-file-path], a[href]')
-      const href = fileRefFromElement(link) ?? link?.getAttribute('href')
+      if (!link) return
+      const href = fileRefFromElement(link) ?? link.getAttribute('href')
       if (!href) return
 
       event.preventDefault()
-      const anchor = link!.getBoundingClientRect()
+      const anchor = link.getBoundingClientRect()
       void (async () => {
         const items = await buildOpenWithMenuItemsForHref(resolveAssistantFileHref(href, content), {
           sessionId,
@@ -105,7 +106,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           // Every key it looks up is a valid TranslationKey, so this is safe.
           t: (key, vars) => t(key as TranslationKey, vars),
         })
-        if (items.length > 0) setOpenWith({ items, anchor })
+        if (items.length > 0 && link.isConnected) setOpenWith({ items, anchor, link })
       })()
     },
     [content, sessionId, t, workDir],
@@ -254,6 +255,7 @@ export const AssistantMessage = memo(function AssistantMessage({
           <OpenWithMenu
             items={openWith.items}
             anchor={openWith.anchor}
+            returnFocusEl={openWith.link}
             onClose={() => setOpenWith(null)}
           />
         )}

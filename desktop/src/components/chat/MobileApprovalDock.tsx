@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
 import { ArrowUp, ListChecks, MessageCircleQuestion, Shield } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { Button } from '@/components/ui/Button'
+import { Input } from '@/components/ui/Input'
 import { MobileBottomSheet } from '@/components/ui/MobileBottomSheet'
 import { listPendingPermissions, useChatStore, type PendingPermission } from '../../stores/chatStore'
 import { AskUserQuestion } from './AskUserQuestion'
@@ -153,13 +154,14 @@ export function MobileApprovalDock({ sessionId }: { sessionId: string }) {
           {reasonOpen ? (
             <form onSubmit={submitReason} className="flex items-center gap-2">
               <label htmlFor={reasonId} className="sr-only">{t('mobile.approval.reasonLabel')}</label>
-              <input
+              <Input
+                size="xl"
+                containerClassName="flex-1"
                 id={reasonId}
                 value={reason}
                 autoFocus
                 onChange={(event) => setReason(event.target.value)}
                 placeholder={t('mobile.approval.reasonPlaceholder')}
-                className="h-11 min-w-0 flex-1 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] px-3 text-[15px] text-[var(--color-text-primary)] outline-none focus:border-[var(--color-border-focus)]"
               />
               <Button
                 type="submit"

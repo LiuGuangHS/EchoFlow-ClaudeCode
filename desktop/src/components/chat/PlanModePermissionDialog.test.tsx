@@ -194,7 +194,10 @@ describe('plan mode permission UI', () => {
       />,
     )
 
-    fireEvent.change(screen.getByPlaceholderText('Tell Claude what to change'), {
+    const feedback = screen.getByPlaceholderText('Tell Claude what to change')
+    expect(feedback).toHaveAccessibleName('Tell Claude what to change')
+    expect(feedback).toHaveAttribute('rows', '3')
+    fireEvent.change(feedback, {
       target: { value: 'Add a rollback step before implementation.' },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Keep planning' }))

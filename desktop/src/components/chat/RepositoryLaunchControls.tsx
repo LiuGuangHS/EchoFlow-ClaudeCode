@@ -10,7 +10,6 @@ import {
   FolderGit2,
   GitBranch,
   GitFork,
-  Loader2,
   Plus,
   Search,
 } from 'lucide-react'
@@ -33,6 +32,7 @@ import { invalidateRecentProjectsCache } from '../../lib/recentProjectsCache'
 import { useDismissable } from '@/hooks/useDismissable'
 import { useMobileViewport } from '../../hooks/useMobileViewport'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
+import { Spinner } from '@/components/ui/Spinner'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { MobileBottomSheet } from '@/components/ui/MobileBottomSheet'
@@ -115,6 +115,13 @@ const MENU_MIN_HEIGHT = 160
  * newly selected branch is immediately visible in the pill.
  */
 type MenuView = 'directory' | 'root' | 'branch' | 'newBranch'
+
+const VIEW_TITLES = {
+  branch: 'repoLaunch.selectBranch',
+  newBranch: 'repoLaunch.newBranchTitle',
+  directory: 'dirPicker.directory',
+  root: 'repoLaunch.launchLocation',
+} as const
 
 /** Approximate heights, used only to decide whether the menu flips upward. */
 const VIEW_HEIGHTS: Record<MenuView, number> = {
@@ -767,12 +774,6 @@ export const RepositoryLaunchControls = forwardRef<RepositoryLaunchControlsHandl
     isMobileBrowser ? 'min-h-[56px] py-3' : 'min-h-8 py-1.5',
   ].join(' ')
 
-  // Both drill-downs head back the same way. The dropdown labels the crumb
-  // after the view you are in; the sheet, which has its own title bar, labels
-  // it after the view you are going to.
-  const dropdownBackClassName = 'inline-flex h-7 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]'
-  const sheetBackClassName = 'inline-flex items-center gap-1 self-start rounded-[var(--radius-sm)] px-2 py-1 text-xs font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)]'
-
   // The two modes are a single choice, so they read as radio cards rather than
   // a menu list: a hairline at rest, a 1.5px terracotta edge on a faint
   // terracotta wash once picked. Inset shadows rather than borders so the edge
@@ -1040,7 +1041,22 @@ export const RepositoryLaunchControls = forwardRef<RepositoryLaunchControlsHandl
    * view is a single directory row, so going "back" to it would land on the
    * empty shell this view exists to skip.
    */
-  const directoryBackLabel = isGitReady ? t('dirPicker.directory') : null
+  const canGoBack = view !== 'root' && (view !== 'directory' || isGitReady)
+  // The dropdown names the current view, the sheet names the destination.
+  const viewTitle = t(VIEW_TITLES[view])
+  const backButton = canGoBack ? (
+    <Button
+      variant="ghost"
+      size={isMobileBrowser ? 'base' : 'sm'}
+      className={isMobileBrowser ? 'self-start min-h-11' : 'min-h-7'}
+      icon={<ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />}
+      onClick={view === 'newBranch' ? leaveNewBranchView : () => setView('root')}
+    >
+      {isMobileBrowser
+        ? t(view === 'newBranch' ? 'repoLaunch.selectBranch' : 'repoLaunch.launchLocation')
+        : viewTitle}
+    </Button>
+  ) : undefined
 
   const pill = (
     <button
@@ -1095,7 +1111,7 @@ export const RepositoryLaunchControls = forwardRef<RepositoryLaunchControlsHandl
       )}
 
       {loading && workDir
-        ? <Loader2 size={14} aria-hidden="true" className="shrink-0 animate-spin text-[var(--color-text-tertiary)]" />
+        ? <Spinner size={14} className="text-[var(--color-text-tertiary)]" />
         : <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-text-tertiary)]" />}
     </button>
   )
@@ -1158,50 +1174,17 @@ export const RepositoryLaunchControls = forwardRef<RepositoryLaunchControlsHandl
           <MobileBottomSheet
             open={menuOpen}
             onClose={closeMenu}
-            title={
-              view === 'branch'
-                ? t('repoLaunch.selectBranch')
-                : view === 'newBranch'
-                  ? t('repoLaunch.newBranchTitle')
-                  : view === 'directory'
-                    ? t('dirPicker.directory')
-                    : t('repoLaunch.launchLocation')
-            }
+            title={viewTitle}
             closeLabel={t('tabs.close')}
             panelRef={menuRef}
             id={menuId}
             footer={view === 'branch' ? <div className="p-1.5">{branchCreateRow}</div> : undefined}
             headerExtra={view === 'branch' ? (
               <div className="flex flex-col gap-2">
-                <button
-                  type="button"
-                  onClick={() => setView('root')}
-                  className={sheetBackClassName}
-                >
-                  <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-                  {t('repoLaunch.launchLocation')}
-                </button>
+                {backButton}
                 {branchSearch}
               </div>
-            ) : view === 'newBranch' ? (
-              <button
-                type="button"
-                onClick={leaveNewBranchView}
-                className={sheetBackClassName}
-              >
-                <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-                {t('repoLaunch.selectBranch')}
-              </button>
-            ) : view === 'directory' && directoryBackLabel ? (
-              <button
-                type="button"
-                onClick={() => setView('root')}
-                className={sheetBackClassName}
-              >
-                <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-                {t('repoLaunch.launchLocation')}
-              </button>
-            ) : undefined}
+            ) : backButton}
           >
             {view === 'branch'
               ? branchList
@@ -1214,14 +1197,7 @@ export const RepositoryLaunchControls = forwardRef<RepositoryLaunchControlsHandl
             {view === 'branch' ? (
               <>
                 <div className="mb-1 border-b border-[var(--color-border)]">
-                  <button
-                    type="button"
-                    onClick={() => setView('root')}
-                    className={dropdownBackClassName}
-                  >
-                    <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-                    {t('repoLaunch.selectBranch')}
-                  </button>
+                  {backButton}
                   {branchSearch}
                 </div>
                 {branchList}
@@ -1232,29 +1208,15 @@ export const RepositoryLaunchControls = forwardRef<RepositoryLaunchControlsHandl
             ) : view === 'newBranch' ? (
               <>
                 <div className="border-b border-[var(--color-border)] pb-1">
-                  <button
-                    type="button"
-                    onClick={leaveNewBranchView}
-                    className={dropdownBackClassName}
-                  >
-                    <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-                    {t('repoLaunch.newBranchTitle')}
-                  </button>
+                  {backButton}
                 </div>
                 {newBranchForm}
               </>
             ) : view === 'directory' ? (
               <>
-                {directoryBackLabel && (
+                {backButton && (
                   <div className="border-b border-[var(--color-border)] pb-1">
-                    <button
-                      type="button"
-                      onClick={() => setView('root')}
-                      className={dropdownBackClassName}
-                    >
-                      <ChevronLeft size={14} strokeWidth={1.75} aria-hidden="true" />
-                      {directoryBackLabel}
-                    </button>
+                    {backButton}
                   </div>
                 )}
                 {directoryList}

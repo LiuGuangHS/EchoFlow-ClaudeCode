@@ -1,6 +1,6 @@
 import { supportsClaudeFast, supportsClaudeXHigh } from '../../../../src/shared/runtimeModes'
 import { MODEL_SLOTS, type ModelSlot } from '@/lib/providerModelContext'
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ArrowRight, Check, ChevronDown } from 'lucide-react'
 import {
@@ -24,7 +24,7 @@ import { useSettingsStore } from '../../stores/settingsStore'
 import type { MagpieModel, ModelMapping, SavedProvider } from '../../types/provider'
 import type { RuntimeSelection } from '../../types/runtime'
 import type { ModelInfo, ReasoningEffortLevel } from '../../types/settings'
-import { useDismissable } from '@/hooks/useDismissable'
+import { usePickerPopover } from './usePickerPopover'
 import { useMobileViewport } from '../../hooks/useMobileViewport'
 import { isDesktopRuntime } from '../../lib/desktopRuntime'
 import {
@@ -108,19 +108,6 @@ export type ModelSelectorHandle = {
   open: () => void
 }
 
-type DropdownPosition = {
-  top: number | undefined
-  bottom: number | undefined
-  left: number
-  width: number
-  maxHeight: number
-}
-
-const DROPDOWN_WIDTH = 360
-const DROPDOWN_GAP = 8
-const VIEWPORT_MARGIN = 16
-const DROPDOWN_MAX_HEIGHT = 420
-const DROPDOWN_MIN_HEIGHT = 180
 const PROVIDER_RETRY_DELAYS_MS = [1_000, 2_000, 4_000]
 function officialChoices(
   providerId: string | null,
@@ -401,12 +388,12 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
   const [open, setOpen] = useState(false)
   const [effortOpen, setEffortOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [dropdownPosition, setDropdownPosition] = useState<DropdownPosition | null>(null)
   const [providerRetryTick, setProviderRetryTick] = useState(0)
   const [providerRetryScheduled, setProviderRetryScheduled] = useState(false)
   const [providerLoadError, setProviderLoadError] = useState(false)
   const [oauthStatusCheckSettled, setOauthStatusCheckSettled] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const modelButtonRef = useRef<HTMLButtonElement>(null)
   const effortButtonRef = useRef<HTMLButtonElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const mountedRef = useRef(true)
@@ -517,69 +504,24 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     fetchOpenAIOAuthStatus,
   ])
 
-  const closeSelector = useCallback(() => setOpen(false), [])
-
-  // `ref` is the trigger row; `dropdownRef` is the portalled panel (or the
-  // mobile sheet). `stopEscapePropagation` keeps one Escape from closing both
-  // this dropdown and a dialog it was opened inside.
-  useDismissable({
+  const { position: dropdownPosition, closePicker } = usePickerPopover({
     open,
-    refs: [ref, dropdownRef],
-    onDismiss: closeSelector,
-    stopEscapePropagation: true,
+    sheet: isMobileBrowser,
+    anchorRef: ref,
+    triggerRef: modelButtonRef,
+    panelRef: dropdownRef,
+    onClose: () => setOpen(false),
+    align: 'end',
+    width: 360,
+    margin: 16,
+    gap: 8,
+    preferredHeight: 180,
+    maxHeight: 420,
   })
-
-  const updateDropdownPosition = useCallback(() => {
-    const anchor = ref.current
-    if (!anchor) return
-
-    const rect = anchor.getBoundingClientRect()
-    const viewportWidth = window.innerWidth || document.documentElement.clientWidth
-    const viewportHeight = window.innerHeight || document.documentElement.clientHeight
-    const width = Math.min(DROPDOWN_WIDTH, Math.max(0, viewportWidth - VIEWPORT_MARGIN * 2))
-    const left = Math.min(
-      Math.max(VIEWPORT_MARGIN, rect.right - width),
-      Math.max(VIEWPORT_MARGIN, viewportWidth - width - VIEWPORT_MARGIN),
-    )
-    const spaceBelow = viewportHeight - rect.bottom - DROPDOWN_GAP - VIEWPORT_MARGIN
-    const spaceAbove = rect.top - DROPDOWN_GAP - VIEWPORT_MARGIN
-    const placeBelow = spaceBelow >= DROPDOWN_MIN_HEIGHT || spaceBelow >= spaceAbove
-    const availableHeight = Math.max(
-      DROPDOWN_MIN_HEIGHT,
-      placeBelow ? spaceBelow : spaceAbove,
-    )
-    const maxHeight = Math.min(DROPDOWN_MAX_HEIGHT, availableHeight)
-
-    setDropdownPosition({
-      top: placeBelow ? rect.bottom + DROPDOWN_GAP : undefined,
-      bottom: placeBelow ? undefined : (viewportHeight - rect.top + DROPDOWN_GAP),
-      left,
-      width,
-      maxHeight,
-    })
-  }, [])
-
-  useLayoutEffect(() => {
-    if (!open) {
-      setDropdownPosition(null)
-      return
-    }
-    updateDropdownPosition()
-  }, [open, updateDropdownPosition])
 
   useEffect(() => {
     if (!open && searchQuery) setSearchQuery('')
   }, [open, searchQuery])
-
-  useEffect(() => {
-    if (!open) return
-    window.addEventListener('resize', updateDropdownPosition)
-    window.addEventListener('scroll', updateDropdownPosition, true)
-    return () => {
-      window.removeEventListener('resize', updateDropdownPosition)
-      window.removeEventListener('scroll', updateDropdownPosition, true)
-    }
-  }, [open, updateDropdownPosition])
 
   const roleLabels = useMemo(
     () => ({
@@ -925,7 +867,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
         useChatStore.getState().setSessionRuntime(runtimeKey, normalizedSelection)
       }
     }
-    setOpen(false)
+    closePicker()
   }
 
   const handleRuntimeEffortSelect = (level: ReasoningEffortLevel) => {
@@ -1009,6 +951,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                       activeRuntimeSelection.modelId === model.id
                     return (
                       <button
+                        type="button"
                         key={`${choice.providerId ?? 'official'}:${model.id}`}
                         onClick={() => {
                           const supportedEfforts = model.supportedReasoningEfforts
@@ -1102,6 +1045,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
               const isSelected = model.id === selectedModel?.id
               return (
                 <button
+                  type="button"
                   key={model.id}
                   onClick={() => {
                     if (isControlled) {
@@ -1109,7 +1053,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
                     } else {
                       void setModel(model.id)
                     }
-                    setOpen(false)
+                    closePicker()
                   }}
                   aria-current={isSelected || undefined}
                   className={`${COMPOSER_MENU_ITEM} ${isMobileBrowser ? 'min-h-[56px] py-3' : ''} ${isSelected ? COMPOSER_MENU_ITEM_ACTIVE : ''}`}
@@ -1145,7 +1089,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
     </>
   )
 
-  const dropdown = open && dropdownPosition
+  const dropdown = open && (isMobileBrowser || dropdownPosition)
     ? isMobileBrowser ? (
       <MobileBottomSheet
         open={open}
@@ -1165,13 +1109,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
         ref={dropdownRef}
         data-testid="model-selector-dropdown"
         className="fixed z-[var(--z-dropdown)] flex flex-col overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] shadow-[var(--shadow-dropdown)]"
-        style={{
-          top: dropdownPosition.top,
-          bottom: dropdownPosition.bottom,
-          left: dropdownPosition.left,
-          width: dropdownPosition.width,
-          maxHeight: dropdownPosition.maxHeight,
-        }}
+        style={dropdownPosition ?? undefined}
       >
         {dropdownContent}
       </div>,
@@ -1200,7 +1138,9 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
         } ${isMobileBrowser ? 'min-h-11' : ''} ${fluid ? 'w-full' : ''} ${disabled ? 'opacity-50' : ''}`}
       >
         <button
+          ref={modelButtonRef}
           type="button"
+          aria-expanded={open}
           onClick={() => {
             if (disabled) return
             if (open) {

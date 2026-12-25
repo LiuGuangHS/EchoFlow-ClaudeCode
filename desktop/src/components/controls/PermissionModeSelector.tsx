@@ -2,6 +2,7 @@ import { useSideChatStore } from '@/stores/sideChatStore'
 import { forwardRef, useState, useRef, useEffect, useCallback, useId, useImperativeHandle } from 'react'
 import DOMPurify from 'dompurify'
 import { Check, ChevronDown, CirclePlay, DraftingCompass, Folder, Gavel, ShieldCheck, Zap, type LucideIcon } from 'lucide-react'
+import { useMenuKeyboard } from '@/components/workbench/menuKeyboard'
 import { useDismissable } from '@/hooks/useDismissable'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useChatStore } from '../../stores/chatStore'
@@ -112,6 +113,7 @@ export const PermissionModeSelector = forwardRef<PermissionModeSelectorHandle, P
   const [autoConsentPending, setAutoConsentPending] = useState(false)
   const interactionTabIdRef = useRef<string | null>(null)
   const ref = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
 
   const PERMISSION_ITEMS: Array<{
@@ -208,6 +210,13 @@ export const PermissionModeSelector = forwardRef<PermissionModeSelectorHandle, P
 
   useImperativeHandle(handleRef, () => ({ open: openMenu }), [openMenu])
 
+  const onMenuKeyDown = useMenuKeyboard({
+    open: open && !isMobile,
+    menuRef,
+    triggerRef,
+    onClose: closeMenu,
+  })
+
   // `ref` wraps the trigger and the desktop popup; `menuRef` covers the sheet,
   // which portals out of it. `stopEscapePropagation` keeps one Escape from
   // closing both this menu and a dialog it was opened inside.
@@ -228,6 +237,8 @@ export const PermissionModeSelector = forwardRef<PermissionModeSelectorHandle, P
       {availableModes.map((item) => (
         <button
           key={item.value}
+          type="button"
+          tabIndex={isMobile ? undefined : -1}
           role="menuitem"
           onClick={() => {
             const actionTabId = sessionId ?? useTabStore.getState().activeTabId
@@ -293,6 +304,8 @@ export const PermissionModeSelector = forwardRef<PermissionModeSelectorHandle, P
     <div ref={ref} className="relative">
       {showTrigger ? (
       <button
+        type="button"
+        ref={triggerRef}
         onClick={() => {
           const actionTabId = sessionId ?? useTabStore.getState().activeTabId
           if (open) {
@@ -344,7 +357,7 @@ export const PermissionModeSelector = forwardRef<PermissionModeSelectorHandle, P
             </div>
           </MobileBottomSheet>
         ) : (
-          <div id={menuId} ref={menuRef} role="menu" className={`absolute ${menuAlignClass} ${menuPlacementClass} z-[var(--z-dropdown)] w-[340px] ${COMPOSER_POPOVER}`}>
+          <div id={menuId} ref={menuRef} role="menu" onKeyDown={onMenuKeyDown} className={`absolute ${menuAlignClass} ${menuPlacementClass} z-[var(--z-dropdown)] w-[340px] ${COMPOSER_POPOVER}`}>
             <div className={COMPOSER_MENU_SECTION}>
               {t('permMode.executionPermissions')}
             </div>

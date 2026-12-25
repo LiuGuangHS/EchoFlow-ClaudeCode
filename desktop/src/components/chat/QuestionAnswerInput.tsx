@@ -1,6 +1,7 @@
 import { useEffect, useId, useImperativeHandle, useRef, useState, type MutableRefObject } from 'react'
 import { ImagePlus } from 'lucide-react'
 import { IconButton } from '@/components/ui/IconButton'
+import { TextArea } from '@/components/ui/TextArea'
 import { VoiceInputButton } from '@/features/voiceInput/VoiceInputButton'
 import { VoiceRecordingBar } from '@/features/voiceInput/VoiceRecordingBar'
 import { useComposerDictation } from '@/features/voiceInput/useComposerDictation'
@@ -126,12 +127,12 @@ export function QuestionAnswerInput({
       {t(selected ? 'settings.providers.notesPlaceholder' : 'question.customResponse')}
     </label>
     {images.length > 0 && <AttachmentGallery attachments={images} variant="composer" onRemove={disabled ? undefined : onRemove} />}
-    <textarea id={id} ref={field} value={text} disabled={disabled} rows={3} wrap="soft"
+    <TextArea id={id} ref={field} value={text} disabled={disabled} rows={3} wrap="soft"
       onChange={event => onChange(event.target.value)}
       onCompositionStart={() => { composing.current = true }}
       onCompositionEnd={() => { composing.current = false }}
       placeholder={t('question.typePlaceholder')}
-      className="max-h-48 min-h-[72px] w-full resize-y rounded-[var(--radius-md)] border border-transparent bg-[var(--color-surface-container)] px-3 py-2.5 text-[13px] leading-relaxed text-[var(--color-text-primary)] transition-colors placeholder:text-[var(--color-text-tertiary)] focus:border-[var(--color-outline)] focus:bg-[var(--color-surface-container-lowest)] focus:outline-none"
+      className="max-h-48 min-h-[72px] resize-y"
     />
     <div className="flex min-w-0 items-center justify-end gap-1">
       {allowImages && <>
