@@ -15,7 +15,7 @@ import { sessionService } from '../services/sessionService.js'
 import { updateTraceCaptureSettings, traceCaptureService } from '../services/traceCaptureService.js'
 import { resetTerminalShellEnvironmentCacheForTests } from '../../utils/terminalShellEnvironment.js'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
-import { deleteEnvWithLegacy, legacyEnvName, readEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
+import { deleteEnvWithLegacy, currentEnvName, readEnvWithLegacy, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
 
 describe('ConversationService', () => {
   let tmpDir: string
@@ -445,7 +445,7 @@ describe('ConversationService', () => {
         })
         // Pass the host's real team defaults across a fresh process boundary,
         // without inheriting provider credentials or any user configuration.
-        for (const key of [legacyEnvName('AGENT_TEAMS_DEFAULT'), legacyEnvName('AGENT_TEAMS_ENABLED'), 'CLAUDE_CODE_ENABLE_TASKS']) {
+        for (const key of [currentEnvName('AGENT_TEAMS_DEFAULT'), currentEnvName('AGENT_TEAMS_ENABLED'), 'CLAUDE_CODE_ENABLE_TASKS']) {
           if (childEnv[key] !== undefined) probeEnv[key] = childEnv[key]
         }
         if (setting !== undefined) {

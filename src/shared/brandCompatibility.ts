@@ -242,6 +242,12 @@ export const LEGACY_CU_HELPER_IDENTIFIERS = {
   hostBundleId: 'com.claude-code-haha.desktop',
 } as const
 
+export const CURRENT_CU_HELPER_IDENTIFIERS = {
+  helperBundleId: 'com.echoflow.agentmates.computer-use',
+  sidecarSigningId: 'com.echoflow.agentmates.sidecar',
+  hostBundleId: 'com.echoflow.agentmates.desktop',
+} as const
+
 // Legacy compatibility only — scheduled for future removal.
 export const LEGACY_ANDROID_DUTY = {
   moduleName: 'CCHahaDuty',

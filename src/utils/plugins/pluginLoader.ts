@@ -110,6 +110,7 @@ import { validatePathWithinBase } from './pluginInstallationHelpers.js'
 import { calculatePluginVersion } from './pluginVersioning.js'
 import {
   type CommandMetadata,
+  isLocalPluginSource,
   PluginHooksSchema,
   PluginIdSchema,
   type PluginInstallationEntry,
@@ -2092,7 +2093,11 @@ async function loadPluginsFromMarketplaces({
         ? project.installations.get(pluginId)
         : installedPluginsData?.plugins[pluginId]?.[0]
       // A different project's cached installation is not an installed capability here.
-      if (project && !installEntry) return null
+      // Relative marketplace entries are already local files under the selected
+      // marketplace root, so an enabled setting can use them before a CLI install
+      // record exists. Remote plugins still require an installation entry for the
+      // project and never fall back to another project's cache.
+      if (project && !installEntry && !isLocalPluginSource(result.entry.source)) return null
       const enabled = isEnabledPluginSettingValue(enabledValue)
       return cacheOnly
         ? loadPluginFromMarketplaceEntryCacheOnly(
@@ -2150,7 +2155,7 @@ async function loadPluginFromMarketplaceEntryCacheOnly(
 ): Promise<LoadedPlugin | null> {
   let pluginPath: string
 
-  if (typeof entry.source === 'string') {
+  if (isLocalPluginSource(entry.source)) {
     // Local relative path — read from the marketplace source dir directly.
     // Skip copyPluginToVersionedCache; startup doesn't need a fresh copy.
     let marketplaceDir: string
@@ -2167,7 +2172,7 @@ async function loadPluginFromMarketplaceEntryCacheOnly(
       })
       return null
     }
-    pluginPath = join(marketplaceDir, entry.source)
+    pluginPath = validatePathWithinBase(marketplaceDir, entry.source)
     // finishLoadingPluginFromPath reads pluginPath — its error handling
     // surfaces ENOENT as a load failure, no need to pre-check here.
   } else {
@@ -2246,14 +2251,14 @@ async function loadPluginFromMarketplaceEntry(
   )
   let pluginPath: string
 
-  if (typeof entry.source === 'string') {
+  if (isLocalPluginSource(entry.source)) {
     // Relative path - resolve relative to marketplace install location
     const marketplaceDir = (
       await stat(marketplaceInstallLocation)
     ).isDirectory()
       ? marketplaceInstallLocation
       : join(marketplaceInstallLocation, '..')
-    const sourcePluginPath = join(marketplaceDir, entry.source)
+    const sourcePluginPath = validatePathWithinBase(marketplaceDir, entry.source)
 
     if (!(await pathExists(sourcePluginPath))) {
       const error = new Error(`Plugin path not found: ${sourcePluginPath}`)
