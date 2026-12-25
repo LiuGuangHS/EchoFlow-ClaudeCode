@@ -85,8 +85,10 @@ export type ProviderTextCompletionRequest = {
   timeoutMs?: number
   /** Overrides the per-attempt limit on direct and OpenAI calls. */
   attemptTimeoutMs?: number
-  /** Local trace owner. Auxiliary requests use an independent outbound session. */
+  /** Local trace owner used for trace capture and proxy routing. */
   sessionId?: string
+  /** Reuse the owning session ID in upstream gateway headers for routed auxiliary calls. */
+  forwardSessionId?: boolean
   /** Loaded from the user's settings when omitted. */
   networkSettings?: NetworkSettings
 }
@@ -277,7 +279,9 @@ export async function providerTextCompletion(
     const { provider } = request
     const officialResponses = isOpenAIOfficialProviderId(provider.id) || isGrokOfficialProviderId(provider.id)
     const usesLocalProxy = !officialResponses && savedProviderNeedsProxy(provider)
-    const outboundId = crypto.randomUUID()
+    const outboundId = request.forwardSessionId && request.sessionId
+      ? request.sessionId
+      : crypto.randomUUID()
     if (redactionState.enabled && !usesLocalProxy) {
       return failure('upstream', 'Local redaction is enabled; direct provider transport is unavailable')
     }
