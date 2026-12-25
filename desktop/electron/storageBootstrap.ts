@@ -5,6 +5,7 @@ import { Worker } from 'node:worker_threads'
 import { bindStorageRoot } from '../../src/utils/echoFlowConfigRoot'
 import { assertDesktopStorageControls, desktopStorageRelaunchArgs, discoverDesktopStorage, desktopStorageIdentity } from './services/desktopStorageStartup'
 import { installStdioWriteFailureGuards } from './services/stdioGuards'
+import { writeWindowSmokeSnapshot } from './services/windowSmoke'
 import { recordDesktopStorageLaunch } from './services/desktopStorageProvenance'
 
 installStdioWriteFailureGuards()
@@ -50,7 +51,13 @@ try {
 } catch (error) {
   // showErrorBox is safe before ready. Waiting for a dialog window here would
   // allow Chromium to initialize the unresolved default profile.
-  dialog.showErrorBox('数据目录不可用 / Data directory unavailable', error instanceof Error ? error.message : String(error))
+  const message = error instanceof Error ? error.message : String(error)
+  try {
+    writeWindowSmokeSnapshot(null, `storage-bootstrap: ${message}`)
+  } catch {
+    // A broken diagnostic path must not suppress the startup error dialog.
+  }
+  dialog.showErrorBox('数据目录不可用 / Data directory unavailable', message)
   app.exit(1)
   process.exit(1)
 }

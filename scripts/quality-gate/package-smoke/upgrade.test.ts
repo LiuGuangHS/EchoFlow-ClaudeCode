@@ -3,10 +3,18 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LEGACY_ENV_PREFIXES } from '../../../src/shared/brandCompatibility'
-import { checkReady, installDmg } from './upgrade'
+import { checkReady, hasLiveGroup, installDmg } from './upgrade'
 import { sha256File, upgradePackages } from './previous'
 
 const script = join(import.meta.dir, 'upgrade.ts')
+
+test('macOS shutdown distinguishes a reaped group from a surviving child and incomplete evidence', () => {
+  expect(hasLiveGroup(123, ' 123 Z+\n 777 S\n')).toBe(false)
+  expect(hasLiveGroup(123, ' 777 R\n')).toBe(false)
+  expect(hasLiveGroup(123, ' 123 Z\n 123 S+\n')).toBe(true)
+  expect(() => hasLiveGroup(123, '')).toThrow()
+  expect(() => hasLiveGroup(123, '123\n')).toThrow()
+})
 
 test('all six upgrade targets bind unique original digests and the correct candidate architecture', async () => {
   const digests = new Set<string>()
