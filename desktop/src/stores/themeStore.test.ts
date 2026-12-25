@@ -184,6 +184,33 @@ describe('theme store connection lifetime', () => {
     expect(read().draft).toBeNull()
   })
 
+  it('keeps the editor open on an empty undo, supports redo, and clears redo after a new edit', async () => {
+    await start()
+    read().edit('ocean')
+    const original = read().draft!
+    read().patch({ name: 'First' })
+    read().patch({ name: 'Second' })
+
+    read().undo()
+    expect(read().draft?.name).toBe('First')
+    read().undo()
+    expect(read().draft).toEqual(original)
+    read().undo()
+    expect(read().draft).toEqual(original)
+    expect(read().preview).toBe(true)
+
+    read().redo()
+    expect(read().draft?.name).toBe('First')
+    read().redo()
+    expect(read().draft?.name).toBe('Second')
+    read().undo()
+    expect(read().future).toHaveLength(1)
+    read().patch({ name: 'Third' })
+    expect(read().future).toHaveLength(0)
+    read().redo()
+    expect(read().draft?.name).toBe('Third')
+  })
+
   it('protects input while saving and rejects bad imports or low contrast before applying', async () => {
     await start()
     read().edit('ocean')
