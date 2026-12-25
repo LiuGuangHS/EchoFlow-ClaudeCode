@@ -7,6 +7,7 @@ import { enqueue } from '../chat-queue.js'
 import { formatImHelp, formatImStatus } from '../format.js'
 import { AdapterMigrationLifecycle, adapterMigrationLifecycle } from '../migration-lifecycle.js'
 import { FeishuMediaService } from '../../feishu/media.js'
+import type { RecentProject } from '../http-client.js'
 import { legacyEnvName } from '../../../src/shared/brandCompatibility'
 
 type Feishu = typeof import('../../feishu/runtime.js')
@@ -34,6 +35,7 @@ let chat = ''
 let sent: Sent[] = []
 let received: Array<{ sessionId: string; message: any }> = []
 let sdkRequest: ReturnType<typeof spyOn>
+let recentProjects: RecentProject[] = []
 // Lets a test make the card/text transport fail the way Feishu does without a real tenant.
 let createBehavior: ((data: any) => any) | undefined
 
@@ -60,10 +62,7 @@ beforeAll(async () => {
       }
       if (url.pathname === '/api/sessions/power-activity-lease') return Response.json({ ok: true })
       if (url.pathname === '/api/sessions/recent-projects') {
-        return Response.json({ projects: [{
-          projectName: 'Fixture', realPath: root, projectPath: 'fixture', isGit: false,
-          repoName: null, branch: null, modifiedAt: '2026-09-08', sessionCount: 1,
-        }] })
+        return Response.json({ projects: recentProjects })
       }
       if (url.pathname === '/api/sessions' && request.method === 'POST') {
         return Response.json({ sessionId: `new-${++sessionCount}` })
@@ -154,6 +153,10 @@ beforeEach(() => {
   chat = `chat-${++sequence}`
   sent = []
   received = []
+  recentProjects = [{
+    projectName: 'Fixture', realPath: root, projectPath: 'fixture', isGit: false,
+    repoName: null, branch: null, modifiedAt: '2026-09-08', sessionCount: 1,
+  }]
   createBehavior = undefined
   writeAdapterConfig()
   stubLark()
@@ -290,6 +293,37 @@ describe('commands', () => {
     createBehavior = entry => entry.msgType === 'interactive' ? { code: 0, data: {} } : undefined
     await say('项目列表')
     expect(notices()[0]).toContain(`1. **Fixture**\n   ${root}`)
+  })
+
+  test('/projects uses the shared safe fallback without echoing the default path when empty', async () => {
+    recentProjects = []
+
+    await say('/projects')
+
+    const [text] = notices()
+    expect(text).toContain('没有找到可访问的项目')
+    expect(text).toContain('已配置的默认工作目录')
+    expect(text).toContain('/new <项目绝对路径>')
+    expect(text).not.toContain(root)
+  })
+
+  test('/projects uses the shared scope notice without echoing an inaccessible path', async () => {
+    const outside = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'feishu-project-scope-')))
+    try {
+      recentProjects = [{
+        projectName: 'private', realPath: outside, projectPath: 'private', isGit: false,
+        repoName: null, branch: null, modifiedAt: '2026-09-08', sessionCount: 1,
+      }]
+
+      await say('/projects')
+
+      const [text] = notices()
+      expect(text).toContain('最近项目全部在当前 IM 访问范围外')
+      expect(text).toContain('allowedProjectRoots')
+      expect(text).not.toContain(outside)
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true })
+    }
   })
 })
 

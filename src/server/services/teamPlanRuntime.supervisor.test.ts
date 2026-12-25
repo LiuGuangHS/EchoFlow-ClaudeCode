@@ -1804,6 +1804,9 @@ test("a busy member's provider is not switched under it", async () => {
         const member = await h.teamMember('reader')
         return member?.isActive === true && !memberControl(member).mailDelivery
       }, 'busy turn after delivery acknowledgement')
+      // The team file is updated before the supervisor clears its in-memory acknowledgement.
+      const { migrationMaintenance } = await import('../migrationMaintenance.js')
+      await migrationMaintenance.drain()
       await expect(changeTeamMemberRuntime(h.teamName, `reader@${h.teamName}`, { providerId: other.id, modelId: 'other-model' })).rejects.toThrow('change its provider once it is idle')
       expect((await h.teamMember('reader'))?.model).toBe('cheap')
     } finally {
