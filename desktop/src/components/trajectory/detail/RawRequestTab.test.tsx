@@ -21,7 +21,7 @@ vi.mock('../../../api/sessions', () => ({
 
 import { RawRequestTab } from './RawRequestTab'
 import { clearTraceCallCache } from '../../../lib/trace/callCache'
-import { resetTraceSectionState } from './Section'
+import { resetTraceSectionState } from '@/components/trace/detail/Section'
 import { useSettingsStore } from '../../../stores/settingsStore'
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 9, 4, 10, 0, 0) + seconds * 1000).toISOString()
@@ -114,6 +114,9 @@ describe('RawRequestTab', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /System prompt/ }))
     expect(await screen.findByText('You are the harness system prompt.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Response/ }))
+    expect(screen.queryByText('Response from the model')).not.toBeInTheDocument()
+    expect(screen.getByTestId('trajectory-request-summary')).toHaveTextContent('HTTP 200')
     fireEvent.click(screen.getByRole('button', { name: /Tools/ }))
     const tools = screen.getByRole('button', { name: /Tools/ }).closest('section') ?? document.body
     expect(within(tools as HTMLElement).getByRole('button', { name: 'Bash' })).toBeInTheDocument()

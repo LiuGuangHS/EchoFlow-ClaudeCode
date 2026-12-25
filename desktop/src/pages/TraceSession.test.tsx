@@ -343,6 +343,10 @@ describe('TraceSession', () => {
     expect(detail.queryByText('You are helpful.')).not.toBeInTheDocument()
     fireEvent.click(detail.getByRole('button', { name: /^System prompt/ }))
     expect(detail.getByText('You are helpful.')).toBeInTheDocument()
+    expect(detail.queryByTestId('trajectory-request-summary')).not.toBeInTheDocument()
+    fireEvent.click(detail.getByRole('button', { name: /^Response/ }))
+    expect(detail.queryByText('Hi from the full record')).not.toBeInTheDocument()
+    expect(detail.getByText('You are helpful.')).toBeInTheDocument()
 
     // Header badge row carries the usage brief.
     expect(detail.getByText('1.2k → 847')).toBeInTheDocument()

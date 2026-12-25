@@ -3,6 +3,7 @@ import { subscribeConnection } from '../../api/connectionLifetime'
 import { trajectoryConnectionId } from '../../lib/trajectory/sharedRead'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { useTranslation } from '../../i18n'
+import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { LoadingState } from '@/components/ui/LoadingState'
@@ -334,14 +335,14 @@ function SessionTrajectory({ sessionId, visible, running, activityKey }: Props) 
         scrollRequest={scrollRequest}
         onRangeChange={setRange}
         header={hasOlder && (!earlierSnapshots || terms.length > 0) ? (
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             disabled={state.loadingOlder}
             onClick={() => void handleLoadOlder()}
-            className="rounded-[var(--radius-sm)] px-2 text-[12px] text-[var(--color-text-tertiary)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:opacity-60"
           >
             {state.loadingOlder ? t('common.loading') : t(terms.length ? 'trajectory.table.searchLoaded' : 'trajectory.table.loadOlder')}
-          </button>
+          </Button>
         ) : null}
       />
     )
@@ -386,28 +387,28 @@ function SessionTrajectory({ sessionId, visible, running, activityKey }: Props) 
         <div data-testid="trajectory-no-snapshots" className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--color-border)] px-3 py-1 text-[12px] text-[var(--color-text-secondary)]">
           <span>{t(agentId ? 'trajectory.subagent.breadcrumb' : 'trajectory.subagent.main')} · {t('trajectory.tab.prompt')}</span>
           {earlierSnapshots ? (
-            <button
-              type="button"
+            <Button
+              variant="link"
+              size="sm"
               disabled={state.loadingOlder}
               onClick={() => void handleLoadOlder()}
-              className="rounded-[var(--radius-sm)] px-1 text-[var(--color-text-accent)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:opacity-60"
             >
               {t(state.loadingOlder ? 'common.loading' : 'trajectory.table.loadOlder')}
-            </button>
+            </Button>
           ) : <span>{t('trajectory.detail.notLoaded')}</span>}
         </div>
       )}
       {currentTurn !== null && currentStats && !terms.length && (
         <div className="flex h-7 shrink-0 items-center gap-2 border-b border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-3 text-[12px] tabular-nums text-[var(--color-text-tertiary)]" data-testid="trajectory-turn-bar">
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
             onClick={() => handleToggleTurn(currentTurn)}
             aria-expanded={!collapsedTurns.has(currentTurn)}
-            className="inline-flex items-center gap-1 rounded-[var(--radius-sm)] px-1 font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
           >
-            {collapsedTurns.has(currentTurn) ? <ChevronRight size={12} strokeWidth={2} aria-hidden /> : <ChevronDown size={12} strokeWidth={2} aria-hidden />}
+            {collapsedTurns.has(currentTurn) ? <ChevronRight size={12} strokeWidth={1.75} aria-hidden /> : <ChevronDown size={12} strokeWidth={1.75} aria-hidden />}
             {turnLabel(currentTurn, t)}
-          </button>
+          </Button>
           <span>{t('trajectory.table.toolCount', { count: currentStats.tools })}</span>
           {currentStats.errors > 0 && <span className="text-[var(--color-error)]">{t('trajectory.table.errorCount', { count: currentStats.errors })}</span>}
           {currentStats.durationMs > 0 && <span>{t('trajectory.detail.approx', { value: formatDurationMs(currentStats.durationMs) })}</span>}

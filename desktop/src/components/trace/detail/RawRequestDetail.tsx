@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react'
 import { useTranslation } from '../../../i18n'
 import type { TraceBodySnapshot, TraceCallRecord } from '../../../types/trace'
 import { formatTraceJson } from '../../../lib/trace/formatters'
@@ -7,13 +7,14 @@ import { parseTraceRequestBody, parseTraceResponseBody } from '../../../lib/trac
 import { splitRequestMessages, type LocatedInjection } from '../../../lib/trace/semanticTimeline'
 import type { NormalizedMessage } from '../../../lib/trace/types'
 import { formatBytes } from '../../../lib/formatBytes'
-import { CodeViewer } from '../../chat/CodeViewer'
+import { TraceCode } from './TraceCode'
 import { Badge } from '@/components/ui/Badge'
 import { CopyButton } from '@/components/ui/CopyButton'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { Spinner } from '@/components/ui/Spinner'
-import { Section } from './Section'
-import { RequestSummary } from './RequestSummary'
+import { Section, useContinuousDetail } from './Section'
+import { Button } from '@/components/ui/Button'
+import type { ParsedResponse } from '@/lib/trace/requestParse'
 import { MessageBlocks } from './MessageBlocks'
 
 const MESSAGE_FOLD_THRESHOLD = 20
@@ -31,23 +32,28 @@ export function RawRequestDetail({
   call,
   revisionKey,
   at,
+  pending = call?.status === 'pending',
+  summary: Summary,
 }: {
   sessionId: string
   call: TraceCallRecord | null
   revisionKey?: string
   /** Record locator for calls outside the capture's indexed window. */
   at?: string
+  pending?: boolean
+  summary?: ComponentType<{ call: TraceCallRecord; response: ParsedResponse | null }>
 }) {
   const t = useTranslation()
   const callId = call?.id ?? null
-  const isTerminal = call?.status !== 'pending'
+  const continuous = useContinuousDetail()
+  const isTerminal = !pending
   const [detail, setDetail] = useState<TraceCallRecord | null>(null)
   const [fetchFailed, setFetchFailed] = useState(false)
   const fetchKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (!callId || !isTerminal) return
-    const key = `${sessionId}:${callId}:${revisionKey ?? 'legacy'}`
+    const key = JSON.stringify([sessionId, callId, revisionKey, at])
     // Ref guard keeps React StrictMode's double effect run from issuing a
     // second request; staleness is checked against the ref at resolve time.
     if (fetchKeyRef.current === key) return
@@ -112,7 +118,7 @@ export function RawRequestDetail({
         <NoticeBar text={t('trace.detail.legacyTruncated')} />
       ) : null}
 
-      <RequestSummary call={effectiveCall} response={parsed.response} />
+      {Summary && <Summary call={effectiveCall} response={parsed.response} />}
 
       <Section sectionKey="llm.response" title={t('trace.section.response')} defaultOpen>
         <ResponseContent
@@ -153,12 +159,13 @@ export function RawRequestDetail({
           actions={
             <CopyButton
               text={parsed.request.system}
+              label={t('common.copy')}
               copiedLabel={t('common.copied')}
               className="inline-flex h-[22px] items-center gap-1 rounded-[var(--radius-xs)] px-1.5 text-[11px] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]"
             />
           }
         >
-          <pre className="whitespace-pre-wrap break-words text-[13px] leading-[1.7] text-[var(--color-text-secondary)]">
+          <pre className={`whitespace-pre-wrap break-words text-[13px] leading-[1.7] text-[var(--color-text-secondary)] ${continuous ? '' : 'max-h-[400px] overflow-y-auto'}`}>
             {parsed.request.system}
           </pre>
         </Section>
@@ -285,13 +292,13 @@ function MessageList({ messages }: { messages: NormalizedMessage[] }) {
   return (
     <div className="flex flex-col gap-2.5">
       {head.map((message, index) => <MessageBlocks key={`head-${index}`} message={message} />)}
-      <button
-        type="button"
+      <Button
+        variant="secondary"
+        block
         onClick={() => setShowAll(true)}
-        className="rounded-[var(--radius-md)] border border-dashed border-[var(--color-border)] px-3 py-2 text-[12px] text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] active:scale-[0.98]"
       >
         {t('trace.detail.earlierMessages', { count: hiddenCount })}
-      </button>
+      </Button>
       {tail.map((message, index) => <MessageBlocks key={`tail-${index}`} message={message} />)}
     </div>
   )
@@ -309,6 +316,7 @@ const CONTEXT_KIND_LABEL = {
  * without opening anything.
  */
 function ContextInjectionList({ injections }: { injections: LocatedInjection[] }) {
+  const continuous = useContinuousDetail()
   const t = useTranslation()
   // Keyed by content, not position: a live session re-renders on every poll and
   // an index would then point at whichever injection landed in that slot.
@@ -337,7 +345,7 @@ function ContextInjectionList({ injections }: { injections: LocatedInjection[] }
               </span>
             </button>
             {open ? (
-              <pre className="whitespace-pre-wrap break-words border-t border-[var(--color-border)] px-2.5 py-2 text-[13px] leading-[1.7] text-[var(--color-text-secondary)]">
+              <pre className={`whitespace-pre-wrap break-words border-t border-[var(--color-border)] px-2.5 py-2 text-[13px] leading-[1.7] text-[var(--color-text-secondary)] ${continuous ? '' : 'max-h-[320px] overflow-y-auto'}`}>
                 {injection.text}
               </pre>
             ) : null}
@@ -376,7 +384,7 @@ function ToolDefinitions({ tools }: { tools: Array<{ name: string; description?:
           {active.description ? (
             <p className="mb-2 text-[13px] leading-[1.6] text-[var(--color-text-secondary)]">{active.description}</p>
           ) : null}
-          <CodeViewer code={formatTraceJson(active.schema ?? null)} language="json" maxLines={24} showLineNumbers wrapLongLines unboundedHeight />
+          <TraceCode code={formatTraceJson(active.schema ?? null)} language="json" maxLines={24} showLineNumbers />
         </div>
       ) : null}
     </div>
@@ -431,7 +439,7 @@ function RawBody({ title, body, maxLines }: { title: string; body: TraceBodySnap
         </span>
       </div>
       {code ? (
-        <CodeViewer code={code} language={body.contentType === 'json' ? 'json' : 'text'} maxLines={maxLines} showLineNumbers={body.contentType === 'json'} wrapLongLines unboundedHeight />
+        <TraceCode code={code} language={body.contentType === 'json' ? 'json' : 'text'} maxLines={maxLines} showLineNumbers={body.contentType === 'json'} />
       ) : (
         <EmptyState description={t('trace.noData')} variant="dashed" size="sm" />
       )}
@@ -443,14 +451,15 @@ function RawHeaders({ title, headers }: { title: string; headers: Record<string,
   return (
     <div>
       <div className="mb-1.5 text-[12px] font-semibold text-[var(--color-text-tertiary)]">{title}</div>
-      <CodeViewer code={formatTraceJson(headers)} language="json" maxLines={20} showLineNumbers wrapLongLines unboundedHeight />
+      <TraceCode code={formatTraceJson(headers)} language="json" maxLines={20} showLineNumbers />
     </div>
   )
 }
 
 function NoticeBar({ text }: { text: string }) {
+  const continuous = useContinuousDetail()
   return (
-    <div className="mb-3 rounded-[var(--radius-md)] bg-[var(--color-warning-container)] px-3.5 py-2 text-[12px] text-[var(--color-on-warning-container)]">
+    <div className={`rounded-[var(--radius-md)] bg-[var(--color-warning-container)] px-3.5 py-2 text-[12px] text-[var(--color-on-warning-container)] ${continuous ? 'mb-3' : 'mx-6 mt-4'}`}>
       {text}
     </div>
   )

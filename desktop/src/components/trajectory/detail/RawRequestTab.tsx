@@ -8,8 +8,9 @@ import { findTraceCallForRow, type TraceCallLookup } from '../../../lib/trajecto
 import { trajectoryConnectionId } from '../../../lib/trajectory/sharedRead'
 import { useSettingsStore } from '../../../stores/settingsStore'
 import type { TrajectoryRow } from '../../../types/trajectory'
-import { TraceSectionStateProvider } from './Section'
-import { RawRequestDetail } from './RawRequestDetail'
+import { TraceSectionStateProvider } from '@/components/trace/detail/Section'
+import { RawRequestDetail } from '@/components/trace/detail/RawRequestDetail'
+import { RequestSummary } from './RequestSummary'
 
 type LookupState = { status: 'loading' } | TraceCallLookup | { status: 'error'; error: string }
 
@@ -69,8 +70,14 @@ export function RawRequestTab({ sessionId, agentId, row }: { sessionId: string; 
   return (
     <div className="flex flex-col gap-3">
       <p className="text-[12px] text-[var(--color-text-tertiary)]">{t('trajectory.request.closest')}</p>
-      <TraceSectionStateProvider scopeId={`trajectory:${trajectoryConnectionId()}:${sessionId}:${state.call.id}`}>
-        <RawRequestDetail sessionId={sessionId} call={state.call} revisionKey={JSON.stringify([trajectoryConnectionId(), state.revisionKey])} at={state.at} />
+      <TraceSectionStateProvider continuous scopeId={`trajectory:${trajectoryConnectionId()}:${sessionId}:${state.call.id}`}>
+        <RawRequestDetail
+          sessionId={sessionId}
+          call={state.call}
+          revisionKey={JSON.stringify([trajectoryConnectionId(), state.revisionKey])}
+          at={state.at}
+          summary={RequestSummary}
+        />
       </TraceSectionStateProvider>
     </div>
   )

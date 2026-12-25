@@ -3,6 +3,14 @@ import { ChevronRight } from 'lucide-react'
 
 import { Badge } from '@/components/ui/Badge'
 
+// The trace page scrolls large blocks independently. The trajectory panel
+// owns a single scroll area for the entire request.
+const ContinuousDetail = createContext(false)
+
+export function useContinuousDetail() {
+  return useContext(ContinuousDetail)
+}
+
 const sectionOpenState = new Map<string, boolean>()
 const TraceSectionScopeContext = createContext('default')
 
@@ -12,14 +20,16 @@ export function resetTraceSectionState(): void {
 
 export function TraceSectionStateProvider({
   scopeId,
+  continuous = false,
   children,
 }: {
   scopeId: string
+  continuous?: boolean
   children: ReactNode
 }) {
   return (
     <TraceSectionScopeContext.Provider value={scopeId}>
-      {children}
+      <ContinuousDetail.Provider value={continuous}>{children}</ContinuousDetail.Provider>
     </TraceSectionScopeContext.Provider>
   )
 }
@@ -41,6 +51,7 @@ export function Section({
   defaultOpen?: boolean
   children: ReactNode
 }) {
+  const continuous = useContinuousDetail()
   const contextScopeId = useContext(TraceSectionScopeContext)
   const resolvedScopeId = scopeId ?? contextScopeId
   const stateKey = useMemo(() => `${resolvedScopeId}:${sectionKey}`, [resolvedScopeId, sectionKey])
@@ -59,19 +70,19 @@ export function Section({
 
   return (
     <section className="border-t border-[var(--color-border)] first:border-t-0">
-      <div className="flex items-center gap-2 px-6 pb-2 pt-4">
+      <div className={`flex min-h-[40px] items-center gap-2 pb-1 pt-2 ${continuous ? '' : 'px-6'}`}>
         <button
           type="button"
           onClick={toggle}
           aria-expanded={open}
-          className="flex min-w-0 flex-1 items-center gap-2 text-left transition-colors"
+          className="flex min-h-7 min-w-0 flex-1 items-center gap-2 rounded-[var(--radius-sm)] text-left focus-visible:outline-2 focus-visible:outline-[var(--color-border-focus)]"
         >
           <ChevronRight
-            size={13}
-            strokeWidth={2}
+            size={14}
+            strokeWidth={1.75}
             className={`shrink-0 text-[var(--color-text-tertiary)] transition-transform ${open ? 'rotate-90' : ''}`}
           />
-          <span className="truncate text-[14px] font-semibold text-[var(--color-text-primary)]">
+          <span className="truncate text-[13px] font-semibold text-[var(--color-text-primary)]">
             {title}
           </span>
           {badge !== undefined ? (
@@ -82,7 +93,7 @@ export function Section({
         </button>
         {actions ? <div className="flex shrink-0 items-center gap-1">{actions}</div> : null}
       </div>
-      {open ? <div className="px-6 pb-5">{children}</div> : null}
+      {open ? <div className={continuous ? 'pb-4' : 'px-6 pb-4'}>{children}</div> : null}
     </section>
   )
 }
