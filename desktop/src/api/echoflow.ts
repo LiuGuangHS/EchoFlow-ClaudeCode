@@ -19,8 +19,11 @@ export interface EchoFlowTokenOption {
   id: string
   name: string
   keyPreview: string
+  hasKey?: boolean
   status?: string
   group?: string
+  groupIds?: number[]
+  routingPriority?: string
   automatic?: boolean
   remainQuota?: number
   unlimitedQuota?: boolean
@@ -89,6 +92,21 @@ export type EchoFlowCatalog = {
   group?: string
   id?: string
 }
+
+export type EchoFlowAccountGroup = {
+  id?: number | string
+  name: string
+  label?: string
+  ratio?: number
+  description?: string
+  available?: boolean
+}
+
+export type EchoFlowDesktopAuthStatus = {
+  status: 'pending' | 'authorized' | 'failed' | 'expired' | 'cancelled'
+  account?: EchoFlowAccount
+  message?: string
+}
 type PersonalKeyChange =
   | { action: 'add'; name: string; key: string }
   | { action: 'rename'; id: string; name: string }
@@ -130,6 +148,23 @@ export const echoflowApi = {
     api.post<{ provider: SavedProvider }>('/api/echoflow/free-provider', input),
   resetTokenKey: (tokenId: string) =>
     api.post<{ token: Pick<EchoFlowTokenOption, 'id' | 'name' | 'keyPreview'> }>('/api/echoflow/reset-token-key', { endpoint: 'main', tokenId }),
+  bindTokenKey: (endpoint: EchoFlowEndpoint, tokenId: string, key: string) =>
+    api.post<{ token: EchoFlowTokenOption }>('/api/echoflow/bind-token-key', { endpoint, tokenId, key }),
+  updateTokens: (input: {
+    ids: string[]
+    updateFields: string[]
+    fields: { name?: string; groupIds?: number[]; routingPriority?: string; unlimitedQuota?: boolean }
+  }) => api.put<{ tokens: EchoFlowTokenOption[] }>('/api/echoflow/update-tokens', { endpoint: 'main', ...input }),
+  listGroups: (endpoint: EchoFlowEndpoint = 'main') =>
+    api.get<{ groups: EchoFlowAccountGroup[]; ratios?: Record<string, number> }>(`/api/echoflow/groups?endpoint=${endpoint}`),
+  tokenUsage: () =>
+    api.get<{ usage: Record<string, number>; tokenUsage: Record<string, number> }>('/api/echoflow/token-usage'),
+  startDesktopAuth: () =>
+    api.post<{ attemptId: string; authUrl: string; expiresAt: number }>('/api/echoflow/desktop-auth-start', {}),
+  desktopAuthStatus: (attemptId: string) =>
+    api.get<EchoFlowDesktopAuthStatus>(`/api/echoflow/desktop-auth-status?attemptId=${encodeURIComponent(attemptId)}`),
+  cancelDesktopAuth: (attemptId: string) =>
+    api.post<EchoFlowDesktopAuthStatus>('/api/echoflow/desktop-auth-cancel', { attemptId }),
   createProviderFromToken: (input: EchoFlowProviderCreateInput) =>
     api.post<{ provider: SavedProvider }>('/api/echoflow/provider', input),
   testProviderFromToken: (input: EchoFlowProviderTestInput) =>

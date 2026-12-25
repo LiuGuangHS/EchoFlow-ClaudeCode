@@ -135,3 +135,34 @@ describe('EchoFlow remote browser authorization', () => {
     expect(body.account.tokens[0].keyPreview).not.toBe('sk-secret-key')
   })
 })
+
+describe('EchoFlow remoteBrowser explicit sensitive GET and desktop-auth denial', () => {
+  test.each([
+    '/api/echoflow/account',
+    '/api/echoflow/groups',
+    '/api/echoflow/token-usage',
+    '/api/echoflow/desktop-auth-status?attemptId=x',
+    '/api/echoflow/token-key',
+  ])('blocks remote GET %s with 403', async (pathname) => {
+    let fetchCalls = 0
+    globalThis.fetch = mock(async () => { fetchCalls++; return Response.json({}) }) as typeof fetch
+    const response = await request(pathname, 'GET', undefined, true)
+    expect(response.status).toBe(403)
+    expect(await response.json()).toEqual({ error: 'desktop_only' })
+    expect(fetchCalls).toBe(0)
+  })
+
+  test.each([
+    ['/api/echoflow/desktop-auth-start', {}],
+    ['/api/echoflow/desktop-auth-cancel', { attemptId: 'x' }],
+    ['/api/echoflow/bind-token-key', { tokenId: '1', key: 'sk-abcdefghijklmnop1234' }],
+  ])('blocks remote POST %s with 403', async (pathname, body) => {
+    const response = await request(pathname, 'POST', body, true)
+    expect(response.status).toBe(403)
+  })
+
+  test('blocks remote PUT update-tokens with 403', async () => {
+    const response = await request('/api/echoflow/update-tokens', 'PUT', { ids: ['1'], updateFields: ['name'], fields: { name: 'a' } }, true)
+    expect(response.status).toBe(403)
+  })
+})

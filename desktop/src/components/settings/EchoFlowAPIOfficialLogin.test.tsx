@@ -96,6 +96,9 @@ describe('EchoFlowAPIOfficialLogin', () => {
     echoflowApi.disconnectAccount = vi.fn()
     echoflowApi.getTokenKey = vi.fn()
     echoflowApi.createToken = vi.fn()
+    echoflowApi.startDesktopAuth = vi.fn()
+    echoflowApi.desktopAuthStatus = vi.fn()
+    echoflowApi.cancelDesktopAuth = vi.fn()
   })
   beforeEach(() => {
     useSettingsStore.setState({ locale: 'en' })
@@ -109,6 +112,9 @@ describe('EchoFlowAPIOfficialLogin', () => {
     vi.mocked(echoflowApi.disconnectAccount).mockReset()
     vi.mocked(echoflowApi.getTokenKey).mockReset()
     vi.mocked(echoflowApi.createToken).mockReset()
+    vi.mocked(echoflowApi.startDesktopAuth).mockReset()
+    vi.mocked(echoflowApi.desktopAuthStatus).mockReset()
+    vi.mocked(echoflowApi.cancelDesktopAuth).mockReset().mockResolvedValue({ status: 'cancelled' })
     hostMocks.open.mockReset()
     hostMocks.open.mockResolvedValue(undefined)
     vi.mocked(echoflowApi.getTokenKey).mockResolvedValue({ token: { id: 'shared-token-id', name: 'Main key', key: 'sk-main-secret' } })
@@ -900,5 +906,57 @@ describe('EchoFlowAPIOfficialLogin', () => {
     more('dedicated')
     fireEvent.click(line('dedicated').getByRole('button', { name: L('echoflowApiOfficialLogin.openConsole') }))
     expect(hostMocks.open).toHaveBeenLastCalledWith('https://expapi.echoflowai.cc/keys')
+  })
+
+  it('starts browser authorization, opens system browser and polls until authorized', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(echoflowApi.getAccounts).mockResolvedValue({ account: null, accounts: { main: null, dedicated: null } })
+      vi.mocked(echoflowApi.startDesktopAuth).mockResolvedValue({
+        attemptId: 'attempt-1', authUrl: 'https://api.echoflowai.cc/desktop-login?request=req-1', expiresAt: Date.now() + 600000,
+      })
+      vi.mocked(echoflowApi.desktopAuthStatus)
+        .mockResolvedValueOnce({ status: 'pending' })
+        .mockResolvedValueOnce({ status: 'authorized', account: mainAccount })
+      const { unmount } = render(<EchoFlowAPIOfficialLogin onAddFromToken={vi.fn()} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+      const button = screen.getByRole('button', { name: L('echoflowApiOfficialLogin.browserAuthSignIn') })
+      await act(async () => { fireEvent.click(button); await vi.advanceTimersByTimeAsync(20) })
+      expect(echoflowApi.startDesktopAuth).toHaveBeenCalled()
+      expect(hostMocks.open).toHaveBeenCalledWith('https://api.echoflowai.cc/desktop-login?request=req-1')
+      expect(screen.getByText(L('echoflowApiOfficialLogin.browserAuthWaiting'))).toBeInTheDocument()
+      await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(2100) })
+      expect(screen.queryByText(L('echoflowApiOfficialLogin.browserAuthWaiting'))).not.toBeInTheDocument()
+      unmount()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels an in-flight browser authorization and hides browser sign-in when echoFlowAccount is unavailable', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.mocked(echoflowApi.getAccounts).mockResolvedValue({ account: null, accounts: { main: null, dedicated: null } })
+      vi.mocked(echoflowApi.startDesktopAuth).mockResolvedValue({
+        attemptId: 'attempt-2', authUrl: 'https://api.echoflowai.cc/desktop-login?request=req-2', expiresAt: Date.now() + 600000,
+      })
+      vi.mocked(echoflowApi.desktopAuthStatus).mockResolvedValue({ status: 'pending' })
+      const { unmount } = render(<EchoFlowAPIOfficialLogin onAddFromToken={vi.fn()} />)
+      await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+      const button = screen.getByRole('button', { name: L('echoflowApiOfficialLogin.browserAuthSignIn') })
+      await act(async () => { fireEvent.click(button); await vi.advanceTimersByTimeAsync(20) })
+      const cancel = screen.getByRole('button', { name: L('common.cancel') })
+      fireEvent.click(cancel)
+      expect(echoflowApi.cancelDesktopAuth).toHaveBeenCalledWith('attempt-2')
+      unmount()
+      hostMocks.echoFlowAccount = false
+      const second = render(<EchoFlowAPIOfficialLogin onAddFromToken={vi.fn()} />)
+      expect(screen.queryByRole('button', { name: L('echoflowApiOfficialLogin.browserAuthSignIn') })).not.toBeInTheDocument()
+      second.unmount()
+      hostMocks.echoFlowAccount = true
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

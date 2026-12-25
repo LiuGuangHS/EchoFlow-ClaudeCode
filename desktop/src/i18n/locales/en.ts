@@ -5650,6 +5650,22 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'h5Settings.desktopOnly': "Change on the computer",
   'h5Settings.desktopOnlyHint': "These settings act on the computer itself, so only the computer can change them.",
   'h5Settings.allSettings': "All settings",
+  'echoflowApiOfficialLogin.browserAuthSignIn': 'Browser sign-in (recommended)',
+  'echoflowApiOfficialLogin.browserAuthWaiting': 'Waiting for browser authorization…',
+  'echoflowApiOfficialLogin.browserAuthSuccess': 'Signed in through the system browser',
+  'echoflowApiOfficialLogin.browserAuthFailed': 'Browser authorization failed or expired',
+  'echoflowsihub.keyNotStored': 'Key not stored on this device',
+  'echoflowsihub.bindKey': 'Bind key',
+  'echoflowsihub.bindKeyHint': 'Paste the full sk- key to bind it to this token. It is stored only on this computer and verified against the station first.',
+  'echoflowsihub.bindKeyInput': 'Full API key (sk-…)',
+  'echoflowsihub.bindKeyFailed': 'Could not bind this key; check the format and that it belongs to this token.',
+  'echoflowsihub.weeklyUsage': '7d usage ${value}',
+  'echoflowsihub.routingPriority': 'Routing priority',
+  'echoflowsihub.priority_auto': 'Smart routing (auto)',
+  'echoflowsihub.priority_price': 'Lowest price',
+  'echoflowsihub.priority_speed': 'Fastest speed',
+  'echoflowsihub.priority_success_rate': 'Highest success rate',
+  'echoflowsihub.renameFailed': 'Could not update the token; check name length (max 30 bytes) and retry.',
 } as const
 
 export type TranslationKey = keyof typeof en
