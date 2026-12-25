@@ -34,15 +34,20 @@ function callbackPage(state, code, denied) {
   wake.searchParams.set('state', state)
 
   const wakeUrl = wake.href
+  const callbackUrl = new URL('https://code.echoflow.cn/oauth/callback')
+  if (denied) callbackUrl.searchParams.set('error', 'access_denied')
+  else callbackUrl.searchParams.set('code', code)
+  callbackUrl.searchParams.set('state', state)
   const nonceBytes = crypto.getRandomValues(new Uint8Array(18))
   const nonce = Array.from(nonceBytes, byte => byte.toString(16).padStart(2, '0')).join('')
   const scriptUrl = JSON.stringify(wakeUrl).replace(/</g, '\\u003c')
+  const browserCallbackUrl = JSON.stringify(callbackUrl.href).replace(/</g, '\\u003c')
   const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1"><title>EchoFlow AgentMates</title>' +
     '<style nonce="' + nonce + '">body{color-scheme:light dark;font:16px/1.6 system-ui;color:CanvasText;background:Canvas;margin:15vh auto;padding:24px;max-width:430px}h1{font-size:24px}a{display:inline-block;border-radius:24px;padding:10px 22px;background:CanvasText;color:Canvas;text-decoration:none}</style>' +
     '<h1>EchoFlow AgentMates</h1><p>正在返回 EchoFlow AgentMates。若应用没有自动打开，请点击下方按钮。<br>Returning to EchoFlow AgentMates. If it does not open, use the button below.</p>' +
     '<a id="open-app" href="' + escapeHtmlAttribute(wakeUrl) + '">打开 EchoFlow AgentMates</a>' +
-    '<script nonce="' + nonce + '">history.replaceState(null,"",location.pathname);location.assign(' + scriptUrl + ')</script></html>'
+    '<script nonce="' + nonce + '">history.replaceState(null,"",location.pathname);if(window.opener&&!window.opener.closed){window.opener.postMessage({source:"echoflow-sihub-oauth",callback:' + browserCallbackUrl + '},"*");setTimeout(()=>window.close(),50)}else location.assign(' + scriptUrl + ')</script></html>'
 
   return new Response(html, {
     headers: {

@@ -7,6 +7,7 @@ export type ApiRequestContext = {
   localRuntime?: import('./services/sessionExecutionBinding.js').LocalRuntime
   retireSession?: (sessionId: string) => Promise<void>
   remoteBrowser?: boolean
+  localTrustedRequest?: boolean
   remoteDeviceId?: string
   remoteDeviceExpiresAt?: number
   remoteHostAccess?: import('./api/remoteHost.js').RemoteHostAccess

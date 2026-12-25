@@ -537,7 +537,7 @@ export class EchoFlowApiService {
    * must be selected when smart routing is disabled" — smart routing on.
    */
   async createAccountToken(endpoint: EchoFlowEndpoint = 'main', name?: string): Promise<EchoFlowAccount> {
-    const resolvedName = name?.trim() || (endpoint === 'main' ? deviceTokenName() : 'echoflow-code')
+    const resolvedName = name?.trim() || (endpoint === 'main' ? deviceTokenName() : 'EchoFlow SiHub 自用软件令牌')
     const version = this.credentialSignal(endpoint)
     try {
       return await this.createToken(endpoint, resolvedName, version)

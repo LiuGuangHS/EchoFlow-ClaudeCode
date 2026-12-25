@@ -28,6 +28,14 @@ bun run dev
 bun run electron:dev
 ```
 
+需要在浏览器中预览完整应用时使用：
+
+```bash
+bun run dev:browser
+```
+
+该命令会先启动 `127.0.0.1:3456` 本地服务并等待 `/health` 成功，再启动 `127.0.0.1:1420` 的 renderer；退出时会同时关闭两个进程。
+
 真实 Electron 预览必须使用临时 HOME、配置目录和 provider fixture；不能读取或写入开发者真实用户状态，也不能通过关闭 Chromium sandbox 绕过问题。
 
 ## 构建与打包

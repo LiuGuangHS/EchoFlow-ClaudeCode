@@ -188,7 +188,7 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
       return handleEchoFlowApi(req, url, segments, context)
 
     case 'echoflowsihub-app-oauth':
-      return handleEchoFlowSiHubOAuthApi(req, segments)
+      return handleEchoFlowSiHubOAuthApi(req, segments, context)
 
     case 'echoflow-oauth':
       return handleEchoFlowOAuthApi(req, url, segments)

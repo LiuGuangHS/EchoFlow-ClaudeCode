@@ -220,7 +220,7 @@ async function initializeBrowserServerUrl(fallbackUrl: string) {
   setBaseUrl(requestedUrl)
   setAuthToken(browserH5Runtime ? token : null)
   try {
-    await waitForHealth(requestedUrl)
+    await waitForHealth(requestedUrl, { stopOnFetchError: requestedImplicitSameOrigin })
   } catch (error) {
     if (shouldFallbackFromLoopbackDevOrigin({
       error,
@@ -290,7 +290,7 @@ async function initializeBrowserServerUrl(fallbackUrl: string) {
   return requestedUrl
 }
 
-async function waitForHealth(serverUrl: string) {
+async function waitForHealth(serverUrl: string, options: { stopOnFetchError?: boolean } = {}) {
   let lastError: unknown
 
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -315,6 +315,7 @@ async function waitForHealth(serverUrl: string) {
       }
     } catch (error) {
       lastError = error
+      if (options.stopOnFetchError && isFetchTransportError(error)) break
     }
 
     await new Promise((resolve) => setTimeout(resolve, 250))
@@ -400,7 +401,15 @@ function shouldFallbackFromLoopbackDevOrigin({
   }
 
   return error instanceof Error &&
-    error.message.includes('healthcheck returned non-JSON response')
+    (error.message.includes('healthcheck returned non-JSON response') || isFetchTransportErrorMessage(error.message))
+}
+
+function isFetchTransportError(error: unknown) {
+  return error instanceof TypeError && isFetchTransportErrorMessage(error.message)
+}
+
+function isFetchTransportErrorMessage(message: string) {
+  return /failed to fetch|networkerror|load failed/i.test(message)
 }
 
 export function isLoopbackHostname(hostname: string) {

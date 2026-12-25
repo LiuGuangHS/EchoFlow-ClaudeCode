@@ -94,21 +94,20 @@ describe('EchoFlowChannels', () => {
 
   it('renders each line with its own brand name and logo', () => {
     const { rerender } = render(<EchoFlowChannels {...props} />)
-    const mainRegion = screen.getByRole('region', { name: 'EchoFlowSiHub' })
-    expect(within(mainRegion).getByRole('heading', { name: 'EchoFlowSiHub' })).toBeInTheDocument()
+    const mainRegion = screen.getByRole('region', { name: l('echoflowsihub.sihubName') })
+    expect(within(mainRegion).getByRole('heading', { name: l('echoflowsihub.sihubName') })).toBeInTheDocument()
     expect(mainRegion.querySelector('img')).toHaveAttribute('src', expect.stringContaining('echoflowsihub-logo.png'))
 
     rerender(<EchoFlowChannels {...dedicated} oauth={{ loggedIn: false }} />)
-    const dedicatedRegion = screen.getByRole('region', { name: 'EchoFlowSiHub-Express' })
-    expect(within(dedicatedRegion).getByRole('heading', { name: 'EchoFlowSiHub-Express' })).toBeInTheDocument()
+    const dedicatedRegion = screen.getByRole('region', { name: l('echoflowsihub.expressName') })
+    expect(within(dedicatedRegion).getByRole('heading', { name: l('echoflowsihub.expressName') })).toBeInTheDocument()
     expect(dedicatedRegion.querySelector('img')).toHaveAttribute('src', expect.stringContaining('echoflowsihub-logo.png'))
   })
 
-  it('shows free-tier allowance and adds the free provider', async () => {
-    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} />)
+  it('shows the full free-tier catalog and syncs the free provider automatically', async () => {
+    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} createToken={vi.fn().mockResolvedValue(true)} />)
     expect(await screen.findByText(l('settings.echoflowAPIOfficialLogin.freeRemaining').replace('{remaining}', '73'))).toBeVisible()
     expect(screen.getByText(/free-model-a、free-model-b/)).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: l('settings.echoflowAPIOfficialLogin.freeAdd') }))
     await waitFor(() => expect(createFreeProvider).toHaveBeenCalledExactlyOnceWith())
     expect(fetchProviders).toHaveBeenCalled()
     expect(await screen.findByText(l('settings.echoflowAPIOfficialLogin.freeAdded'))).toBeVisible()
@@ -127,25 +126,26 @@ describe('EchoFlowChannels', () => {
     expect(refresh).toHaveBeenCalledExactlyOnceWith()
   })
 
-  it('marks free models the station does not deliver for chat', async () => {
+  it('does not hide a free model when legacy chat metadata is incomplete', async () => {
     freeTier.mockResolvedValue({ status: {
       signedIn: true, ready: true, enabled: true, freeModels: ['free-model-a', 'free-model-b'],
       chatFreeModels: ['free-model-a'], remainingToday: 73, perDay: 100, perMinute: 4,
     } })
-    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} />)
-    expect(await screen.findByText(l('settings.echoflowAPIOfficialLogin.freeNoChatModels').replace('{models}', 'free-model-b'))).toBeVisible()
-    fireEvent.click(screen.getByRole('button', { name: l('settings.echoflowAPIOfficialLogin.freeAdd') }))
+    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} createToken={vi.fn().mockResolvedValue(true)} />)
+    expect(await screen.findByText(/free-model-a、free-model-b/)).toBeVisible()
+    expect(screen.queryByText(/Not available for chat/)).not.toBeInTheDocument()
     await waitFor(() => expect(createFreeProvider).toHaveBeenCalledExactlyOnceWith())
   })
 
-  it('disables adding a free provider when no free model supports chat', async () => {
+  it('syncs a provider when the free catalog has models even without chat metadata', async () => {
     freeTier.mockResolvedValue({ status: {
       signedIn: true, ready: true, enabled: true, freeModels: ['free-model-a'],
       chatFreeModels: [], remainingToday: 73, perDay: 100, perMinute: 4,
     } })
-    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} />)
-    expect(await screen.findByText(l('settings.echoflowAPIOfficialLogin.freeNoChatModels').replace('{models}', 'free-model-a'))).toBeVisible()
-    expect(screen.getByRole('button', { name: l('settings.echoflowAPIOfficialLogin.freeAdd') })).toBeDisabled()
+    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} createToken={vi.fn().mockResolvedValue(true)} />)
+    expect(await screen.findByText(/free-model-a/)).toBeVisible()
+    expect(screen.queryByText(/Not available for chat/)).not.toBeInTheDocument()
+    await waitFor(() => expect(createFreeProvider).toHaveBeenCalledExactlyOnceWith())
   })
 
   afterEach(() => {
@@ -383,7 +383,7 @@ describe('EchoFlowChannels', () => {
     expect(createToken).not.toHaveBeenCalled()
     fireEvent.click(dialog().getByRole('button', { name: create }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(createToken).toHaveBeenCalledExactlyOnceWith('echoflow-code')
+    expect(createToken).toHaveBeenCalledExactlyOnceWith(l('echoflowsihub.selfTokenDefaultName'))
     expect(screen.getByRole('button', { name: l('echoflowsihub.tokens') })).toHaveAttribute('aria-expanded', 'true')
   })
 
@@ -407,7 +407,7 @@ describe('EchoFlowChannels', () => {
     expect(screen.queryByRole('group', { name: /Beta/ })).toBeNull()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: first.group } })
     fireEvent.change(search, { target: { value: 'beta' } })
-    expect(screen.getByRole('status')).toHaveTextContent(l('echoflowsihub.noResults'))
+    expect(screen.getByText(l('echoflowsihub.noResults'))).toBeVisible()
     fireEvent.change(screen.getByRole('combobox'), { target: { value: '' } })
     expect(screen.getByRole('group', { name: /Beta/ })).toBeVisible()
     expect(channel).not.toHaveBeenCalled()
