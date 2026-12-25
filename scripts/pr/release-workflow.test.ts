@@ -1625,6 +1625,8 @@ fi
     expect(unix.run).toContain('scripts/quality-gate/package-smoke/upgrade.ts')
     expect(unix.run).toContain('xvfb-run')
     expect(unix.run).toContain('sudo -H -u "$account"')
+    expect(unix.run).toContain('sudo chgrp "$account" "$work"')
+    expect(unix.run).toContain('chmod 0750 "$work"')
     expect(unix.run).toContain('cmp "$PREVIOUS"')
     expect(unix.run).toContain('cmp "$CANDIDATE"')
     expect(unix.run).toContain('sudo userdel "$account"')

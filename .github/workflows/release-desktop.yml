@@ -1100,10 +1100,12 @@ jobs:
           install -m 0644 "$CANDIDATE" "$work/candidate.AppImage"
           cmp "$PREVIOUS" "$work/previous.AppImage"
           cmp "$CANDIDATE" "$work/candidate.AppImage"
-          sudo useradd --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$account"
+          sudo useradd --user-group --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$account"
           trap 'sudo userdel "$account"; sudo rm -rf -- "$work"' EXIT
           sudo install -d -m 0700 -o "$account" "$work/home"
-          chmod 0711 "$work"
+          # Bun enumerates the module directory even for an explicit entry file.
+          sudo chgrp "$account" "$work"
+          chmod 0750 "$work"
           cd "$work"
           sudo -H -u "$account" env CI=true xvfb-run -a ./bun --no-env-file ./upgrade.mjs \
             ./previous.AppImage ./candidate.AppImage "${{ matrix.arch }}"
