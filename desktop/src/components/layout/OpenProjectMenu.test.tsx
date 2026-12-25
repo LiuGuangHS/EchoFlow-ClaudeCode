@@ -51,6 +51,15 @@ vi.mock('../../stores/openTargetStore', () => ({
 
 import { OpenProjectMenu } from './OpenProjectMenu'
 
+function renderDropdown() {
+  storeMocks.state.targets = [
+    { id: 'vscode', kind: 'ide', label: 'VS Code', icon: 'vscode', platform: 'darwin' },
+    { id: 'finder', kind: 'file_manager', label: 'Finder', icon: 'finder', platform: 'darwin' },
+  ]
+  const { rerender } = render(<OpenProjectMenu path="/repo" />)
+  return { trigger: screen.getByRole('button', { name: 'Open project' }), rerender }
+}
+
 describe('OpenProjectMenu', () => {
   beforeEach(() => {
     storeMocks.ensureTargets.mockReset()
@@ -61,6 +70,103 @@ describe('OpenProjectMenu', () => {
       loading: false,
       error: null,
     }
+  })
+
+  it.each([
+    ['aligns the right edges below the trigger', 400, 20, 224, 54],
+    ['clamps at the left edge', 0, 20, 12, 54],
+    ['clamps at the right edge', window.innerWidth - 44, 20, window.innerWidth - 232, 54],
+  ] as const)('%s', (_, x, y, left, top) => {
+    const { trigger } = renderDropdown()
+    const original = HTMLElement.prototype.getBoundingClientRect
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === trigger) return new DOMRect(x, y, 44, 28)
+      if (this.getAttribute('role') === 'menu') return new DOMRect(0, 0, 220, window.innerHeight)
+      return original.call(this)
+    })
+    try {
+      fireEvent.click(trigger)
+      expect(screen.getByRole('menu')).toHaveStyle({
+        left: `${left}px`,
+        top: `${top}px`,
+        maxHeight: `${window.innerHeight - top - 12}px`,
+      })
+    } finally {
+      rect.mockRestore()
+    }
+  })
+
+  it('moves focus through the commands and returns it to the trigger on Escape', () => {
+    const { trigger } = renderDropdown()
+    fireEvent.click(trigger)
+    const first = screen.getByRole('menuitem', { name: 'VS Code' })
+    const last = screen.getByRole('menuitem', { name: 'Finder' })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: 'ArrowUp' })
+    expect(last).toHaveFocus()
+    fireEvent.keyDown(last, { key: 'ArrowDown' })
+    expect(first).toHaveFocus()
+    fireEvent.keyDown(first, { key: 'Escape' })
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(trigger).toHaveFocus()
+  })
+
+  it('keeps internal scrolling usable and closes on resize or a project change', () => {
+    const { trigger, rerender } = renderDropdown()
+    fireEvent.click(trigger)
+    fireEvent.scroll(screen.getByRole('menu'))
+    expect(trigger).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.resize(window)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    fireEvent.click(trigger)
+    rerender(<OpenProjectMenu path="/other" />)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+  })
+
+  it('keeps a reopened menu available when the previous command finishes', async () => {
+    let finish!: () => void
+    storeMocks.openTarget.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve }))
+    const { trigger } = renderDropdown()
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Finder' }))
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    fireEvent.click(trigger)
+    await act(async () => finish())
+    expect(screen.getByRole('menu')).toBeVisible()
+  })
+
+  it('closes on a second trigger click and on an outside press', () => {
+    const { trigger } = renderDropdown()
+    fireEvent.click(trigger)
+    expect(screen.getByRole('menu')).toBeVisible()
+    fireEvent.pointerDown(trigger)
+    fireEvent.click(trigger)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    fireEvent.click(trigger)
+    expect(screen.getByRole('menu')).toBeVisible()
+    fireEvent.pointerDown(document.body)
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(storeMocks.openTarget).not.toHaveBeenCalled()
+  })
+
+  it('allows retry after failure and opens the current project after a path change', async () => {
+    storeMocks.openTarget.mockRejectedValueOnce(new Error('failed')).mockResolvedValue(undefined)
+    const { trigger, rerender } = renderDropdown()
+    async function openFinder() {
+      fireEvent.click(trigger)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Finder' }))
+      await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument())
+    }
+
+    await openFinder()
+    await openFinder()
+    rerender(<OpenProjectMenu path="/other" />)
+    await openFinder()
+    expect(storeMocks.openTarget.mock.calls).toEqual([
+      ['finder', '/repo'],
+      ['finder', '/repo'],
+      ['finder', '/other'],
+    ])
   })
 
   it('renders a single Finder action when only file manager is detected', async () => {

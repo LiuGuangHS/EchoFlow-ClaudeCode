@@ -4,6 +4,8 @@ import { ChevronDown } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import { useOpenTargetStore } from '../../stores/openTargetStore'
 import { useDismissable } from '@/hooks/useDismissable'
+import { useAnchoredPosition } from '@/hooks/useAnchoredPosition'
+import { useMenuKeyboard } from '@/components/workbench/menuKeyboard'
 import { TargetIcon } from '@/components/composite/TargetIcon'
 
 type Props = {
@@ -20,18 +22,38 @@ export function OpenProjectMenu({ path }: Props) {
   const buttonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
 
+  const hasMenu = targets.length > 1
+  const menuOpen = open && hasMenu && !!path
+
   useEffect(() => {
-    if (!path) {
-      setOpen(false)
-      return
-    }
-    void ensureTargets()
+    if (path) void ensureTargets()
   }, [ensureTargets, path])
+
+  useEffect(() => {
+    setOpen(false)
+  }, [path, hasMenu])
 
   const handleDismiss = useCallback(() => setOpen(false), [])
 
+  const position = useAnchoredPosition({
+    open: menuOpen,
+    anchorRef: buttonRef,
+    floatingRef: menuRef,
+    placement: 'bottom-end',
+    viewportMargin: 12,
+    // The trigger lives in the top bar. Keep it reachable above a scrolling list.
+    flip: false,
+    clampHeight: true,
+  })
+  const onKeyDown = useMenuKeyboard({
+    open: menuOpen && position.ready,
+    menuRef,
+    triggerRef: buttonRef,
+    onClose: handleDismiss,
+  })
   useDismissable({
-    open,
+    open: menuOpen,
+    closeOnViewportChange: true,
     refs: [menuRef],
     triggerRef: buttonRef,
     onDismiss: handleDismiss,
@@ -41,16 +63,14 @@ export function OpenProjectMenu({ path }: Props) {
     () => targets.find((target) => target.id === primaryTargetId) ?? targets[0] ?? null,
     [primaryTargetId, targets],
   )
-  const hasMenu = targets.length > 1
 
   const handleOpenTarget = async (targetId: string) => {
     if (!path) return
+    handleDismiss()
     try {
       await openTarget(targetId, path)
     } catch {
       // Store state already records the failure; keep the control responsive.
-    } finally {
-      setOpen(false)
     }
   }
 
@@ -60,8 +80,6 @@ export function OpenProjectMenu({ path }: Props) {
     ? t('openProject.openProject')
     : t('openProject.openIn', { target: primaryTarget.label })
 
-  const rect = buttonRef.current?.getBoundingClientRect()
-
   return (
     <div className="relative flex items-center">
       <button
@@ -69,7 +87,7 @@ export function OpenProjectMenu({ path }: Props) {
         type="button"
         aria-label={buttonLabel}
         aria-haspopup={hasMenu ? 'menu' : undefined}
-        aria-expanded={hasMenu ? open : undefined}
+        aria-expanded={hasMenu ? menuOpen : undefined}
         title={buttonLabel}
         onClick={() => {
           if (hasMenu) {
@@ -88,18 +106,21 @@ export function OpenProjectMenu({ path }: Props) {
         {hasMenu && <ChevronDown size={12} strokeWidth={2} aria-hidden="true" />}
       </button>
 
-      {open && hasMenu && rect ? createPortal(
+      {menuOpen ? createPortal(
         <div
           ref={menuRef}
           role="menu"
-          className="fixed z-[var(--z-dropdown)] min-w-[220px] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1 shadow-[var(--shadow-dropdown)]"
-          style={{ top: rect.bottom + 6, right: Math.max(12, window.innerWidth - rect.right) }}
+          aria-label={buttonLabel}
+          onKeyDown={onKeyDown}
+          className="z-[var(--z-dropdown)] min-w-[min(220px,calc(100vw-24px))] max-w-[calc(100vw-24px)] overflow-y-auto overscroll-contain rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1 shadow-[var(--shadow-dropdown)]"
+          style={position.style}
         >
           {targets.map((target) => (
             <button
               key={target.id}
               type="button"
               role="menuitem"
+              tabIndex={-1}
               onClick={() => void handleOpenTarget(target.id)}
               className="flex h-9 w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)]"
             >
