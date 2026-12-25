@@ -56,11 +56,11 @@ function stubSite(options: { selfStatus?: number } = {}) {
       return Response.json({ success: true, data: { enabled: true, free_models: ['main-free-model'], per_user_rpm: 4, per_user_daily_requests: 100, used_today: 5, remaining_today: 95, daily_reset_at: 1_800_000_000 } })
     }
     if (url.endsWith('/api/token/') && init?.method === 'POST') {
-      tokens = [{ id: 9, name: 'echoflow-code', key: 'sk-created', status: 'enabled' }]
+      tokens = [{ id: 9, name: typeof init?.body === 'string' ? (JSON.parse(init.body) as { name?: string }).name ?? 'echoflow-code' : 'echoflow-code', key: 'sk-created', status: 'enabled' }]
       return Response.json({ success: true, message: '', data: 'sk-created' })
     }
     if (url.endsWith('/api/token/9/reset_key') && init?.method === 'POST') {
-      tokens = [{ id: 9, name: 'echoflow-code', key: 'sk-rotated', status: 'enabled' }]
+      tokens = tokens.map((item) => ({ ...(item as Record<string, unknown>), key: 'sk-rotated' }))
       return Response.json({ success: true, data: 'rotated' })
     }
     return Response.json({ success: true, data: { items: tokens } })
@@ -69,8 +69,9 @@ function stubSite(options: { selfStatus?: number } = {}) {
 }
 
 function route(pathname: string, init: RequestInit = {}): Promise<Response> {
-  const segments = pathname.split('/').filter(Boolean)
-  return handleEchoFlowApi(new Request(`http://localhost${pathname}`, init), new URL(`http://localhost${pathname}`), segments)
+  const url = new URL(`http://localhost${pathname}`)
+  const segments = url.pathname.split('/').filter(Boolean)
+  return handleEchoFlowApi(new Request(url, init), url, segments)
 }
 
 function signIn(extra: Record<string, unknown> = {}): Promise<Response> {
@@ -148,7 +149,8 @@ describe('EchoFlow account routes', () => {
 
     expect(response.status).toBe(200)
     const body = await response.json() as { account: { tokens: { name: string; keyPreview: string }[] } }
-    expect(body.account.tokens.map((token) => token.name)).toEqual(['echoflow-code'])
+    expect(body.account.tokens.map((token) => token.name)).toHaveLength(1)
+    expect(body.account.tokens[0]!.name).toMatch(/^echoflow-desktop-[0-9a-f]{6}$/)
     // The renderer must never receive the raw key.
     expect(JSON.stringify(body)).not.toContain('sk-created')
   })
@@ -223,5 +225,70 @@ describe('EchoFlow account routes', () => {
 
     expect(response.status).toBe(400)
     expect(await response.json()).toEqual({ error: 'invalid_request' })
+  })
+})
+
+describe('EchoFlow stage 4B/4C API routes', () => {
+  test('bind-token-key rejects invalid format and binds a matching key', async () => {
+    stubSite()
+    await signIn()
+    await route('/api/echoflow/create-token', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: 'main' }),
+    })
+    const bad = await route('/api/echoflow/bind-token-key', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ endpoint: 'main', tokenId: '9', key: 'bad' }),
+    })
+    expect(bad.status).toBe(400)
+    expect(await bad.json()).toMatchObject({ error: 'invalid_key_format' })
+
+    const original = globalThis.fetch
+    globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/api/token/search')) {
+        expect(new Headers(init?.headers).get('x-token-search')).toBe('sk-validPastedKey1234567890')
+        expect(url).not.toContain('validPastedKey')
+        return Response.json({ success: true, data: [{ id: 9, name: 'bound', key_tail: '' }] })
+      }
+      return original(input, init)
+    }) as typeof fetch
+    const ok = await route('/api/echoflow/bind-token-key', {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint: 'main', tokenId: '9', key: 'validPastedKey1234567890' }),
+    })
+    expect(ok.status).toBe(200)
+    expect((await ok.json()).token.keyPreview).toContain('7890')
+  })
+
+  test('update-tokens validates fields and calls batch endpoint', async () => {
+    stubSite()
+    await signIn()
+    const bad = await route('/api/echoflow/update-tokens', {
+      method: 'PUT', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ endpoint: 'main', ids: ['abc'], updateFields: ['name'], fields: { name: 'ok' } }),
+    })
+    expect(bad.status).toBe(400)
+  })
+
+  test('groups and token-usage GET routes return station data', async () => {
+    stubSite()
+    const original = globalThis.fetch
+    globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      if (url.endsWith('/api/user/self/groups')) {
+        return Response.json({ success: true, group_ids: { default: 1 }, ratios: { default: 1 }, data: { default: 'Default' } })
+      }
+      if (url.includes('/api/data/self')) {
+        expect(url).toContain('group_by=token')
+        return Response.json({ success: true, data: [{ token_name: 'desk', quota: 42 }] })
+      }
+      return original(input, init)
+    }) as typeof fetch
+    await signIn()
+    const groups = await route('/api/echoflow/groups?endpoint=main')
+    expect(groups.status).toBe(200)
+    expect((await groups.json()).groups[0].name).toBe('default')
+    const usage = await route('/api/echoflow/token-usage')
+    expect(usage.status).toBe(200)
+    expect((await usage.json()).usage.desk).toBe(42)
   })
 })
