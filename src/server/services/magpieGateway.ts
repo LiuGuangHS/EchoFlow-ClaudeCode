@@ -260,7 +260,7 @@ export async function fetchMagpieModels(
       headers: {
         Accept: 'application/json',
         Authorization: 'Bearer ' + (options.apiKey || MAGPIE_CLIENT_KEY),
-        'User-Agent': 'AgentMates',
+        'User-Agent': 'EchoFlow-AgentMates',
       },
       signal: AbortSignal.timeout(CATALOG_TIMEOUT_MS),
     })
