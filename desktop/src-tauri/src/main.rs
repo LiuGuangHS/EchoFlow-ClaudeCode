@@ -98,7 +98,11 @@ fn determine_startup_portable_dir() -> Option<PathBuf> {
         });
 
     if let Some(ref sys_cfg) = system_config {
-        for identifier in ["com.echoflow.code.desktop", "com.claude-code-haha.desktop"] {
+        for identifier in [
+            "com.echoflow.agentmates.desktop",
+            "com.echoflow.code.desktop",
+            "com.claude-code-haha.desktop",
+        ] {
             let app_subdir = sys_cfg.join(identifier);
             if let Some((mode, portable_dir)) = get_mode_from_config(&app_subdir) {
                 if mode == "portable" {

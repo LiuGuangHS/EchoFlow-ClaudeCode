@@ -10,6 +10,7 @@ import { IdlePowerService, type PowerActivitySnapshot } from './idlePower'
 import { detectPowerCapabilities, executePowerAction } from './idlePowerPlatform'
 import { readIdlePowerPreferences, writeIdlePowerPreferences, type PowerPreferenceApp } from './idlePowerPersistence'
 import { sendDesktopNotification, type ElectronNotificationConstructor } from './notifications'
+import { PRODUCT_NAME } from '../../src/lib/productIdentity.generated'
 
 const dictionaries: Record<Locale, Record<string, string>> = { en, zh, 'zh-TW': zhTW, jp, kr }
 export async function createIdlePowerHost(options: {
@@ -45,13 +46,13 @@ export async function createIdlePowerHost(options: {
     onChange: options.onChange,
     notifyCountdown: (countdown, seconds, cancel) => sendDesktopNotification({
       NotificationClass: options.NotificationClass,
-      options: { title: 'AgentMates', body: translate('power.countdown', { action: actionName(countdown.action), seconds }) },
+      options: { title: PRODUCT_NAME, body: translate('power.countdown', { action: actionName(countdown.action), seconds }) },
       onAction: () => cancel(),
       onLifecycle: event => { if (event === 'failed') cancel('unavailable') },
     }),
     notifyNotice: notice => {
       sendDesktopNotification({ NotificationClass: options.NotificationClass,
-        options: { title: 'AgentMates', body: translate(`power.cancelled.${notice}`) }, onAction: () => {} })
+        options: { title: PRODUCT_NAME, body: translate(`power.cancelled.${notice}`) }, onAction: () => {} })
     },
   })
   service.start()

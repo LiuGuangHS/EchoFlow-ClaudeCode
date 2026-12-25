@@ -60,14 +60,14 @@ describe('update feed resolution', () => {
 
     expect(resolveDifferentialDownloadRequest({ ECHOFLOW_ENABLE_DIFFERENTIAL_DOWNLOAD: '1' }, config, 'win32', DIRECT_FEED)).toBe(true)
     expect(resolveDifferentialDownloadRequest({ ECHOFLOW_ENABLE_DIFFERENTIAL_DOWNLOAD: '1' }, config, 'darwin', DEFAULT_PROXY_FEED)).toBe(false)
-    expect(resolveDifferentialDownloadRequest({ ECHOFLOW_ENABLE_DIFFERENTIAL_DOWNLOAD: '1' }, config, 'darwin', 'https://github.com/LiuGuangHS/EchoFlow-ClaudeCode/releases/latest/download/?x=1')).toBe(false)
+    expect(resolveDifferentialDownloadRequest({ ECHOFLOW_ENABLE_DIFFERENTIAL_DOWNLOAD: '1' }, config, 'darwin', 'https://updates.example.com/releases/?x=1')).toBe(false)
   })
 
   it('limits download feeds to verified sources when differential download is requested', () => {
     const config = resolveUpdateFeedConfig({})
 
     expect(resolveDownloadFeedUrls(config, true)).toEqual([DIRECT_FEED])
-    expect(resolveDownloadFeedUrls(config, false)).toEqual([DEFAULT_PROXY_FEED, DIRECT_FEED, ...PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`)])
+    expect(resolveDownloadFeedUrls(config, false)).toEqual([DEFAULT_PROXY_FEED, DIRECT_FEED])
   })
 
   it('uses an explicit update feed URL as a single source without fallbacks', () => {
@@ -88,7 +88,7 @@ describe('update feed resolution', () => {
   it('ignores an invalid explicit feed URL and uses the default metadata chain', () => {
     expect(resolveUpdateFeedUrls({
       ECHOFLOW_UPDATE_FEED_URL: 'file:///tmp/releases',
-    })).toEqual([SELF_UPDATE_METADATA, ...PRODUCT_IDENTITY.legacyDocsUrls.map(url => `${url}/update/`), DIRECT_FEED, ...PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`), DEFAULT_PROXY_FEED])
+    })).toEqual([SELF_UPDATE_METADATA, DIRECT_FEED, DEFAULT_PROXY_FEED])
   })
 
   it('uses a custom GitHub proxy base for download fallback after GitHub metadata', () => {
@@ -96,24 +96,24 @@ describe('update feed resolution', () => {
       ECHOFLOW_UPDATE_GITHUB_PROXY_BASE: 'https://proxy.example.com',
     })).toEqual({
       metadataUrl: SELF_UPDATE_METADATA,
-      metadataFallbackUrls: [...PRODUCT_IDENTITY.legacyDocsUrls.map(url => `${url}/update/`), DIRECT_FEED, ...PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`)],
-      downloadFeedUrls: [`https://proxy.example.com/${DIRECT_FEED}`, DIRECT_FEED, ...PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`)],
+      metadataFallbackUrls: [DIRECT_FEED],
+      downloadFeedUrls: [`https://proxy.example.com/${DIRECT_FEED}`, DIRECT_FEED],
       differentialDownloadFeedUrls: [DIRECT_FEED],
       differentialDownloadContracts: { [DIRECT_FEED]: { version: 'range-v1', fingerprint: '06c65fc3422243ebb7f83089cc304009c4cfcb43407c4877e2c07f2521b5b379' } },
     })
     expect(resolveUpdateFeedUrls({
       ECHOFLOW_UPDATE_GITHUB_PROXY_BASE: 'https://proxy.example.com',
-    })).toEqual([SELF_UPDATE_METADATA, ...PRODUCT_IDENTITY.legacyDocsUrls.map(url => `${url}/update/`), DIRECT_FEED, ...PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`), `https://proxy.example.com/${DIRECT_FEED}`])
+    })).toEqual([SELF_UPDATE_METADATA, DIRECT_FEED, `https://proxy.example.com/${DIRECT_FEED}`])
   })
 
   it('defaults metadata to the own-domain mirror with GitHub as fallback', () => {
     expect(resolveUpdateFeedConfig({})).toEqual({
       metadataUrl: SELF_UPDATE_METADATA,
-      metadataFallbackUrls: [...PRODUCT_IDENTITY.legacyDocsUrls.map(url => `${url}/update/`), DIRECT_FEED, ...PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`)],
-      downloadFeedUrls: [DEFAULT_PROXY_FEED, DIRECT_FEED, ...PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`)],
+      metadataFallbackUrls: [DIRECT_FEED],
+      downloadFeedUrls: [DEFAULT_PROXY_FEED, DIRECT_FEED],
       differentialDownloadFeedUrls: [DIRECT_FEED],
       differentialDownloadContracts: { [DIRECT_FEED]: { version: 'range-v1', fingerprint: '06c65fc3422243ebb7f83089cc304009c4cfcb43407c4877e2c07f2521b5b379' } },
     })
-    expect(resolveUpdateFeedUrls({})).toEqual([SELF_UPDATE_METADATA, ...PRODUCT_IDENTITY.legacyDocsUrls.map(url => `${url}/update/`), DIRECT_FEED, ...PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`), DEFAULT_PROXY_FEED])
+    expect(resolveUpdateFeedUrls({})).toEqual([SELF_UPDATE_METADATA, DIRECT_FEED, DEFAULT_PROXY_FEED])
   })
 })
