@@ -38,7 +38,7 @@ export function codesignTimestampArgument(identity: SigningIdentity | null): '--
 }
 
 /** The fixed code-signing identifier the helper's attestation policy expects. */
-export const SIDECAR_SIGNING_IDENTIFIER = LEGACY_CU_HELPER_IDENTIFIERS.sidecarSigningId
+export const SIDECAR_SIGNING_IDENTIFIER = CURRENT_CU_HELPER_IDENTIFIERS.sidecarSigningId
 
 /**
  * Pick a stable signing identity out of `security find-identity -v -p codesigning`
@@ -105,4 +105,4 @@ export async function detectStableSigningIdentity(): Promise<SigningIdentity | n
   }
 }
 
-import { LEGACY_CU_HELPER_IDENTIFIERS } from '../../src/shared/brandCompatibility'
+import { CURRENT_CU_HELPER_IDENTIFIERS } from '../../src/shared/brandCompatibility'

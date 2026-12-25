@@ -33,7 +33,9 @@ function open(authorizeUrl = authorize.href, startError?: string, redirect = red
   const external = vi.fn(async (url: string) => loaded(url))
   let check: () => void = () => {}
   const unsubscribe = vi.fn()
-  const onSyncFailed = vi.fn()
+  let notifyFailure!: () => void
+  const syncFailed = new Promise<void>(resolve => { notifyFailure = resolve })
+  const onSyncFailed = vi.fn(notifyFailure)
   const host = new EchoFlowLoginViewHost(makeView)
   const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
     if (url === route + 'browser-start' && startError) return Response.json({ error: startError }, { status: 503 })
@@ -46,7 +48,7 @@ function open(authorizeUrl = authorize.href, startError?: string, redirect = red
     onSyncFailed,
     onCheck(callback) { check = callback; return unsubscribe },
   }), 'dedicated')
-  return { loading, makeView, host, external, request, result, unsubscribe, onSyncFailed, check: () => check() }
+  return { syncFailed, loading, makeView, host, external, request, result, unsubscribe, onSyncFailed, check: () => check() }
 }
 
 describe('echoflowsihub external browser', () => {
@@ -73,7 +75,8 @@ describe('echoflowsihub external browser', () => {
     await login.loading
     login.request.mockResolvedValueOnce(Response.json({ pending: true, syncFailed: true }))
     new DeepLinkHandler(vi.fn()).handle('echoflowcode://oauth/callback?code=fixture-code&state=' + state)
-    await vi.waitFor(() => expect(login.onSyncFailed).toHaveBeenCalledOnce())
+    await login.syncFailed
+    expect(login.onSyncFailed).toHaveBeenCalledOnce()
     expect(login.unsubscribe).not.toHaveBeenCalled()
     login.check()
     await expect(login.result).resolves.toBe('authenticated')
@@ -90,6 +93,7 @@ describe('echoflowsihub external browser', () => {
     await expect(mismatch.result).resolves.toBe('failed')
     expect(mismatch.request.mock.calls.map(([url]) => url)).toEqual([route + 'browser-start', route + 'cancel'])
 
+    mismatch.request.mockRestore()
     const denied = open()
     await denied.loading
     denied.request.mockResolvedValueOnce(Response.json({ error: 'cancelled' }, { status: 400 }))

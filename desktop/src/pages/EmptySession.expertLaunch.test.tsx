@@ -278,7 +278,7 @@ describe('EmptySession expert launch', () => {
     mocks.browse.mockResolvedValue({ currentPath: '/workspace/project', parentPath: null, entries: [] })
     mocks.getTasksForList.mockResolvedValue({ tasks: [] })
     mocks.resetTaskList.mockResolvedValue(undefined)
-    mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: true, source: 'cc-haha-provider' })
+    mocks.getProviderAuthStatus.mockResolvedValue({ hasAuth: true, source: 'agentmates-provider' })
   })
 
   afterEach(() => {

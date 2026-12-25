@@ -13,8 +13,8 @@ final class DaemonOverlayTargetTests: XCTestCase {
             pid: 900,
             bundleIdentifier: "dev.echoflow.host",
             bundleURL: URL(fileURLWithPath: "/Applications/EchoFlow AgentMates.app"),
-            localizedName: "Claude Code Haha",
-            executableName: "Claude Code Haha"
+            localizedName: "EchoFlow AgentMates",
+            executableName: "EchoFlow AgentMates"
         )
         let backgroundTarget = AppTargetCandidate(
             pid: 4321,
@@ -41,8 +41,8 @@ final class DaemonOverlayTargetTests: XCTestCase {
             pid: 900,
             bundleIdentifier: "dev.echoflow.host",
             bundleURL: URL(fileURLWithPath: "/Applications/EchoFlow AgentMates.app"),
-            localizedName: "Claude Code Haha",
-            executableName: "Claude Code Haha"
+            localizedName: "EchoFlow AgentMates",
+            executableName: "EchoFlow AgentMates"
         )
 
         XCTAssertNil(try DaemonOverlayTargetResolver.resolve(

@@ -206,8 +206,7 @@ describe('offline current-platform Electron directory packaging', () => {
     const f = fixture('darwin', 'arm64')
     const inherited = {
       ECHOFLOW_SIGN_IDENTITY: 'Developer ID Application: Sidecar (FIXTURE)',
-      ECHOFLOW_SIGN_IDENTITY: 'Developer ID Application: Helper (FIXTURE)',
-      CU_HELPER_IDENTITY: 'Developer ID Application: Stale (FIXTURE)',
+      CU_HELPER_IDENTITY: 'Developer ID Application: Helper (FIXTURE)',
       CU_HELPER_TIMESTAMP_MODE: 'secure',
       CSC_IDENTITY_AUTO_DISCOVERY: 'true',
       CSC_NAME: 'Release Fixture',
@@ -249,7 +248,6 @@ describe('offline current-platform Electron directory packaging', () => {
 
   it.each(['linux', 'win32'] as const)('does not apply macOS signing overrides to %s', platform => {
     const f = fixture(platform)
-    vi.stubEnv('ECHOFLOW_SIGN_IDENTITY', 'release-fixture')
     vi.stubEnv('ECHOFLOW_SIGN_IDENTITY', 'release-fixture')
     vi.stubEnv('ECHOFLOW_LOCAL_UNSIGNED_BUILD', undefined)
     const inherited = { ...process.env }

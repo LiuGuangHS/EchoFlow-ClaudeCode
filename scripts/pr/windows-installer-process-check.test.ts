@@ -144,7 +144,7 @@ SectionEnd
         }
       }
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   }, 90_000)
 
@@ -258,7 +258,7 @@ SectionEnd
         expect(readFileSync(journal, 'utf8'), fixture.name).toContain(fixture.expected)
       }
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   }, 190_000)
 

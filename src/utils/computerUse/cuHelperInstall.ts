@@ -18,7 +18,7 @@ import path from 'node:path'
 import { logForDebugging } from '../debug.js'
 import { getClaudeConfigHomeDir } from '../envUtils.js'
 import { resolveCuHelperAppBundle } from './cuHelperBridge.js'
-import { LEGACY_CU_HELPER_IDENTIFIERS } from '../../shared/brandCompatibility.js'
+import { CURRENT_CU_HELPER_IDENTIFIERS } from '../../shared/brandCompatibility.js'
 
 /**
  * Standalone install of the native `cu-helper.app`.
@@ -48,8 +48,8 @@ import { LEGACY_CU_HELPER_IDENTIFIERS } from '../../shared/brandCompatibility.js
 
 const APP_NAME = 'agentmates-computer-use.app'
 const INNER_REL = path.join('Contents', 'MacOS', 'agentmates-computer-use')
-const HELPER_IDENTIFIER = LEGACY_CU_HELPER_IDENTIFIERS.helperBundleId
-const SIDECAR_IDENTIFIER = LEGACY_CU_HELPER_IDENTIFIERS.sidecarSigningId
+const HELPER_IDENTIFIER = CURRENT_CU_HELPER_IDENTIFIERS.helperBundleId
+const SIDECAR_IDENTIFIER = CURRENT_CU_HELPER_IDENTIFIERS.sidecarSigningId
 const SIGNED_FINGERPRINT_FILES = [
   INNER_REL,
   path.join('Contents', 'Info.plist'),

@@ -52,6 +52,8 @@ export async function handleSideChatsRoute(req: Request, parentSessionId: string
   const theme = parentSessionId === THEME_STUDIO_PARENT
   if (theme && !local) throw new ApiError(403, 'Theme design requires desktop control')
   if (isSideChatId(parentSessionId)) throw ApiError.badRequest('Nested side chats are not supported')
+  const parentInfo = theme ? undefined : await sessionService.getSessionLaunchInfo(parentSessionId)
+  if (parentInfo?.agentProfile === 'lean') throw ApiError.conflict('Side chats are unavailable in lean sessions')
   if (req.method === 'DELETE' && childId) {
     const entry = getSideChat(childId)
     if (!entry || entry.parentSessionId !== parentSessionId) throw ApiError.notFound('Side chat not found')
@@ -91,7 +93,7 @@ export async function handleSideChatsRoute(req: Request, parentSessionId: string
     await closeSideChat(entry)
     return new Response(null, { status: 499 })
   }
-  const info = await sessionService.getSessionLaunchInfo(parentSessionId)
+  const info = parentInfo ?? await sessionService.getSessionLaunchInfo(parentSessionId)
   if (info?.agentProfile === 'lean') throw ApiError.conflict('Side chats are unavailable in lean sessions')
   if (!info) throw ApiError.notFound('Parent session not found')
   if (info.executionBinding?.driverId === 'antigravity-acp') {

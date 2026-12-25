@@ -131,12 +131,12 @@ describe('mobile release planning', () => {
     const context = { platform: 'ios' as const, projectId: buildId, owner: 'test', packageManager: 'bun@1.4.3' }
     const base = `100644 blob ${commit}\tmobile/app.json\0`
     const hash = fingerprintInputs(base, context, () => '')
-    for (const path of ['desktop/src/App.tsx', 'mobile/src/core/example.test.ts', 'mobile/README.md', 'mobile/scripts/fixture-server.ts', 'mobile/.env', 'mobile/credentials.json', 'mobile/android/build.gradle', 'mobile/ios/Podfile', 'mobile/modules/cchaha-duty/node_modules/x/index.js']) {
+    for (const path of ['desktop/src/App.tsx', 'mobile/src/core/example.test.ts', 'mobile/README.md', 'mobile/scripts/fixture-server.ts', 'mobile/.env', 'mobile/credentials.json', 'mobile/android/build.gradle', 'mobile/ios/Podfile', 'mobile/modules/agentmates-duty/node_modules/x/index.js']) {
       expect(isBuildInput(path)).toBe(false)
       expect(fingerprintInputs(`${base}100644 blob ${commit}\t${path}\0`, context, () => '')).toBe(hash)
     }
     // A local Expo module's own native sources ship in the binary, unlike the generated projects.
-    for (const path of ['mobile/src/app/index.tsx', 'mobile/plugins/withPinnedWebSockets.js', 'mobile/bun.lock', 'mobile/eas.json', 'mobile/modules/cchaha-duty/android/src/main/java/app/cchaha/duty/DutyService.kt', 'mobile/modules/cchaha-duty/android/src/main/AndroidManifest.xml']) {
+    for (const path of ['mobile/src/app/index.tsx', 'mobile/plugins/withPinnedWebSockets.js', 'mobile/bun.lock', 'mobile/eas.json', 'mobile/modules/agentmates-duty/android/src/main/java/app/agentmates/duty/DutyService.kt', 'mobile/modules/agentmates-duty/android/src/main/AndroidManifest.xml']) {
       expect(isBuildInput(path)).toBe(true)
       expect(fingerprintInputs(`${base}100644 blob ${commit}\t${path}\0`, context, () => '')).not.toBe(hash)
     }
@@ -370,17 +370,17 @@ test('real runner dry-run never builds or mutates EAS config; draft releases fai
 test('a desktop release without mobile changes re-attaches the verified APK and its manifest without touching EAS', () => {
   const apkName = `echoflow-code-mobile-0.1.0-${buildId}.apk`
   const gh = String.raw`#!/usr/bin/env bun
-import { appendFileSync, copyFileSync, readFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, readFileSync, writeSync } from 'node:fs'
 import { basename, join } from 'node:path'
 const dir = process.env.FIXTURE_DIR
 const args = process.argv.slice(2)
 const release = (id, tag, assets) => ({ id, tag_name: tag, draft: false, prerelease: false, assets })
 if (args[0] === 'api' && args.at(-1).endsWith('/releases/tags/v1.1.0')) {
   const assets = process.env.FIXTURE_DIGEST ? [{ id: 21, name: '${apkName}', digest: process.env.FIXTURE_DIGEST }] : []
-  console.log(JSON.stringify(release(2, 'v1.1.0', assets)))
+  writeSync(1, JSON.stringify(release(2, 'v1.1.0', assets)) + '\n')
 }
-else if (args[0] === 'api' && args.includes('--paginate')) console.log(JSON.stringify([[release(1, 'v1.0.0', [{ id: 11, name: 'mobile-release-android.json' }, { id: 12, name: '${apkName}' }]), release(2, 'v1.1.0', [])]]))
-else if (args[0] === 'api' && args.at(-1).endsWith('/releases/assets/11')) process.stdout.write(readFileSync(join(dir, 'previous.json')))
+else if (args[0] === 'api' && args.includes('--paginate')) writeSync(1, JSON.stringify([[release(1, 'v1.0.0', [{ id: 11, name: 'mobile-release-android.json' }, { id: 12, name: '${apkName}' }]), release(2, 'v1.1.0', [])]]) + '\n')
+else if (args[0] === 'api' && args.at(-1).endsWith('/releases/assets/11')) writeSync(1, readFileSync(join(dir, 'previous.json')))
 else if (args[0] === 'release' && args[1] === 'download' && args[2] === 'v1.0.0') copyFileSync(join(dir, 'previous.apk'), join(args[args.indexOf('--dir') + 1], args[args.indexOf('--pattern') + 1]))
 else if (args[0] === 'release' && args[1] === 'upload') { appendFileSync(join(dir, 'uploads.log'), args[2] + ' ' + basename(args[3]) + '\n'); copyFileSync(args[3], join(dir, 'uploaded-' + basename(args[3]))) }
 else throw new Error('unexpected gh ' + args.join(' '))

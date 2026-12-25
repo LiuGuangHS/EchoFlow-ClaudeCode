@@ -90,7 +90,9 @@ function suffixStart(text: string, limit: number) {
 
 function alignBoundary(text: string, offset: number) {
   const index = Math.max(0, Math.min(text.length, offset))
-  return index > 0 && index < text.length && /[\uDC00-\uDFFF]/.test(text[index]!) ? index - 1 : index
+  if (index > 0 && index < text.length && /[\uDC00-\uDFFF]/.test(text[index]!)) return index - 1
+  if (index > 0 && /[\uD800-\uDBFF]/.test(text[index - 1]!)) return index - 1
+  return index
 }
 
 /** Project only conversation text. Keep tool payloads, thinking, media and
@@ -136,17 +138,24 @@ export async function projectReferenceHistory(
   for (let i = selected.length - 1; i >= 0; i--) {
     const entry = selected[i]!
     const { body, output, item } = entry
-    const capped = output && body.length > itemLimit ? body.slice(0, itemLimit) : body
+    const capped = output && body.length > itemLimit ? body.slice(0, alignBoundary(body, itemLimit)) : body
     const wasCapped = output && body.length > itemLimit
     const overhead = JSON.stringify({ ...item, bodyTruncated: true }).length + 1
     if (overhead + 1 > remaining) {
       truncated = true
       break
     }
-    const maxChars = output ? Math.min(itemLimit, remaining - overhead) : Math.max(0, remaining - overhead)
+    // Keep enough budget for the preceding user turn when the latest assistant
+    // answer is large. A reference without the question that produced its answer
+    // is less useful and can cause the answer to be misread in isolation.
+    const earlierUser = selected.slice(0, i).some(candidate => candidate.item.type === 'user')
+    const reserve = earlierUser ? 400 : 0
+    const maxChars = output
+      ? Math.min(itemLimit, Math.max(0, remaining - overhead - reserve))
+      : Math.max(0, remaining - overhead - reserve)
     const rawStart = output ? 0 : suffixStart(capped, maxChars)
     // Align the end boundary too when a fragment ends inside a surrogate pair.
-    const sliceEnd = alignBoundary(capped, output ? Math.min(capped.length, itemLimit) : capped.length)
+    const sliceEnd = alignBoundary(capped, output ? Math.min(capped.length, maxChars) : capped.length)
     const start = output ? 0 : alignBoundary(capped, rawStart > sliceEnd ? sliceEnd : rawStart)
     const content = capped.slice(start, sliceEnd)
     const truncatedItem = wasCapped || start > 0 || entry.body.length < visibleText((source.messages[entry.index] ?? {}).content, output).length
@@ -156,17 +165,18 @@ export async function projectReferenceHistory(
     remaining -= JSON.stringify(item).length + 1
     if (truncatedItem) truncated = true
     kept.unshift({ item, index: entry.index, start })
-    if (remaining <= 0 || start > 0) {
+    if (remaining <= 0 || (start > 0 && !earlierUser)) {
       if (i > 0 || start > 0) truncated = true
       break
     }
   }
   const firstKept = kept[0]
   const hasOlderInPage = firstKept !== undefined && source.messages.slice(0, firstKept.index).length > 0
-  const fragmentEnd = firstKept && firstKept.item.type !== 'tool_result' && firstKept.start > 0
-    ? firstKept.start : undefined
+  // An earlier question may have been kept for context ahead of a partial answer.
+  const fragment = kept.findLast(row => row.item.type !== 'tool_result' && row.start > 0)
+  const fragmentEnd = fragment?.start
   const olderEnd = firstKept === undefined ? undefined
-    : fragmentEnd !== undefined ? firstKept.index + 1
+    : fragment ? fragment.index + 1
     : hasOlderInPage ? firstKept.index : undefined
   return {
     messages: kept.map(entry => entry.item), truncated,

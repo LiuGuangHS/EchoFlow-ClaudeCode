@@ -388,11 +388,11 @@ describe('DiagnosticsService', () => {
   test('brands exported diagnostics without moving the legacy storage directory', async () => {
     const service = new DiagnosticsService()
     const bundle = await service.exportBundle()
-    expect(bundle.fileName).toMatch(/^echoflow-code-diagnostics-.*\.tar\.gz$/)
+    expect(bundle.fileName).toMatch(/^agentmates-diagnostics-.*\.tar\.gz$/)
     expect(bundle.path).toBe(path.join(tmpDir, 'echoflow-code', 'diagnostics', 'exports', bundle.fileName))
     const archive = await fs.readFile(bundle.path)
-    expect(readTarEntry(archive, 'README.txt').split('\n')[0]).toBe('EchoFlow Code diagnostics bundle')
-    expect(readTarEntry(archive, 'recent-errors.md').split('\n')[0]).toBe('# EchoFlow Code recent diagnostics')
+    expect(readTarEntry(archive, 'README.txt').split('\n')[0]).toBe('EchoFlow AgentMates diagnostics bundle')
+    expect(readTarEntry(archive, 'recent-errors.md').split('\n')[0]).toBe('# EchoFlow AgentMates recent diagnostics')
   })
 
   test('exports a single diagnostics tarball without provider secrets', async () => {

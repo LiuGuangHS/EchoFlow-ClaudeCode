@@ -2,10 +2,11 @@ export const config = { matcher: ['/', '/((?!_edgeone|assets|images|favicon).*)'
 
 const primaryOrigin = 'https://agentmates.echoflow.cn'
 const callbackOrigin = 'https://code.echoflow.cn'
-const releaseDownloadBase = 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest/download/'
+const releaseDownloadBase = 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/download/'
 const issuer = 'https://expapi.echoflowai.cc'
 const channelFiles = ['latest.yml', 'latest-mac.yml', 'latest-linux.yml', 'latest-linux-arm64.yml']
 const updateAssetPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:exe|dmg|zip|appimage|deb|rpm|blockmap)$/i
+const releaseAssetVersionPattern = /-(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)-(?=(?:win|mac|linux)-)/
 
 function requestOrigin(request) {
   const eoHost = request.headers.get('eo-pages-host')?.trim()
@@ -28,6 +29,12 @@ function escapeHtmlAttribute(value) {
   return value.replace(/[&<>"']/g, character => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
   })[character])
+}
+
+function releaseAssetUrl(assetName) {
+  const match = releaseAssetVersionPattern.exec(assetName)
+  if (!match) return null
+  return `${releaseDownloadBase}v${match[1]}/${encodeURIComponent(assetName)}`
 }
 
 function invalidCallback() {
@@ -109,10 +116,10 @@ export function middleware({ request, next, rewrite, redirect }) {
     return rewrite('/update-metadata?file=' + encodeURIComponent(updateFile))
   }
   // Direct installer/blockmap requests under /update/ redirect to the current
-  // GitHub release assets (302, so GET/Range download semantics are preserved).
+  // versioned GitHub release assets (302, so GET/Range download semantics are preserved).
   if (updateFile !== null && !isChannelFile && updateAssetPattern.test(updateFile) && isSafeMethod) {
-    const destination = releaseDownloadBase + encodeURIComponent(updateFile)
-    return typeof redirect === 'function' ? redirect(destination, 302) : Response.redirect(destination, 302)
+    const destination = releaseAssetUrl(updateFile)
+    if (destination) return typeof redirect === 'function' ? redirect(destination, 302) : Response.redirect(destination, 302)
   }
   // OAuth token grants and update metadata never use 301/302 (POST bodies are
   // dropped on 301/302); serve them directly on both domains.

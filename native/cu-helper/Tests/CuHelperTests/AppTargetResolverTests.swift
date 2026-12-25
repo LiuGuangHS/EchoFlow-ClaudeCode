@@ -29,17 +29,17 @@ final class AppTargetResolverTests: XCTestCase {
     func testFullPathSelectsOnlyThatBundleWhenRunningCopiesShareAName() throws {
         let installed = AppTargetCandidate(
             pid: 100,
-            bundleIdentifier: "com.claude-code-haha.desktop",
+            bundleIdentifier: "com.echoflow.agentmates.desktop",
             bundleURL: URL(fileURLWithPath: "/Applications/EchoFlow AgentMates.app"),
-            localizedName: "Claude Code Haha",
-            executableName: "Claude Code Haha"
+            localizedName: "EchoFlow AgentMates",
+            executableName: "EchoFlow AgentMates"
         )
         let worktree = AppTargetCandidate(
             pid: 200,
-            bundleIdentifier: "com.claude-code-haha.desktop",
+            bundleIdentifier: "com.echoflow.agentmates.desktop",
             bundleURL: URL(fileURLWithPath: "/Users/test/worktree/desktop/build-artifacts/macos-arm64/EchoFlow AgentMates.app"),
-            localizedName: "Claude Code Haha",
-            executableName: "Claude Code Haha"
+            localizedName: "EchoFlow AgentMates",
+            executableName: "EchoFlow AgentMates"
         )
 
         let result = try AppTargetResolver.match(
@@ -51,7 +51,7 @@ final class AppTargetResolverTests: XCTestCase {
         XCTAssertEqual(result.bundleURL, worktree.bundleURL)
         XCTAssertThrowsError(
             try AppTargetResolver.match(
-                identifier: "Claude Code Haha",
+                identifier: "EchoFlow AgentMates",
                 candidates: [installed, worktree]
             )
         ) {
@@ -63,17 +63,17 @@ final class AppTargetResolverTests: XCTestCase {
         let path = "/Users/test/worktree/desktop/build-artifacts/macos-arm64/EchoFlow AgentMates.app"
         let main = AppTargetCandidate(
             pid: 200,
-            bundleIdentifier: "com.claude-code-haha.desktop",
+            bundleIdentifier: "com.echoflow.agentmates.desktop",
             bundleURL: URL(fileURLWithPath: path),
-            localizedName: "Claude Code Haha",
-            executableName: "Claude Code Haha"
+            localizedName: "EchoFlow AgentMates",
+            executableName: "EchoFlow AgentMates"
         )
         let renderer = AppTargetCandidate(
             pid: 201,
             bundleIdentifier: main.bundleIdentifier,
             bundleURL: main.bundleURL,
-            localizedName: "Claude Code Haha Helper (Renderer)",
-            executableName: "Claude Code Haha Helper (Renderer)"
+            localizedName: "EchoFlow AgentMates Helper (Renderer)",
+            executableName: "EchoFlow AgentMates Helper (Renderer)"
         )
 
         let result = try AppTargetResolver.match(

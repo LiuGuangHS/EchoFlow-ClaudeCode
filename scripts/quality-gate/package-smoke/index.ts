@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../pr/test-environment'
-import { LEGACY_CU_HELPER_IDENTIFIERS } from '../../../src/shared/brandCompatibility.js'
+import { CURRENT_CU_HELPER_IDENTIFIERS } from '../../../src/shared/brandCompatibility.js'
 import { PRODUCT_IDENTITY } from '../../../src/utils/productIdentity.generated.js'
 
 export type PackageSmokePlatform = 'macos' | 'windows' | 'linux'
@@ -847,8 +847,8 @@ function addMacosComputerUseAttestationCheck(
 
   const targets = [
     { name: 'host', path: appBundle, identifier: PRODUCT_IDENTITY.appId, deep: true },
-    { name: 'sidecar', path: sidecar, identifier: LEGACY_CU_HELPER_IDENTIFIERS.sidecarSigningId, deep: false },
-    { name: 'helper', path: helperApp, identifier: LEGACY_CU_HELPER_IDENTIFIERS.helperBundleId, deep: true },
+    { name: 'sidecar', path: sidecar, identifier: CURRENT_CU_HELPER_IDENTIFIERS.sidecarSigningId, deep: false },
+    { name: 'helper', path: helperApp, identifier: CURRENT_CU_HELPER_IDENTIFIERS.helperBundleId, deep: true },
   ] as const
   const metadata: CodesignMetadata[] = []
   for (const target of targets) {

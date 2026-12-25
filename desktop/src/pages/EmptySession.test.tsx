@@ -355,7 +355,7 @@ describe('EmptySession', () => {
     mocks.resetTaskList.mockResolvedValue(undefined)
     mocks.getProviderAuthStatus.mockResolvedValue({
       hasAuth: true,
-      source: 'cc-haha-provider',
+      source: 'agentmates-provider',
     })
   })
 
@@ -1214,7 +1214,7 @@ describe('EmptySession', () => {
     mocks.createSession.mockResolvedValue({ sessionId: 'explicit-auth-session' })
     mocks.getProviderAuthStatus.mockImplementation(async (providerId?: string) => (
       providerId === 'provider-explicit'
-        ? { hasAuth: true, source: 'cc-haha-provider' }
+        ? { hasAuth: true, source: 'agentmates-provider' }
         : { hasAuth: false, source: 'none' }
     ))
     useSessionRuntimeStore.getState().setSelection('__draft__', {

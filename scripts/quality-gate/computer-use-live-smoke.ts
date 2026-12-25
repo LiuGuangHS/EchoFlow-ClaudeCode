@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
-import { LEGACY_CU_HELPER_IDENTIFIERS } from '../../src/shared/brandCompatibility.js'
+import { CURRENT_CU_HELPER_IDENTIFIERS } from '../../src/shared/brandCompatibility.js'
 import { callHelper } from '../../src/utils/computerUse/helperBridge.js'
 import {
   isNestedInHostApp,
@@ -41,7 +41,7 @@ const TARGET_EXECUTABLE_RELATIVE = path.join(
   'MacOS',
   'TextEdit',
 )
-const HELPER_IDENTIFIER = LEGACY_CU_HELPER_IDENTIFIERS.helperBundleId
+const HELPER_IDENTIFIER = CURRENT_CU_HELPER_IDENTIFIERS.helperBundleId
 const RUN_DIRECTORY_PREFIX = '/tmp/agentmates-cu-live-smoke-'
 const FIXTURE_BASENAME = 'computer-use-smoke-fixture.txt'
 export const STABLE_TOKEN = 'AGENTMATES_SMOKE_STABLE_TOKEN'

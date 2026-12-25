@@ -164,6 +164,7 @@ export function runtimeTurnOutput(
       case 'turn.completed':
         reason = event.reason
         timing = event.timing
+        usageChanged ||= Boolean(event.sessionUsage)
         if (reason !== 'end_turn' || event.reason === 'cancelled') {
           compactBoundary = undefined
           if (compactRequested && reason === 'error') emit({ type: 'error', code: 'COMPACT_FAILED', message: 'Conversation compaction failed. Try again later.', retryable: true })

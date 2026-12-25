@@ -36,6 +36,7 @@ describe('background task notification persistence', () => {
     const entries = [
       { type: 'echoflow-code-task-notification', taskNotification: { taskId: 'first', toolUseId: 'tool-1', status: 'completed' } },
       { type: 'cc-haha-task-notification', taskNotification: { taskId: 'second', toolUseId: 'tool-2', status: 'completed' } },
+      { type: 'agentmates-task-notification', taskNotification: { taskId: 'third', toolUseId: 'tool-3', status: 'completed' } },
       { type: 'echoflow-code-task-notification', taskNotification: { taskId: 'first', toolUseId: 'tool-1', status: 'failed' } },
     ]
     const original = entries.map(entry => JSON.stringify(entry)).join('\n') + '\n'
@@ -44,6 +45,7 @@ describe('background task notification persistence', () => {
     const expected = [
       { taskId: 'first', toolUseId: 'tool-1', status: 'failed' },
       { taskId: 'second', toolUseId: 'tool-2', status: 'completed' },
+      { taskId: 'third', toolUseId: 'tool-3', status: 'completed' },
     ]
     expect(await service.getSessionTaskNotifications(sessionId)).toEqual(expected)
     expect((await service.getSessionHistory(sessionId)).taskNotifications).toEqual(expected)
@@ -67,6 +69,8 @@ describe('background task notification persistence', () => {
     spyOn(indexed, 'findSessionFile').mockResolvedValue({ filePath: transcriptPath, projectDir: '-tmp-legacy-notifications' })
     expect(await indexed.getSessionTaskNotifications(sessionId)).toEqual(expected)
     expect(requestedTypes).toContain('echoflow-code-task-notification')
+    expect(requestedTypes).toContain('cc-haha-task-notification')
+    expect(requestedTypes).toContain('agentmates-task-notification')
     expect(await fs.readFile(transcriptPath, 'utf8')).toBe(original)
   })
 
@@ -110,7 +114,7 @@ describe('background task notification persistence', () => {
       result: 'Background verification passed',
       timestamp: '2026-07-18T00:01:00.000Z',
     }])
-    expect(await fs.readFile(transcriptPath, 'utf8')).toContain('"type":"cc-haha-task-notification"')
+    expect(await fs.readFile(transcriptPath, 'utf8')).toContain('"type":"agentmates-task-notification"')
   })
 
   it('aborts and drains an in-flight task append before clearing the transcript', async () => {
@@ -170,6 +174,7 @@ describe('background task notification persistence', () => {
 
     const cleared = await fs.readFile(transcriptPath, 'utf8')
     expect(cleared).not.toContain('cc-haha-task-notification')
+    expect(cleared).not.toContain('agentmates-task-notification')
     expect(cleared).not.toContain('agent-task-clear-race')
     expect(cleared).toContain('"type":"session-meta"')
   })

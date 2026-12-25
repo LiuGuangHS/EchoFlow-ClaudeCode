@@ -1726,7 +1726,7 @@ describe('ProviderService', () => {
 
       expect(status).toEqual({
         hasAuth: true,
-        source: 'cc-haha-provider',
+        source: 'agentmates-provider',
         activeProvider: provider.name,
       })
     })
@@ -1743,7 +1743,7 @@ describe('ProviderService', () => {
 
       expect(status).toEqual({
         hasAuth: true,
-        source: 'cc-haha-provider',
+        source: 'agentmates-provider',
         activeProvider: provider.name,
       })
     })
@@ -1867,7 +1867,7 @@ describe('ProviderService', () => {
       await expect(svc.checkAuthStatus()).resolves.toEqual({ hasAuth: false, source: 'none' })
       await expect(svc.checkAuthStatus(provider.id)).resolves.toEqual({
         hasAuth: true,
-        source: 'cc-haha-provider',
+        source: 'agentmates-provider',
         activeProvider: 'Test Provider',
       })
     })
@@ -1902,7 +1902,7 @@ describe('ProviderService', () => {
       const svc = new ProviderService()
       const provider = await svc.addProvider(sampleInput())
       await svc.activateProvider(provider.id)
-      await expect(svc.checkAuthStatus()).resolves.toMatchObject({ hasAuth: true, source: 'cc-haha-provider' })
+      await expect(svc.checkAuthStatus()).resolves.toMatchObject({ hasAuth: true, source: 'agentmates-provider' })
 
       await expect(svc.checkAuthStatus('claude-official')).resolves.toEqual({ hasAuth: false, source: 'none' })
       // An expired grant that cannot be refreshed is not a credential.
@@ -2780,7 +2780,7 @@ describe('ProviderService', () => {
       }
       const effortRefusal = {
         error: {
-          param: 'reasoning_effort',
+          param: '',
           type: 'invalid_request_error',
           message: 'Upstream request failed: [unsupported_parameter] Unrecognized request argument supplied: reasoning_effort.',
         },
@@ -4225,7 +4225,7 @@ describe('Providers API', () => {
         }
         return JSON.parse(text) as Record<string, unknown>
       }
-      const globalDefault = { hasAuth: true, source: 'cc-haha-provider', activeProvider: 'Keyed' }
+      const globalDefault = { hasAuth: true, source: 'agentmates-provider', activeProvider: 'Keyed' }
 
       // Without (or with a blank) providerId the global default is evaluated as before.
       expect(await authStatus('')).toEqual(globalDefault)
@@ -4979,7 +4979,7 @@ describe('OpenCode Go preset request contract', () => {
         // Without this the gateway answers 400 MissingSessionID on every path.
         expect(calls[0].headers.get('x-opencode-session'), `${model} session`).toBe(SESSION_ID)
         // Identify as this client, never as a generic HTTP library or the CLI we fork.
-        expect(calls[0].headers.get('user-agent'), `${model} ua`).toMatch(/^echoflow-code\//)
+        expect(calls[0].headers.get('user-agent'), `${model} ua`).toMatch(/^agentmates\//)
         expect(calls[0].headers.get('user-agent'), `${model} ua`).not.toContain('claude-cli/')
       }
     } finally {
@@ -5009,7 +5009,7 @@ describe('OpenCode Go preset request contract', () => {
       expect(calls[0].headers.get('x-goog-api-key')).toBe(apiKey)
       expect(calls[0].headers.get('authorization')).toBeNull()
       expect(calls[0].headers.get('x-opencode-session')).toBe(SESSION_ID)
-      expect(calls[0].headers.get('user-agent')).toMatch(/^echoflow-code\//)
+      expect(calls[0].headers.get('user-agent')).toMatch(/^agentmates\//)
       expect(calls[0].body).toEqual({
         contents: [{ role: 'user', parts: [{ text: 'hello' }] }],
         generationConfig: { maxOutputTokens: 32 },
@@ -5237,7 +5237,7 @@ describe('OpenCode Go preset request contract', () => {
       expect(response.status).toBe(200)
       expect(calls[0].url).toBe('https://opencode.ai/zen/go/v1/chat/completions')
       expect(calls[0].headers.get('x-opencode-session')).toBeNull()
-      expect(calls[0].headers.get('user-agent') ?? '').not.toMatch(/^echoflow-code\//)
+      expect(calls[0].headers.get('user-agent') ?? '').not.toMatch(/^agentmates\//)
     } finally {
       restore()
     }
@@ -5326,7 +5326,7 @@ describe('OpenCode Go preset request contract', () => {
         { 'user-agent': 'some-third-party-sdk/1.0', 'x-opencode-session': 'caller-supplied-bogus' },
       )
       expect(response.status).toBe(200)
-      expect(calls[0].headers.get('user-agent')).toMatch(/^echoflow-code\//)
+      expect(calls[0].headers.get('user-agent')).toMatch(/^agentmates\//)
       expect(calls[0].headers.get('x-opencode-session')).toBe(SESSION_ID)
     } finally {
       restore()

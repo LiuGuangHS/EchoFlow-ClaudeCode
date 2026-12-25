@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process'
 import {
   createOfflineTestEnvironment,
   createSandboxedTestEnvironment,
+  resolveMiseDataDir,
   resolveTestNodeExecutable,
 } from './test-environment'
 
@@ -35,6 +36,26 @@ describe('offline test environment', () => {
     }
   })
 
+  test('keeps a mise-managed Bun usable when a lane supplies its own PATH', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'echoflow-mise-runtime-'))
+    try {
+      const miseDataDir = resolveMiseDataDir(process.execPath)
+      const environment = createSandboxedTestEnvironment(directory, {
+        PATH: miseDataDir ? join(miseDataDir, 'shims') : '/fixture',
+      })
+
+      if (!miseDataDir) {
+        expect(execFileSync(process.execPath, ['--version'], { env: environment, encoding: 'utf8' }).trim()).toBe(process.versions.bun)
+        return
+      }
+
+      expect(environment.MISE_DATA_DIR).toBe(miseDataDir)
+      expect(execFileSync('bun', ['--version'], { env: environment, encoding: 'utf8' }).trim()).toBe(process.versions.bun)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   test('keeps ordinary runtime variables while removing credentials and local provider state', () => {
     const environment = createOfflineTestEnvironment({
       HOME: '/tmp/test-home',
@@ -51,6 +72,8 @@ describe('offline test environment', () => {
       CC_HAHA_TRACE_PROVIDER_ID: 'real-provider',
       Home: '/real/home',
       HTTP_PROXY: 'http://proxy.example',
+      MISE_CONFIG_DIR: '/real/mise/config',
+      MISE_DATA_DIR: '/real/mise/data',
       SSH_AUTH_SOCK: '/tmp/real-agent.sock',
       XDG_CONFIG_HOME: '/real/config',
     })
@@ -68,6 +91,8 @@ describe('offline test environment', () => {
     expect(environment.CLAUDE_CLI_PATH).toBeUndefined()
     expect(environment.CC_HAHA_TRACE_PROVIDER_ID).toBeUndefined()
     expect(environment.HTTP_PROXY).toBeUndefined()
+    expect(environment.MISE_CONFIG_DIR).toBeUndefined()
+    expect(environment.MISE_DATA_DIR).toBe('/real/mise/data')
     expect(environment.SSH_AUTH_SOCK).toBeUndefined()
   })
 
@@ -108,7 +133,7 @@ describe('offline test environment', () => {
         [
           'bun',
           '-e',
-          'process.stdout.write(process.env.CC_HAHA_DESCENDANT_DOTENV_SENTINEL ?? "clean")',
+          'console.log(process.env.CC_HAHA_DESCENDANT_DOTENV_SENTINEL ?? "clean")',
         ],
         {
           cwd: workspace,
@@ -125,7 +150,7 @@ describe('offline test environment', () => {
 
       expect(exitCode).toBe(0)
       expect(stderr).toBe('')
-      expect(stdout).toBe('clean')
+      expect(stdout.trim()).toBe('clean')
     } finally {
       rmSync(sandboxHome, { recursive: true, force: true })
     }
