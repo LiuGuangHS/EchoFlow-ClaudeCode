@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - all
+          - unix
           - macos-arm64
           - macos-x64
           - windows-x64
@@ -34,7 +35,9 @@ jobs:
         run: |
           ALL='[{"platform":"macos-latest","target_triple":"aarch64-apple-darwin","builder_args":"--mac dmg zip --arm64","label":"macOS-ARM64","artifact_name":"macos-arm64","smoke_platform":"macos","arch":"arm64"},{"platform":"macos-latest","target_triple":"x86_64-apple-darwin","builder_args":"--mac dmg zip --x64","label":"macOS-x64","artifact_name":"macos-x64","smoke_platform":"macos","arch":"x64"},{"platform":"windows-latest","target_triple":"x86_64-pc-windows-msvc","builder_args":"--win nsis --x64","label":"Windows-x64","artifact_name":"windows-x64","smoke_platform":"windows","arch":"x64"},{"platform":"windows-latest","target_triple":"aarch64-pc-windows-msvc","builder_args":"--win nsis --arm64","label":"Windows-ARM64","artifact_name":"windows-arm64","smoke_platform":"windows","arch":"arm64"},{"platform":"ubuntu-22.04","target_triple":"x86_64-unknown-linux-gnu","builder_args":"--linux AppImage deb --x64","label":"Linux-x64","artifact_name":"linux-x64","smoke_platform":"linux","arch":"x64"},{"platform":"ubuntu-22.04-arm","target_triple":"aarch64-unknown-linux-gnu","builder_args":"--linux AppImage deb --arm64","label":"Linux-ARM64","artifact_name":"linux-arm64","smoke_platform":"linux","arch":"arm64"}]'
           SELECTED="${{ inputs.platforms }}"
-          if [ "$SELECTED" = "all" ]; then
+          if [ "$SELECTED" = "unix" ]; then
+            MATRIX=$(echo "$ALL" | jq -c '{include: [.[] | select(.smoke_platform != "windows") | if .label == "macOS-x64" then .platform = "macos-26-intel" else . end]}')
+          elif [ "$SELECTED" = "all" ]; then
             MATRIX=$(echo "$ALL" | jq -c '{include: .}')
           else
             MATRIX=$(echo "$ALL" | jq -c --arg sel "$SELECTED" '{include: [.[] | select(
@@ -72,7 +75,7 @@ jobs:
         if: contains(matrix.platform, 'ubuntu')
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl wget file libfuse2
+          sudo apt-get install -y build-essential curl wget file libfuse2 xvfb xauth
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -202,3 +205,40 @@ jobs:
           path: ${{ steps.collect.outputs.staging_dir }}
           retention-days: 7
           if-no-files-found: error
+
+      - name: Verify original v0.7.7 installer and fingerprint the candidate
+        id: previous-installer
+        if: steps.version.outputs.value == '0.8.0'
+        run: bun run scripts/quality-gate/package-smoke/previous.ts ${{ matrix.arch }}
+
+      - name: Verify native Unix upgrade
+        if: matrix.smoke_platform != 'windows' && steps.version.outputs.value == '0.8.0'
+        shell: bash
+        env:
+          PREVIOUS: ${{ steps.previous-installer.outputs.previous }}
+          CANDIDATE: ${{ steps.previous-installer.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            bun run scripts/quality-gate/package-smoke/upgrade.ts "$PREVIOUS" "$CANDIDATE" "${{ matrix.arch }}"
+            exit 0
+          fi
+          # Hosted runners have inaccessible processes under the build UID.
+          # Run both versions under one fresh unprivileged UID with the real
+          # /proc inventory, including any processes left by the previous app.
+          work=$(mktemp -d /tmp/upgrade.XXXXXXXX)
+          account="upgrade-$RANDOM-$$"
+          trap 'rm -rf -- "$work"' EXIT
+          bun build scripts/quality-gate/package-smoke/upgrade.ts --target=bun --outfile="$work/upgrade.mjs"
+          install -m 0755 "$(command -v bun)" "$work/bun"
+          install -m 0644 "$PREVIOUS" "$work/previous.AppImage"
+          install -m 0644 "$CANDIDATE" "$work/candidate.AppImage"
+          cmp "$PREVIOUS" "$work/previous.AppImage"
+          cmp "$CANDIDATE" "$work/candidate.AppImage"
+          sudo useradd --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$account"
+          trap 'sudo userdel "$account"; sudo rm -rf -- "$work"' EXIT
+          sudo install -d -m 0700 -o "$account" "$work/home"
+          chmod 0711 "$work"
+          cd "$work"
+          sudo -H -u "$account" env CI=true xvfb-run -a ./bun --no-env-file ./upgrade.mjs \
+            ./previous.AppImage ./candidate.AppImage "${{ matrix.arch }}"
