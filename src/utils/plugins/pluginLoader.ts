@@ -3244,6 +3244,10 @@ export async function loadInstalledPluginsForProject(
     ...getSettingsForSource('localSettings', cwd)?.enabledPlugins,
     ...getSettingsForSource('policySettings', cwd)?.enabledPlugins,
   }
+  // A local checkout is usable without a receipt only if no other project owns it.
+  for (const id of Object.keys(enabledPlugins)) {
+    if (!installations.has(id) && installed.plugins[id]?.length) delete enabledPlugins[id]
+  }
   const result = await loadPluginsFromMarketplaces({ cacheOnly: true, project: { installations, enabledPlugins } })
   const { demoted, errors } = verifyAndDemote(result.plugins)
   const enabled = result.plugins.filter(plugin => plugin.enabled && !demoted.has(plugin.source))
