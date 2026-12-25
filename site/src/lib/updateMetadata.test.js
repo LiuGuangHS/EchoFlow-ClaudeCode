@@ -37,7 +37,7 @@ test('download manifest rewrites to the EdgeOne function without redirecting', (
   }
 })
 
-test('non-channel files and non-GET requests do not rewrite', () => {
+test('non-channel files redirect to their matching immutable release asset', () => {
   const run = (url, method) => {
     let rewritten = false
     const response = middleware({
@@ -50,8 +50,38 @@ test('non-channel files and non-GET requests do not rewrite', () => {
   const asset = run('https://code.echoflow.cn/update/EchoFlow-AgentMates-0.8.0-win-x64.exe', 'GET')
   assert.equal(asset.rewritten, false)
   assert.equal(asset.status, 302)
-  assert.equal(asset.location, 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest/download/EchoFlow-AgentMates-0.8.0-win-x64.exe')
-  assert.equal(run('https://code.echoflow.cn/update/latest.yml', 'POST').status, 204)
+  assert.equal(asset.location, 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/download/v0.8.0/EchoFlow-AgentMates-0.8.0-win-x64.exe')
+  const blockmap = run('https://agentmates.echoflow.cn/update/EchoFlow-AgentMates-0.8.0-win-x64.exe.blockmap', 'GET')
+  assert.equal(blockmap.status, 302)
+  assert.equal(blockmap.location, 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/download/v0.8.0/EchoFlow-AgentMates-0.8.0-win-x64.exe.blockmap')
+})
+
+test('OAuth and update non-safe methods never redirect or rewrite', () => {
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    for (const path of ['/oauth/token', '/update/latest.yml', '/download/manifest.json']) {
+      const response = middleware({
+        request: new Request(`https://code.echoflow.cn${path}`, { method }),
+        next: () => new Response(null, { status: 204 }),
+        rewrite: () => new Response('unexpected rewrite', { status: 500 }),
+      })
+      assert.equal(response.status, 204, `${method} ${path}`)
+      assert.equal(response.headers.get('location'), null, `${method} ${path}`)
+    }
+  }
+})
+
+test('versionless update assets stay on the origin instead of falling back to latest', () => {
+  let nextCalls = 0
+  const response = middleware({
+    request: new Request('https://code.echoflow.cn/update/installer.exe'),
+    next: () => {
+      nextCalls += 1
+      return new Response(null, { status: 204 })
+    },
+  })
+  assert.equal(response.status, 204)
+  assert.equal(response.headers.get('location'), null)
+  assert.equal(nextCalls, 1)
 })
 
 test('middleware resolves the public origin from eo-pages-host when Makers rewrites host', () => {
@@ -72,6 +102,15 @@ test('middleware resolves the public origin from eo-pages-host when Makers rewri
   })
   assert.equal(internal.status, 301)
   assert.equal(internal.headers.get('location'), 'https://agentmates.echoflow.cn/desktop/')
+})
+
+test('legacy public HEAD requests keep the path and query in a 301', () => {
+  const response = middleware({
+    request: new Request('https://code.echoflow.cn/start?lang=en', { method: 'HEAD' }),
+    next: () => new Response(null, { status: 204 }),
+  })
+  assert.equal(response.status, 301)
+  assert.equal(response.headers.get('location'), 'https://agentmates.echoflow.cn/start?lang=en')
 })
 
 test('update metadata function proxies only allowed channel yml files', async () => {
