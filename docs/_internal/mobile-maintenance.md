@@ -178,6 +178,7 @@ bun scripts/design-fixture.ts --port=3467 --second-port=3468
 ### 项目标识（由账号持有人在 CI 配置）
 
 - Expo owner / Project ID / App Store Connect App ID：由 CI 变量 `EXPO_OWNER`、`EXPO_PROJECT_ID`、`ASC_APP_ID` 注入，仓库内不登记账号标识。
+- 产品 slug：`agentmates`；Expo/EAS slug：`echoflow-code`。前者是产品身份，后者对应现有 EAS 项目，分别由 `brand/product.json#slug` 和 `brand/product.json#mobileExpoSlug` 管理，不要混用。
 - iOS Bundle ID：`com.echoflow.agentmates.mobile`
 - iOS Widget：`com.echoflow.agentmates.mobile.widgets`
 - App Group：`group.com.echoflow.agentmates.mobile`

@@ -21,6 +21,7 @@ export type ProductIdentity = {
   shortName: string
   name: string
   slug: string
+  mobileExpoSlug: string
   cliCommand: string
   npmScope: string
   packages: {
@@ -119,7 +120,7 @@ export function render(identity: ProductIdentity): string {
 export function readIdentity(root: string): ProductIdentity {
   const raw = JSON.parse(readFileSync(path.join(root, PRODUCT_SOURCE), 'utf8')) as ProductIdentity
   const required: Array<keyof ProductIdentity> = [
-    'brandName', 'shortName', 'name', 'slug', 'cliCommand', 'npmScope', 'storageName',
+    'brandName', 'shortName', 'name', 'slug', 'mobileExpoSlug', 'cliCommand', 'npmScope', 'storageName',
     'appId', 'mobilePackage', 'mobileBundleId', 'scheme',
     'protocol', 'repoUrl', 'repoSlug', 'docsUrl', 'envPrefix',
     'configDir', 'adsPublisherId', 'mobileArtifactPrefix',
@@ -128,7 +129,7 @@ export function readIdentity(root: string): ProductIdentity {
   if (missing.length > 0) {
     throw new Error(`${PRODUCT_SOURCE} is missing required string fields: ${missing.join(', ')}`)
   }
-  for (const key of ['name', 'shortName', 'slug', 'cliCommand', 'storageName'] as const) {
+  for (const key of ['name', 'shortName', 'slug', 'mobileExpoSlug', 'cliCommand', 'storageName'] as const) {
     if (!/^[A-Za-z0-9][A-Za-z0-9 ._-]*$/.test(raw[key] as string)) {
       throw new Error(`${PRODUCT_SOURCE}: ${key} is not a safe filesystem/installer name`)
     }
@@ -201,7 +202,7 @@ export function check(root: string, outDir = root): string[] {
     },
     'mobile/app.json': {
       'expo.name': identity.name,
-      'expo.slug': identity.slug,
+      'expo.slug': identity.mobileExpoSlug,
       'expo.scheme': identity.scheme,
       'expo.ios.bundleIdentifier': identity.mobileBundleId,
       'expo.android.package': identity.mobilePackage,

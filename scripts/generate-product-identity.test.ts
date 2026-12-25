@@ -33,6 +33,7 @@ describe('product identity generator', () => {
   test('reads the real identity from brand/product.json', () => {
     expect(identity.name).toBe('EchoFlow AgentMates')
     expect(identity.slug).toBe('agentmates')
+    expect(identity.mobileExpoSlug).toBe('echoflow-code')
     expect(identity.appId).toBe('com.echoflow.agentmates.desktop')
     expect(identity.mobilePackage).toBe('com.echoflow.agentmates.mobile')
     expect(identity.mobileBundleId).toBe('com.echoflow.agentmates.mobile')

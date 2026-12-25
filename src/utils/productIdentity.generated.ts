@@ -5,6 +5,7 @@ export const PRODUCT_IDENTITY = {
   shortName: "AgentMates",
   name: "EchoFlow AgentMates",
   slug: "agentmates",
+  mobileExpoSlug: "echoflow-code",
   cliCommand: "agentmates",
   npmScope: "@echoflow",
   packages: {"root":"@echoflow/agentmates-workspace","cli":"@echoflow/agentmates","desktop":"@echoflow/agentmates-desktop","mobile":"@echoflow/agentmates-mobile","adapters":"@echoflow/agentmates-adapters","site":"@echoflow/agentmates-site"},

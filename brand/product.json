@@ -3,6 +3,7 @@
   "shortName": "AgentMates",
   "name": "EchoFlow AgentMates",
   "slug": "agentmates",
+  "mobileExpoSlug": "echoflow-code",
   "cliCommand": "agentmates",
   "npmScope": "@echoflow",
   "packages": {
