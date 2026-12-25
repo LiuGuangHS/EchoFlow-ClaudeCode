@@ -69,7 +69,7 @@ React Native / Expo 58 / Expo Router 的 iOS、Android 客户端。按「EchoFlo
 | WebSocket 权限审批（`permission_request` / `permission_response`） | `src/core/chatActions.ts` 与原生审批界面；通知动作重新校验后才提交 |
 | 同源校验、限制跳转到别的 origin | `normalizeHostUrl` 只收纯净 http(s) 主机地址；`plugins/withPinnedWebSockets.js` 关闭重定向 |
 | 网页文件上传 | `expo-document-picker` / `expo-image-picker` 选取材料，工作区文件走带认证、带大小限制的原生下载与分享 |
-| 旧 Android 壳的 `codemobile://` 深链接 | 当前 Expo 应用同样注册 `codemobile`；Android / iOS 包身份统一为 `com.echoflow.agentmates` |
+| 旧 Android 壳的 `codemobile://` 深链接 | 当前 Expo 应用同样注册 `codemobile`；Android / iOS 包身份统一为 `com.echoflow.agentmates.mobile` |
 
 这里的「scheme 沿用」只针对旧 Android 壳。旧 Expo 应用使用的是 `cchaha`，Android package 为 `app.cchaha.mobile`、iOS Bundle ID 为 `com.yunce.cchaha.mobile`；不能将两条历史混为同一次原地升级。当前应用仅注册 `codemobile`，不会认领旧 Expo 的 `cchaha` 链接。新包身份不自动继承旧 App 沙箱：请在新 App 重新连接 / 扫码配对，并重新授权通知、登记推送和 Live Activity；不承诺跨沙箱自动搬迁凭据。详见 [发布与迁移边界](#旧安装与新包的迁移边界)。
 
@@ -137,7 +137,7 @@ bunx expo prebuild --platform android --no-install
 详见 [PUSH_NOTIFICATIONS.md](#mobile-push)。前台本地提醒、系统通知授权和后台远程推送是不同路径。没有 APNs / FCM 配置时，设置页会明确提示，不能据此声称后台远程投递成功。
 
 - iOS：构建包含通知与 ActivityKit entitlement，桌面端显式配置 APNs 密钥、Team ID、Key ID、topic 及环境。私钥不进入手机或仓库。
-- Android：构建前设置 `CC_HAHA_GOOGLE_SERVICES_FILE=/绝对路径/google-services.json`，文件必须含 `com.echoflow.agentmates` 的 Firebase 客户端；重新 prebuild / 构建。桌面另需 FCM 服务账户。这两个 JSON 用途不同，不能互相代替。参见 [Expo 官方配置说明](https://docs.expo.dev/push-notifications/fcm-credentials/)。
+- Android：构建前设置 `CC_HAHA_GOOGLE_SERVICES_FILE=/绝对路径/google-services.json`，文件必须含 `com.echoflow.agentmates.mobile` 的 Firebase 客户端；重新 prebuild / 构建。桌面另需 FCM 服务账户。这两个 JSON 用途不同，不能互相代替。参见 [Expo 官方配置说明](https://docs.expo.dev/push-notifications/fcm-credentials/)。
 - 服务端登记按设备权限、偏好、勿扰时段与期限校验；令牌加密保存。推送不携带模型密钥。通知按钮会重新验证审批，AskUserQuestion 和计划不能被普通「允许」动作替代。
 
 ### 验证
@@ -178,16 +178,16 @@ bun scripts/design-fixture.ts --port=3467 --second-port=3468
 ### 项目标识（由账号持有人在 CI 配置）
 
 - Expo owner / Project ID / App Store Connect App ID：由 CI 变量 `EXPO_OWNER`、`EXPO_PROJECT_ID`、`ASC_APP_ID` 注入，仓库内不登记账号标识。
-- iOS Bundle ID：`com.echoflow.agentmates`
-- iOS Widget：`com.echoflow.agentmates.widgets`
-- App Group：`group.com.echoflow.agentmates`
-- Android package：`com.echoflow.agentmates`
+- iOS Bundle ID：`com.echoflow.agentmates.mobile`
+- iOS Widget：`com.echoflow.agentmates.mobile.widgets`
+- App Group：`group.com.echoflow.agentmates.mobile`
+- Android package：`com.echoflow.agentmates.mobile`
 
 项目标识可公开，凭据不能提交。EAS 管理生产签名凭据；保管并备份 Android keystore，后续升级必须保持签名身份。
 
 #### 旧安装与新包的迁移边界
 
-旧 Android WebView 壳已使用 `codemobile`，当前 Expo 应用沿用这一 scheme；旧 Expo 应用则使用 `cchaha`，Android package 为 `app.cchaha.mobile`，iOS Bundle ID 为 `com.yunce.cchaha.mobile`。当前两个平台均为 `com.echoflow.agentmates`，只注册 `codemobile`，不注册旧 `cchaha` scheme，也不接管旧 App 的链接。
+旧 Android WebView 壳已使用 `codemobile`，当前 Expo 应用沿用这一 scheme；旧 Expo 应用则使用 `cchaha`，Android package 为 `app.cchaha.mobile`，iOS Bundle ID 为 `com.yunce.cchaha.mobile`。当前两个平台均为 `com.echoflow.agentmates.mobile`，只注册 `codemobile`，不注册旧 `cchaha` scheme，也不接管旧 App 的链接。
 
 scheme 相同不代表安装身份或沙箱相同。新身份的包不能视为旧包的原地升级，不自动继承旧沙箱的连接凭据、通知 token 或 Live Activity 登记。用户需在新 App 重新连接 / 扫码配对，并重新授权通知、登记推送和 Live Activity；不承诺跨 App、跨沙箱自动迁移凭据。发布验收须分别记录 Android 会话通知正文 / 允许 / 拒绝点击，以及 iOS 本地卡片、远端更新后的按钮和整体点击；远端 content-state 的 URL 正确并不证明原生卡片创建时的整体链接已被更新；离线契约测试或 H5 导出不能替代原生点击验收。
 
@@ -206,7 +206,7 @@ scheme 相同不代表安装身份或沙箱相同。新身份的包不能视为�
 
 `eas.json` 固定 EAS CLI 版本，使用 `production` 环境、远程签名凭据、自动递增构建号，Android 产物明确设为 APK。不要使用本地默认 debug keystore 作为公开分发签名。
 
-Android FCM 如果需要启用，在 EAS production 环境设置文件变量 `CC_HAHA_GOOGLE_SERVICES_FILE`，内容是匹配 `com.echoflow.agentmates` 的 Firebase Android 客户端 JSON。服务账户私钥不能放进应用。可选：Android 默认走手机拉取，不需要 FCM。详见 [推送说明](#mobile-push)。
+Android FCM 如果需要启用，在 EAS production 环境设置文件变量 `CC_HAHA_GOOGLE_SERVICES_FILE`，内容是匹配 `com.echoflow.agentmates.mobile` 的 Firebase Android 客户端 JSON。服务账户私钥不能放进应用。可选：Android 默认走手机拉取，不需要 FCM。详见 [推送说明](#mobile-push)。
 
 ### 只发 Android 的最小配置
 
@@ -308,7 +308,7 @@ bun run check:impact
 
 选择规则（`mobile/src/state/pushProvider.ts`）：Android 有 `desktop` 就用 `desktop`；否则电脑自己配了该平台凭据就直连；iOS 再退到 `expo`。旧电脑不返回 `providers`，手机按原来的直连流程登记，不发送 `provider` 字段。
 
-**Expo 中转的前提**（发布者一次性操作，不在仓库里）：在 expo.dev 的项目凭据里为 `com.echoflow.agentmates` 配好 APNs Push Key（`bunx eas-cli credentials --platform ios`），并保持 Expo 的 Enhanced Push Security 关闭——开启后发送需要 Expo access token，而这个 token 不能放进分发给用户的电脑。关闭时，持有手机 Expo token 的人都能给这台手机发通知；token 只登记在已配对的电脑上，且加密保存。电脑把通知发往 `https://exp.host/--/api/v2/push/send`（走 EchoFlow Code 网络设置里的代理），通知标题和正文会经过 Expo 和 Apple；不想让命令原文经过第三方的用户可以关掉「锁屏上显示命令」。Expo 只回执 `DeviceNotRegistered` 时电脑删除登记，其余错误按投递失败重试；最近一次 Expo 发送失败的原因通过 `GET` 的 `relayErrors.expo` 告诉手机，下一次发送成功后清除，手机设置页据此显示「推送发送失败」并提示配置网络代理。电脑的推送轮询分两条互不等待的通道：手机拉取只是入队，Expo / APNs / FCM 要等网络（连不上时每次最多 15 秒），所以中转卡住不会拖慢安卓的提醒。
+**Expo 中转的前提**（发布者一次性操作，不在仓库里）：在 expo.dev 的项目凭据里为 `com.echoflow.agentmates.mobile` 配好 APNs Push Key（`bunx eas-cli credentials --platform ios`），并保持 Expo 的 Enhanced Push Security 关闭——开启后发送需要 Expo access token，而这个 token 不能放进分发给用户的电脑。关闭时，持有手机 Expo token 的人都能给这台手机发通知；token 只登记在已配对的电脑上，且加密保存。电脑把通知发往 `https://exp.host/--/api/v2/push/send`（走 EchoFlow Code 网络设置里的代理），通知标题和正文会经过 Expo 和 Apple；不想让命令原文经过第三方的用户可以关掉「锁屏上显示命令」。Expo 只回执 `DeviceNotRegistered` 时电脑删除登记，其余错误按投递失败重试；最近一次 Expo 发送失败的原因通过 `GET` 的 `relayErrors.expo` 告诉手机，下一次发送成功后清除，手机设置页据此显示「推送发送失败」并提示配置网络代理。电脑的推送轮询分两条互不等待的通道：手机拉取只是入队，Expo / APNs / FCM 要等网络（连不上时每次最多 15 秒），所以中转卡住不会拖慢安卓的提醒。
 
 **手机拉取**：Android 对每台电脑生成一个随机拉取 token（32 字节，存 SecureStore；一台电脑只知道自己的那个，移除电脑时删除）。App 每次登记成功后把这台电脑的地址、认证头和 token 单独交给本地模块 `mobile/modules/agentmates-duty` 的前台服务（类型 `specialUse`，通知栏常驻「正在值守」）；服务自己保存电脑列表，App 只增删单台电脑，所以启动时暂时连不上的电脑不会被挤出列表。服务对每台电脑循环 `POST /api/sessions/mobile-push/pull`，电脑最多挂起 25 秒，有通知立即返回；手机按 id 去重并在下一次请求里 `ack`，电脑删除已确认的条目，未确认的保留 10 分钟、每个 token 最多 32 条。耗电上，服务只在被唤醒（回复到达、重试到期、放弃半开连接）到下一次拉取发出之间持有唤醒锁，拉取挂在电脑上时靠电脑的回复唤醒手机。连接失败按 2 秒起倍增、最长 30 秒重试；一台电脑连续 5 分钟连不上（换了网络、电脑合盖）后改为每 5 分钟试一次，打开 App 或网络变化时立即重连。线程计时在 CPU 休眠时不走，所以服务另有一个约每分钟的系统闹钟（`setAndAllowWhileIdle`，Doze 下会被拉长）：只处理已到期的重试和超过 40 秒没有回音的半开连接，其余时候不持锁。配置用 Android Keystore 加密保存，开机和 App 更新后自动恢复。只有电脑本身的两种回答会让服务停止拉取这台电脑：401（配对凭据被拒）和 404 `NO_REGISTRATION`（电脑没有这台手机的登记），直到 App 重新登记；隧道、代理返回的 403/5xx 都按网络错误重试。国产 ROM 仍可能清理后台：设置页会引导「允许后台运行」（电池优化豁免）和到应用设置里打开自启动。
 
@@ -322,7 +322,7 @@ iOS 直连需要与已安装 App 的 bundle ID 和签名环境对应的 APNs 配
 CC_HAHA_APNS_KEY_PATH=/absolute/path/AuthKey.p8
 CC_HAHA_APNS_KEY_ID=YOUR_KEY_ID
 CC_HAHA_APNS_TEAM_ID=YOUR_TEAM_ID
-CC_HAHA_APNS_TOPIC=com.echoflow.agentmates
+CC_HAHA_APNS_TOPIC=com.echoflow.agentmates.mobile
 CC_HAHA_APNS_SANDBOX=false
 ```
 

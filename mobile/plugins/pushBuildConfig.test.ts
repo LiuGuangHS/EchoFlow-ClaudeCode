@@ -12,7 +12,7 @@ afterEach(() => {
 const config = {
   name: 'cc-haha',
   slug: 'cc-haha-mobile',
-    android: { package: 'com.echoflow.agentmates', permissions: ['CAMERA'] },
+    android: { package: 'com.echoflow.agentmates.mobile', permissions: ['CAMERA'] },
 }
 function fixture(value: unknown) {
   const directory = mkdtempSync(join(tmpdir(), 'agentmates-fcm-config-'))
