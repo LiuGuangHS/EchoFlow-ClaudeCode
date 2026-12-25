@@ -6,6 +6,9 @@ import { EchoFlowMainFreeError, echoFlowMainFreeService } from '../services/echo
 import { fetchProviderModels } from '../services/providerModelCatalog.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { ApiFormatSchema, CreateProviderSchema, TestProviderSchema, type CreateProviderInput } from '../types/provider.js'
+import { applyMainStationPricingFilter } from '../services/mainStationExtensions/pricing.js'
+import { applyMissingCapabilityLimits, fetchMainStationCapabilityMap } from '../services/mainStationExtensions/capabilities.js'
+import { MainStationContentClient } from '../services/mainStationContent/contentClient.js'
 
 const providerService = new ProviderService()
 const ECHOFLOW_PRESET_ID = 'echoflowai'
@@ -53,6 +56,7 @@ const EchoFlowModelsSchema = z.object({
   userId: userIdSchema.optional(),
   endpoint: z.enum(['main', 'dedicated']),
   tokenId: z.string().trim().min(1),
+  raw: z.boolean().optional(),
 })
 
 const EchoFlowTokenSchema = z.object({
@@ -409,10 +413,20 @@ export async function handleEchoFlowApi(
     if (action === 'models' && req.method === 'POST') {
       const input = EchoFlowModelsSchema.parse(await req.json())
       const token = await service.selectAccountToken(input.endpoint, input.tokenId, input.userId)
-      return Response.json(await fetchProviderModels({
+      const result = await fetchProviderModels({
         baseUrl: ECHOFLOW_BASE_URLS[input.endpoint],
         apiKey: token.key,
-      }))
+      })
+      if (input.endpoint !== 'main') return Response.json(result)
+      const priced = await applyMainStationPricingFilter(result, ECHOFLOW_BASE_URLS.main, { enabled: !input.raw })
+      if (priced.ok) {
+        const capabilityMap = await fetchMainStationCapabilityMap(new MainStationContentClient(), { providerScope: 'echoflow' })
+          .catch(() => new Map())
+        if (capabilityMap.size > 0) {
+          priced.models = applyMissingCapabilityLimits(priced.models, capabilityMap)
+        }
+      }
+      return Response.json(priced)
     }
 
     if (action === 'test-provider' && req.method === 'POST') {

@@ -10,10 +10,12 @@ import { Connectors } from '@/pages/Connectors'
 import { Market } from '@/pages/Market'
 import { InstalledSkills } from '@/pages/InstalledSkills'
 import { MarketplaceBrowser } from '@/components/plugins/MarketplaceBrowser'
+import { ConnectorMarket } from '@/components/mainStationExt/ConnectorMarket'
+import { ScenePlaybookMarket } from '@/components/mainStationExt/ScenePlaybookMarket'
 
 export function ExtensionMarket() {
   const t = useTranslation()
-  const [section, setSection] = useState<'plugins' | 'skills'>('plugins')
+  const [section, setSection] = useState<'plugins' | 'skills' | 'connectors' | 'scenes'>('plugins')
   const [managing, setManaging] = useState(false)
   const [legacyMarketplace, setLegacyMarketplace] = useState(false)
   const [focusConnectorId, setFocusConnectorId] = useState<string>()
@@ -28,27 +30,30 @@ export function ExtensionMarket() {
     setFocusConnectorId(pendingTarget.connectorId)
     useUIStore.getState().setPendingMarketTarget(null)
   }, [pendingTarget])
+  const extraSection = section === 'connectors' || section === 'scenes'
   const myLabel = t(section === 'plugins' ? 'extensions.myPlugins' : 'extensions.mySkills')
   const description = section === 'plugins'
     ? t('extensions.pluginsSubtitle')
-    : t(managing ? 'settings.skills.description' : 'market.subtitle')
+    : section === 'skills'
+      ? t(managing ? 'settings.skills.description' : 'market.subtitle')
+      : t(section === 'connectors' ? 'mainStationExt.connectorsSubtitle' : 'mainStationExt.scenesSubtitle')
   return <section className="flex h-full min-h-0 flex-col bg-[var(--color-surface)]">
     {/* The only page head on this surface: the market and the installed lists
         below render straight into the column, without a title of their own. */}
     <header className="shrink-0 border-b border-[var(--color-border)]">
       <div className={cx(EXTENSION_PAGE_COLUMN, 'flex flex-wrap items-end gap-x-6 gap-y-3 pb-4 pt-7')}>
         <div className="min-w-0 flex-1">
-          <h1 className="text-[22px] font-semibold leading-[30px] text-[var(--color-text-primary)]">{managing ? myLabel : t('sidebar.extensions')}</h1>
+          <h1 className="text-[22px] font-semibold leading-[30px] text-[var(--color-text-primary)]">{!extraSection && managing ? myLabel : t('sidebar.extensions')}</h1>
           <p className="mt-1.5 text-[13px] leading-5 text-[var(--color-text-tertiary)]">{description}</p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <SegmentedControl label={t('extensions.sections')} value={section} onChange={setSection} items={[{ value: 'plugins', label: t('extensions.plugins') }, { value: 'skills', label: t('extensions.skills') }]} />
+          <SegmentedControl label={t('extensions.sections')} value={section} onChange={setSection} items={[{ value: 'plugins', label: t('extensions.plugins') }, { value: 'skills', label: t('extensions.skills') }, { value: 'connectors', label: t('mainStationExt.tabConnectors') }, { value: 'scenes', label: t('mainStationExt.tabScenes') }]} />
           {!managing && section === 'plugins' && <Button size="base" variant="secondary" onClick={() => setLegacyMarketplace(value => !value)}>
             {legacyMarketplace ? t('extensions.plugins') : t('settings.plugins.marketplacesTitle')}
           </Button>}
-          <Button size="base" variant="secondary" icon={managing ? <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" /> : <PackageCheck size={14} strokeWidth={1.75} aria-hidden="true" />} onClick={() => { setManaging(value => !value); setLegacyMarketplace(false) }}>
+          {!extraSection && <Button size="base" variant="secondary" icon={managing ? <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" /> : <PackageCheck size={14} strokeWidth={1.75} aria-hidden="true" />} onClick={() => { setManaging(value => !value); setLegacyMarketplace(false) }}>
             {managing ? t('extensions.browse') : myLabel}
-          </Button>
+          </Button>}
         </div>
       </div>
     </header>
@@ -56,7 +61,11 @@ export function ExtensionMarket() {
       {/* Curated skill packages are not offered for now. Their catalog, lock
           file and installer stay in src/services/connectors, so restoring the
           previous featured row is a change to the skills branch below. */}
-      {managing
+      {section === 'connectors'
+        ? <ConnectorMarket />
+        : section === 'scenes'
+          ? <ScenePlaybookMarket />
+          : managing
         ? section === 'plugins' ? <Connectors key="installed" management /> : <InstalledSkills />
         : section === 'plugins'
           ? legacyMarketplace

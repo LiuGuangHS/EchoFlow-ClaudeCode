@@ -215,6 +215,8 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
     return () => { mounted.current = false }
   }, [])
   const [input, setInput] = useState('')
+  const pendingSceneDraft = useUIStore(state => state.pendingSceneDraft)
+  const consumedSceneNonceRef = useRef<string | null>(null)
   const [mentions, setMentions] = useState<ComposerMention[]>([])
   const [referenceDetail, setReferenceDetail] = useState<ComposerMention | null>(null)
   const [referenceOptionId, setReferenceOptionId] = useState<string | undefined>()
@@ -254,6 +256,13 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   const [slashCommandsCwd, setSlashCommandsCwd] = useState<string | null>(null)
   const [agentSlashCommands, setAgentSlashCommands] = useState<SlashCommandOption[]>([])
   const composerRef = useRef<MentionComposerHandle>(null)
+  useEffect(() => {
+    if (!pendingSceneDraft || consumedSceneNonceRef.current === pendingSceneDraft.nonce) return
+    consumedSceneNonceRef.current = pendingSceneDraft.nonce
+    setInput(pendingSceneDraft.text)
+    useUIStore.getState().clearPendingSceneDraft(pendingSceneDraft.nonce)
+    composerRef.current?.focus()
+  }, [pendingSceneDraft])
   const materializingRef = useRef<{
     revision: number | undefined
     promise: Promise<{ sessionId: string, ownedDraft: boolean } | null>
