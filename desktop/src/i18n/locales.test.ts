@@ -39,13 +39,18 @@ describe('voice vocabulary product copy', () => {
 })
 
 describe('EchoFlow SiHub copy', () => {
-  it('uses the product name on dedicated OAuth actions in every locale', () => {
+  it('names both SiHub channels and keeps their account actions concise in every locale', () => {
     for (const [name, locale] of Object.entries(LOCALES)) {
       expect(locale['echoflowApiOfficialLogin.endpointDedicated'], name).toContain('EchoFlow SiHub')
-      expect(locale['echoflowsihub.signIn'], name).toContain('EchoFlow SiHub')
-      expect(locale['echoflowsihub.logout'], name).toContain('EchoFlow SiHub')
-      expect(locale['echoflowsihub.expressName'], name).toBe('EchoFlowSiHub-Express')
-      expect(locale['echoflowsihub.sihubName'], name).toBe('EchoFlowSiHub')
+      expect(locale['echoflowsihub.sihubName'], name).toBe('EchoFlow SiHub')
+      expect(locale['echoflowsihub.expressName'], name).toMatch(/^EchoFlow SiHub .+/)
+      expect(locale['echoflowsihub.main'], name).toMatch(/^EchoFlow SiHub .+/)
+      expect(locale['echoflowsihub.expressName'], name).not.toBe(locale['echoflowsihub.main'])
+      expect(locale['echoflowsihub.selfTokenDefaultName'], name).toMatch(/^EchoFlow SiHub .+/)
+      for (const action of ['echoflowsihub.signIn', 'echoflowsihub.logout', 'echoflowsihub.switchAccount'] as const) {
+        expect(locale[action].trim(), name).not.toBe('')
+        expect(locale[action], name).not.toMatch(/echoflow|sihub/i)
+      }
     }
   })
 

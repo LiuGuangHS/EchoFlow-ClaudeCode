@@ -783,8 +783,10 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
           }
 
           try {
+            const requestKind = classifyH5Request(req, url, h5RequestContext)
             const context: import('./remoteBrowserPolicy.js').ApiRequestContext = {
-              remoteBrowser: classifyH5Request(req, url, h5RequestContext) === 'h5-browser',
+              remoteBrowser: requestKind === 'h5-browser',
+              localTrustedRequest: requestKind === 'local-trusted',
               retireSession,
             }
             if (!petAccessAuthorized && isLocalAccessAuthorized(req, localTokenOverride)) {

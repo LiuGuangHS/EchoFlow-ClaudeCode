@@ -3,6 +3,7 @@ import { isLocalAccessAuthorized } from '../localAccessAuth.js'
 import { EchoFlowSiHubError, echoFlowSiHubOAuthService } from '../services/echoFlowSiHubOAuthService.js'
 import { ProviderService } from '../services/providerService.js'
 import { commitChannel, hasSiteSessionBridgeToken } from './echoflow.js'
+import type { ApiRequestContext } from '../remoteBrowserPolicy.js'
 
 const providers = new ProviderService()
 const callbackSchema = z.strictObject({ callback: z.url().max(8192) })
@@ -18,11 +19,11 @@ function reply(body: unknown, status = 200) {
   return Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } })
 }
 
-export async function handleEchoFlowSiHubOAuthApi(req: Request, segments: string[]) {
+export async function handleEchoFlowSiHubOAuthApi(req: Request, segments: string[], context: ApiRequestContext = {}) {
   const action = segments[2]
   const service = echoFlowSiHubOAuthService
   try {
-    if (!isLocalAccessAuthorized(req)) return reply({ error: 'desktop_only' }, 403)
+    if (!context.localTrustedRequest && !isLocalAccessAuthorized(req)) return reply({ error: 'desktop_only' }, 403)
     if (!action && req.method === 'GET') return reply(await service.status())
     if (!action && req.method === 'DELETE') return reply(await service.logout())
     if (req.method !== 'POST' || segments.length !== 3) return reply({ error: 'not_found' }, 404)
@@ -47,7 +48,10 @@ export async function handleEchoFlowSiHubOAuthApi(req: Request, segments: string
       }) : undefined)
       return reply({ models })
     }
-    if (!hasSiteSessionBridgeToken(req)) return reply({ error: 'desktop_bridge_required' }, 403)
+    const browserSessionAction = action === 'browser-start' || action === 'callback' || action === 'cancel'
+    if (!hasSiteSessionBridgeToken(req) && !(context.localTrustedRequest && browserSessionAction)) {
+      return reply({ error: 'desktop_bridge_required' }, 403)
+    }
     if (action === 'start' || action === 'browser-start') return reply(await service.start(action === 'browser-start'))
     const body: unknown = await req.json().catch(() => null)
     if (action === 'cancel') {

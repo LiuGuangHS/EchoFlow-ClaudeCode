@@ -51,7 +51,7 @@ export type EchoFlowFreeTierSummary = {
   enabled: boolean
   expiresAt?: number
   freeModels: string[]
-  /** Free models the station also delivers as chat models. Empty when the station reports none. */
+  /** Kept for API compatibility; mirrors the authoritative free model catalog. */
   chatFreeModels: string[]
   perMinute?: number
   perDay?: number
@@ -99,23 +99,19 @@ const deliveryEnvelopeSchema = z.object({
 
 export type EchoFlowModelDelivery = {
   freeModels: string[]
-  /** Station-declared chat models; absent from the envelope when the station omits it. */
+  /** Optional station routing metadata; not an availability allowlist. */
   chatModels?: string[]
   intentChatModels?: string[]
   intentConfigured?: boolean
 }
 
 /**
- * Free models the station also delivers for chat. The station may express this
- * through `chat_models` or through `intent.chat_models`, so both are accepted.
- * A station that reports neither keeps every free model usable: the free list
- * itself is the only statement we can rely on.
+ * The free-model delivery is already the authoritative chat catalog for this
+ * client. `chat_models` and `intent.chat_models` are routing metadata and may
+ * be partial, so they must not hide models from the model picker.
  */
 export function chatCapableFreeModels(delivery: EchoFlowModelDelivery): string[] {
-  const declared = delivery.chatModels ?? delivery.intentChatModels
-  if (!declared) return delivery.freeModels
-  const chat = new Set(declared)
-  return delivery.freeModels.filter(model => chat.has(model))
+  return delivery.freeModels
 }
 
 const storedStateSchema = z.object({
@@ -422,15 +418,9 @@ export class EchoFlowMainFreeService {
         if (!deliveryModels.length) {
           throw new EchoFlowMainFreeError('free_not_enabled', undefined, 'the station currently offers no free models')
         }
-        // A free row the station does not deliver for chat cannot answer a
-        // session, so the default model is chosen from the chat-capable rows.
-        const chatModels = chatCapableFreeModels(delivery)
-        const main = input.model && chatModels.includes(input.model)
+        const main = input.model && deliveryModels.includes(input.model)
           ? input.model
-          : chatModels[0]
-        if (!main) {
-          throw new EchoFlowMainFreeError('free_not_enabled', undefined, 'the station delivers no chat-capable free model')
-        }
+          : deliveryModels[0]
         return {
           source: EchoFlowMainFreeSourceSchema.parse({
             kind: 'echoflow-main-free',
@@ -438,7 +428,7 @@ export class EchoFlowMainFreeService {
             tokenName: selected.name,
             accountId: account.userId,
             freeModels: deliveryModels,
-            chatFreeModels: chatModels,
+            chatFreeModels: deliveryModels,
           }),
           main,
           baseUrl: ECHOFLOW_MAIN_FREE_BASE_URL,
@@ -468,11 +458,6 @@ export class EchoFlowMainFreeService {
     const delivery = await this.fetchModelDelivery(sk.key)
     if (!delivery.freeModels.includes(modelId)) {
       throw new EchoFlowMainFreeError('model_not_free', 400, `model "${modelId}" is no longer in the free model list`)
-    }
-    // The free tier answers on Chat Completions only, so a free row the station
-    // does not deliver for chat is refused here instead of upstream.
-    if (!chatCapableFreeModels(delivery).includes(modelId)) {
-      throw new EchoFlowMainFreeError('model_not_free', 400, `model "${modelId}" is not delivered for chat`)
     }
     let attest: StoredAttest
     try {

@@ -112,23 +112,24 @@ describe('main free-tier service', () => {
     await expect(service.resolveInference(provider.source, 'model-removed')).rejects.toMatchObject({ code: 'model_not_free' })
   })
 
-  test('defaults to a chat-capable free model and refuses a free row without chat delivery', async () => {
-    stubDelivery(['model-free-a', 'model-free-b'], { chatModels: ['model-free-b'] })
+  test('keeps every delivered free model available for chat', async () => {
+    stubDelivery(['gpt-6-luna', 'gemini-3.5-flash-lite'], { chatModels: ['gpt-6-luna'] })
     const { service } = createService()
-    const provider = await service.prepareProvider({ model: 'model-free-a' })
-    expect(provider.main).toBe('model-free-b')
-    await expect(service.resolveInference(provider.source, 'model-free-a'))
-      .rejects.toMatchObject({ code: 'model_not_free' })
+    const provider = await service.prepareProvider({ model: 'gemini-3.5-flash-lite' })
+    expect(provider.main).toBe('gemini-3.5-flash-lite')
+    await expect(service.resolveInference(provider.source, 'gemini-3.5-flash-lite')).resolves.toMatchObject({
+      baseUrl: expect.stringContaining('/desktop/v1'),
+    })
   })
 
-  test('reads chat delivery from the intent block when chat_models is absent', async () => {
+  test('does not treat partial intent chat metadata as an availability allowlist', async () => {
     stubDelivery(['model-free-a', 'model-free-b'], { intentChatModels: ['model-free-a'] })
     const { service } = createService()
     const provider = await service.prepareProvider({ model: 'model-free-b' })
-    expect(provider.main).toBe('model-free-a')
+    expect(provider.main).toBe('model-free-b')
     const status = await service.status()
     expect(status.freeModels).toEqual(['model-free-a', 'model-free-b'])
-    expect(status.chatFreeModels).toEqual(['model-free-a'])
+    expect(status.chatFreeModels).toEqual(['model-free-a', 'model-free-b'])
   })
 
   test('keeps every free model usable when the station declares no chat delivery', async () => {
@@ -139,10 +140,11 @@ describe('main free-tier service', () => {
     expect((await service.status()).chatFreeModels).toEqual(['model-free-a'])
   })
 
-  test('reports no chat-capable free model instead of configuring an unusable provider', async () => {
+  test('does not reject a free model when chat metadata contains another model', async () => {
     stubDelivery(['model-free-a'], { chatModels: ['model-paid-only'] })
     const { service } = createService()
-    await expect(service.prepareProvider({})).rejects.toMatchObject({ code: 'free_not_enabled' })
+    const provider = await service.prepareProvider({})
+    expect(provider.main).toBe('model-free-a')
   })
 
   test('reports the main station free-tier-disabled response and does not write a credential', async () => {
@@ -171,13 +173,13 @@ describe('main free-tier service', () => {
     expect(JSON.parse(raw)).not.toHaveProperty('attest')
   })
 
-  test('records the chat-capable free models on the configured provider', async () => {
+  test('records the complete free model catalog on the configured provider', async () => {
     stubDelivery(['model-free-a', 'model-free-b'], { chatModels: ['model-free-b'] })
     const { service } = createService()
     const provider = await service.prepareProvider({})
     expect(provider.source).toMatchObject({
       freeModels: ['model-free-a', 'model-free-b'],
-      chatFreeModels: ['model-free-b'],
+      chatFreeModels: ['model-free-a', 'model-free-b'],
     })
   })
 })

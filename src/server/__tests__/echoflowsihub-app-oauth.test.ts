@@ -135,7 +135,7 @@ afterEach(async () => {
   await rm(root, { recursive: true, force: true })
 })
 
-function api(path: string, method = 'POST', body?: unknown, remoteBrowser = false, bridge = true) {
+function api(path: string, method = 'POST', body?: unknown, remoteBrowser = false, bridge = true, localTrustedRequest = false) {
   const url = new URL(path, 'http://127.0.0.1')
   return handleApiRequest(new Request(url, {
     method,
@@ -144,8 +144,17 @@ function api(path: string, method = 'POST', body?: unknown, remoteBrowser = fals
       ...(bridge && { 'x-echoflow-site-session-bridge': 'fixture-bridge' }),
     },
     body: JSON.stringify(body),
-  }), url, { remoteBrowser })
+  }), url, { remoteBrowser, localTrustedRequest })
 }
+
+test('allows the local browser OAuth flow without exposing it to remote browsers', async () => {
+  const local = await api(route, 'GET', undefined, false, false, true)
+  expect(local.status).toBe(200)
+  expect(await local.json()).toEqual({ loggedIn: false })
+
+  const remote = await api(route, 'GET', undefined, true, false, true)
+  expect(remote.status).toBe(403)
+})
 
 async function start() {
   const response = await api(route + '/start')
@@ -412,6 +421,10 @@ describe('echoflowsihub app OAuth', () => {
   test('keeps start and callback on the host bridge and fails before login when configuration is missing', async () => {
     expect((await api(route + '/start', 'POST', undefined, true)).status).toBe(403)
     expect((await api(route + '/start', 'POST', undefined, false, false)).status).toBe(403)
+    const browserStart = await api(route + '/browser-start', 'POST', undefined, false, false, true)
+    expect(browserStart.status).toBe(200)
+    const browserSession = await browserStart.json() as { state: string }
+    expect((await api(route + '/cancel', 'POST', { state: browserSession.state }, false, false, true)).status).toBe(200)
     siteEnv = {}
     process.env.ECHOFLOWSIHUB_OAUTH_CLIENT_SECRET = 'ignored-local-fixture'
     const missing = await api(route + '/start')
