@@ -1,4 +1,5 @@
 import { readRuntimeModes, type RuntimeModes } from '../../shared/runtimeModes.js'
+import { LEGACY_TASK_NOTIFICATION_ENTRY_TYPES } from '../../shared/brandCompatibility.js'
 import type { RuntimeUsage } from '../runtime/contract.js'
 import { z } from 'zod'
 import { DesktopUiPreferencesService } from './desktopUiPreferencesService.js'
@@ -764,10 +765,9 @@ const TASK_NOTIFICATION_RE = /^<task-notification>\s*[\s\S]*<\/task-notification
 const TASK_NOTIFICATION_BLOCK_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/i
 const TASK_NOTIFICATION_BLOCKS_RE = /<task-notification>\s*[\s\S]*?<\/task-notification>/gi
 const PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE = 'agentmates-task-notification'
-const LEGACY_TASK_NOTIFICATION_ENTRY_TYPE = 'echoflow-code-task-notification'
 const TASK_NOTIFICATION_ENTRY_TYPES = new Set([
   PERSISTED_TASK_NOTIFICATION_ENTRY_TYPE,
-  LEGACY_TASK_NOTIFICATION_ENTRY_TYPE,
+  ...LEGACY_TASK_NOTIFICATION_ENTRY_TYPES,
 ])
 const PROVIDER_MODEL_ALIAS_SEPARATORS = ['-', '_', ':', '/', '.', ' ']
 

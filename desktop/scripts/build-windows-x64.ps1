@@ -211,7 +211,7 @@ if ($env:SKIP_PACKAGE_SMOKE -eq '1') {
   try {
     & (Join-Path $scriptDir 'windows-installer-artifacts.ps1') -ApplicationDir (Join-Path $canonicalOutputDir 'win-unpacked') -Arch x64 -BinariesDir (Join-Path $desktopDir 'src-tauri\binaries')
     $version = (Get-Content -LiteralPath (Join-Path $desktopDir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json).version
-    $installer = Join-Path $canonicalOutputDir "EchoFlow-Code-$version-win-x64.exe"
+    $installer = Join-Path $canonicalOutputDir "EchoFlow-AgentMates-$version-win-x64.exe"
     & bun run scripts/refresh-windows-update-metadata.ts --verify-only --installer $installer --metadata (Join-Path $canonicalOutputDir 'latest.yml') --app-update (Join-Path $winUnpackedDir 'resources\app-update.yml')
     if ($LASTEXITCODE -ne 0) {
       throw "[build-windows-x64] Windows metadata check failed (exit $LASTEXITCODE)"

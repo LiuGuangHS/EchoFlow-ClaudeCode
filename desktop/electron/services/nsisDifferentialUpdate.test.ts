@@ -171,10 +171,22 @@ async function verifyArtifact(f: Awaited<ReturnType<typeof fixture>>, paths: str
 }
 
 const installerRequests = (f: Awaited<ReturnType<typeof fixture>>) => f.requests.filter(r => r.path.endsWith('.exe'))
-const nativeInstaller = `EchoFlow-Code-2.0.0-win-${process.arch}.exe`
-const otherInstaller = `EchoFlow-Code-2.0.0-win-${process.arch === 'arm64' ? 'x64' : 'arm64'}.exe`
+const nativeInstaller = `EchoFlow-AgentMates-2.0.0-win-${process.arch}.exe`
+const otherInstaller = `EchoFlow-AgentMates-2.0.0-win-${process.arch === 'arm64' ? 'x64' : 'arm64'}.exe`
+const legacyInstaller = `EchoFlow-Code-2.0.0-win-${process.arch}.exe`
 
 describe('真实 NsisUpdater downloadUpdate / doDownloadUpdate 离线入口', () => {
+  it('accepts the legacy Windows installer name during the compatibility window', async () => {
+    const f = await fixture('valid', false, [legacyInstaller])
+    try {
+      const service = new ElectronUpdaterService(f.updater)
+      await service.checkForUpdates()
+      await service.downloadUpdate(() => {})
+      expect(installerRequests(f).map(request => request.path)).toEqual(['/' + legacyInstaller])
+      await verifyArtifact(f, [f.updater.stagedInstaller!])
+    } finally { await f.close() }
+  })
+
   it('rejects the other Windows architecture instead of downloading the first installer', async () => {
     const f = await fixture('valid', false, [otherInstaller])
     try {

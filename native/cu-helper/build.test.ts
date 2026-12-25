@@ -84,7 +84,7 @@ BUILD_DIR="$TEST_BUNDLE_DIR/build"
 BIN_PATH="$TEST_BUNDLE_DIR/fixture-binary"
 RESOURCE_BUNDLE_PATH="$TEST_BUNDLE_DIR/cu-helper_agentmates-computer-use.bundle"
 APP_PATH="$TEST_BUNDLE_DIR/agentmates-computer-use.app"
-BUNDLE_ID="dev.cchaha.cu-helper"
+BUNDLE_ID="com.echoflow.agentmates.computer-use"
 SIGN_IDENTITY="fixture-only"
 RESOLVED_TIMESTAMP_MODE="none"
 if [ "$3" = "missing" ]; then
@@ -240,7 +240,7 @@ otool() { printf '(__TEXT,__info_plist) section\\n'; }
 codesign() {
   printf '%s\\n' "$*" >> "$TEST_SIGNING_LOG"
   if [ "$1" = '-dv' ]; then
-    printf 'Identifier=dev.cchaha.cu-helper\\n' >&2
+    printf 'Identifier=com.echoflow.agentmates.computer-use\\n' >&2
     case "\${ECHOFLOW_SIGN_IDENTITY:-}" in
       'Developer ID Application:'*) printf 'Timestamp=fixture secure timestamp\\n' >&2 ;;
     esac
@@ -356,8 +356,8 @@ describe.skipIf(process.platform !== 'darwin')('cu-helper local unsigned packagi
     expect(result.exitCode, result.stderr).toBe(0)
     expect(result.stdout.trim()).toBe(`built: ${result.appPath}`)
     expect(result.signingCalls.filter(line => line.startsWith('--force'))).toEqual([
-      expect.stringContaining('--timestamp=none --identifier dev.cchaha.cu-helper --sign - '),
-      expect.stringContaining('--timestamp=none --identifier dev.cchaha.cu-helper --sign - '),
+      expect.stringContaining('--timestamp=none --identifier com.echoflow.agentmates.computer-use --sign - '),
+      expect.stringContaining('--timestamp=none --identifier com.echoflow.agentmates.computer-use --sign - '),
     ])
     expect(result.signingCalls.filter(line => line.startsWith('--verify'))).toHaveLength(2)
     expect(result.stderr).toContain('verified: relocated cursor resources')
@@ -372,8 +372,8 @@ describe.skipIf(process.platform !== 'darwin')('cu-helper local unsigned packagi
     expect(result.exitCode, result.stderr).toBe(0)
     expect(result.stdout.trim()).toBe(`built: ${result.appPath}`)
     expect(result.signingCalls.filter(line => line.startsWith('--force'))).toEqual([
-      expect.stringContaining(`${timestamp} --identifier dev.cchaha.cu-helper --sign ${identity} `),
-      expect.stringContaining(`${timestamp} --identifier dev.cchaha.cu-helper --sign ${identity} `),
+      expect.stringContaining(`${timestamp} --identifier com.echoflow.agentmates.computer-use --sign ${identity} `),
+      expect.stringContaining(`${timestamp} --identifier com.echoflow.agentmates.computer-use --sign ${identity} `),
     ])
   })
 })
@@ -412,7 +412,7 @@ describe.skipIf(process.platform !== 'darwin')('cu-helper permission-list app ic
     ])
     expect(plist.exitCode).toBe(0)
     const info = JSON.parse(plist.stdout.toString())
-    expect(info.CFBundleIdentifier).toBe('dev.cchaha.cu-helper')
+    expect(info.CFBundleIdentifier).toBe('com.echoflow.agentmates.computer-use')
     expect(info.CFBundleExecutable).toBe('agentmates-computer-use')
     expect(info.CFBundleIconFile).toBe('icon.icns')
 

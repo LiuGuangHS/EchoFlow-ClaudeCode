@@ -183,8 +183,8 @@ describe('ActivitySettings', () => {
       preferences: {
         schemaVersion: 2,
         profile: {
-          displayName: 'EchoFlow Code',
-          subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+          displayName: 'EchoFlow AgentMates',
+          subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -221,8 +221,8 @@ describe('ActivitySettings', () => {
       preferences: {
         schemaVersion: 2,
         profile: {
-          displayName: 'EchoFlow Code',
-          subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+          displayName: 'EchoFlow AgentMates',
+          subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates',
           avatarFile: 'profile/avatar.png',
           avatarUpdatedAt: '2026-05-09T12:00:00.000Z',
         },
@@ -240,8 +240,8 @@ describe('ActivitySettings', () => {
       preferences: {
         schemaVersion: 2,
         profile: {
-          displayName: 'EchoFlow Code',
-          subtitle: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+          displayName: 'EchoFlow AgentMates',
+          subtitle: 'github.com/LiuGuangHS/EchoFlow-AgentMates',
           avatarFile: null,
           avatarUpdatedAt: null,
         },
@@ -268,12 +268,12 @@ describe('ActivitySettings', () => {
 
     expect(getStatsMock).toHaveBeenCalledWith('all')
     expect(screen.getByRole('heading', { name: 'Token usage' })).toBeInTheDocument()
-    expect(screen.getByText('EchoFlow Code')).toBeInTheDocument()
-    expect(screen.getByAltText('EchoFlow Code avatar')).toHaveAttribute('src', '/app-icon.png')
-    expect(screen.getByAltText('EchoFlow Code avatar')).toHaveClass('scale-[1.28]')
-    expect(screen.getByRole('link', { name: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode' })).toHaveAttribute(
+    expect(screen.getByText('EchoFlow AgentMates')).toBeInTheDocument()
+    expect(screen.getByAltText('EchoFlow AgentMates avatar')).toHaveAttribute('src', '/app-icon.png')
+    expect(screen.getByAltText('EchoFlow AgentMates avatar')).toHaveClass('scale-[1.28]')
+    expect(screen.getByRole('link', { name: 'github.com/LiuGuangHS/EchoFlow-AgentMates' })).toHaveAttribute(
       'href',
-      'https://github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+      'https://github.com/LiuGuangHS/EchoFlow-AgentMates',
     )
     // 2,672,000 + 64,000 + 128,000 tokens.
     expect(screen.getByTestId('token-total-value')).toHaveTextContent('2.9')
@@ -290,9 +290,9 @@ describe('ActivitySettings', () => {
     render(<ActivitySettings browserMode={browserMode} />)
     await flushActivityLoad()
 
-    expect(screen.getByRole('heading', { name: 'EchoFlow Code' })).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'github.com/LiuGuangHS/EchoFlow-ClaudeCode' })).toHaveAttribute(
-      'href', 'https://github.com/LiuGuangHS/EchoFlow-ClaudeCode',
+    expect(screen.getByRole('heading', { name: 'EchoFlow AgentMates' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'github.com/LiuGuangHS/EchoFlow-AgentMates' })).toHaveAttribute(
+      'href', 'https://github.com/LiuGuangHS/EchoFlow-AgentMates',
     )
     expect(updateProfilePreferencesMock).not.toHaveBeenCalled()
   })
@@ -661,7 +661,7 @@ describe('ActivitySettings', () => {
     await flushActivityLoad()
 
     expect(deleteProfileAvatarMock).toHaveBeenCalled()
-    expect(screen.getByAltText('EchoFlow Code avatar')).toHaveAttribute('src', '/app-icon.png')
+    expect(screen.getByAltText('EchoFlow AgentMates avatar')).toHaveAttribute('src', '/app-icon.png')
   })
 
   it('shows localized duration and the Chinese streak figures', async () => {

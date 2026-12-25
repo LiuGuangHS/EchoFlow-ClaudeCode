@@ -57,11 +57,11 @@ export function rememberOpenAIChatUnsupportedReasoningField(
 }
 
 /**
- * The reasoning field a failed upstream response points at, if any. The only
- * signal is the structured `error.param` naming a field the request carried;
- * a gateway that does not report it keeps the visible error. Nothing is dropped
- * for good on this alone: the field is remembered only once the resend without
- * it succeeds.
+ * The reasoning field a failed upstream response points at, if any. Gateways
+ * usually report it in `error.param`, though some return an empty `param` and
+ * include the field name in the standard unsupported-argument message. Nothing
+ * is dropped for good on this alone: the field is remembered only once the
+ * resend without it succeeds.
  */
 export function findOpenAIChatReasoningFieldRejection(
   status: number,
@@ -69,13 +69,18 @@ export function findOpenAIChatReasoningFieldRejection(
   request: OpenAIChatRequest,
 ): OpenAIChatReasoningField | undefined {
   if (status !== 400 && status !== 422) return undefined
-  let param: unknown
+  let error: { param?: unknown; message?: unknown }
   try {
-    param = (JSON.parse(errorText) as { error?: { param?: unknown } })?.error?.param
+    error = (JSON.parse(errorText) as { error?: { param?: unknown; message?: unknown } })?.error ?? {}
   } catch {
     return undefined
   }
-  return REASONING_FIELDS.find(field => param === field && request[field] !== undefined)
+  const namedField = typeof error.param === 'string' && error.param.length > 0
+    ? error.param
+    : typeof error.message === 'string'
+      ? error.message.match(/Unrecognized request argument supplied:\s*(thinking|reasoning_effort)\b/i)?.[1]
+      : undefined
+  return REASONING_FIELDS.find(field => namedField === field && request[field] !== undefined)
 }
 
 export function resetOpenAIChatReasoningFieldSupportForTests(): void {

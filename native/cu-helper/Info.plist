@@ -14,13 +14,13 @@
 <plist version="1.0">
 <dict>
   <key>CFBundleIdentifier</key>
-  <string>dev.cchaha.cu-helper</string>
+  <string>com.echoflow.agentmates.computer-use</string>
   <key>CFBundleExecutable</key>
   <string>agentmates-computer-use</string>
   <key>CFBundleName</key>
-  <string>agentmates-computer-use</string>
+  <string>EchoFlow AgentMates Computer Use</string>
   <key>CFBundleDisplayName</key>
-  <string>agentmates-computer-use</string>
+  <string>EchoFlow AgentMates Computer Use</string>
   <key>CFBundleIconFile</key>
   <string>icon.icns</string>
   <key>CFBundlePackageType</key>
@@ -34,6 +34,6 @@
   <key>LSMinimumSystemVersion</key>
   <string>14.4</string>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>Claude 需要屏幕录制权限来截取屏幕，以便在你的电脑上执行操作。</string>
+  <string>EchoFlow AgentMates 需要屏幕录制权限来截取屏幕，以便在你的电脑上执行操作。</string>
 </dict>
 </plist>

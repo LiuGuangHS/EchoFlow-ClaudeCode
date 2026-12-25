@@ -22,8 +22,8 @@ describe('Windows installer recovery prerequisites', () => {
     })
     try {
       mkdirSync(assets, { recursive: true })
-      for (const [, suffix] of checks.run.matchAll(/"EchoFlow-AgentMates-\$\{APP_VERSION\}-([^"]+)"/g)) {
-        writeFileSync(path.join(assets, `EchoFlow-AgentMates-${version}-${suffix}`), 'asset')
+      for (const [, template] of checks.run.matchAll(/"([^"]*\$\{APP_VERSION\}[^\"]*)"/g)) {
+        writeFileSync(path.join(assets, template.replace('${APP_VERSION}', version)), 'asset')
       }
       expect(run().status).toBe(0)
       const blockmap = path.join(assets, `EchoFlow-AgentMates-${version}-win-arm64.exe.blockmap`)
@@ -33,7 +33,7 @@ describe('Windows installer recovery prerequisites', () => {
       writeFileSync(path.join(assets, 'installer-storage-recovery-aarch64-pc-windows-msvc.exe'), 'stray')
       expect(run().status).toBe(1)
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   })
 
@@ -684,7 +684,7 @@ SectionEnd
       expect(run.status).toBe(0)
       expect(readFileSync(trace, 'utf8').trim().split(/\r?\n/)).toEqual(expected)
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   }, 90_000)
 

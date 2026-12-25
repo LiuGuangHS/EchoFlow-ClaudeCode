@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { sessionCollaborationTools } from './SessionCollaborationTool.js'
-import { legacyEnvName } from '../../shared/brandCompatibility.js'
+import { callSessionBridge } from './bridge.js'
+import { currentEnvName } from '../../shared/brandCompatibility.js'
 
 test('exposes session tools with explicit mutation boundaries and bounded arguments', () => {
   expect(sessionCollaborationTools.map(tool => tool.name)).toEqual(['ListSessions', 'ReadSession', 'CreateSession', 'SendSessionMessage', 'WaitSessions', 'ListSessionModels', 'CreateSessions'])
@@ -22,17 +23,35 @@ test('batch creation bounds tasks and accepts exact provider/model identities', 
   expect(tool.inputSchema.safeParse({ sessions: [{ prompt: 'review', userInstruction: { messageId: 'spoofed', quote: 'a' } }] }).success).toBe(false)
 })
 
-test('pending proposals yield the turn and explicit quotes get the actual latest human message identity', async () => {
-  const { consumeUserDecisionTurnPause } = await import('../../utils/userDecisionTurnBoundary.js')
-  const names = [legacyEnvName('DESKTOP_SERVER_URL'), legacyEnvName('SESSION_COLLABORATION_TOKEN'), legacyEnvName('SESSION_ID')] as const
+async function withBridge(run: () => Promise<void>) {
+  const names = [currentEnvName('DESKTOP_SERVER_URL'), currentEnvName('SESSION_COLLABORATION_TOKEN'), currentEnvName('SESSION_ID')] as const
   const original = names.map(name => process.env[name])
   const fetchBefore = globalThis.fetch
-  const payloads: any[] = []
-  let requiresReview = true
   try {
     process.env.ECHOFLOW_DESKTOP_SERVER_URL = 'http://127.0.0.1:12345'
     process.env.ECHOFLOW_SESSION_COLLABORATION_TOKEN = 'fixture-token'
     process.env.ECHOFLOW_SESSION_ID = 'fixture-parent'
+    await run()
+  } finally {
+    globalThis.fetch = fetchBefore
+    names.forEach((name, index) => { if (original[index] === undefined) delete process.env[name]; else process.env[name] = original[index] })
+  }
+}
+
+test('a read-only collaboration rejection reaches the tool without leaking an unrelated error body', async () => {
+  await withBridge(async () => {
+    globalThis.fetch = (async () => Response.json({ error: 'FORBIDDEN', message: 'Read-only session' }, { status: 403 })) as typeof fetch
+    await expect(callSessionBridge('send', {})).rejects.toThrow('failed (403): Read-only session')
+    globalThis.fetch = (async () => new Response('internal detail', { status: 500 })) as typeof fetch
+    await expect(callSessionBridge('send', {})).rejects.toThrow(/^Session collaboration send failed \(500\)$/)
+  })
+})
+
+test('pending proposals yield the turn and explicit quotes get the actual latest human message identity', async () => {
+  const { consumeUserDecisionTurnPause } = await import('../../utils/userDecisionTurnBoundary.js')
+  const payloads: any[] = []
+  let requiresReview = true
+  await withBridge(async () => {
     globalThis.fetch = (async (_url, options) => {
       payloads.push(JSON.parse(String(options?.body)))
       return Response.json({ state: requiresReview ? 'review' : 'launched', requiresReview })
@@ -54,8 +73,5 @@ test('pending proposals yield the turn and explicit quotes get the actual latest
     await tool.call({ sessions: [{ prompt: 'review', runtime: { providerId: 'provider-a', modelId: 'A' }, userInstruction: { quote: 'Use A for review' } }] } as never, context)
     expect(payloads[1].sessions[0].userInstruction).toEqual({ messageId: 'human-id', quote: 'Use A for review' })
     expect(consumeUserDecisionTurnPause(controller)).toBe(false)
-  } finally {
-    globalThis.fetch = fetchBefore
-    names.forEach((name, index) => { if (original[index] === undefined) delete process.env[name]; else process.env[name] = original[index] })
-  }
+  })
 })

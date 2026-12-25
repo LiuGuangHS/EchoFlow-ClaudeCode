@@ -353,7 +353,12 @@ describe('Adapters API', () => {
     const externalDir = await fs.mkdtemp(path.join(os.tmpdir(), 'whatsapp-login-sentinel-'))
     const originalAuthDir = process.env.WHATSAPP_AUTH_DIR
     const startLogin = spyOn(whatsappProtocol, 'startWhatsAppLoginWithQr').mockRejectedValue(new Error('Unexpected login'))
-    const recordDiagnostic = spyOn(diagnosticsService, 'recordEvent').mockResolvedValue({ ok: true })
+    let recorded!: () => void
+    const recordedEvent = new Promise<void>(resolve => { recorded = resolve })
+    const recordDiagnostic = spyOn(diagnosticsService, 'recordEvent').mockImplementation(async event => {
+      if (event.type === 'api_unhandled_error') recorded()
+      return { ok: false, error: 'fixture diagnostics sink' }
+    })
     try {
       const sentinel = path.join(externalDir, 'creds.json')
       await fs.writeFile(sentinel, 'external fixture')
@@ -364,6 +369,7 @@ describe('Adapters API', () => {
       const { req, url, segments } = makeRequest('POST', '/api/adapters/whatsapp/login/start')
       expect((await handleAdaptersApi(req, url, segments)).status).toBe(500)
       expect(startLogin).not.toHaveBeenCalled()
+      await recordedEvent
       expect(recordDiagnostic).toHaveBeenCalledWith(expect.objectContaining({
         type: 'api_unhandled_error',
         summary: expect.stringContaining('outside the selected storage root'),

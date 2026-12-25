@@ -87,10 +87,6 @@ export const NON_TEST_COMPAT_ALLOWLIST: Readonly<Record<string, string>> = {
     'Installer smoke isolates legacy CC_HAHA_APP_PORTABLE_DIR so legacy state does not leak into fixtures.',
   'desktop/src-tauri/src/lib.rs': 'Rust launcher falls back to CC_HAHA_APP_PORTABLE_DIR.',
   'desktop/src-tauri/src/main.rs': 'Rust portable check falls back to legacy macOS bundle id container.',
-  'native/cu-helper/Info.plist': 'Frozen macOS TCC helper bundle identifier (changing it drops Accessibility grants).',
-  'native/cu-helper/build.sh': 'Frozen macOS TCC helper bundle identifier default (TCC identity).',
-  'native/cu-helper/Sources/cu-helper/ClientAttestation.swift':
-    'Frozen macOS TCC helper and sidecar code-signing identifiers.',
   'mobile/modules/agentmates-duty/android/src/main/java/app/agentmates/duty/DutyStore.kt':
     'Android Keystore EncryptedSharedPreferences names cannot change without losing saved host credentials.',
   'mobile/modules/agentmates-duty/android/src/main/java/app/agentmates/duty/DutyService.kt':

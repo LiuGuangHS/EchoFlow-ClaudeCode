@@ -206,13 +206,13 @@ describe('package smoke args', () => {
 
   test('reads the identity fields required by Computer Use client attestation', () => {
     expect(parseCodesignMetadata([
-      'Identifier=dev.cchaha.cu-helper',
+      'Identifier=com.echoflow.agentmates.computer-use',
       'Authority=Developer ID Application: Example (TEAM123456)',
       'Authority=Developer ID Certification Authority',
       'Timestamp=Sep 1, 2026 at 18:43:53',
       'TeamIdentifier=TEAM123456',
     ].join('\n'))).toEqual({
-      identifier: 'dev.cchaha.cu-helper',
+      identifier: 'com.echoflow.agentmates.computer-use',
       authority: 'Developer ID Application: Example (TEAM123456)',
       team: 'TEAM123456',
       timestamp: 'Sep 1, 2026 at 18:43:53',
@@ -665,9 +665,9 @@ describe('packaged artifact inspection', () => {
           const target = args.at(-1) ?? ''
           const isSidecar = target.includes('agentmates-sidecar-')
           const identifier = target.endsWith('agentmates-computer-use.app')
-            ? 'dev.cchaha.cu-helper'
+              ? 'com.echoflow.agentmates.computer-use'
             : isSidecar
-              ? 'com.claude-code-haha.desktop.sidecar'
+              ? 'com.echoflow.agentmates.sidecar'
               : 'com.echoflow.agentmates.desktop'
           const authority = isSidecar
             ? sidecarAuthority

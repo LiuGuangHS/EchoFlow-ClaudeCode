@@ -1,4 +1,4 @@
-import { LEGACY_CU_HELPER_IDENTIFIERS } from '../../src/shared/brandCompatibility.js'
+import { CURRENT_CU_HELPER_IDENTIFIERS } from '../../src/shared/brandCompatibility.js'
 import { spawn } from 'node:child_process'
 import { copyFile, cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -200,7 +200,7 @@ export async function runSignedComputerUseChain(options: SignedChainOptions = {}
   try {
     const signingEnv = fixtureSigningEnvironment(signingPlan.mode, env, process.env.HOME)
     if (signingPlan.mode === 'temporary') {
-      const certificateName = `CC Haha disposable CU ${randomUUID()}`
+      const certificateName = `EchoFlow AgentMates disposable CU ${randomUUID()}`
       const password = randomUUID()
       const config = path.join(directory, 'certificate.cnf')
       await writeFile(config, `[req]\nprompt=no\ndistinguished_name=dn\nx509_extensions=ext\n[dn]\nCN=${certificateName}\n[ext]\nbasicConstraints=critical,CA:false\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=critical,codeSigning\n`)
@@ -253,7 +253,7 @@ export async function runSignedComputerUseChain(options: SignedChainOptions = {}
     if (!build.success) throw new Error(build.logs.join('\n'))
     const entitlements = path.join(directory, 'sidecar-entitlements.plist')
     await writeFile(entitlements, '<?xml version="1.0"?><plist version="1.0"><dict><key>com.apple.security.cs.allow-jit</key><true/><key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/></dict></plist>')
-    await sign(executable, LEGACY_CU_HELPER_IDENTIFIERS.sidecarSigningId, entitlements)
+    await sign(executable, CURRENT_CU_HELPER_IDENTIFIERS.sidecarSigningId, entitlements)
 
     // Build current production Swift sources, with the production embedded
     // Info.plist. Avoid build.sh's automatic user-keychain identity discovery.
@@ -274,7 +274,7 @@ export async function runSignedComputerUseChain(options: SignedChainOptions = {}
     }), path.join(helperApp, 'Contents/Info.plist')])
     await copyFile(path.join(binDir, 'agentmates-computer-use'), path.join(helperApp, 'Contents/MacOS/agentmates-computer-use'))
     await cp(path.join(binDir, 'cu-helper_agentmates-computer-use.bundle'), path.join(helperApp, 'Contents/Resources/cu-helper_agentmates-computer-use.bundle'), { recursive: true })
-    await sign(helperApp, LEGACY_CU_HELPER_IDENTIFIERS.helperBundleId)
+    await sign(helperApp, CURRENT_CU_HELPER_IDENTIFIERS.helperBundleId)
     const nested = path.join(binaries, 'agentmates-computer-use.app')
     await cp(helperApp, nested, { recursive: true })
     await sign(hostApp, PRODUCT_IDENTITY.appId)

@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment'
 
 const fixture = `
-import { LEGACY_CU_HELPER_IDENTIFIERS as IDS } from './src/shared/brandCompatibility.ts'
+import { CURRENT_CU_HELPER_IDENTIFIERS as IDS } from './src/shared/brandCompatibility.ts'
 import assert from 'node:assert/strict'
 import { mock, spyOn } from 'bun:test'
 import { createHash } from 'node:crypto'

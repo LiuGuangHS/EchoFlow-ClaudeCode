@@ -218,6 +218,7 @@ test('backward cursors retain the earlier fragment of an oversized answer, stop 
   const scope = bridge.setScope('local', 'user-1', refs(id))
   const read = (cursor?: string) => bridge.call('ReadSession', { sessionId: id, cursor }, context)
   const latest = payload(await read())
+  expect(latest.messages.some((item: { content: string }) => item.content === 'prompt')).toBe(true)
   expect(latest.messages.at(-1).content.endsWith('-END')).toBe(true)
   expect(JSON.stringify(latest).length).toBeLessThanOrEqual(24_000)
   const older = payload(await read(latest.page.nextCursor))

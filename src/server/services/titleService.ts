@@ -162,6 +162,7 @@ export async function generateTitle(
           user: buildTitleUserPrompt(trimmed, languagePreference, strictLanguage),
           maxTokens: TITLE_MAX_OUTPUT_TOKENS,
           sessionId,
+          forwardSessionId: true,
         })
         if (!result.ok || !result.text) return null
         return parseGeneratedTitleText(result.text)

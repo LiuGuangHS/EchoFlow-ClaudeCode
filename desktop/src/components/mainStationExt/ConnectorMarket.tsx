@@ -156,7 +156,7 @@ export function ConnectorMarket() {
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="text-[15px] font-semibold text-[var(--color-text-primary)]">{localizedName(item)}</h3>
                   <Badge tone="neutral" size="sm">
-                    {item.version ? `v${item.version}` : 'MCP'}
+                    {item.version ? `v${item.version}` : t('mainStationExt.mcp')}
                   </Badge>
                 </div>
                 <p className="mt-1 line-clamp-2 text-[13px] leading-5 text-[var(--color-text-secondary)]">

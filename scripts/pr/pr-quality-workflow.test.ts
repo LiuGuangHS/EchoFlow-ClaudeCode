@@ -1002,7 +1002,10 @@ describe('docs deployment workflow', () => {
   test('builds and uploads the isolated React site', () => {
     const workflow = readFileSync('.github/workflows/deploy-docs.yml', 'utf8')
 
-    expect(workflow).toContain("      - 'site/**'")
+    expect(workflow).toContain('  workflow_dispatch:')
+    expect(workflow).toContain('  workflow_call:')
+    expect(workflow).toContain("description: 'Required release tag")
+    expect(workflow).toContain('        required: true')
     expect(workflow).toContain('cache-dependency-path: site/package-lock.json')
     expect(workflow).toContain('run: npm --prefix site ci')
     expect(workflow).toContain('run: npm --prefix site run build')

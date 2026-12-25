@@ -6,7 +6,7 @@
 #
 # Env overrides:
 #   CU_HELPER_IDENTITY   (default: auto -> 'Apple Development: ...' if found, else 'cu-helper-dev')
-#   CU_HELPER_BUNDLE_ID  (default: dev.cchaha.cu-helper, frozen TCC identity)  # constant => stable TCC row
+#   CU_HELPER_BUNDLE_ID  (default: com.echoflow.agentmates.computer-use, frozen TCC identity)  # constant => stable TCC row
 #   CU_HELPER_ARCH       (default: current machine arch; arm64 or x86_64)
 #   CU_HELPER_TIMESTAMP_MODE
 #                        (default: auto; secure for Developer ID, none for local development)
@@ -56,7 +56,7 @@ BUILD_DIR="$PKG_DIR/.build"
 # Reuse the desktop brand asset so both Privacy lists show the product logo.
 APP_ICON_PATH="$PKG_DIR/../../desktop/src-tauri/icons/icon.icns"
 
-BUNDLE_ID="${CU_HELPER_BUNDLE_ID:-dev.cchaha.cu-helper}"
+BUNDLE_ID="${CU_HELPER_BUNDLE_ID:-com.echoflow.agentmates.computer-use}"
 ARCH="${CU_HELPER_ARCH:-$(uname -m)}"
 SWIFT_SCRATCH_PATH="$BUILD_DIR/$ARCH"
 BIN_DIR=""

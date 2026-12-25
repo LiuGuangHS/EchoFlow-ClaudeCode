@@ -177,6 +177,9 @@ describe('Skills API', () => {
     await fs.writeFile(path.join(projectA, '.claude', 'settings.local.json'), JSON.stringify({ enabledPlugins: { 'draw@test-market': false } }))
     expect((await mentions(projectA)).plugins).toEqual([])
     await fs.rm(path.join(projectA, '.claude', 'settings.local.json'))
+    // With no installation records, an explicitly enabled local source is usable.
+    await fs.writeFile(path.join(pluginsDir, 'installed_plugins.json'), JSON.stringify({ version: 2, plugins: {} }))
+    expect(await listed(projectA)).toEqual(['draw:render'])
     // Even enabled=true cannot borrow another project's installation.
     await fs.writeFile(path.join(projectB, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'draw@test-market': true } }))
     await fs.writeFile(path.join(pluginsDir, 'installed_plugins.json'), JSON.stringify(installed('project')))

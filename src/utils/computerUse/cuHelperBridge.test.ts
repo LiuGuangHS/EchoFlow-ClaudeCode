@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import {
   __resetCuHelperCache,
   callCuHelper,
@@ -25,12 +28,12 @@ function resetComputerUseHelperState(): void {
 beforeEach(resetComputerUseHelperState)
 afterEach(resetComputerUseHelperState)
 
-const currentDevBinary = resolveCuHelperDevelopmentBinary('/project')
-if (!currentDevBinary) throw new Error(`unsupported test architecture: ${process.arch}`)
-const currentDevSuffix = currentDevBinary.slice('/project'.length)
+const projectRoot = path.resolve(import.meta.dir, '../../..')
+const currentDevBinary = resolveCuHelperDevelopmentBinary(projectRoot)
+const currentDevSuffix = currentDevBinary?.slice(projectRoot.length) ?? ''
 
 function isCurrentDevBinary(candidate: string): boolean {
-  return candidate.endsWith(currentDevSuffix)
+  return currentDevBinary !== null && candidate.endsWith(currentDevSuffix)
 }
 
 describe('resolveCuHelperBinary', () => {
@@ -53,26 +56,43 @@ describe('resolveCuHelperBinary', () => {
     expect(found).toBe(bundled)
   })
 
-  test('ignores the env override when it does not exist, falling to candidates', () => {
+  test.skipIf(!currentDevBinary)('ignores the env override when it does not exist, falling to candidates', () => {
     process.env.ECHOFLOW_CU_HELPER_PATH = '/missing/cu-helper'
     const found = resolveCuHelperBinary(isCurrentDevBinary)
     expect(found?.endsWith(currentDevSuffix)).toBe(true)
   })
 
-  test('resolves the dev build path (.app inner executable)', () => {
+  test.skipIf(!currentDevBinary)('resolves the dev build path (.app inner executable)', () => {
     const found = resolveCuHelperBinary(isCurrentDevBinary)
     expect(found?.endsWith(currentDevSuffix)).toBe(true)
     expect(found).not.toContain('/.build/release/')
   })
 
   test('maps Node architectures to matching thin SwiftPM products', () => {
-    expect(resolveCuHelperDevelopmentBinary('/repo', 'arm64')).toBe(
-      '/repo/native/cu-helper/.build/arm64/arm64-apple-macosx/release/agentmates-computer-use.app/Contents/MacOS/agentmates-computer-use',
-    )
-    expect(resolveCuHelperDevelopmentBinary('/repo', 'x64')).toBe(
-      '/repo/native/cu-helper/.build/x86_64/x86_64-apple-macosx/release/agentmates-computer-use.app/Contents/MacOS/agentmates-computer-use',
-    )
-    expect(resolveCuHelperDevelopmentBinary('/repo', 'ia32')).toBeNull()
+    const root = mkdtempSync(path.join(tmpdir(), 'cu-helper-bridge-'))
+    try {
+      for (const [nodeArch, swiftArch] of [['arm64', 'arm64'], ['x64', 'x86_64']] as const) {
+        const binary = path.join(
+          root,
+          'native',
+          'cu-helper',
+          '.build',
+          swiftArch,
+          `${swiftArch}-apple-macosx`,
+          'release',
+          'agentmates-computer-use.app',
+          'Contents',
+          'MacOS',
+          'agentmates-computer-use',
+        )
+        mkdirSync(path.dirname(binary), { recursive: true })
+        writeFileSync(binary, '')
+        expect(resolveCuHelperDevelopmentBinary(root, nodeArch)).toBe(binary)
+      }
+      expect(resolveCuHelperDevelopmentBinary(root, 'ia32')).toBeNull()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 
   test('resolves the bundled unpacked path from CLAUDE_APP_ROOT (.asar → .asar.unpacked)', () => {
@@ -116,7 +136,7 @@ describe('resolveCuHelperBinary', () => {
 })
 
 describe('resolveCuHelperAppBundle', () => {
-  test('derives the .app bundle path from the resolved inner executable', () => {
+  test.skipIf(!currentDevBinary)('derives the .app bundle path from the resolved inner executable', () => {
     const app = resolveCuHelperAppBundle(isCurrentDevBinary)
     expect(app).toContain(`native/cu-helper/.build/${process.arch === 'x64' ? 'x86_64' : 'arm64'}`)
     expect(app?.endsWith('agentmates-computer-use.app')).toBe(true)
@@ -198,9 +218,9 @@ describe('callCuHelper', () => {
 
   test('never falls back to a packaged nested source when standalone installation fails', async () => {
     process.env.CLAUDE_APP_ROOT =
-      '/Applications/Claude Code Haha.app/Contents/Resources/app.asar'
+      '/Applications/EchoFlow AgentMates.app/Contents/Resources/app.asar'
     const nestedBinary =
-      '/Applications/Claude Code Haha.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/agentmates-computer-use.app/Contents/MacOS/agentmates-computer-use'
+      '/Applications/EchoFlow AgentMates.app/Contents/Resources/app.asar.unpacked/src-tauri/binaries/agentmates-computer-use.app/Contents/MacOS/agentmates-computer-use'
     __resetCuHelperCache()
     resolveCuHelperBinary(candidate => candidate === nestedBinary)
     let spawnCount = 0

@@ -39,6 +39,17 @@ describe('findOpenAIChatReasoningFieldRejection', () => {
     expect(findOpenAIChatReasoningFieldRejection(400, refusal, withToggle)).toBe('reasoning_effort')
   })
 
+  test('recognises a field named in the message when the upstream leaves param empty', () => {
+    const refusal = JSON.stringify({
+      error: {
+        param: '',
+        type: 'invalid_request_error',
+        message: 'Unrecognized request argument supplied: reasoning_effort',
+      },
+    })
+    expect(findOpenAIChatReasoningFieldRejection(400, refusal, withToggle)).toBe('reasoning_effort')
+  })
+
   test('ignores failures that do not name a carried field, and non-validation statuses', () => {
     const named = (param: string) => JSON.stringify({ error: { param, message: 'Unrecognized request argument' } })
     expect(findOpenAIChatReasoningFieldRejection(400, named('top_k'), withToggle)).toBeUndefined()

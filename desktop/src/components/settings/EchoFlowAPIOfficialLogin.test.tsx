@@ -856,7 +856,7 @@ describe('EchoFlowAPIOfficialLogin', () => {
     vi.mocked(echoflowApi.createToken).mockResolvedValue({
       account: {
         ...mainAccount,
-        tokens: [...mainAccount.tokens, { id: 'new-token-id', name: 'echoflow-code', keyPreview: 'sk-new…dcba' }],
+        tokens: [...mainAccount.tokens, { id: 'new-token-id', name: 'agentmates', keyPreview: 'sk-new…dcba' }],
       },
     })
     render(<EchoFlowAPIOfficialLogin onAddFromToken={vi.fn()} />)
@@ -864,10 +864,10 @@ describe('EchoFlowAPIOfficialLogin', () => {
     expect(await screen.findByText(userIdSummary('main-user'))).toBeInTheDocument()
     create()
 
-    await waitFor(() => expect(vi.mocked(echoflowApi.createToken)).toHaveBeenCalledWith('main', 'echoflow-code'))
+    await waitFor(() => expect(vi.mocked(echoflowApi.createToken)).toHaveBeenCalledWith('main', 'agentmates'))
     // The invariant: the new key is in the same list the add-to-providers click
     // reads from, so creating it is the whole job — no page reload, no console.
-    expect(await screen.findByText(/echoflow-code/)).toBeInTheDocument()
+    expect(await screen.findByText(/agentmates/)).toBeInTheDocument()
     expect(screen.getByText(L('echoflowApiOfficialLogin.tokenCreated'))).toBeInTheDocument()
   })
 

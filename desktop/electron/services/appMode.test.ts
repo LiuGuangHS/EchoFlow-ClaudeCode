@@ -18,7 +18,7 @@ function tempDir() {
 }
 function app(root = tempDir(), selected?: string): AppModeAppLike & { root: string } {
   const home = path.join(root, 'home')
-  const exe = path.join(root, 'install', 'Claude Code Haha')
+  const exe = path.join(root, 'install', 'EchoFlow AgentMates')
   const userData = selected ?? getDefaultEchoFlowConfigDir({ env: {}, homeDir: home })
   fs.mkdirSync(path.dirname(exe), { recursive: true })
   fs.writeFileSync(exe, '')

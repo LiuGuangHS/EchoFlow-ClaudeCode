@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { parseFrontmatter } from '../../../utils/frontmatterParser.js'
+import { PRODUCT_NAME } from '../../../utils/productIdentity.generated.js'
 import { adaptExpertPersonas, fitAgentType, parseExpertContent, AGENT_TYPE_PATTERN } from './personaAdapter.js'
 import type { TarEntry } from './targz.js'
 
@@ -49,7 +50,7 @@ TeamCreate → Agent spawn → SendMessage 回传
     expect(content).toContain('subagent_type')
     expect(content).not.toContain('delegate_')
     expect(content).toContain('{{user_name}}')
-    expect(content).toContain('EchoFlow Code')
+    expect(content).toContain(PRODUCT_NAME)
     expect(content).not.toContain(HOST_BRAND)
     expect(content).not.toContain(CODE_BRAND)
     expect(content.split('## 运行时附录')[0]).not.toContain('TeamCreate')
@@ -63,7 +64,7 @@ TeamCreate → Agent spawn → SendMessage 回传
 
     const memberFile = adapted.members[1]!
     expect(memberFile.agentType).toMatch(AGENT_TYPE_PATTERN)
-    expect(memberFile.markdown).toContain('EchoFlow Code')
+    expect(memberFile.markdown).toContain(PRODUCT_NAME)
     expect(memberFile.markdown).not.toContain('name: other')
   })
 

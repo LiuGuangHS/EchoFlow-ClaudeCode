@@ -82,6 +82,8 @@ const CONTAINERS: Record<string, Classification> = {
   sessionTurnObservers: { kind: 'cleared' },
   taskNotificationPersistence: { kind: 'cleared' },
   terminalSessionChatStates: { kind: 'cleared' },
+  engineOutputs: { kind: 'cleared' },
+  deferredAntigravity: { kind: 'cleared' },
 
   activeSessions: {
     kind: 'not-session-state',

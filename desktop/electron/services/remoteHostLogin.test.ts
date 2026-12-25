@@ -18,13 +18,17 @@ it('opens the consent URL only after binding the callback and relays one matchin
     if (path === '/login/start') return flow(Number(input.port))
     return { ok: true }
   })
+  let callbackDone!: () => void
+  const completed = new Promise<void>(resolve => { callbackDone = resolve })
   await relayRemoteLogin('grok', controller.signal, request, async url => {
     callback = new URL(url).searchParams.get('redirect_uri')!
     statuses.push((await fetch(callback + '?code=sample&state=other')).status)
     statuses.push((await fetch(callback + '?code=sample&state=' + state + '&state=other')).status)
     statuses.push((await fetch(callback + '?code=sample&state=' + state)).status)
+    callbackDone()
   })
-  await vi.waitFor(() => expect(statuses).toEqual([400, 400, 200]))
+  await completed
+  expect(statuses).toEqual([400, 400, 200])
   expect(request).toHaveBeenCalledTimes(2)
   expect(request).toHaveBeenLastCalledWith('/login/complete', { state, code: 'sample' }, expect.any(AbortSignal))
   await expect(fetch(callback)).rejects.toThrow()

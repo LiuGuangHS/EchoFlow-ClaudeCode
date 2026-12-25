@@ -1624,7 +1624,7 @@ public final class CommandRouter {
         guard AXIsProcessTrusted() else {
             throw CUError(
                 "not_trusted",
-                "Accessibility permission is required. Grant agentmates-computer-use in System Settings ▸ Privacy & Security ▸ Accessibility."
+                "Accessibility permission is required. Grant EchoFlow AgentMates Computer Use in System Settings ▸ Privacy & Security ▸ Accessibility."
             )
         }
     }

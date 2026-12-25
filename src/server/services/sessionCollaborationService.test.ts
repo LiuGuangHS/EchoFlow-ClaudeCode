@@ -70,6 +70,44 @@ describe('session collaboration', () => {
     expect(started.some(message => message.targetSessionId === 'peer')).toBe(true)
   })
 
+  test('explicit references grant read access but never message write access', async () => {
+    deps.sessions.read = async id => ({ messages: id === 'root'
+      ? [{ id: 'u1', type: 'user', content: 'look at this', sessionReferences: [{ sessionId: 'refd' }] }]
+      : [{ id: 'm', type: 'user', content: 'body' }], page: { historyComplete: true } })
+    const scope = { callerSessionId: 'root' }
+    await expect(service.read('refd', {}, scope)).resolves.toMatchObject({ messages: [{ content: 'body' }] })
+
+    await expect(service.send('root', 'refd', 'do this', 'reference-write', scope))
+      .rejects.toThrow('read-only')
+    expect((await service.status()).messages).toHaveLength(0)
+    expect(started).toHaveLength(0)
+    expect(injected).toHaveLength(0)
+  })
+
+  test('live reference grants permit reads only and expire with the registry', async () => {
+    const scope = { callerSessionId: 'root' }
+    deps.sessions.referencedSessionIds = () => ['refd']
+    await expect(service.read('refd', {}, scope)).resolves.toMatchObject({ messages: [] })
+    await expect(service.send('root', 'refd', 'hello', 'reference-write-live', scope)).rejects.toThrow('read-only')
+    deps.sessions.referencedSessionIds = async () => { throw new Error('registry unavailable') }
+    await expect(service.read('refd', {}, scope)).rejects.toThrow('Session outside')
+    expect((await service.status()).messages).toHaveLength(0)
+  })
+
+  test('rechecks write access inside the serialized mutation', async () => {
+    let referenceReads = 0
+    deps.sessions.read = async id => ({ messages: id === 'root' && referenceReads++ === 0
+      ? [{ id: 'u1', type: 'user', content: 'look at this', sessionReferences: [{ sessionId: 'refd' }] }]
+      : [{ id: 'm', type: 'user', content: 'body' }], page: { historyComplete: true } })
+    const scope = { callerSessionId: 'root' }
+
+    await expect(service.send('root', 'refd', 'do this', 'reference-write-race', scope))
+      .rejects.toThrow('read-only')
+    expect((await service.status()).messages).toHaveLength(0)
+    expect(started).toHaveLength(0)
+    expect(injected).toHaveLength(0)
+  })
+
   test('suggestions project current member status without materializing message history', async () => {
     await service.onSessionState('root', 'blocked')
     service.status = async () => { throw new Error('Suggestions must not clone the full collaboration history') }

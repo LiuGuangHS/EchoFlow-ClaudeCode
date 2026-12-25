@@ -1095,16 +1095,14 @@ fi
     expect(publishJob).toContain('bun run scripts/release-update-metadata.ts --metadata-dir artifacts/update-metadata --out-dir artifacts/update-metadata-standard --assets-dir artifacts/release-assets --version "$APP_VERSION"')
     expect(publishJob).toContain('Validate standard update metadata set')
     expect(publishJob).toContain('softprops/action-gh-release@v2')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.dmg')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.zip')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.exe')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.AppImage')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.deb')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.rpm')
+    for (const extension of ['dmg', 'zip', 'exe', 'AppImage', 'deb', 'rpm']) {
+      expect(publishJob).toContain(`artifacts/release-assets/*.${extension}`)
+      expect(publishJob).not.toContain(`artifacts/release-assets/**/*.${extension}`)
+    }
     expect(publishJob).toContain('artifacts/update-metadata-standard/*.yml')
     // Differential update blockmaps are release assets; the unsigned installer helper is not.
-    expect(publishJob).toContain('artifacts/release-assets/**/*.blockmap')
     expect(publishJob).toContain('artifacts/release-assets/*.blockmap')
+    expect(publishJob).not.toContain('artifacts/release-assets/**/*.blockmap')
     expect(publishJob).not.toContain('install-macos-unsigned.sh')
     expect(publishJob).toContain('draft: true')
     expect(publishJob).not.toContain('gh release edit')
@@ -1429,7 +1427,7 @@ fi
     expect(desktopPackage.build.mac?.entitlements).toBe('build/entitlements.mac.plist')
     expect(desktopPackage.build.mac?.entitlementsInherit).toBe('build/entitlements.mac.inherit.plist')
     // The Computer Use helper is excluded on purpose. `native/cu-helper/build.sh`
-    // already signed it under the stable identity `dev.cchaha.cu-helper`, and
+    // already signed it under the stable identity `com.echoflow.agentmates.computer-use`, and
     // macOS ties the user's Accessibility and Screen Recording grants to that
     // signing identity — re-signing it here would rotate the identity and
     // silently drop both permissions on every update.
@@ -1450,7 +1448,7 @@ fi
   // `unauthorized_client` — the settings page just said "checking…" forever.
   //
   // The causal chain: `build-sidecars.ts` signs the sidecar with an explicit
-  // `--identifier com.claude-code-haha.desktop.sidecar`, because
+  // `--identifier com.echoflow.agentmates.sidecar`, because
   // `ClientAttestation.swift` compares that identifier EXACTLY when it walks the
   // helper -> sidecar -> desktop process chain. If electron-builder re-signs the
   // sidecar it drops that flag, and codesign falls back to deriving the
@@ -1482,10 +1480,10 @@ fi
     // ClientAttestation.swift's `sidecarIdentifier` has to move with it.
     expect(
       readFileSync('desktop/scripts/sign-identity.ts', 'utf8'),
-    ).toContain("SIDECAR_SIGNING_IDENTIFIER = LEGACY_CU_HELPER_IDENTIFIERS.sidecarSigningId")
+    ).toContain("SIDECAR_SIGNING_IDENTIFIER = CURRENT_CU_HELPER_IDENTIFIERS.sidecarSigningId")
     expect(
       readFileSync('native/cu-helper/Sources/cu-helper/ClientAttestation.swift', 'utf8'),
-    ).toContain('sidecarIdentifier = "com.claude-code-haha.desktop.sidecar"')
+    ).toContain('sidecarIdentifier = "com.echoflow.agentmates.sidecar"')
   })
 
   test('macOS host identifier remains the exact identity accepted by native attestation', () => {

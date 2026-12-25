@@ -21,9 +21,9 @@ enum HelperAuthorizationDecision: Equatable, Sendable {
 /// Live process inspection is deliberately kept outside this type so signature,
 /// ancestry and command policy stay exhaustively unit-testable.
 enum HelperClientPolicy {
-    static let helperIdentifier = "dev.cchaha.cu-helper"
+    static let helperIdentifier = "com.echoflow.agentmates.computer-use"
     static let desktopIdentifier = "com.echoflow.agentmates.desktop"
-    static let sidecarIdentifier = "com.claude-code-haha.desktop.sidecar"
+    static let sidecarIdentifier = "com.echoflow.agentmates.sidecar"
 
     private static let daemonCommands: Set<String> = [
         // Codex semantic tool contract. `resolve_app_target` is the mandatory
