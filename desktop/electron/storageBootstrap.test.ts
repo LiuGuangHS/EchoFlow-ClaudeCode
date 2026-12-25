@@ -43,6 +43,7 @@ function fixture(options: { error?: string, missingWorker?: boolean, timeout?: b
     },
   }
   const dialog = { showErrorBox: vi.fn() }
+  const writeWindowSmokeSnapshot = vi.fn()
   const bind = vi.fn(() => { events.push('bind') })
   const mkdir = vi.fn()
   const unref = vi.fn()
@@ -76,6 +77,7 @@ function fixture(options: { error?: string, missingWorker?: boolean, timeout?: b
       } }), desktopStorageIdentity, assertDesktopStorageControls, desktopStorageRelaunchArgs }
       case './services/desktopStorageProvenance': return { recordDesktopStorageLaunch: (selected: DesktopStorageLaunch['binding'], controls: NonNullable<DesktopStorageLaunch['controls']>) => recordDesktopStorageLaunch(selected, controls, env) }
       case './services/stdioGuards': return { installStdioWriteFailureGuards() {} }
+      case './services/windowSmoke': return { writeWindowSmokeSnapshot }
       default: throw new Error(`Unexpected bootstrap dependency: ${name}`)
     }
   }
@@ -87,10 +89,23 @@ function fixture(options: { error?: string, missingWorker?: boolean, timeout?: b
     SharedArrayBuffer, TextDecoder,
     Atomics: { wait: () => { events.push('barrier'); return options.timeout ? 'timed-out' : 'not-equal' }, load: Atomics.load },
   })
-  return { run, root, binding, finalRoot, finalBinding, env, switches, events, app, dialog, bind, mkdir, makeWorker, workerPath, unref, exports }
+  return { run, root, binding, finalRoot, finalBinding, env, switches, events, app, dialog, writeWindowSmokeSnapshot, bind, mkdir, makeWorker, workerPath, unref, exports }
 }
 
 describe('pre-Chromium desktop bootstrap entry', () => {
+  it('records the failure before the blocking dialog and still exits if diagnostics fail', () => {
+    const f = fixture({ error: 'migration blocked' })
+    const events: string[] = []
+    f.writeWindowSmokeSnapshot.mockImplementation((_window, reason) => {
+      events.push(reason)
+      throw new Error('unwritable smoke log')
+    })
+    f.dialog.showErrorBox.mockImplementation((_title, message) => { events.push(message) })
+    expect(f.run).toThrow('fixture process exited')
+    expect(events).toEqual(['storage-bootstrap: migration blocked', 'migration blocked'])
+    expect(f.app.exit).toHaveBeenCalledWith(1)
+  })
+
   it('waits for acceptance before binding any Chromium, log, cache or WebView path', () => {
     const f = fixture()
     f.run()
