@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import '@testing-library/jest-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { DataSettings } from './DataSettings'
+import { RuntimeBehaviorSettings } from './RuntimeBehaviorSettings'
 import { NetworkSettings } from './NetworkSettings'
 import { GeneralSettings } from './GeneralSettings'
 import { RuntimeSettings } from './RuntimeSettings'
@@ -73,6 +75,67 @@ describe('shared WebSearch / proxy logic', () => {
     const authenticated = 'http://user:password@127.0.0.1:7890'
     expect(isValidHttpProxyUrl(authenticated, true)).toBe(true)
     expect(isValidHttpProxyUrl(authenticated)).toBe(false)
+  })
+})
+
+describe('settings form controls', () => {
+  beforeEach(() => {
+    const initial = useSettingsStore.getState()
+    return () => {
+      cleanup()
+      useSettingsStore.setState(initial)
+    }
+  })
+
+  it('restores the timeout hint and steps in seconds after invalid input', () => {
+    render(<NetworkSettings />)
+    const timeout = screen.getByRole('spinbutton', { name: 'AI request timeout' })
+    expect(timeout).toHaveAttribute('min', '30')
+    fireEvent.change(timeout, { target: { value: '' } })
+    expect(timeout).toHaveAttribute('aria-invalid', 'true')
+    expect(timeout).toHaveAccessibleDescription('Enter a timeout.')
+    fireEvent.change(timeout, { target: { value: '60' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Increase by 30 seconds' }))
+    expect(timeout).toHaveValue(90)
+    expect(timeout).not.toHaveAttribute('aria-invalid')
+    expect(timeout).toHaveAccessibleDescription()
+    expect(screen.queryByText('Enter a timeout.')).not.toBeInTheDocument()
+  })
+
+  it('blocks empty retention and allows zero days', () => {
+    useSettingsStore.setState({ cleanupPeriodDays: 30, fetchAppMode: vi.fn().mockResolvedValue(undefined) })
+    render(<DataSettings />)
+    const days = screen.getByRole('spinbutton', { name: 'Keep session history for' })
+    const save = screen.getByRole('button', { name: 'Save' })
+    fireEvent.change(days, { target: { value: '' } })
+    expect(days).toHaveAccessibleDescription('Enter a number of days.')
+    expect(save).toBeDisabled()
+    fireEvent.change(days, { target: { value: '0' } })
+    expect(days).toHaveValue(0)
+    expect(days).not.toHaveAttribute('aria-invalid')
+    expect(save).toBeEnabled()
+  })
+
+  it('links the preflight hint and toggles skipping from the label', () => {
+    const setSkipWebFetchPreflight = vi.fn()
+    useSettingsStore.setState({ skipWebFetchPreflight: false, setSkipWebFetchPreflight })
+    render(<NetworkSettings />)
+    const name = 'Skip WebFetch domain preflight'
+    const box = screen.getByRole('checkbox', { name })
+    expect(box).toHaveAccessibleDescription(/restore the upstream safety preflight/)
+    fireEvent.click(screen.getByText(name))
+    expect(setSkipWebFetchPreflight).toHaveBeenCalledWith(true)
+  })
+
+  it('keeps the thinking hint clickable and separate from the checkbox name', () => {
+    const setThinkingEnabled = vi.fn()
+    useSettingsStore.setState({ thinkingEnabled: true, setThinkingEnabled })
+    render(<RuntimeBehaviorSettings />)
+    const box = screen.getByRole('checkbox', { name: 'Enable thinking mode' })
+    expect(box).toBeChecked()
+    expect(box).toHaveAccessibleDescription(/--thinking disabled/)
+    fireEvent.click(screen.getByText(/--thinking disabled/))
+    expect(setThinkingEnabled).toHaveBeenCalledWith(false)
   })
 })
 

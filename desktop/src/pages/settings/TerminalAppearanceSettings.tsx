@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react'
+import { FontSizeRow } from './FontSizeRow'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { SettingsBlock, SettingsGroup, SettingsRow, SettingsSection } from '@/components/settings/SettingsSection'
@@ -16,7 +17,6 @@ export function TerminalAppearanceSettings() {
   const [saved, setSaved] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const familyId = useId()
-  const sizeId = useId()
 
   useEffect(() => {
     setFontFamily(preferences.fontFamily)
@@ -51,23 +51,19 @@ export function TerminalAppearanceSettings() {
             onChange={(event) => { setFontFamily(event.target.value); setSaved(false); setError(null) }}
           />
         </SettingsRow>
-        <SettingsRow title={t('settings.terminal.fontSize')} htmlFor={sizeId}>
-          <div className="flex items-center gap-2.5">
-            <input
-              id={sizeId}
-              type="range"
-              min={MIN_TERMINAL_FONT_SIZE}
-              max={MAX_TERMINAL_FONT_SIZE}
-              step={1}
-              value={fontSize}
-              aria-valuetext={t('settings.terminal.fontSizeValue', { size: fontSize })}
-              disabled={saving}
-              onChange={(event) => { setFontSize(Number(event.target.value)); setSaved(false); setError(null) }}
-              className="w-[150px] cursor-pointer accent-[var(--color-brand)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--color-border-focus)]"
-            />
-            <output htmlFor={sizeId} className="w-[38px] font-mono text-xs tabular-nums text-[var(--color-text-secondary)]">{t('settings.terminal.fontSizeValue', { size: fontSize })}</output>
-          </div>
-        </SettingsRow>
+        <FontSizeRow
+          title={t('settings.terminal.fontSize')}
+          min={MIN_TERMINAL_FONT_SIZE}
+          max={MAX_TERMINAL_FONT_SIZE}
+          value={fontSize}
+          valueText={t('settings.terminal.fontSizeValue', { size: fontSize })}
+          disabled={saving}
+          onChange={(value) => {
+            setFontSize(value)
+            setSaved(false)
+            setError(null)
+          }}
+        />
         <SettingsBlock className="flex flex-wrap items-center justify-end gap-3">
           {error && <p role="alert" className="mr-auto text-xs text-[var(--color-error)]">{error}</p>}
           {saved && <span role="status" className="text-xs text-[var(--color-text-tertiary)]">{t('settings.terminal.fontSaved')}</span>}

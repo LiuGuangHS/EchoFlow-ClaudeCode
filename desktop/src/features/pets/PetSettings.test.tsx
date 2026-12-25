@@ -393,11 +393,16 @@ describe('PetSettings', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Add pet' }))
     fireEvent.click(screen.getByRole('button', { name: /Use a picture you already have/ }))
     expect(screen.getByText(/only sways gently/i)).toBeInTheDocument()
-    fireEvent.change(screen.getByRole('textbox', { name: 'Pet ID' }), { target: { value: 'orbit-fox' } })
-    fireEvent.change(screen.getByRole('textbox', { name: 'Display name' }), { target: { value: 'Orbit Fox' } })
-    fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), {
-      target: { value: 'A bright local companion.' },
-    })
+    const petId = screen.getByRole('textbox', { name: 'Pet ID' })
+    const name = screen.getByRole('textbox', { name: 'Display name' })
+    const description = screen.getByRole('textbox', { name: 'Description' })
+    expect(petId).toHaveAccessibleDescription(/lowercase letters, numbers and single hyphens/)
+    expect(petId).toHaveAttribute('maxlength', '73')
+    expect(name).toHaveAttribute('maxlength', '80')
+    expect(description).toHaveAttribute('maxlength', '500')
+    fireEvent.change(petId, { target: { value: 'orbit-fox' } })
+    fireEvent.change(name, { target: { value: 'Orbit Fox' } })
+    fireEvent.change(description, { target: { value: 'A bright local companion.' } })
     fireEvent.click(screen.getByRole('button', { name: 'Pick a picture' }))
 
     await waitFor(() => expect(createFromImageMock).toHaveBeenCalledWith({

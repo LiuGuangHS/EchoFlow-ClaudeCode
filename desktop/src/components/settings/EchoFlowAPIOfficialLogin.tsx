@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom'
 import { ExternalLink, Eye, EyeOff, Unlink } from 'lucide-react'
 import { SettingsPageHeader } from '@/components/settings/SettingsSection'
 import { ActionDialog } from '@/components/ui/ActionDialog'
+import { IconButton } from '@/components/ui/IconButton'
 import { Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
 import { EchoFlowChannels } from './EchoFlowChannels'
@@ -667,11 +668,14 @@ export function EchoFlowAPIOfficialLogin({
           onChange={event => updateCredentials({ managementToken: event.target.value })}
           className="pr-10" disabled={isWriting} autoComplete="off"
           placeholder={t('echoflowApiOfficialLogin.managementToken')} aria-label={t('echoflowApiOfficialLogin.managementToken')} />
-        <button type="button" onClick={() => setShowManagementToken(current => !current)}
-          className="absolute right-0 top-0 flex h-full w-10 items-center justify-center text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]"
-          aria-label={showManagementToken ? t('echoflowApiOfficialLogin.hideManagementToken') : t('echoflowApiOfficialLogin.showManagementToken')}>
-          {showManagementToken ? <EyeOff size={16} /> : <Eye size={16} />}
-        </button>
+        <IconButton
+          size="xl"
+          tone="muted"
+          className="absolute right-0 top-0"
+          icon={showManagementToken ? <EyeOff size={16} strokeWidth={1.75} /> : <Eye size={16} strokeWidth={1.75} />}
+          label={showManagementToken ? t('echoflowApiOfficialLogin.hideManagementToken') : t('echoflowApiOfficialLogin.showManagementToken')}
+          onClick={() => setShowManagementToken(current => !current)}
+        />
       </div>
       <Button size="md" onClick={() => void saveAccount()} loading={busy === 'bind'}
         disabled={isWriting || !credentials.userId.trim() || !credentials.managementToken.trim()}>

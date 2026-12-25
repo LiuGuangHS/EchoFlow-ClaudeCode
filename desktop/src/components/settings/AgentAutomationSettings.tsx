@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 
 import { useTranslation } from '../../i18n'
 import { useSettingsStore } from '../../stores/settingsStore'
@@ -7,11 +7,31 @@ import type { AutoQuestionSettings } from '../../../../src/shared/autoQuestionSe
 import { AUTO_QUESTION_TIMEOUT_OPTIONS } from '../../../../src/shared/autoQuestionSettings'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { SelectField } from '@/components/ui/SelectField'
-import { Switch } from '@/components/ui/Switch'
-import { SettingsSection } from '@/components/settings/SettingsSection'
+import { Switch, type SwitchProps } from '@/components/ui/Switch'
+import { SettingsBlock, SettingsGroup, SettingsRow, SettingsSection } from '@/components/settings/SettingsSection'
+
+type AutomationSectionProps = Pick<SwitchProps, 'label' | 'checked' | 'onChange' | 'disabled' | 'description'> & {
+  title: string
+  summary: string
+  children?: ReactNode
+}
+
+function AutomationSection({ title, summary, children, ...toggle }: AutomationSectionProps) {
+  return (
+    <SettingsSection title={title} description={summary}>
+      <SettingsGroup>
+        <SettingsBlock>
+          <Switch {...toggle} />
+        </SettingsBlock>
+        {children}
+      </SettingsGroup>
+    </SettingsSection>
+  )
+}
 
 export function AgentAutomationSettings() {
   const t = useTranslation()
+  const timeoutId = useId()
   const addToast = useUIStore((state) => state.addToast)
   const workflowKeywordTriggerEnabled = useSettingsStore((state) => state.workflowKeywordTriggerEnabled)
   const setWorkflowKeywordTriggerEnabled = useSettingsStore((state) => state.setWorkflowKeywordTriggerEnabled)
@@ -63,43 +83,37 @@ export function AgentAutomationSettings() {
 
   return (
     <>
-      <div className="mb-8 grid min-w-0 gap-6 xl:grid-cols-2">
-        <SettingsSection
+      <div className="grid min-w-0 gap-x-6 xl:grid-cols-2">
+        <AutomationSection
           title={t('settings.general.workflowKeywordTitle')}
-          description={t('settings.general.workflowKeywordDescription')}
-        >
-          <Switch
-            checked={workflowKeywordTriggerEnabled}
-            onChange={(enabled) => void setWorkflowKeywordTriggerEnabled(enabled)}
-            label={t('settings.general.workflowKeywordEnabled')}
-            description={t('settings.general.workflowKeywordHint')}
-          />
-        </SettingsSection>
-        <SettingsSection
+          summary={t('settings.general.workflowKeywordDescription')}
+          checked={workflowKeywordTriggerEnabled}
+          onChange={(enabled) => void setWorkflowKeywordTriggerEnabled(enabled)}
+          label={t('settings.general.workflowKeywordEnabled')}
+          description={t('settings.general.workflowKeywordHint')}
+        />
+        <AutomationSection
           title={t('settings.general.agentTeamsTitle')}
-          description={t('settings.general.agentTeamsDescription')}
-        >
-          <Switch
-            checked={agentTeamsEnabled}
-            onChange={(enabled) => void handleAgentTeamsChange(enabled)}
-            disabled={agentTeamsSaving}
-            label={t('settings.general.agentTeamsEnabled')}
-            description={t('settings.general.agentTeamsHint')}
-          />
-        </SettingsSection>
-        <SettingsSection
+          summary={t('settings.general.agentTeamsDescription')}
+          checked={agentTeamsEnabled}
+          onChange={(enabled) => void handleAgentTeamsChange(enabled)}
+          disabled={agentTeamsSaving}
+          label={t('settings.general.agentTeamsEnabled')}
+          description={t('settings.general.agentTeamsHint')}
+        />
+        <AutomationSection
           title={t('settings.general.autoQuestionTitle')}
-          description={t('settings.general.autoQuestionDescription')}
+          summary={t('settings.general.autoQuestionDescription')}
+          checked={autoQuestion.enabled}
+          onChange={(enabled) => updateAutoQuestion({ ...autoQuestion, enabled })}
+          label={t('settings.general.autoQuestionEnabled')}
+          description={t('settings.general.autoQuestionHint')}
         >
-          <Switch
-            checked={autoQuestion.enabled}
-            onChange={(enabled) => updateAutoQuestion({ ...autoQuestion, enabled })}
-            label={t('settings.general.autoQuestionEnabled')}
-            description={t('settings.general.autoQuestionHint')}
-          />
           {autoQuestion.enabled && (
-            <div className="mt-4">
+            <SettingsRow title={t('settings.general.autoQuestionTimeout')} htmlFor={timeoutId}>
               <SelectField
+                id={timeoutId}
+                labelHidden
                 label={t('settings.general.autoQuestionTimeout')}
                 value={String(autoQuestion.timeoutMinutes)}
                 options={AUTO_QUESTION_TIMEOUT_OPTIONS.map((minutes) => ({
@@ -108,22 +122,19 @@ export function AgentAutomationSettings() {
                 }))}
                 onChange={(value) => updateAutoQuestion({ ...autoQuestion, timeoutMinutes: Number(value) })}
               />
-            </div>
+            </SettingsRow>
           )}
-        </SettingsSection>
-        <SettingsSection
+        </AutomationSection>
+        <AutomationSection
           title={t('settings.general.autoDreamTitle')}
-          description={t('settings.general.autoDreamDescription')}
-        >
-          <Switch
-            checked={autoDreamEnabled}
-            onChange={handleAutoDreamToggle}
-            label={t('settings.general.autoDreamEnabled')}
-            description={autoDreamEnabled
-              ? t('settings.general.autoDreamHintOn')
-              : t('settings.general.autoDreamHintOff')}
-          />
-        </SettingsSection>
+          summary={t('settings.general.autoDreamDescription')}
+          checked={autoDreamEnabled}
+          onChange={handleAutoDreamToggle}
+          label={t('settings.general.autoDreamEnabled')}
+          description={autoDreamEnabled
+            ? t('settings.general.autoDreamHintOn')
+            : t('settings.general.autoDreamHintOff')}
+        />
       </div>
       <ConfirmDialog
         open={autoDreamConfirmOpen}

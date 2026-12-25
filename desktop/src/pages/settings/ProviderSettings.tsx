@@ -39,6 +39,7 @@ import { Modal } from '@/components/ui/Modal'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES, fieldStateClasses, Input } from '@/components/ui/Input'
 import { Button } from '@/components/ui/Button'
+import { TextArea } from '@/components/ui/TextArea'
 import { Checkbox } from '@/components/ui/Checkbox'
 import { IconButton } from '@/components/ui/IconButton'
 import { Badge } from '@/components/ui/Badge'
@@ -1510,6 +1511,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
   const t = useTranslation()
   const baseUrlInputId = useId()
   const proxyUrlInputId = useId()
+  const jsonHintId = useId()
 
   const fallbackPreset = buildFallbackPreset(provider)
   const loadedPresets = presets.filter((p) => p.id !== 'official')
@@ -2414,7 +2416,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
             {mode === 'create' && requiresApiKey && <span className="text-[var(--color-error)] ml-0.5">*</span>}
           </label>
           <div className="relative">
-            <input
+            <Input
               id="provider-api-key"
               autoComplete="off"
               spellCheck={false}
@@ -2422,7 +2424,7 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
               value={apiKey}
               onChange={(e) => handleApiKeyChange(e.target.value)}
               placeholder={environmentAuth ? (apiFormat === 'google_vertex' ? 'Google ADC' : 'AWS_BEARER_TOKEN_BEDROCK / AWS_ACCESS_KEY_ID') : 'sk-...'}
-              className={cx(FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES.lg, fieldStateClasses(false), 'pr-10')}
+              className="pr-10"
             />
             <IconButton
               icon={showApiKey
@@ -2534,17 +2536,15 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
                     moreResultsLabel={t('settings.providers.fetchModelsMoreResults')}
                   />
                   <Tooltip content={t('settings.providers.model1mSupportTooltip')} placement="bottom-start">
-                    <label className="mt-1 inline-flex h-6 w-fit cursor-pointer items-center gap-1.5 rounded-[var(--radius-sm)] px-1 text-xs text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]">
-                      {/* Named per slot rather than by the shared visible "1M" text. */}
-                      <input
-                        type="checkbox"
-                        checked={model1mSupport[slot]}
-                        onChange={(e) => handleModel1mSupportChange(slot, e.target.checked)}
+                    <div className="mt-1 w-fit">
+                      <Checkbox
+                        size="sm"
+                        label={t('settings.providers.model1mSupportShort')}
                         aria-label={t('settings.providers.model1mSupportAria', { slot })}
-                        className="h-3.5 w-3.5 shrink-0 rounded-[var(--radius-xs)] border-[var(--color-border-strong)] accent-[var(--color-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+                        checked={model1mSupport[slot]}
+                        onChange={(event) => handleModel1mSupportChange(slot, event.target.checked)}
                       />
-                      <span>{t('settings.providers.model1mSupportShort')}</span>
-                    </label>
+                    </div>
                   </Tooltip>
                 </div>
               )
@@ -2748,7 +2748,9 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
         {/* Settings JSON stays on the trusted desktop. */}
         {!browserMode && <div>
           <span className={cx(FORM_SECTION_LABEL, 'mb-2')}>{t('settings.providers.settingsJson')}</span>
-          <textarea
+          <TextArea
+            aria-describedby={jsonHintId}
+            error={settingsJsonError ? t('settings.providers.jsonError', { error: settingsJsonError }) : undefined}
             aria-label={t('settings.providers.settingsJson')}
             value={displayedSettingsJson}
             onChange={(e) => {
@@ -2850,17 +2852,12 @@ function ProviderFormModal({ open, onClose, mode, provider, presets, initialPres
             }}
             rows={16}
             spellCheck={false}
-            className={`w-full text-xs px-3 py-3 rounded-[var(--radius-md)] bg-[var(--color-surface-container-low)] border font-mono leading-relaxed resize-y text-[var(--color-text-secondary)] outline-none ${
-              settingsJsonError
-                ? 'border-[var(--color-error)] focus:border-[var(--color-error)]'
-                : 'border-[var(--color-border)] focus:border-[var(--color-border-focus)]'
-            }`}
+            className="resize-y font-mono"
           />
-          {settingsJsonError && (
-            <p className="text-[11px] text-[var(--color-error)] mt-1">{t('settings.providers.jsonError', { error: settingsJsonError })}</p>
-          )}
-          <p className="text-[11px] text-[var(--color-text-tertiary)] mt-1">{t('settings.providers.settingsJsonDesc')}</p>
-          {apiFormat !== 'anthropic' && <p className="text-[11px] text-[var(--color-text-tertiary)] mt-1">{t('settings.providers.compatibilityJsonHint')}</p>}
+          <div id={jsonHintId} className="mt-1 space-y-1 text-xs text-[var(--color-text-tertiary)]">
+            <p>{t('settings.providers.settingsJsonDesc')}</p>
+            {apiFormat !== 'anthropic' && <p>{t('settings.providers.compatibilityJsonHint')}</p>}
+          </div>
         </div>}
 
         <ProviderImageGenerationFields

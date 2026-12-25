@@ -35,13 +35,16 @@ describe('Agent automation automatic answers', () => {
     expect(toggle).not.toBeChecked()
     expect(screen.queryByLabelText('等待时长')).not.toBeInTheDocument()
 
-    fireEvent.click(toggle)
+    expect(toggle).toHaveAccessibleDescription(/优先选择明确标注的推荐项/)
+    fireEvent.click(screen.getByText('等待超时后自动选择答案'))
     await waitFor(() => expect(settingsApi.updateUser).toHaveBeenCalledWith({
       autoQuestion: { enabled: true, timeoutMinutes: 5 },
     }))
     expect(toggle).toBeChecked()
 
-    fireEvent.change(screen.getByLabelText('等待时长'), { target: { value: '10' } })
+    const timeout = screen.getByRole('combobox', { name: '等待时长' })
+    expect(screen.getByText('等待时长')).toHaveAttribute('for', timeout.id)
+    fireEvent.change(timeout, { target: { value: '10' } })
     await waitFor(() => expect(settingsApi.updateUser).toHaveBeenCalledWith({
       autoQuestion: { enabled: true, timeoutMinutes: 10 },
     }))

@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useId, useRef } from 'react'
 import { CircleAlert, Upload } from 'lucide-react'
 
 import { Button } from '@/components/ui/Button'
@@ -9,6 +9,8 @@ import type { ActivityProfile } from './useActivityProfile'
 
 export function ProfileEditModal({ profile }: { profile: ActivityProfile }) {
   const t = useTranslation()
+  const profileHintId = useId()
+  const avatarHintId = useId()
   const avatarInputRef = useRef<HTMLInputElement | null>(null)
 
   return (
@@ -28,24 +30,26 @@ export function ProfileEditModal({ profile }: { profile: ActivityProfile }) {
         </>
       }
     >
-      <p className="text-xs text-[var(--color-text-tertiary)]">{t('settings.activity.displayNameHelper')}</p>
+      <p id={profileHintId} className="text-xs text-[var(--color-text-tertiary)]">{t('settings.activity.displayNameHelper')}</p>
 
       <div className="mt-5 grid gap-4">
         <Input
           label={t('settings.activity.displayName')}
+          aria-describedby={profileHintId}
           value={profile.draftDisplayName}
           onChange={(event) => profile.setDraftDisplayName(event.target.value)}
         />
 
         <Input
           label={t('settings.activity.subtitle')}
+          aria-describedby={profileHintId}
           value={profile.draftSubtitle}
           onChange={(event) => profile.setDraftSubtitle(event.target.value)}
         />
 
         <div className="grid gap-2">
           <div className="text-xs font-medium text-[var(--color-text-secondary)]">{t('settings.activity.avatar')}</div>
-          <p className="text-xs text-[var(--color-text-tertiary)]">{t('settings.activity.avatarHelper')}</p>
+          <p id={avatarHintId} className="text-xs text-[var(--color-text-tertiary)]">{t('settings.activity.avatarHelper')}</p>
           <div className="flex flex-wrap gap-2">
             <input
               ref={avatarInputRef}
@@ -57,6 +61,7 @@ export function ProfileEditModal({ profile }: { profile: ActivityProfile }) {
             <Button
               variant="secondary"
               size="base"
+              aria-describedby={avatarHintId}
               onClick={() => avatarInputRef.current?.click()}
               icon={<Upload size={14} strokeWidth={1.75} aria-hidden="true" />}
             >
@@ -72,7 +77,7 @@ export function ProfileEditModal({ profile }: { profile: ActivityProfile }) {
       </div>
 
       {profile.error && (
-        <div className="mt-4 flex items-start gap-2 rounded-[var(--radius-md)] bg-[var(--color-error-container)] px-3 py-2 text-xs text-[var(--color-on-error-container)]">
+        <div role="alert" className="mt-4 flex items-start gap-2 rounded-[var(--radius-md)] bg-[var(--color-error-container)] px-3 py-2 text-xs text-[var(--color-on-error-container)]">
           <CircleAlert size={14} strokeWidth={1.75} aria-hidden="true" className="mt-px shrink-0" />
           <span className="min-w-0">{profile.error}</span>
         </div>

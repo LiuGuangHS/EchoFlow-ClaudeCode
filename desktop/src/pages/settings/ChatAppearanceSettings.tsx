@@ -1,4 +1,5 @@
 import { useId } from 'react'
+import { FontSizeRow } from './FontSizeRow'
 import { Button } from '@/components/ui/Button'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import {
@@ -20,7 +21,6 @@ export function ChatAppearanceSettings() {
   const t = useTranslation()
   const { appearance, setAppearance, resetAppearance } = useChatAppearanceStore()
   const { placement, setPlacement } = useSelectionMenuPlacementStore()
-  const sizeId = useId()
   const previewId = useId()
 
   return (
@@ -38,6 +38,7 @@ export function ChatAppearanceSettings() {
           <SegmentedControl<ChatAppearance['font']>
             label={t('settings.chatAppearance.font')}
             size="sm"
+            className="max-sm:grid max-sm:w-full max-sm:grid-cols-2"
             value={appearance.font}
             onChange={(font) => setAppearance({ font })}
             items={[
@@ -48,24 +49,15 @@ export function ChatAppearanceSettings() {
             ]}
           />
         </SettingsRow>
-        <SettingsRow title={t('settings.chatAppearance.fontSize')} htmlFor={sizeId} description={t('settings.chatAppearance.hint')}>
-          <div className="flex items-center gap-2.5">
-            <input
-              id={sizeId}
-              type="range"
-              min={12}
-              max={24}
-              step={1}
-              value={appearance.fontSize}
-              aria-valuetext={`${appearance.fontSize}px`}
-              onChange={(event) => setAppearance({ fontSize: Number(event.currentTarget.value) })}
-              className="w-[150px] cursor-pointer rounded-[var(--radius-sm)] accent-[var(--color-brand)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--color-border-focus)]"
-            />
-            <output htmlFor={sizeId} className="w-[38px] font-mono text-xs tabular-nums text-[var(--color-text-secondary)]">
-              {appearance.fontSize}px
-            </output>
-          </div>
-        </SettingsRow>
+        <FontSizeRow
+          title={t('settings.chatAppearance.fontSize')}
+          description={t('settings.chatAppearance.hint')}
+          min={12}
+          max={24}
+          value={appearance.fontSize}
+          valueText={`${appearance.fontSize}px`}
+          onChange={(fontSize) => setAppearance({ fontSize })}
+        />
         <SettingsRow title={t('settings.chatAppearance.width')}>
           <SegmentedControl<ChatAppearance['width']>
             label={t('settings.chatAppearance.width')}

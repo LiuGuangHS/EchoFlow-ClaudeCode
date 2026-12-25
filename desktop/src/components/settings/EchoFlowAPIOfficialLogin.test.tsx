@@ -663,6 +663,24 @@ describe('EchoFlowAPIOfficialLogin', () => {
     expect(screen.queryByText('management-main-secret')).not.toBeInTheDocument()
   })
 
+  it('toggles management token visibility without losing the draft or button focus', async () => {
+    mockAccounts(null, null)
+    await act(async () => { render(<EchoFlowAPIOfficialLogin onAddFromToken={vi.fn()} />) })
+    fireEvent.click(mainAction('manualBind'))
+    const token = screen.getByLabelText(L('echoflowApiOfficialLogin.managementToken'))
+    fireEvent.change(token, { target: { value: 'manual-token' } })
+    expect(token).toHaveAttribute('type', 'password')
+    const toggle = screen.getByRole('button', { name: L('echoflowApiOfficialLogin.showManagementToken') })
+    toggle.focus()
+    fireEvent.click(toggle)
+    expect(token).toHaveAttribute('type', 'text')
+    expect(toggle).toHaveAccessibleName(L('echoflowApiOfficialLogin.hideManagementToken'))
+    expect(toggle).toHaveFocus()
+    fireEvent.click(toggle)
+    expect(token).toHaveAttribute('type', 'password')
+    expect(token).toHaveValue('manual-token')
+  })
+
   it('keeps the main credential draft private when managing dedicated keys', async () => {
     mockAccounts(null, null)
     render(<EchoFlowAPIOfficialLogin onAddFromToken={vi.fn()} />)

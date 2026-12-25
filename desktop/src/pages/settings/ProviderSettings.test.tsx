@@ -586,6 +586,17 @@ describe('provider request compatibility', () => {
     expect(dialog.queryByText(/previous-protocol/)).toBeNull()
     expect(dialog.getByRole('button', { name: /Test Connection/ })).toBeEnabled()
   })
+  it('describes JSON errors alongside the editing instructions', async () => {
+    const dialog = await open()
+    const field = dialog.getByRole('textbox', { name: 'Settings JSON' })
+    const instructions = field.getAttribute('aria-describedby')!
+    expect(document.getElementById(instructions)).toBeVisible()
+    fireEvent.change(field, { target: { value: '{' } })
+    expect(field).toBeInvalid()
+    const alert = dialog.getByRole('alert')
+    expect(field.getAttribute('aria-describedby')?.split(' ')).toEqual([instructions, alert.id])
+  })
+
   it('loads, edits and saves compatibility while preserving unknown provider fields', async () => {
     const dialog = await open()
     const budget = dialog.getByRole('textbox', { name: 'Reply output budget' })

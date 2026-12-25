@@ -22,8 +22,10 @@ import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
+import { Input } from '@/components/ui/Input'
 import { LoadingState } from '@/components/ui/LoadingState'
 import { Modal } from '@/components/ui/Modal'
+import { TextArea } from '@/components/ui/TextArea'
 import {
   SettingsGroup,
   SettingsPageHeader,
@@ -688,38 +690,28 @@ export function PetSettings() {
                   : t('settings.pets.createAtlasHint')}
               </p>
             </div>
-            <label className="block space-y-1.5 text-[13px] text-[var(--color-text-primary)]">
-              <span className="font-medium">{t('settings.pets.createId')}</span>
-              <input
-                className="w-full rounded-[var(--radius-md)] border border-[var(--color-outline)] bg-[var(--color-surface-container-lowest)] px-3 py-2 text-[13px] outline-none placeholder:text-[var(--color-text-tertiary)] focus:border-[var(--color-border-focus)]"
-                aria-label={t('settings.pets.createId')}
-                value={createForm.slug}
-                maxLength={73}
-                placeholder="moon-cat"
-                onChange={(event) => setCreateForm((current) => ({ ...current, slug: event.target.value }))}
-              />
-              <span className="block text-xs text-[var(--color-text-tertiary)]">{t('settings.pets.createIdHint')}</span>
-            </label>
-            <label className="block space-y-1.5 text-[13px] text-[var(--color-text-primary)]">
-              <span className="font-medium">{t('settings.pets.createName')}</span>
-              <input
-                className="w-full rounded-[var(--radius-md)] border border-[var(--color-outline)] bg-[var(--color-surface-container-lowest)] px-3 py-2 text-[13px] outline-none placeholder:text-[var(--color-text-tertiary)] focus:border-[var(--color-border-focus)]"
-                aria-label={t('settings.pets.createName')}
-                value={createForm.displayName}
-                maxLength={80}
-                onChange={(event) => setCreateForm((current) => ({ ...current, displayName: event.target.value }))}
-              />
-            </label>
-            <label className="block space-y-1.5 text-[13px] text-[var(--color-text-primary)]">
-              <span className="font-medium">{t('settings.pets.createDescription')}</span>
-              <textarea
-                className="min-h-24 w-full resize-y rounded-[var(--radius-md)] border border-[var(--color-outline)] bg-[var(--color-surface-container-lowest)] px-3 py-2 text-[13px] outline-none placeholder:text-[var(--color-text-tertiary)] focus:border-[var(--color-border-focus)]"
-                aria-label={t('settings.pets.createDescription')}
-                value={createForm.description}
-                maxLength={500}
-                onChange={(event) => setCreateForm((current) => ({ ...current, description: event.target.value }))}
-              />
-            </label>
+            <Input
+              label={t('settings.pets.createId')}
+              hint={t('settings.pets.createIdHint')}
+              value={createForm.slug}
+              maxLength={73}
+              placeholder="moon-cat"
+              onChange={(event) => setCreateForm((current) => ({ ...current, slug: event.target.value }))}
+            />
+            <Input
+              label={t('settings.pets.createName')}
+              value={createForm.displayName}
+              maxLength={80}
+              onChange={(event) => setCreateForm((current) => ({ ...current, displayName: event.target.value }))}
+            />
+            <TextArea
+              label={t('settings.pets.createDescription')}
+              className="min-h-24 resize-y"
+              rows={3}
+              value={createForm.description}
+              maxLength={500}
+              onChange={(event) => setCreateForm((current) => ({ ...current, description: event.target.value }))}
+            />
             {createError && <p role="alert" className="text-[13px] text-[var(--color-error)]">{createError}</p>}
           </div>
         )}

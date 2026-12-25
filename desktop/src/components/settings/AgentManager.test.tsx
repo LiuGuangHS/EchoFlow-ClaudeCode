@@ -451,6 +451,19 @@ describe('AgentManager', () => {
     expect(screen.getByText('Target project: /workspace/source-project')).toBeInTheDocument()
   })
 
+  it('links the required system prompt to its label and validation message', async () => {
+    await renderManager()
+    fireEvent.click(screen.getByRole('button', { name: 'Create Agent' }))
+    const prompt = screen.getByRole('textbox', { name: 'System prompt' })
+    expect(prompt).toBeRequired()
+    expect(screen.getByText('System prompt', { selector: 'label' })).toHaveAttribute('for', prompt.id)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(prompt).toHaveAttribute('aria-invalid', 'true')
+    expect(prompt).toHaveAccessibleDescription('Enter a system prompt.')
+    expect(apiCreateMock).not.toHaveBeenCalled()
+  })
+
   it('rejects names longer than 64 characters before calling the API', async () => {
     await renderManager()
     fireEvent.click(screen.getByRole('button', { name: 'Create Agent' }))
@@ -724,8 +737,10 @@ describe('AgentManager', () => {
 
     render(<AgentManager />)
     await waitFor(() => expect(apiListMock).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('heading', { level: 2, name: agent.agentType })).toBeVisible()
     fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
     const prompt = screen.getByLabelText('System prompt')
+    expect(prompt).not.toBeRequired()
     expect(prompt).toHaveValue('')
     expect(prompt.parentElement).not.toHaveTextContent('System prompt*')
     chooseAgentEffort('High')

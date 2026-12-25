@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Brain, ChevronDown, Paintbrush } from 'lucide-react'
 import { Button } from '@/components/ui/Button'
 import { Card } from '@/components/ui/Card'
+import { Checkbox } from '@/components/ui/Checkbox'
 import { Dropdown } from '@/components/ui/Dropdown'
 import { PermissionModeSelector } from '@/components/controls/PermissionModeSelector'
 import { ReasoningEffortPopover } from '@/components/controls/ReasoningEffortPopover'
@@ -11,7 +12,6 @@ import { useSettingsStore } from '../../stores/settingsStore'
 import { useUIStore } from '../../stores/uiStore'
 import type { OutputStyleSource, ReasoningEffortLevel } from '../../types/settings'
 import { MODEL_REASONING_EFFORTS } from '../../../../src/shared/modelReasoning'
-import { SETTINGS_CHECKBOX_INPUT_CLASS, SettingsCheckboxMark } from './shared'
 
 const BUILT_IN_OUTPUT_STYLE_TRANSLATION_KEYS = {
   default: {
@@ -229,20 +229,13 @@ export function RuntimeBehaviorSettings() {
       <div className="mt-8">
         <h2 className="text-[18px] font-semibold leading-tight text-[var(--color-text-primary)] mb-1" style={{ fontFamily: 'var(--font-headline)' }}>{t('settings.general.thinkingTitle')}</h2>
         <p className="text-sm text-[var(--color-text-tertiary)] mb-3">{t('settings.general.thinkingDescription')}</p>
-        <label className="relative flex items-start gap-3 rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-4 py-3 cursor-pointer hover:border-[var(--color-border-focus)] transition-colors">
-          <input
-            type="checkbox"
-            aria-label={t('settings.general.thinkingEnabled')}
-            checked={thinkingEnabled}
-            onChange={(event) => void setThinkingEnabled(event.target.checked)}
-            className={SETTINGS_CHECKBOX_INPUT_CLASS}
-          />
-          <SettingsCheckboxMark checked={thinkingEnabled} />
-          <div className="min-w-0">
-            <div className="text-sm font-medium text-[var(--color-text-primary)]">{t('settings.general.thinkingEnabled')}</div>
-            <div className="text-xs text-[var(--color-text-tertiary)] mt-1 leading-5">{t('settings.general.thinkingHint')}</div>
-          </div>
-        </label>
+        <Checkbox
+          label={t('settings.general.thinkingEnabled')}
+          description={t('settings.general.thinkingHint')}
+          checked={thinkingEnabled}
+          onChange={(event) => void setThinkingEnabled(event.target.checked)}
+          containerClassName="rounded-[var(--radius-xl)] border border-[var(--color-border)] bg-[var(--color-surface-container-low)] px-4 py-3 hover:border-[var(--color-border-focus)] transition-colors"
+        />
       </div>
     </>
   )
