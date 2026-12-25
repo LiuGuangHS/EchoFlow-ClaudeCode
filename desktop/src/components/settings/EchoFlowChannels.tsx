@@ -351,6 +351,16 @@ export function EchoFlowChannels({
   const [resetTarget, setResetTarget] = useState<EchoFlowTokenOption>()
   const [resetBusy, setResetBusy] = useState(false)
   const [resetError, setResetError] = useState(false)
+  const [bindTarget, setBindTarget] = useState<EchoFlowTokenOption>()
+  const [bindValue, setBindValue] = useState('')
+  const [bindBusy, setBindBusy] = useState(false)
+  const [bindError, setBindError] = useState<string>()
+  const [tokenUsage, setTokenUsage] = useState<Record<string, number>>({})
+  const [renameTarget, setRenameTarget] = useState<EchoFlowTokenOption>()
+  const [renameValue, setRenameValue] = useState('')
+  const [renamePriority, setRenamePriority] = useState('auto')
+  const [renameBusy, setRenameBusy] = useState(false)
+  const [renameError, setRenameError] = useState(false)
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState('')
   const [selected, setSelected] = useState('')
@@ -395,6 +405,15 @@ export function EchoFlowChannels({
   }, [dedicated, retry])
 
   useEffect(() => {
+    if (dedicated || panel !== 'manage' || !account?.live) return
+    let cancelled = false
+    void echoflowApi.tokenUsage().then(result => {
+      if (!cancelled) setTokenUsage(result.tokenUsage ?? {})
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [dedicated, panel, account?.live, account?.refreshedAt])
+
+  useEffect(() => {
     if (dedicated) return
     setEdit(undefined)
     setQuery('')
@@ -414,7 +433,7 @@ export function EchoFlowChannels({
   const addToken = (token: EchoFlowTokenOption, source: EchoFlowChannelSource) => {
     const disabled = /^(?:0|2|3|4|disabled|inactive|revoked|expired|exhausted)$/i.test(token.status?.trim() ?? '')
     const issue = disabled || (source.kind === 'account' && account?.live === false) ? t('echoflowsihub.unavailable')
-      : !token.keyPreview ? t('echoflowsihub.missing') : undefined
+      : !token.keyPreview ? t('echoflowsihub.keyNotStored') : undefined
     const group = token.automatic ? t('echoflowsihub.auto') : token.group || t('echoflowsihub.unknown')
     choices.push({ id: sourceId(source), source, group, issue, token,
       refreshedAt: source.kind === 'account' ? account?.refreshedAt : undefined,
@@ -492,6 +511,48 @@ export function EchoFlowChannels({
     }
   }
 
+  const submitBindKey = async () => {
+    if (!bindTarget || !account) return
+    setBindBusy(true)
+    setBindError(undefined)
+    try {
+      await echoflowApi.bindTokenKey(endpoint, bindTarget.id, bindValue.trim())
+      setBindTarget(undefined)
+      setBindValue('')
+      await refresh?.()
+    } catch (caught) {
+      setBindError(caught instanceof Error && caught.message && !/^API error/.test(caught.message)
+        ? caught.message : t('echoflowsihub.bindKeyFailed'))
+    } finally {
+      setBindBusy(false)
+    }
+  }
+
+  const submitRename = async () => {
+    if (!renameTarget) return
+    setRenameBusy(true)
+    setRenameError(false)
+    try {
+      const updateFields: string[] = []
+      const fields: { name?: string; routingPriority?: string } = {}
+      if (renameValue.trim() && renameValue.trim() !== renameTarget.name) {
+        updateFields.push('name')
+        fields.name = renameValue.trim()
+      }
+      if (renamePriority !== (renameTarget.routingPriority ?? (renameTarget.automatic ? 'auto' : 'auto'))) {
+        updateFields.push('routing_priority')
+        fields.routingPriority = renamePriority
+      }
+      if (updateFields.length) await echoflowApi.updateTokens({ ids: [renameTarget.id], updateFields, fields })
+      setRenameTarget(undefined)
+      await refresh?.()
+    } catch {
+      setRenameError(true)
+    } finally {
+      setRenameBusy(false)
+    }
+  }
+
   const consoleButton = <Button variant="ghost" size="sm" icon={<ExternalLink size={14} strokeWidth={1.75} />} onClick={openConsole}>
     {t('echoflowApiOfficialLogin.openConsole')}
   </Button>
@@ -546,7 +607,7 @@ export function EchoFlowChannels({
         className="flex min-w-0 flex-col gap-2 border-t border-[var(--color-border-separator)] pt-3">
         <div className="flex flex-wrap items-center gap-2">
           <h4 className="min-w-0 flex-1 text-sm font-semibold">{t('settings.echoflowAPIOfficialLogin.freeTier')}</h4>
-          {freeTier?.enabled && <Badge tone="success">{t('echoflowsihub.connected')}</Badge>}
+          {freeTier?.ready && freeTier.enabled && <Badge tone="success">{t('echoflowsihub.connected')}</Badge>}
           <Button variant="ghost" size="sm" icon={<RefreshCw size={14} strokeWidth={1.75} />}
             disabled={freeTierLoading || busy} onClick={() => void reloadFreeTier(true)}>
             {t('settings.echoflowAPIOfficialLogin.freeRefresh')}
@@ -569,7 +630,7 @@ export function EchoFlowChannels({
         </div>}
         {freeTierError && <p role="alert" className="text-xs text-[var(--color-error)]">{t('settings.echoflowAPIOfficialLogin.freeStatusFailed')}</p>}
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" disabled={!freeTier?.enabled || !chatFreeModels.length || freeProviderBusy || busy}
+          <Button variant="secondary" size="sm" disabled={!freeTier?.ready || !freeTier.enabled || !chatFreeModels.length || freeProviderBusy || busy}
             loading={freeProviderBusy} onClick={() => void addFreeProvider()} icon={<Plus size={14} strokeWidth={1.75} />}>
             {t('settings.echoflowAPIOfficialLogin.freeAdd')}
           </Button>
@@ -605,8 +666,12 @@ export function EchoFlowChannels({
         {visible.map(item => {
           const token = item.token
           const quota = token.unlimitedQuota ? t('echoflowApiOfficialLogin.unlimitedQuota')
-            : token.remainQuota !== undefined ? currency.format(token.remainQuota) : null
-          const details = [item.group, quota, item.issue, item.provider && t('echoflowApiOfficialLogin.added'),
+            : token.remainQuotaText ?? (token.remainQuota !== undefined ? currency.format(token.remainQuota) : null)
+          const usageQuota = tokenUsage[token.id]
+          const usageLabel = usageQuota !== undefined
+            ? t('echoflowsihub.weeklyUsage', { value: (usageQuota / 500000).toFixed(2) })
+            : undefined
+          const details = [item.group, quota, usageLabel, item.issue, item.provider && t('echoflowApiOfficialLogin.added'),
             item.provider?.id === activeId && t('settings.providers.default')]
           return <div key={item.id} role="group" aria-label={item.label} className="flex flex-wrap items-center gap-2 text-sm">
             <div className="min-w-0 flex-[1_1_160px]">
@@ -630,6 +695,17 @@ export function EchoFlowChannels({
               onClick={() => { setResetTarget(token); setResetError(false) }}>
               {t('settings.echoflowAPIOfficialLogin.freeReset')}
             </Button>}
+            {!dedicated && item.source.kind === 'account' && !token.keyPreview && <Button variant="secondary" size="sm" disabled={busy}
+              aria-haspopup="dialog" onClick={() => { setBindTarget(token); setBindValue(''); setBindError(undefined) }}>
+              {t('echoflowsihub.bindKey')}
+            </Button>}
+            {!dedicated && item.source.kind === 'account' && <IconButton label={t('common.rename')} icon={<Pencil size={14} strokeWidth={1.75} />}
+              disabled={busy} aria-haspopup="dialog" onClick={() => {
+                setRenameTarget(token)
+                setRenameValue(token.name)
+                setRenamePriority(token.routingPriority ?? 'auto')
+                setRenameError(false)
+              }} />}
           </div>
         })}
         {!visible.length && (!dedicated || keysState === 'ready') && <p role="status" className="text-sm text-[var(--color-text-secondary)]">
@@ -661,6 +737,28 @@ export function EchoFlowChannels({
           {resetError && <p role="alert" className="text-sm text-[var(--color-error)]">{t('settings.echoflowAPIOfficialLogin.freeStatusFailed')}</p>}
         </div>}
         confirmLabel={t('settings.echoflowAPIOfficialLogin.freeReset')} cancelLabel={t('common.cancel')} loading={resetBusy} />
+      {bindTarget && <ActionDialog open onClose={() => { if (!bindBusy) setBindTarget(undefined) }}
+        title={t('echoflowsihub.bindKey')} body={<div className="flex flex-col gap-3 text-sm">
+          <p className="text-[var(--color-text-secondary)]">{t('echoflowsihub.bindKeyHint')}</p>
+          <Input label={t('echoflowsihub.bindKeyInput')} type="password" autoComplete="off" value={bindValue} disabled={bindBusy}
+            error={bindError} onChange={event => { setBindValue(event.target.value); setBindError(undefined) }} />
+        </div>}
+        actions={[
+          { label: t('common.cancel'), onClick: () => { if (!bindBusy) setBindTarget(undefined) } },
+          { label: t('echoflowsihub.bindKey'), variant: 'primary', onClick: submitBindKey, loading: bindBusy, disabled: !bindValue.trim() },
+        ]} />}
+      {renameTarget && <ActionDialog open onClose={() => { if (!renameBusy) setRenameTarget(undefined) }}
+        title={t('common.rename')} body={<div className="flex flex-col gap-3 text-sm">
+          <Input label={t('echoflowsihub.name')} value={renameValue} maxLength={30} disabled={renameBusy}
+            error={renameError ? t('echoflowsihub.renameFailed') : undefined} onChange={event => { setRenameValue(event.target.value); setRenameError(false) }} />
+          <SelectField label={t('echoflowsihub.routingPriority')} value={renamePriority} disabled={renameBusy}
+            onChange={value => { setRenamePriority(value); setRenameError(false) }}
+            options={['auto', 'price', 'speed', 'success_rate'].map(value => ({ value, label: t(`echoflowsihub.priority_${value}` as TranslationKey) }))} />
+        </div>}
+        actions={[
+          { label: t('common.cancel'), onClick: () => { if (!renameBusy) setRenameTarget(undefined) } },
+          { label: t('common.save'), variant: 'primary', onClick: submitRename, loading: renameBusy, disabled: !renameValue.trim() },
+        ]} />}
     </section>
   )
 }

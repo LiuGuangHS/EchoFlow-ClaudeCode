@@ -27,6 +27,8 @@ const changeKey = vi.mocked(echoflowApi.changePersonalKey)
 const freeTier = vi.mocked(echoflowApi.freeTier)
 const createFreeProvider = vi.mocked(echoflowApi.createFreeProvider)
 const resetTokenKey = vi.mocked(echoflowApi.resetTokenKey)
+const tokenUsage = vi.mocked(echoflowApi.tokenUsage)
+const bindTokenKey = vi.mocked(echoflowApi.bindTokenKey)
 const fetchProviders = vi.fn<() => Promise<void>>()
 
 function provider(id: string): SavedProvider {
@@ -86,6 +88,8 @@ describe('EchoFlowChannels', () => {
     } })
     createFreeProvider.mockReset().mockResolvedValue({ provider: provider('free-provider') })
     resetTokenKey.mockReset().mockResolvedValue({ token: { id: first.id, name: first.name, keyPreview: 'sk-…9876' } })
+    tokenUsage.mockReset().mockResolvedValue({ usage: {}, tokenUsage: {} })
+    bindTokenKey.mockReset().mockResolvedValue({ token: { ...first, keyPreview: 'sk-…1234' } })
   })
 
   it('renders each line with its own brand name and logo', () => {
@@ -395,7 +399,7 @@ describe('EchoFlowChannels', () => {
     const beta = screen.getByRole('group', { name: /Beta/ })
     expect(alpha.getByRole('button', { name: l('echoflowsihub.configure') })).toBeDisabled()
     expect(within(beta).getByRole('button', { name: l('echoflowsihub.advanced') })).toBeDisabled()
-    expect(beta).toHaveTextContent(l('echoflowsihub.missing'))
+    expect(beta).toHaveTextContent(l('echoflowsihub.keyNotStored'))
     expect(beta).toHaveTextContent(l('echoflowsihub.unknown'))
     expect(screen.queryByRole('option', { name: l('echoflowsihub.unknown') })).toBeNull()
     const search = screen.getByRole('searchbox', { name: l('echoflowsihub.search') })
@@ -533,5 +537,22 @@ describe('EchoFlowChannels', () => {
     expect(changeKey).toHaveBeenCalledExactlyOnceWith({ action: 'remove', id: first.id })
     expect(fetchProviders).toHaveBeenCalledOnce()
     expect(screen.queryByRole('group', { name: /Alpha/ })).toBeNull()
+  })
+})
+
+describe('EchoFlowChannels masked token binding and rename', () => {
+  it('lets a masked main token bind a pasted key and rename it', async () => {
+    useSettingsStore.setState({ locale: 'en' })
+    const masked = { id: 'm1', name: 'Masked token', keyPreview: '', status: '1' }
+    const refresh = vi.fn().mockResolvedValue(undefined)
+    render(<EchoFlowChannels {...props} account={{ userId: 'owner', live: true, tokens: [masked] }} refresh={refresh} />)
+    fireEvent.click(screen.getByRole('button', { name: l('echoflowsihub.tokens') }))
+    const row = screen.getByRole('group', { name: /Masked token/ })
+    fireEvent.click(within(row).getByRole('button', { name: l('echoflowsihub.bindKey') }))
+    const dialogEl = screen.getByRole('dialog')
+    fireEvent.change(within(dialogEl).getByLabelText(l('echoflowsihub.bindKeyInput')), { target: { value: 'sk-1234567890abcdef1234' } })
+    fireEvent.click(within(dialogEl).getByRole('button', { name: l('echoflowsihub.bindKey') }))
+    await waitFor(() => expect(bindTokenKey).toHaveBeenCalledWith('main', 'm1', 'sk-1234567890abcdef1234'))
+    await waitFor(() => expect(refresh).toHaveBeenCalled())
   })
 })

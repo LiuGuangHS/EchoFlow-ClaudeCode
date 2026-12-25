@@ -1,4 +1,5 @@
 import * as fs from 'fs/promises'
+import * as os from 'os'
 import * as path from 'path'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { z } from 'zod'
@@ -6,7 +7,7 @@ import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRo
 import { diagnosticsService } from './diagnosticsService.js'
 import { getNetworkProxyFetchOptions, loadNetworkSettings } from './networkSettings.js'
 
-export type EchoFlowApiErrorCode = 'token_invalid' | 'service_unavailable' | 'invalid_response'
+export type EchoFlowApiErrorCode = 'token_invalid' | 'service_unavailable' | 'invalid_response' | 'invalid_request' | 'invalid_key_format' | 'token_key_mismatch'
 
 export class EchoFlowApiError extends Error {
   constructor(
@@ -26,6 +27,98 @@ export interface EchoFlowUserInfo {
   username: string
 }
 
+export type EchoFlowCurrency = {
+  perUnit: number
+  symbol: string
+  rate: number
+  tokens: boolean
+}
+
+export const DEFAULT_ECHOFLOW_CURRENCY: EchoFlowCurrency = {
+  perUnit: 500_000,
+  symbol: '$',
+  rate: 1,
+  tokens: false,
+}
+
+const CURRENCY_CACHE_TTL_MS = 10 * 60_000
+const CURRENCY_TIMEOUT_MS = 8_000
+const BALANCE_TIMEOUT_MS = 8_000
+const SESSION_TIMEOUT_MS = 15_000
+const KEY_PROBE_TIMEOUT_MS = 15_000
+const DEVICE_TOKEN_NAME_PREFIX = 'echoflow-desktop-'
+const PASTED_KEY_PATTERN = /^[A-Za-z0-9_-]{16,128}$/
+const ROUTING_PRIORITIES = ['auto', 'price', 'speed', 'success_rate'] as const
+const BATCH_UPDATE_FIELDS = ['name', 'group_ids', 'routing_priority', 'unlimited_quota'] as const
+const TOKEN_USAGE_CACHE_TTL_MS = 10 * 60_000
+const MAX_USAGE_RANGE_SECONDS = 180 * 24 * 60 * 60
+
+export type TokenKeyHealth = 'valid' | 'invalid' | 'unknown'
+
+export type EchoFlowAccountGroup = {
+  id?: number | string
+  name: string
+  label?: string
+  ratio?: number
+  description?: string
+  available?: boolean
+}
+
+export type AccountTokenUpdateInput = {
+  ids: string[]
+  updateFields: string[]
+  fields: {
+    name?: string
+    groupIds?: number[]
+    routingPriority?: string
+    unlimitedQuota?: boolean
+  }
+}
+
+let cachedDeviceSuffix: string | undefined
+export function getDeviceTokenSuffix(): string {
+  if (cachedDeviceSuffix) return cachedDeviceSuffix
+  let username = ''
+  try { username = os.userInfo().username } catch { username = '' }
+  const material = `${os.hostname()}|${os.platform()}|${username}`
+  cachedDeviceSuffix = createHash('sha256').update(material).digest('hex').slice(0, 6)
+  return cachedDeviceSuffix
+}
+
+export function deviceTokenName(): string {
+  return `${DEVICE_TOKEN_NAME_PREFIX}${getDeviceTokenSuffix()}`
+}
+
+export function parseEchoFlowCurrency(data: unknown): EchoFlowCurrency {
+  const record = data && typeof data === 'object' ? data as Record<string, unknown> : {}
+  const rawPerUnit = Number(record.quota_per_unit)
+  const perUnit = Number.isFinite(rawPerUnit) && rawPerUnit > 0 ? rawPerUnit : DEFAULT_ECHOFLOW_CURRENCY.perUnit
+  const type = String(record.currency_type ?? 'USD').toUpperCase()
+  if (type === 'CNY') {
+    const rawRate = Number(record.usd_exchange_rate)
+    return { perUnit, symbol: '¥', rate: Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1, tokens: false }
+  }
+  if (type === 'CUSTOM') {
+    const rawRate = Number(record.custom_currency_exchange_rate)
+    const symbol = typeof record.custom_currency_symbol === 'string' && record.custom_currency_symbol.trim()
+      ? record.custom_currency_symbol.trim().slice(0, 8)
+      : '¤'
+    return { perUnit, symbol, rate: Number.isFinite(rawRate) && rawRate > 0 ? rawRate : 1, tokens: false }
+  }
+  if (type === 'TOKENS') return { perUnit, symbol: '', rate: 1, tokens: true }
+  return { ...DEFAULT_ECHOFLOW_CURRENCY, perUnit }
+}
+
+export function formatEchoFlowQuota(quota: number, currency: EchoFlowCurrency): string {
+  if (currency.tokens) return String(Math.round(quota))
+  return `${currency.symbol}${(quota / currency.perUnit * currency.rate).toFixed(2)}`
+}
+
+export function convertEchoFlowQuota(quota: number, currency: EchoFlowCurrency): number {
+  if (currency.tokens) return Math.round(quota)
+  return quota / currency.perUnit * currency.rate
+}
+
 export interface EchoFlowTokenOption {
   id: string
   name: string
@@ -33,13 +126,20 @@ export interface EchoFlowTokenOption {
   key?: string
   status?: string
   group?: string
+  groupIds?: number[]
+  routingPriority?: string
+  keyTail?: string
   automatic?: boolean
   remainQuota?: number
   unlimitedQuota?: boolean
+  /** Formatted quota text matching the station's currency configuration. */
+  remainQuotaText?: string
 }
 
-export type EchoFlowTokenSummary = Omit<EchoFlowTokenOption, 'key'> & {
+export type EchoFlowTokenSummary = Omit<EchoFlowTokenOption, 'key' | 'remainQuotaText'> & {
   keyPreview: string
+  remainQuotaText?: string
+  hasKey?: boolean
 }
 
 export type EchoFlowEndpoint = 'main' | 'dedicated'
@@ -47,6 +147,8 @@ export type EchoFlowEndpoint = 'main' | 'dedicated'
 export type EchoFlowAccount = {
   userId: string
   balance?: number
+  currencySymbol?: string
+  currencyTokens?: boolean
   userGroup?: string
   username?: string
   tokens?: EchoFlowTokenSummary[]
@@ -79,6 +181,8 @@ type StoredEchoFlowAccount = {
   credential?: EchoFlowCredentialKind
   managementToken?: string
   balance?: number
+  currencySymbol?: string
+  currencyTokens?: boolean
   userGroup?: string
   username?: string
   tokens?: EchoFlowTokenOption[]
@@ -115,6 +219,10 @@ export class EchoFlowApiService {
   private nextListing = 0
   private readonly appliedListing = { main: 0, dedicated: 0 }
   private readonly rejectedCredentials = new Set<EchoFlowEndpoint>()
+  private readonly currencyCache = new Map<EchoFlowEndpoint, { value: EchoFlowCurrency; at: number }>()
+  private readonly tokenUsageCache = new Map<string, { value: Record<string, number>; at: number }>()
+  private readonly tokenUsageInflight = new Map<string, Promise<Record<string, number>>>()
+  private currencyInflight = new Map<EchoFlowEndpoint, Promise<EchoFlowCurrency>>()
   // Do not reuse an old credential under a login's new version while it is being verified.
   private readonly pendingCredentials = new Map<EchoFlowEndpoint, AbortSignal>()
   // shortcut: in-process writers only, add a file lock before introducing another writer process.
@@ -202,7 +310,11 @@ export class EchoFlowApiService {
   ): Promise<{ status: number; data: T }> {
     const credential = this.liveSessionCredential('main')
     if (!credential) throw new EchoFlowApiError('token_invalid')
-    const signal = init.signal ? AbortSignal.any([init.signal, this.credentialSignal('main')]) : this.credentialSignal('main')
+    const signal = AbortSignal.any([
+      this.credentialSignal('main'),
+      AbortSignal.timeout(SESSION_TIMEOUT_MS),
+      ...(init.signal ? [init.signal] : []),
+    ])
     const baseUrl = this.getBaseUrl('main')
     const bridge = siteNetworkBridgeConfig()
     const extraHeaders = init.headers ?? {}
@@ -296,6 +408,7 @@ export class EchoFlowApiService {
       return await this.commitAccount(endpoint, version, trimmed, (previous) => {
         const sameAccount = previous?.userId === trimmed.userId ? previous : undefined
         const { managementToken: _previousToken, ...metadata } = sameAccount ?? {}
+        const currencyMeta = currencyAccountFields(this.currencyCache.get(endpoint)?.value)
         return trimmed.kind === 'token'
         ? {
             ...metadata,
@@ -303,7 +416,11 @@ export class EchoFlowApiService {
             credential: 'token',
             managementToken: trimmed.managementToken,
             ...user,
-            tokens: reattachStoredTokenKeys(tokens ?? [], previous?.tokens, previous?.userId === trimmed.userId),
+            ...currencyMeta,
+            tokens: decorateTokenQuotas(
+              reattachStoredTokenKeys(tokens ?? [], previous?.tokens, previous?.userId === trimmed.userId),
+              this.currencyCache.get(endpoint)?.value ?? DEFAULT_ECHOFLOW_CURRENCY,
+            ),
             refreshedAt: Date.now(),
             endpoint,
           }
@@ -312,6 +429,7 @@ export class EchoFlowApiService {
             userId: trimmed.userId,
             credential: trimmed.kind,
             username: user.username || sameAccount?.username,
+            ...currencyMeta,
             endpoint,
           }
       })
@@ -397,7 +515,8 @@ export class EchoFlowApiService {
         credential: credential.kind,
         ...(credential.kind === 'token' ? { managementToken: credential.managementToken } : {}),
         ...user,
-        tokens: rememberCreatedToken(latest, created),
+        ...currencyAccountFields(this.currencyCache.get(endpoint)?.value),
+        tokens: decorateTokenQuotas(rememberCreatedToken(latest, created), this.currencyCache.get(endpoint)?.value ?? DEFAULT_ECHOFLOW_CURRENCY),
         ...(user ? { refreshedAt: Date.now() } : {}),
         endpoint,
       }
@@ -417,10 +536,11 @@ export class EchoFlowApiService {
    * `routing_priority: 'auto'` is the console's answer to "At least one group
    * must be selected when smart routing is disabled" — smart routing on.
    */
-  async createAccountToken(endpoint: EchoFlowEndpoint = 'main', name = 'echoflow-code'): Promise<EchoFlowAccount> {
+  async createAccountToken(endpoint: EchoFlowEndpoint = 'main', name?: string): Promise<EchoFlowAccount> {
+    const resolvedName = name?.trim() || (endpoint === 'main' ? deviceTokenName() : 'echoflow-code')
     const version = this.credentialSignal(endpoint)
     try {
-      return await this.createToken(endpoint, name, version)
+      return await this.createToken(endpoint, resolvedName, version)
     } catch (error) {
       if (error instanceof EchoFlowApiError && error.code === 'token_invalid' && !version.aborted) {
         this.clearCredential(endpoint)
@@ -611,6 +731,350 @@ export class EchoFlowApiService {
     return { id: tokenId, name: current?.name ?? target.name, key: rotated }
   }
 
+  /** Probe a held sk- key without risking gateway lockout: 401/403 means invalid, network/5xx/429 stay unknown. */
+  async probeTokenKeyHealth(endpoint: EchoFlowEndpoint, key: string): Promise<TokenKeyHealth> {
+    const fullKey = withApiKeyPrefix(key.trim())
+    if (!usableKey(fullKey)) return 'invalid'
+    const baseUrl = this.getBaseUrl(endpoint)
+    const url = `${baseUrl}/api/usage/token/`
+    try {
+      const response = await fetch(url, {
+        method: 'GET',
+        headers: { Accept: 'application/json', Authorization: `Bearer ${fullKey}` },
+        signal: AbortSignal.timeout(KEY_PROBE_TIMEOUT_MS),
+        ...getNetworkProxyFetchOptions(await loadNetworkSettings(), url),
+      })
+      const body = await response.json().catch(() => null) as { success?: unknown; message?: unknown; code?: unknown } | null
+      if (response.status === 401 || response.status === 403) return 'invalid'
+      if (body && body.success === false && isAuthFailure(typeof body.message === 'string' ? body.message : undefined)) {
+        return 'invalid'
+      }
+      if (response.ok && body && body.success !== false) return 'valid'
+      return 'unknown'
+    } catch {
+      return 'unknown'
+    }
+  }
+
+  /**
+   * Reuse a stored key that still passes `/api/usage/token/`. Unknown probes
+   * are reused rather than creating another key. Only creates when explicitly
+   * allowed and every known key is invalid.
+   */
+  async getOrPrepareDeviceToken(
+    endpoint: EchoFlowEndpoint = 'main',
+    options: { createIfNeeded?: boolean } = {},
+  ): Promise<EchoFlowTokenOption & { key: string }> {
+    const version = this.credentialSignal(endpoint)
+    const account = (await this.readAccounts()).accounts[endpoint]
+    if (!account || !this.isLive(endpoint, account)) throw new EchoFlowApiError('token_invalid')
+    const known = (account.tokens ?? []).filter(token => {
+      const key = usableKey(token.key)
+      return key && !/^(?:0|2|3|4|disabled|expired|revoked|inactive|exhausted)$/i.test(token.status?.trim() ?? '')
+    })
+    const devicePrefix = `${DEVICE_TOKEN_NAME_PREFIX}`
+    const ordered = [...known.filter(t => t.name.startsWith(devicePrefix)), ...known.filter(t => !t.name.startsWith(devicePrefix))]
+    let allInvalid = ordered.length > 0
+    let fallback: EchoFlowTokenOption | undefined
+    for (const token of ordered) {
+      version.throwIfAborted()
+      const key = usableKey(token.key)!
+      const health = await this.probeTokenKeyHealth(endpoint, key)
+      if (health === 'invalid') continue
+      allInvalid = false
+      if (!token.name.startsWith(devicePrefix) && !fallback) {
+        fallback = token
+        continue
+      }
+      return this.selectAccountToken(endpoint, publicTokenId(token), account.userId)
+    }
+    if (fallback) return this.selectAccountToken(endpoint, publicTokenId(fallback), account.userId)
+    if (options.createIfNeeded === false || (!allInvalid && ordered.length > 0)) {
+      throw new EchoFlowApiError('token_invalid', undefined, 'no verified stored token key is available; bind a key or create a token explicitly')
+    }
+    const createdAccount = await this.createAccountToken(endpoint, deviceTokenName())
+    const createdTokens = (createdAccount.tokens ?? []).filter(token => token.name === deviceTokenName())
+    const withKey = createdTokens.find(token => token.keyPreview)
+    if (withKey) {
+      void this.cleanupDuplicateDeviceTokens(endpoint, deviceTokenName(), withKey.id).catch(() => {})
+    }
+    if (!withKey) {
+      throw new EchoFlowApiError(
+        'invalid_response',
+        undefined,
+        'the gateway did not return a usable device-token key; refresh before retrying',
+      )
+    }
+    return this.selectAccountToken(endpoint, withKey.id, account.userId)
+  }
+
+  private async cleanupDuplicateDeviceTokens(endpoint: EchoFlowEndpoint, deviceName: string, keepId: string): Promise<void> {
+    if (endpoint !== 'main') return
+    const version = this.credentialSignal(endpoint)
+    const account = (await this.readAccounts()).accounts[endpoint]
+    if (!account) return
+    const credential = storedCredential(account) ?? this.credentials.get(endpoint)
+    if (!credential) return
+    const prefix = DEVICE_TOKEN_NAME_PREFIX
+    const keepToken = account.tokens?.find(t => publicTokenId(t) === keepId)
+    for (const token of account.tokens ?? []) {
+      if (publicTokenId(token) === keepId) continue
+      if (keepToken && token.key && token.key === keepToken.key) continue
+      if (!token.name.startsWith(prefix) || token.name !== deviceName) continue
+      if (!/^(?:0|2|3|4|disabled|expired|revoked|inactive|exhausted)$/i.test(token.status?.trim() ?? '')) continue
+      if (!/^\d+$/.test(token.id)) continue
+      await this.fetchManagementApi(`/api/token/${token.id}`, credential, endpoint, { method: 'DELETE' }).catch(() => {})
+    }
+    void version
+  }
+
+  /** Bind a user-pasted full key to a masked listed token after ownership verification. */
+  async bindAccountTokenKey(endpoint: EchoFlowEndpoint, tokenId: string, pastedKey: string): Promise<EchoFlowTokenSummary> {
+    const clean = pastedKey.trim().replace(/^sk-/, '')
+    if (!PASTED_KEY_PATTERN.test(clean)) {
+      throw new EchoFlowApiError('invalid_key_format', 400, 'key must be 16-128 letters, digits, underscores or hyphens')
+    }
+    const fullKey = `sk-${clean}`
+    const version = this.credentialSignal(endpoint)
+    const account = (await this.readAccounts()).accounts[endpoint]
+    if (!account || !this.isLive(endpoint, account)) throw new EchoFlowApiError('token_invalid')
+    const credential = storedCredential(account) ?? this.credentials.get(endpoint)
+    if (!credential) throw new EchoFlowApiError('token_invalid')
+    const target = (account.tokens ?? []).find(token => publicTokenId(token) === tokenId)
+    if (!target) throw new EchoFlowApiError('token_invalid', undefined, 'the token is not in this account')
+
+    if (endpoint === 'main') {
+      let found: EchoFlowTokenOption[]
+      try {
+        const response = await this.fetchManagementApi<{ success?: boolean; message?: string; data?: unknown }>(
+          '/api/token/search', credential, endpoint, { method: 'GET', headers: { 'X-Token-Search': fullKey } }, SESSION_TIMEOUT_MS,
+        )
+        const refusal = gatewayRefusal(response)
+        if (refusal) {
+          if (isAuthFailure(refusal)) throw new EchoFlowApiError('token_invalid', undefined, safeGatewayDetail(refusal, credential))
+          throw new EchoFlowApiError('service_unavailable', undefined, 'token search is unavailable; retry later')
+        }
+        const payload = response.data as { items?: unknown[] } | unknown[] | undefined
+        const list = Array.isArray(payload) ? payload : Array.isArray(payload?.items) ? payload.items : []
+        found = list.map(normalizeToken).filter((item): item is EchoFlowTokenOption => !!item)
+      } catch (error) {
+        if (error instanceof EchoFlowApiError) {
+          if (error.code === 'token_invalid') throw error
+          throw new EchoFlowApiError('service_unavailable', error.status, 'token search is unavailable; retry later')
+        }
+        throw new EchoFlowApiError('service_unavailable', undefined, 'token search is unavailable; retry later')
+      }
+      const matches = found.filter(item => publicTokenId(item) === tokenId)
+      const owned = found.length === 1 && (matches.length === 1 || found[0]?.id === target.id)
+      if (!owned) {
+        throw new EchoFlowApiError('token_key_mismatch', 400, 'the pasted key does not uniquely belong to this token')
+      }
+      const tailRow = found[0] as unknown as { key_tail?: unknown } | undefined
+      const keyTail = typeof tailRow?.key_tail === 'string' ? tailRow.key_tail.trim() : ''
+      if (keyTail && !fullKey.endsWith(keyTail)) {
+        throw new EchoFlowApiError('token_key_mismatch', 400, 'the pasted key does not belong to this token')
+      }
+    } else {
+      const health = await this.probeTokenKeyHealth(endpoint, fullKey)
+      if (health === 'invalid') throw new EchoFlowApiError('token_key_mismatch', 400, 'the gateway rejected this key')
+      if (health !== 'valid') throw new EchoFlowApiError('service_unavailable', 503, 'key verification is unavailable; retry later')
+    }
+
+    version.throwIfAborted()
+    return this.withAccountFile(async (accountPath) => {
+      const latestFile = await this.readAccountsFile(accountPath)
+      const current = latestFile.accounts[endpoint]
+      if (!current || current.userId !== account.userId) throw new EchoFlowApiError('token_invalid')
+      const tokens = current.tokens ?? []
+      const next = tokens.map(token => publicTokenId(token) === tokenId ? { ...token, key: fullKey } : token)
+      current.tokens = next
+      await this.writeAccounts(latestFile, accountPath)
+      const updated = next.find(token => publicTokenId(token) === tokenId)
+      return toTokenSummary(updated ?? { ...target, key: fullKey })
+    })
+  }
+
+  async updateAccountTokens(endpoint: EchoFlowEndpoint, input: AccountTokenUpdateInput): Promise<EchoFlowTokenSummary[]> {
+    if (endpoint !== 'main') throw new EchoFlowApiError('invalid_request', 400, 'batch token updates are only supported on the main station')
+    if (!Array.isArray(input.ids) || input.ids.length === 0 || !input.ids.every(id => /^\d+$/.test(id))) {
+      throw new EchoFlowApiError('invalid_request', 400, 'ids must be non-empty numeric strings')
+    }
+    if (!Array.isArray(input.updateFields) || input.updateFields.length === 0) {
+      throw new EchoFlowApiError('invalid_request', 400, 'updateFields must not be empty')
+    }
+    const allowed = new Set<string>(BATCH_UPDATE_FIELDS)
+    const apiFieldAliases: Record<string, string> = {
+      groupIds: 'group_ids', routingPriority: 'routing_priority', unlimitedQuota: 'unlimited_quota',
+    }
+    const mappedFields = input.updateFields.map(field => allowed.has(field) ? field : apiFieldAliases[field])
+    if (!mappedFields.every(field => field && allowed.has(field))) {
+      throw new EchoFlowApiError('invalid_request', 400, 'updateFields contains unsupported fields')
+    }
+    const { fields } = input
+    const body: Record<string, unknown> = {
+      ids: [...new Set(input.ids.map(Number))],
+      update_fields: [...new Set(mappedFields)],
+    }
+    for (const field of new Set(mappedFields)) {
+      if (field === 'name') {
+        const name = fields.name?.trim()
+        if (!name || Buffer.byteLength(name, 'utf8') > 30) {
+          throw new EchoFlowApiError('invalid_request', 400, 'name must be non-empty and at most 30 UTF-8 bytes')
+        }
+        body.name = name
+      } else if (field === 'group_ids') {
+        if (!Array.isArray(fields.groupIds) || !fields.groupIds.every(id => Number.isInteger(id) && id > 0)) {
+          throw new EchoFlowApiError('invalid_request', 400, 'groupIds must be positive integers')
+        }
+        body.group_ids = [...new Set(fields.groupIds)]
+      } else if (field === 'routing_priority') {
+        if (!(ROUTING_PRIORITIES as readonly string[]).includes(fields.routingPriority ?? '')) {
+          throw new EchoFlowApiError('invalid_request', 400, 'routingPriority is invalid')
+        }
+        body.routing_priority = fields.routingPriority
+      } else if (field === 'unlimited_quota') {
+        if (typeof fields.unlimitedQuota !== 'boolean') {
+          throw new EchoFlowApiError('invalid_request', 400, 'unlimitedQuota must be boolean')
+        }
+        body.unlimited_quota = fields.unlimitedQuota
+      }
+    }
+    const version = this.credentialSignal(endpoint)
+    const account = (await this.readAccounts()).accounts[endpoint]
+    if (!account || !this.isLive(endpoint, account)) throw new EchoFlowApiError('token_invalid')
+    const credential = storedCredential(account) ?? this.credentials.get(endpoint)
+    if (!credential) throw new EchoFlowApiError('token_invalid')
+    const response = await this.fetchManagementApi<{ success?: boolean; code?: unknown; message?: unknown }>(
+      '/api/token/batch', credential, endpoint, { method: 'PUT', body: JSON.stringify(body) },
+    )
+    version.throwIfAborted()
+    const refusal = response && typeof response === 'object' ? gatewayRefusal(response) : undefined
+    if (refusal) throw gatewayError(refusal, credential)
+    if (!response || response.success === false) throw new EchoFlowApiError('invalid_response', undefined, 'the gateway refused the token update')
+    const refreshed = await this.refreshTokens(endpoint, version, credential)
+    return refreshed.tokens ?? []
+  }
+
+  async listAccountGroups(endpoint: EchoFlowEndpoint): Promise<{ groups: EchoFlowAccountGroup[]; ratios?: Record<string, number>; availability?: Record<string, unknown> }> {
+    const version = this.credentialSignal(endpoint)
+    const account = (await this.readAccounts()).accounts[endpoint]
+    if (!account || !this.isLive(endpoint, account)) throw new EchoFlowApiError('token_invalid')
+    const credential = storedCredential(account) ?? this.credentials.get(endpoint)
+    if (!credential) throw new EchoFlowApiError('token_invalid')
+    const response = await this.fetchManagementApi<Record<string, unknown>>(
+      endpoint === 'main' ? '/api/user/self/groups' : '/api/v1/groups/available', credential, endpoint, {},
+    )
+    version.throwIfAborted()
+    if (!response || typeof response !== 'object') throw new EchoFlowApiError('invalid_response')
+    const refusal = gatewayRefusal(response)
+    if (refusal) throw gatewayError(refusal, credential)
+    const payloadObj = isPlainRecord(response.data) ? response.data : undefined
+    const nestedMeta = payloadObj && (payloadObj.group_ids || payloadObj.ratios || payloadObj.availability || payloadObj.data) ? payloadObj : undefined
+    const data: Record<string, unknown> = nestedMeta ?? (payloadObj ?? response)
+    const metaSource: Record<string, unknown> = nestedMeta ?? (response.group_ids || response.ratios ? response : data)
+    const ratios: Record<string, number> = {}
+    const availability: Record<string, unknown> = {}
+    const groups: EchoFlowAccountGroup[] = []
+    if (endpoint === 'main') {
+      const ids = isPlainRecord(metaSource.group_ids) ? metaSource.group_ids : {}
+      const descs = isPlainRecord(metaSource.descriptions) ? metaSource.descriptions : {}
+      const groupRatios = isPlainRecord(metaSource.ratios) ? metaSource.ratios : {}
+      const groupAvailability = isPlainRecord(metaSource.availability) ? metaSource.availability : {}
+      const pushGroup = (name: string, raw: unknown, explicitId?: unknown) => {
+        if (!name || ['group_ids', 'ratios', 'descriptions', 'availability'].includes(name)) return
+        const record = isPlainRecord(raw) ? raw : {}
+        const ratio = numberFrom(groupRatios[name]) ?? numberFrom(record.ratio) ?? (typeof raw === 'number' ? raw : undefined)
+        if (ratio !== undefined) ratios[name] = ratio
+        const avail = groupAvailability[name] ?? record.availability
+        if (avail !== undefined) availability[name] = avail
+        const rawId = explicitId ?? ids[name] ?? record.id
+        const id = typeof rawId === 'number' || typeof rawId === 'string' ? rawId : undefined
+        const status = isPlainRecord(avail) ? avail.status : undefined
+        groups.push({
+          ...(id !== undefined ? { id } : {}),
+          name,
+          label: typeof raw === 'string' && raw.trim() ? raw.trim() : name,
+          ...(ratio !== undefined ? { ratio } : {}),
+          ...(typeof (descs[name] ?? record.desc ?? record.description) === 'string'
+            ? { description: String(descs[name] ?? record.desc ?? record.description) } : {}),
+          ...(status !== undefined ? { available: status === 1 || status === 'ok' || status === 'healthy' || status === true } : {}),
+        })
+      }
+      if (Array.isArray(response.data)) {
+        for (const item of response.data) {
+          if (isPlainRecord(item) && typeof item.name === 'string') pushGroup(item.name, item, item.id)
+        }
+      } else if (isPlainRecord(data.data)) {
+        for (const [name, raw] of Object.entries(data.data)) pushGroup(name, raw)
+      } else {
+        const names = new Set([...Object.keys(ids), ...Object.keys(data)])
+        for (const name of names) pushGroup(name, data[name])
+      }
+    } else {
+      const list = Array.isArray(data) ? data : Array.isArray((data as { items?: unknown[] }).items) ? (data as { items: unknown[] }).items : []
+      for (const item of list) {
+        if (!isPlainRecord(item)) continue
+        const name = stringFrom(item.name) ?? stringFrom(item.id)
+        if (!name) continue
+        groups.push({ ...(item.id !== undefined ? { id: item.id as number | string } : {}), name })
+      }
+    }
+    return { groups, ratios, availability }
+  }
+
+  async getAccountTokenUsage(
+    endpoint: EchoFlowEndpoint,
+    options: { startTimestamp?: number; endTimestamp?: number } = {},
+  ): Promise<{ usage: Record<string, number>; startTimestamp: number; endTimestamp: number }> {
+    if (endpoint !== 'main') throw new EchoFlowApiError('invalid_request', 400, 'token usage is only supported on the main station')
+    const nowSeconds = Math.floor(Date.now() / 1000)
+    let end = options.endTimestamp ?? nowSeconds
+    let start = options.startTimestamp ?? end - 7 * 24 * 60 * 60
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+      throw new EchoFlowApiError('invalid_request', 400, 'invalid usage time range')
+    }
+    if (end - start > MAX_USAGE_RANGE_SECONDS) start = end - MAX_USAGE_RANGE_SECONDS
+    const version = this.credentialSignal(endpoint)
+    const account = (await this.readAccounts()).accounts[endpoint]
+    if (!account || !this.isLive(endpoint, account)) throw new EchoFlowApiError('token_invalid')
+    const credential = storedCredential(account) ?? this.credentials.get(endpoint)
+    if (!credential) throw new EchoFlowApiError('token_invalid')
+    const cacheKey = `${endpoint}|${credential.userId}|${start}|${end}`
+    const cached = this.tokenUsageCache.get(cacheKey)
+    if (cached && Date.now() - cached.at < TOKEN_USAGE_CACHE_TTL_MS) {
+      return { usage: cached.value, startTimestamp: start, endTimestamp: end }
+    }
+    const inflight = this.tokenUsageInflight.get(cacheKey)
+    if (inflight) return { usage: await inflight, startTimestamp: start, endTimestamp: end }
+    const task = (async () => {
+      const response = await this.fetchManagementApi<{ success?: boolean; message?: unknown; data?: unknown }>(
+        `/api/data/self?start_timestamp=${Math.floor(start)}&end_timestamp=${Math.floor(end)}&group_by=token`,
+        credential, endpoint, {},
+      )
+      version.throwIfAborted()
+      if (!response || response.success !== true || !Array.isArray(response.data)) {
+        const message = typeof response?.message === 'string' ? response.message : undefined
+        throw new EchoFlowApiError('service_unavailable', undefined, message ? safeGatewayDetail(message, credential) : 'token usage is unavailable')
+      }
+      const usage: Record<string, number> = {}
+      for (const row of response.data) {
+        if (!row || typeof row !== 'object') continue
+        const record = row as { token_name?: unknown; quota?: unknown }
+        if (typeof record.token_name === 'string' && typeof record.quota === 'number' && Number.isFinite(record.quota)) {
+          usage[record.token_name] = (usage[record.token_name] ?? 0) + record.quota
+        }
+      }
+      this.tokenUsageCache.set(cacheKey, { value: usage, at: Date.now() })
+      return usage
+    })()
+    this.tokenUsageInflight.set(cacheKey, task)
+    try {
+      return { usage: await task, startTimestamp: start, endTimestamp: end }
+    } finally {
+      if (this.tokenUsageInflight.get(cacheKey) === task) this.tokenUsageInflight.delete(cacheKey)
+    }
+  }
+
   async validateManagementToken(userId: string, token: string, endpoint: EchoFlowEndpoint = 'main'): Promise<EchoFlowUserInfo> {
     return await this.validateCredential({ kind: 'token', userId, managementToken: token }, endpoint)
   }
@@ -628,7 +1092,7 @@ export class EchoFlowApiService {
         group?: string
         username?: string
         name?: string
-      }>('/api/v1/auth/me', credential, endpoint)
+      }>('/api/v1/auth/me', credential, endpoint, {}, BALANCE_TIMEOUT_MS)
 
       if (!me || typeof me !== 'object') throw new EchoFlowApiError('invalid_response')
       const refusal = gatewayRefusal(me)
@@ -640,10 +1104,9 @@ export class EchoFlowApiService {
       if (reportedId != null && String(reportedId) !== credential.userId) {
         throw new EchoFlowApiError('token_invalid', undefined, 'the sign-in belongs to another account')
       }
+      const currency = await this.getStationCurrency(endpoint)
       return {
-        balance: typeof account.quota === 'number'
-          ? account.quota / 500000
-          : typeof account.balance === 'number' ? account.balance : 0,
+        balance: typeof account.quota === 'number' ? convertEchoFlowQuota(account.quota, currency) : 0,
         userGroup: account.group ?? 'default',
         username: account.username ?? account.name ?? '',
       }
@@ -653,6 +1116,8 @@ export class EchoFlowApiService {
       '/api/user/self',
       credential,
       endpoint,
+      {},
+      BALANCE_TIMEOUT_MS,
     )
 
     if (!data?.success) {
@@ -673,11 +1138,45 @@ export class EchoFlowApiService {
     if (reportedId != null && String(reportedId) !== credential.userId) {
       throw new EchoFlowApiError('token_invalid', undefined, 'the sign-in belongs to another account')
     }
+    const currency = await this.getStationCurrency(endpoint)
     return {
-      balance: typeof account.quota === 'number' ? account.quota / 500000 : 0,
+      balance: typeof account.quota === 'number' ? convertEchoFlowQuota(account.quota, currency) : 0,
       userGroup: account.group ?? 'default',
       username: account.username ?? '',
     }
+  }
+
+  async getStationCurrency(endpoint: EchoFlowEndpoint = 'main'): Promise<EchoFlowCurrency> {
+    const cached = this.currencyCache.get(endpoint)
+    if (cached && Date.now() - cached.at < CURRENCY_CACHE_TTL_MS) return cached.value
+    const inflight = this.currencyInflight.get(endpoint)
+    if (inflight) return inflight
+    const task = (async () => {
+      try {
+        const baseUrl = this.getBaseUrl(endpoint)
+        const response = await fetch(`${baseUrl}/api/status`, {
+          method: 'GET',
+          headers: { Accept: 'application/json' },
+          redirect: 'error',
+          signal: AbortSignal.timeout(CURRENCY_TIMEOUT_MS),
+          ...getNetworkProxyFetchOptions(await loadNetworkSettings(), `${baseUrl}/api/status`),
+        })
+        const body = response.ok ? await response.json().catch(() => null) as { success?: boolean; data?: unknown } | null : null
+        const value = body && body.success !== false && body.data !== undefined
+          ? parseEchoFlowCurrency(body.data)
+          : cached?.value ?? DEFAULT_ECHOFLOW_CURRENCY
+        this.currencyCache.set(endpoint, { value, at: Date.now() })
+        return value
+      } catch {
+        const fallback = cached?.value ?? DEFAULT_ECHOFLOW_CURRENCY
+        this.currencyCache.set(endpoint, { value: fallback, at: Date.now() })
+        return fallback
+      } finally {
+        this.currencyInflight.delete(endpoint)
+      }
+    })()
+    this.currencyInflight.set(endpoint, task)
+    return task
   }
 
   async listTokens(userId: string, token: string, endpoint: EchoFlowEndpoint = 'main'): Promise<EchoFlowTokenOption[]> {
@@ -697,20 +1196,20 @@ export class EchoFlowApiService {
     // The dedicated gateway's call-token resource is `/api/v1/keys` (sub2api);
     // `/api/token/` only exists on the main site. The route belongs to the
     // gateway, so a management token bound to the dedicated gateway takes it too.
-    // Each one also numbers its own list pages: the main console's first call is
-    // `/api/token/?p=0`, the dedicated one starts at `page=1`.
+    // Both gateways number list pages from one using `page` and `page_size`.
     const [firstPage, listPath] = endpoint === 'dedicated'
       ? [1, (page: number) => `/api/v1/keys?page=${page}&page_size=${pageSize}`]
-      : [0, (page: number) => `/api/token/?p=${page}&size=${pageSize}`]
+      : [1, (page: number) => `/api/token/?page=${page}&page_size=${pageSize}`]
 
-    // Continue while a full page comes back, with a hard cap so a broken
-    // upstream cannot create an endless loop.
-    for (let page = firstPage; page <= firstPage + 100; page += 1) {
-      type TokenPage = { items?: unknown[]; tokens?: unknown[]; records?: unknown[] }
+    // Continue until `total` is reached or a short/empty page arrives, with a
+    // hard cap matching the upstream client (20 pages) as a safety stop.
+    const maxPages = 20
+    for (let page = firstPage; page < firstPage + maxPages; page += 1) {
+      type TokenPage = { items?: unknown[]; tokens?: unknown[]; records?: unknown[]; total?: number }
       const data = await this.fetchManagementApi<TokenPage & {
         success?: boolean
         data?: unknown[] | TokenPage
-      }>(listPath(page), credential, endpoint)
+      }>(listPath(page), credential, endpoint, {}, SESSION_TIMEOUT_MS)
 
       // A refused page is not an empty list: returning the tokens collected so
       // far would tell the user their account has none.
@@ -736,7 +1235,9 @@ export class EchoFlowApiService {
         seen.add(item.id)
         tokens.push(item)
       }
-      if (rawList.length < pageSize) break
+      const total = typeof payload === 'object' && payload !== null && 'total' in payload && typeof payload.total === 'number' ? payload.total : undefined
+      if (rawList.length === 0) break
+      if (total !== undefined ? seen.size >= total : rawList.length < pageSize) break
     }
 
     return tokens
@@ -849,7 +1350,8 @@ export class EchoFlowApiService {
     pathname: string,
     credential: EchoFlowCredential,
     endpoint: EchoFlowEndpoint = 'main',
-    init: { method?: string; body?: string } = {},
+    init: { method?: string; body?: string; headers?: Record<string, string> } = {},
+    timeoutMs = SESSION_TIMEOUT_MS,
   ): Promise<T> {
     const baseUrl = this.getBaseUrl(endpoint)
     // Both browser logins are bound to the client that created them. Bearer
@@ -880,8 +1382,9 @@ export class EchoFlowApiService {
           : { 'new-api-user': credential.userId, Authorization: credential.managementToken }
       const response = await fetch(`${baseUrl}${pathname}`, {
         method,
-        headers: { 'content-type': 'application/json', ...headers },
+        headers: { 'content-type': 'application/json', ...headers, ...init.headers },
         ...(init.body === undefined ? {} : { body: init.body }),
+        signal: AbortSignal.timeout(timeoutMs),
       }).catch(() => { throw new EchoFlowApiError('service_unavailable') })
 
       if (!response.ok) throw failureFromUpstream(response.status, await response.text().catch(() => ''), credential)
@@ -918,7 +1421,7 @@ async function fetchThroughSiteBridge<T>(
   bridge: { url: string; token: string },
   url: string,
   credential: EchoFlowCredential,
-  init: { method?: string; body?: string },
+  init: { method?: string; body?: string; headers?: Record<string, string> },
 ): Promise<T> {
   const target = new URL(url)
   const response = await fetch(`${bridge.url}/fetch`, {
@@ -935,6 +1438,7 @@ async function fetchThroughSiteBridge<T>(
             'X-Forwarded-Host': target.host,
             'Cache-Control': 'no-store',
           },
+      ...init.headers,
     }),
   }).catch(() => { throw new EchoFlowApiError('service_unavailable') })
 
@@ -1016,11 +1520,25 @@ function parseUpstreamMessage(text: string): string | undefined {
   }
 }
 
+function currencyAccountFields(currency: EchoFlowCurrency | undefined) {
+  return currency
+    ? { currencySymbol: currency.tokens ? '' : currency.symbol, currencyTokens: currency.tokens }
+    : {}
+}
+
+function decorateTokenQuotas(tokens: EchoFlowTokenOption[], currency: EchoFlowCurrency): EchoFlowTokenOption[] {
+  return tokens.map(token => token.remainQuota === undefined
+    ? token
+    : { ...token, remainQuotaText: formatEchoFlowQuota(token.remainQuota, currency) })
+}
+
 function toPublicAccount(account: StoredEchoFlowAccount, live = true): EchoFlowAccount {
   return {
     userId: account.userId,
     live,
     ...(typeof account.balance === 'number' ? { balance: account.balance } : {}),
+    ...(account.currencySymbol !== undefined ? { currencySymbol: account.currencySymbol } : {}),
+    ...(account.currencyTokens !== undefined ? { currencyTokens: account.currencyTokens } : {}),
     ...(account.userGroup ? { userGroup: account.userGroup } : {}),
     ...(account.username ? { username: account.username } : {}),
     ...(account.tokens ? { tokens: account.tokens.map(toTokenSummary) } : {}),
@@ -1060,12 +1578,20 @@ function toTokenSummary(token: EchoFlowTokenOption): EchoFlowTokenSummary {
     id,
     name: !token.name || token.name === token.id || isKeyAlias(token.name, token.key) ? id : token.name,
     ...(token.group && { group: token.group }),
+    ...(token.groupIds && { groupIds: token.groupIds }),
+    ...(token.routingPriority !== undefined && { routingPriority: token.routingPriority }),
     ...(token.automatic !== undefined && { automatic: token.automatic }),
     ...(token.status ? { status: token.status } : {}),
     ...(typeof token.remainQuota === 'number' ? { remainQuota: token.remainQuota } : {}),
+    ...(token.remainQuotaText !== undefined ? { remainQuotaText: token.remainQuotaText } : {}),
     ...(typeof token.unlimitedQuota === 'boolean' ? { unlimitedQuota: token.unlimitedQuota } : {}),
     keyPreview: key ? maskKey(withApiKeyPrefix(key)) : '',
+    hasKey: !!key,
   }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
 }
 
 function withApiKeyPrefix(key: string): string {
@@ -1109,12 +1635,15 @@ const storedAccountSchema = z.object({
   credential: z.enum(['token', 'session', 'bearer']).optional(),
   endpoint: z.enum(['main', 'dedicated']).optional(),
   balance: z.number().optional(),
+  currencySymbol: z.string().optional(),
+  currencyTokens: z.boolean().optional(),
   userGroup: z.string().optional(),
   username: z.string().optional(),
   refreshedAt: z.number().optional(),
   tokens: z.array(z.object({
     id: z.string(), name: z.string(), key: z.string().optional(), status: z.string().optional(),
-    group: z.string().optional(), automatic: z.boolean().optional(),
+    group: z.string().optional(), groupIds: z.array(z.number()).optional(), routingPriority: z.string().optional(),
+    automatic: z.boolean().optional(), keyTail: z.string().optional(),
     remainQuota: z.number().optional(), unlimitedQuota: z.boolean().optional(),
   })).optional(),
 }).refine(account => account.credential === 'session' || account.credential === 'bearer' || !!account.managementToken)
@@ -1147,6 +1676,9 @@ function normalizeToken(value: unknown): EchoFlowTokenOption | null {
     ...(key ? { key } : {}),
     status: stringFrom(record.status)?.trim(),
     group: stringFrom(record.group_name)?.trim() || stringFrom(record.group)?.trim() || stringFrom(record.group_id)?.trim() || undefined,
+    ...(Array.isArray(record.group_ids) ? { groupIds: record.group_ids.map(Number).filter(n => Number.isInteger(n) && n > 0) } : {}),
+    ...(stringFrom(record.routing_priority) !== undefined ? { routingPriority: stringFrom(record.routing_priority) } : {}),
+    ...(typeof record.key_tail === 'string' && record.key_tail ? { keyTail: record.key_tail } : {}),
     automatic: record.routing_priority === undefined ? undefined : record.routing_priority === 'auto',
     remainQuota: numberFrom(record.remain_quota),
     unlimitedQuota: booleanFrom(record.unlimited_quota),

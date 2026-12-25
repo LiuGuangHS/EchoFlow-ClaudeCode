@@ -196,7 +196,7 @@ describe('EchoFlowApiService credentials', () => {
     await service.listTokensWithCredential('main')
 
     const tokenCall = calls.at(-1)
-    expect(tokenCall?.url).toBe('https://api.echoflowai.cc/api/token/?p=0&size=100')
+    expect(tokenCall?.url).toBe('https://api.echoflowai.cc/api/token/?page=1&page_size=100')
     expect(tokenCall?.headers.get('cookie')).toBe('session=live')
     expect(tokenCall?.headers.get('new-api-user')).toBe('851842')
   })
@@ -759,11 +759,13 @@ describe('EchoFlowApiService site network bridge', () => {
     const calls: { url: string; authorization: string | null; payload: Record<string, unknown> }[] = []
     globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input)
-      calls.push({
-        url,
-        authorization: new Headers(init?.headers).get('x-echoflow-site-bridge'),
-        payload: typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {},
-      })
+      if (url.endsWith('/fetch')) {
+        calls.push({
+          url,
+          authorization: new Headers(init?.headers).get('x-echoflow-site-bridge'),
+          payload: typeof init?.body === 'string' ? JSON.parse(init.body) as Record<string, unknown> : {},
+        })
+      }
       return url.endsWith('/fetch') ? Response.json(relay) : new Response(relay.body, { status: relay.status })
     }) as typeof fetch
     return calls
@@ -829,14 +831,21 @@ describe('EchoFlowApiService site network bridge', () => {
   })
 
   test('leaves management-token credentials on the direct path', async () => {
-    const calls = stubBridge({ status: 200, body: '{"success":true,"data":{"items":[]}}' })
+    stubBridge({ status: 200, body: '{"success":true,"data":{"items":[]}}' })
+    const direct: { url: string; authorization: string | null }[] = []
+    const inner = globalThis.fetch
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      if (!String(input).endsWith('/fetch')) {
+        direct.push({ url: String(input), authorization: new Headers(init?.headers).get('authorization') })
+        return Response.json({ success: true, data: { items: [] } })
+      }
+      return inner(input, init)
+    }) as typeof fetch
     const service = new EchoFlowApiService()
 
     await service.listTokens('851842', 'management-token')
 
-    expect(calls).toHaveLength(1)
-    expect(calls[0]?.url).toBe('https://api.echoflowai.cc/api/token/?p=0&size=100')
-    expect(calls[0]?.authorization).toBeNull()
+    expect(direct).toEqual([{ url: 'https://api.echoflowai.cc/api/token/?page=1&page_size=100', authorization: 'management-token' }])
   })
 })
 
@@ -867,8 +876,8 @@ describe('EchoFlowApiService dedicated bearer accounts', () => {
     })
 
     expect(account).toMatchObject({ userId: '7', username: 'gateway-user', endpoint: 'dedicated', live: true })
-    expect(calls.map(call => call.url)).toEqual(['https://expapi.echoflowai.cc/api/v1/auth/me'])
-    expect(calls[0]?.headers.get('authorization')).toBe('Bearer eyJhbGciOi.dedicated-token.sig')
+    expect(calls.map(call => call.url).sort()).toEqual(['https://expapi.echoflowai.cc/api/status', 'https://expapi.echoflowai.cc/api/v1/auth/me'])
+    expect(calls.find(call => call.url.endsWith('/auth/me'))?.headers.get('authorization')).toBe('Bearer eyJhbGciOi.dedicated-token.sig')
 
     const raw = await readAccountFile()
     expect(raw).toContain('"credential": "bearer"')
@@ -1014,10 +1023,10 @@ describe('EchoFlowApiService route selection', () => {
       managementToken: 'eyJhbGciOi.dedicated-token.sig',
     })
 
-    expect(calls).toEqual([
-      'GET https://expapi.echoflowai.cc/api/v1/auth/me',
-      'GET https://expapi.echoflowai.cc/api/v1/keys?page=1&page_size=100',
-    ])
+    expect(calls).toHaveLength(3)
+    expect(calls).toContain('GET https://expapi.echoflowai.cc/api/v1/auth/me')
+    expect(calls).toContain('GET https://expapi.echoflowai.cc/api/v1/keys?page=1&page_size=100')
+    expect(calls).toContain('GET https://expapi.echoflowai.cc/api/status')
   })
 
   test('creates a dedicated call token for a management-token credential too', async () => {
@@ -1110,9 +1119,8 @@ describe('EchoFlowApiService route selection', () => {
 })
 
 describe('EchoFlowApiService list pagination', () => {
-  // Each gateway numbers its own list pages. The main console's own first call
-  // is `/api/token/?p=0`; the dedicated one starts at `page=1`.
-  test('reads the main call-token list starting at page zero', async () => {
+  // Both gateways number list pages from one using `page` and `page_size`.
+  test('reads the main call-token list starting at page one', async () => {
     const urls: string[] = []
     globalThis.fetch = mock(async (input: string | URL | Request) => {
       urls.push(String(input))
@@ -1121,7 +1129,7 @@ describe('EchoFlowApiService list pagination', () => {
 
     await new EchoFlowApiService().listTokens('7', 'eyJhbGciOi.dedicated-token.sig')
 
-    expect(urls[0]).toBe('https://api.echoflowai.cc/api/token/?p=0&size=100')
+    expect(urls[0]).toBe('https://api.echoflowai.cc/api/token/?page=1&page_size=100')
   })
 
   test('reads the dedicated call-token list starting at page one', async () => {
@@ -1252,6 +1260,7 @@ describe('EchoFlowApiService call token visibility', () => {
 
   test('keeps the key the gateway hands out at create time', async () => {
     const created = 'sk-live-key'
+    let lastCreatedName = ''
     globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input)
       const method = init?.method ?? 'GET'
@@ -1259,21 +1268,23 @@ describe('EchoFlowApiService call token visibility', () => {
         return Response.json({ success: true, data: { quota: 500_000, group: 'default', username: 'echo' } })
       }
       if (url.endsWith('/api/token/') && method === 'POST') {
+        lastCreatedName = typeof init?.body === 'string' ? (JSON.parse(init.body) as { name?: string }).name ?? '' : ''
         return Response.json({ success: true, data: created })
       }
-      return Response.json({ success: true, data: { items: [{ id: 11, name: 'echoflow-code' }] } })
+      return Response.json({ success: true, data: { items: [{ id: 11, name: lastCreatedName }] } })
     }) as typeof fetch
 
     const service = new EchoFlowApiService()
     await service.setCredential('main', { kind: 'token', userId: '7', managementToken: 'eyJhbGciOi.dedicated-token.sig' })
 
     const account = await service.createAccountToken('main')
+    const deviceName = account.tokens?.[0]?.name ?? ''
 
     // The key never leaves the server (the public account only carries a
     // preview), but it has to be stored so a provider can use the token.
-    expect(account.tokens).toEqual([expect.objectContaining({ name: 'echoflow-code' })])
+    expect(deviceName).toMatch(/^echoflow-desktop-[0-9a-f]{6}$/)
     expect(account.tokens?.[0]).not.toHaveProperty('key')
-    await expect(service.selectAccountToken('main', '11')).resolves.toMatchObject({ name: 'echoflow-code', key: created })
+    await expect(service.selectAccountToken('main', '11')).resolves.toMatchObject({ name: deviceName, key: created })
   })
 })
 
@@ -1281,6 +1292,7 @@ describe('EchoFlowApiService token key lifecycle', () => {
   const credential = { kind: 'token' as const, userId: '7', managementToken: 'eyJhbGciOi.dedicated-token.sig' }
 
   function tokenGateway(listed: () => unknown[], created: () => string) {
+    let lastName = 'echoflow-code'
     globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input)
       const method = init?.method ?? 'GET'
@@ -1292,9 +1304,12 @@ describe('EchoFlowApiService token key lifecycle', () => {
         })
       }
       if (url.endsWith('/api/token/') && method === 'POST') {
+        lastName = typeof init?.body === 'string' ? (JSON.parse(init.body) as { name?: string }).name ?? 'echoflow-code' : 'echoflow-code'
         return Response.json({ success: true, data: created() })
       }
-      return Response.json({ success: true, data: { items: listed() } })
+      const items = listed().map((item) => item && typeof item === 'object' && (item as { name?: string }).name === 'echoflow-code'
+        ? { ...(item as object), name: lastName } : item)
+      return Response.json({ success: true, data: { items } })
     }) as typeof fetch
   }
 
@@ -1456,7 +1471,7 @@ describe('EchoFlowApiService token key lifecycle', () => {
 
     const account = await after.createAccountToken('main')
 
-    expect(account.tokens?.some((token) => token.name === 'echoflow-code')).toBe(true)
+    expect(account.tokens?.some((token) => /^echoflow-desktop-[0-9a-f]{6}$/.test(token.name))).toBe(true)
     await expect(after.selectAccountToken('main', '11')).resolves.toMatchObject({ key: 'sk-after-restart' })
   })
 
@@ -1470,6 +1485,7 @@ describe('EchoFlowApiService token key lifecycle', () => {
       if (url.includes('/api/token/') && (init?.method ?? 'GET') === 'POST') {
         return Response.json({ success: true, data: 'sk-one-shot' })
       }
+      if (url.endsWith('/api/status')) return Response.json({ success: true, data: {} })
       lists += 1
       if (lists === 1) return Response.json({ success: true, data: { items: [] } })
       return Response.json({ success: false, message: 'list unavailable' }, { status: 503 })
@@ -1479,8 +1495,9 @@ describe('EchoFlowApiService token key lifecycle', () => {
 
     const account = await service.createAccountToken('main')
 
-    expect(account.tokens?.some((token) => token.name === 'echoflow-code')).toBe(true)
-    await expect(service.selectAccountToken('main', 'created:echoflow-code')).resolves.toMatchObject({ key: 'sk-one-shot' })
+    expect(account.tokens?.some((token) => /^echoflow-desktop-[0-9a-f]{6}$/.test(token.name))).toBe(true)
+    const deviceName = account.tokens?.find((token) => /^echoflow-desktop-/.test(token.name))!.name
+    await expect(service.selectAccountToken('main', `created:${deviceName}`)).resolves.toMatchObject({ key: 'sk-one-shot' })
   })
 
   test('reattaches a synthetic created token when its real id appears later', async () => {
@@ -1510,8 +1527,9 @@ describe('EchoFlowApiService token key lifecycle', () => {
     const account = await service.createAccountToken('main')
 
     await expect(service.selectAccountToken('main', '11')).resolves.toMatchObject({ key: 'sk-first' })
-    expect(account.tokens?.some((token) => token.id === 'created:echoflow-code')).toBe(true)
-    await expect(service.selectAccountToken('main', 'created:echoflow-code')).resolves.toMatchObject({ key: 'sk-second' })
+    expect(account.tokens?.some((token) => token.id.startsWith('created:echoflow-desktop-'))).toBe(true)
+    const synthetic = account.tokens!.find((token) => token.id.startsWith('created:echoflow-desktop-'))!
+    await expect(service.selectAccountToken('main', synthetic.id)).resolves.toMatchObject({ key: 'sk-second' })
   })
 
   test('does not overwrite an existing same-named token with a newly created key', async () => {
@@ -1528,5 +1546,320 @@ describe('EchoFlowApiService token key lifecycle', () => {
 
     await expect(service.selectAccountToken('main', '11')).resolves.toMatchObject({ key: 'sk-first' })
     await expect(service.selectAccountToken('main', '12')).rejects.toMatchObject({ code: 'token_invalid' })
+  })
+})
+
+describe('EchoFlowApiService currency and pagination alignment', () => {
+  test('converts quota using /api/status currency_type and rate, and formats token remainQuotaText', async () => {
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith('/api/status')) {
+        return Response.json({ success: true, data: { currency_type: 'CNY', quota_per_unit: 500000, usd_exchange_rate: 7.2 } })
+      }
+      if (url.endsWith('/api/user/self')) {
+        return Response.json({ success: true, data: { id: 851842, username: 'u', quota: 500000, group: 'default' } })
+      }
+      return Response.json({ success: true, data: { items: [{ id: 9, name: 'k', remain_quota: 250000 }], total: 1 } })
+    }) as typeof fetch
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', { kind: 'session', userId: '851842', cookie: 'session=c' })
+    const account = await service.refreshAccount('main')
+    expect(account.balance).toBeCloseTo(7.2)
+    expect(account.currencySymbol).toBe('¥')
+    expect(account.currencyTokens).toBe(false)
+    expect(account.tokens?.[0]?.remainQuotaText).toBe('¥3.60')
+  })
+
+  test('supports TOKENS currency without currency formatting and defaults to USD on status failure', async () => {
+    let statusMode: 'tokens' | 'fail' = 'tokens'
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith('/api/status')) {
+        if (statusMode === 'fail') throw new Error('network down')
+        return Response.json({ success: true, data: { currency_type: 'TOKENS', quota_per_unit: 1000000 } })
+      }
+      if (url.endsWith('/api/user/self')) {
+        return Response.json({ success: true, data: { id: 851842, username: 'u', quota: 2500000, group: 'default' } })
+      }
+      return Response.json({ success: true, data: { items: [] } })
+    }) as typeof fetch
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', { kind: 'session', userId: '851842', cookie: 'session=c' })
+    const a1 = await service.refreshAccount('main')
+    expect(a1.balance).toBe(2500000)
+    expect(a1.currencyTokens).toBe(true)
+    statusMode = 'fail'
+    const s2 = new EchoFlowApiService()
+    await s2.setCredential('main', { kind: 'session', userId: '851842', cookie: 'session=c' })
+    const a2 = await s2.refreshAccount('main')
+    expect(a2.currencySymbol).toBe('$')
+    expect(a2.balance).toBe(5)
+  })
+
+  test('stops paginating when total is reached even if the page is full', async () => {
+    const urls: string[] = []
+    globalThis.fetch = mock(async (input: string | URL | Request) => {
+      urls.push(String(input))
+      return Response.json({ success: true, data: { items: Array.from({ length: 100 }, (_, i) => ({ id: i + 1, name: 'k' })), total: 100 } })
+    }) as typeof fetch
+    const tokens = await new EchoFlowApiService().listTokens('1', 'mgmt')
+    expect(tokens).toHaveLength(100)
+    expect(urls).toEqual(['https://api.echoflowai.cc/api/token/?page=1&page_size=100'])
+  })
+})
+
+describe('EchoFlowApiService stage 4B token binding, health and batch management', () => {
+  const credential = { kind: 'token' as const, userId: '7', managementToken: 'mgmt-token-xyz' }
+
+  function stubWithTokens(tokens: unknown[], overrides?: (url: string, init?: RequestInit) => Response | undefined) {
+    const calls: { url: string; init?: RequestInit }[] = []
+    globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      calls.push({ url, init })
+      const custom = overrides?.(url, init)
+      if (custom) return custom
+      if (url.endsWith('/api/user/self')) return Response.json({ success: true, data: { id: 7, username: 'u', quota: 500_000 } })
+      if (url.endsWith('/api/status')) return Response.json({ success: true, data: {} })
+      if (url.endsWith('/api/token/') && init?.method === 'POST') {
+        const body = JSON.parse(String(init.body)) as { name: string }
+        return Response.json({ success: true, data: { id: 99, name: body.name, key: 'sk-new-device-key-123456' } })
+      }
+      if (url.includes('/api/token/?')) {
+        return Response.json({ success: true, data: { items: tokens, total: tokens.length } })
+      }
+      return Response.json({ success: true })
+    }) as typeof fetch
+    return calls
+  }
+
+  test('classifies token key health valid / invalid / unknown', async () => {
+    let mode = 'valid'
+    globalThis.fetch = mock(async () => {
+      if (mode === 'valid') return Response.json({ success: true, data: { name: 'desk' } })
+      if (mode === '401') return Response.json({ message: 'unauthorized' }, { status: 401 })
+      if (mode === '403') return Response.json({ message: 'forbidden' }, { status: 403 })
+      if (mode === '500') return Response.json({ message: 'boom' }, { status: 500 })
+      if (mode === '429') return Response.json({ message: 'rate limit' }, { status: 429 })
+      if (mode === 'network') throw new Error('offline')
+      return Response.json({ success: false, message: 'token is invalid' })
+    }) as typeof fetch
+    const service = new EchoFlowApiService()
+    expect(await service.probeTokenKeyHealth('main', 'sk-abc')).toBe('valid')
+    mode = '401'; expect(await service.probeTokenKeyHealth('main', 'sk-abc')).toBe('invalid')
+    mode = '403'; expect(await service.probeTokenKeyHealth('main', 'sk-abc')).toBe('invalid')
+    mode = '500'; expect(await service.probeTokenKeyHealth('main', 'sk-abc')).toBe('unknown')
+    mode = '429'; expect(await service.probeTokenKeyHealth('main', 'sk-abc')).toBe('unknown')
+    mode = 'network'; expect(await service.probeTokenKeyHealth('main', 'sk-abc')).toBe('unknown')
+    mode = 'envelope'; expect(await service.probeTokenKeyHealth('main', 'sk-abc')).toBe('invalid')
+  })
+
+  test('reuses unknown health without creating or deleting', async () => {
+    const tokens = [
+      { id: 11, name: 'user-own-key', status: '1', key: 'sk-stored-user-key-123456' },
+      { id: 12, name: 'echoflow-desktop-a1b2c3', status: '1', key: 'sk-stored-device-key-123456' },
+    ]
+    let unknownProbes = 0
+    const calls = stubWithTokens(tokens, (url) => {
+      if (url.endsWith('/api/usage/token/')) { unknownProbes++; return Response.json({ message: 'down' }, { status: 500 }) }
+      return undefined
+    })
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', credential)
+    const reused = await service.getOrPrepareDeviceToken('main', { createIfNeeded: true })
+    expect(unknownProbes).toBe(1)
+    expect(calls.filter(c => c.init?.method === 'POST')).toHaveLength(0)
+    expect(calls.filter(c => c.init?.method === 'DELETE')).toHaveLength(0)
+    expect(reused.id).toBe('12')
+  })
+
+  test('creates device-named key only when all known keys are invalid and never deletes current or non-prefix keys', async () => {
+    const tokens = [
+      { id: 11, name: 'user-key', status: '1' },
+      { id: 12, name: `${'echoflow-desktop-'}${'a1b2c3'}-stale`, status: '2' },
+    ]
+    const devicePrefixName = (await import('./echoflowApiService.js')).deviceTokenName()
+    tokens.push({ id: 13, name: devicePrefixName + '-old', status: '2' })
+    const calls: { url: string; method: string }[] = []
+    let createdDone = false
+    globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      calls.push({ url, method })
+      if (url.endsWith('/api/usage/token/')) return Response.json({ message: 'unauthorized' }, { status: 401 })
+      if (url.endsWith('/api/token/') && method === 'POST') {
+        createdDone = true
+        return Response.json({ success: true, data: { id: 14, key: 'sk-fresh-device-key-abcdefgh' } })
+      }
+      if (url.endsWith('/api/token/13') && method === 'DELETE') return Response.json({ success: true })
+      if (url.endsWith('/api/user/self')) return Response.json({ success: true, data: { id: 7 } })
+      if (url.includes('/api/token/?')) {
+        const items = createdDone
+          ? [...tokens, { id: 14, name: devicePrefixName, key: '', status: '1' }]
+          : tokens
+        return Response.json({ success: true, data: { items, total: items.length } })
+      }
+      return Response.json({ success: true, data: {} })
+    }) as typeof fetch
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', credential)
+    const created = await service.getOrPrepareDeviceToken('main', { createIfNeeded: true })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(created.key).toBe('sk-fresh-device-key-abcdefgh')
+    const posts = calls.filter(c => c.method === 'POST' && c.url.endsWith('/api/token/'))
+    expect(posts).toHaveLength(1)
+    const deletes = calls.filter(c => c.method === 'DELETE')
+    expect(deletes.every(d => d.url.endsWith('/api/token/13'))).toBe(true)
+    expect(deletes.some(d => d.url.includes('/14') || d.url.includes('/11'))).toBe(false)
+  })
+
+  test('fails closed when device-token creation returns no usable key', async () => {
+    const deviceName = (await import('./echoflowApiService.js')).deviceTokenName()
+    let createdDone = false
+    const calls: { url: string; method: string }[] = []
+    globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      calls.push({ url, method })
+      if (url.endsWith('/api/usage/token/')) return Response.json({ message: 'unauthorized' }, { status: 401 })
+      if (url.endsWith('/api/token/') && method === 'POST') {
+        createdDone = true
+        return Response.json({ success: true, data: { id: 15, name: deviceName } })
+      }
+      if (url.endsWith('/api/user/self')) return Response.json({ success: true, data: { id: 7 } })
+      if (url.includes('/api/token/?')) {
+        const items = createdDone ? [{ id: 15, name: deviceName, key: '', status: '1' }] : []
+        return Response.json({ success: true, data: { items, total: items.length } })
+      }
+      return Response.json({ success: true, data: {} })
+    }) as typeof fetch
+
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', credential)
+    await expect(service.getOrPrepareDeviceToken('main', { createIfNeeded: true })).rejects.toMatchObject({
+      code: 'invalid_response',
+      detail: 'the gateway did not provide a usable new key; check the token list before retrying',
+    })
+    expect(calls.some(call => call.url.includes('/api/token/7'))).toBe(false)
+  })
+
+  test('does not delete an exact-name device token with unknown status', async () => {
+    const deviceName = (await import('./echoflowApiService.js')).deviceTokenName()
+    const calls: { url: string; method: string }[] = []
+    let createdDone = false
+    globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      calls.push({ url, method })
+      if (url.endsWith('/api/usage/token/')) return Response.json({ message: 'unauthorized' }, { status: 401 })
+      if (url.endsWith('/api/token/') && method === 'POST') {
+        createdDone = true
+        return Response.json({ success: true, data: { id: 16, name: deviceName, key: 'sk-new-device-key-abcdef' } })
+      }
+      if (url.endsWith('/api/user/self')) return Response.json({ success: true, data: { id: 7 } })
+      if (url.includes('/api/token/?')) {
+        const items = createdDone
+          ? [{ id: 16, name: deviceName, key: '', status: '1' }, { id: 17, name: deviceName, key: '', status: '' }]
+          : [{ id: 17, name: deviceName, key: 'sk-old-device-key-abcdef', status: '' }]
+        return Response.json({ success: true, data: { items, total: items.length } })
+      }
+      return Response.json({ success: true, data: {} })
+    }) as typeof fetch
+
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', credential)
+    await service.getOrPrepareDeviceToken('main', { createIfNeeded: true })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(calls.some(call => call.method === 'DELETE')).toBe(false)
+  })
+
+  test('bindAccountTokenKey validates format, sends X-Token-Search header without key in URL, and rejects mismatches', async () => {
+    let searchItems: unknown[] = [{ id: 11, name: 'masked', key: '', key_tail: 'abcd' }]
+    let searchStatus = 200
+    const pasted = 'sk-AbCdEf1234567890_xyz-tailabcd'
+    const cleanPasted = pasted.replace(/^sk-/, '')
+    const calls: { url: string; headers: Headers }[] = []
+    stubWithTokens([{ id: 11, name: 'masked', status: '1' }], (url) => {
+      if (url.includes('/api/token/search')) {
+        if (searchStatus !== 200) return Response.json({ message: 'down' }, { status: searchStatus })
+        return Response.json({ success: true, data: searchItems })
+      }
+      return undefined
+    })
+    globalThis.fetch = mock(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input)
+      const headers = new Headers(init?.headers)
+      calls.push({ url, headers })
+      if (url.includes('/api/token/search')) {
+        if (searchStatus !== 200) return Response.json({ message: 'down' }, { status: searchStatus })
+        return Response.json({ success: true, data: searchItems })
+      }
+      if (url.endsWith('/api/user/self')) return Response.json({ success: true, data: { id: 7 } })
+      return Response.json({ success: true, data: { items: [{ id: 11, name: 'masked', status: '1', key: '' }], total: 1 } })
+    }) as typeof fetch
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', credential)
+    await service.refreshAccount('main')
+
+    await expect(service.bindAccountTokenKey('main', '11', 'too-short')).rejects.toMatchObject({ code: 'invalid_key_format' })
+    searchItems = [{ id: 11, name: 'masked', key_tail: 'tailabcd' }]
+    const bound = await service.bindAccountTokenKey('main', '11', pasted)
+    expect(bound.keyPreview).toBeTruthy()
+    const searchCall = calls.find(c => c.url.includes('/api/token/search'))!
+    expect(searchCall.headers.get('x-token-search')).toBe(pasted)
+    expect(searchCall.url).not.toContain(cleanPasted)
+    expect(searchCall.url).not.toContain(pasted)
+
+    searchItems = [{ id: 22, name: 'other', key_tail: 'tailabcd' }]
+    await expect(service.bindAccountTokenKey('main', '11', pasted)).rejects.toMatchObject({ code: 'token_key_mismatch' })
+    searchItems = [{ id: 11, name: 'a' }, { id: 11, name: 'b' }]
+    await expect(service.bindAccountTokenKey('main', '11', pasted)).rejects.toMatchObject({ code: 'token_key_mismatch' })
+    searchStatus = 503
+    await expect(service.bindAccountTokenKey('main', '11', pasted)).rejects.toMatchObject({ code: 'service_unavailable' })
+  })
+
+  test('updateAccountTokens uses PUT /api/token/batch with whitelist and never PUT /api/token/', async () => {
+    const puts: { url: string; body: Record<string, unknown> }[] = []
+    stubWithTokens([{ id: 11, name: 'renamed', status: '1' }], (url, init) => {
+      if (init?.method === 'PUT') puts.push({ url, body: JSON.parse(String(init.body)) })
+      return undefined
+    })
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', credential)
+    const tokens = await service.updateAccountTokens('main', {
+      ids: ['11', '12'],
+      updateFields: ['name', 'routing_priority', 'group_ids'],
+      fields: { name: 'renamed', routingPriority: 'speed', groupIds: [2, 3] },
+    })
+    expect(puts).toHaveLength(1)
+    expect(puts[0]!.url).toBe('https://api.echoflowai.cc/api/token/batch')
+    expect(puts[0]!.body).toEqual({ ids: [11, 12], update_fields: ['name', 'routing_priority', 'group_ids'], name: 'renamed', routing_priority: 'speed', group_ids: [2, 3] })
+    expect(tokens).toBeArray()
+    await expect(service.updateAccountTokens('main', { ids: ['11'], updateFields: ['remain_quota'], fields: {} })).rejects.toMatchObject({ code: 'invalid_request' })
+    await expect(service.updateAccountTokens('main', { ids: ['11'], updateFields: ['name'], fields: { name: 'x'.repeat(31) } })).rejects.toMatchObject({ code: 'invalid_request' })
+    await expect(service.updateAccountTokens('main', { ids: ['11'], updateFields: ['routing_priority'], fields: { routingPriority: 'bogus' } })).rejects.toMatchObject({ code: 'invalid_request' })
+  })
+
+  test('lists groups and caches token usage with group_by=token', async () => {
+    let usageCalls = 0
+    stubWithTokens([], (url) => {
+      if (url.endsWith('/api/user/self/groups')) {
+        return Response.json({ success: true, group_ids: { default: 1, vip: 2 }, ratios: { default: 1, vip: 1.5 }, descriptions: { default: '标准' }, availability: { default: { status: 1 } }, data: { default: '默认分组', vip: '会员分组' } })
+      }
+      if (url.includes('/api/data/self')) {
+        usageCalls++
+        return Response.json({ success: true, data: [{ token_name: 'desk', quota: 100 }, { token_name: 'desk', quota: 50 }, { token_name: 'other', quota: 20 }] })
+      }
+      return undefined
+    })
+    const service = new EchoFlowApiService()
+    await service.setCredential('main', credential)
+    const groups = await service.listAccountGroups('main')
+    expect(groups.groups.map(g => g.name).sort()).toEqual(['default', 'vip'])
+    expect(groups.groups.find(g => g.name === 'default')).toMatchObject({ id: 1, ratio: 1 })
+    const u1 = await service.getAccountTokenUsage('main')
+    const u2 = await service.getAccountTokenUsage('main')
+    expect(u1.usage.desk).toBe(150)
+    expect(u2.usage).toEqual(u1.usage)
+    expect(usageCalls).toBe(1)
   })
 })

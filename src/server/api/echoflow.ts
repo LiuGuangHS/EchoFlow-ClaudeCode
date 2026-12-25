@@ -3,9 +3,13 @@ import { z } from 'zod'
 import { ECHOFLOW_BASE_URLS, echoFlowAccountService as service, EchoFlowApiError, maskKey, usableKey } from '../services/echoflowApiService.js'
 import { ProviderService, toPublicProvider } from '../services/providerService.js'
 import { EchoFlowMainFreeError, echoFlowMainFreeService } from '../services/echoFlowMainFreeService.js'
+import { echoFlowDesktopAuthService } from '../services/echoFlowDesktopAuthService.js'
 import { fetchProviderModels } from '../services/providerModelCatalog.js'
 import { ApiError, errorResponse } from '../middleware/errorHandler.js'
 import { ApiFormatSchema, CreateProviderSchema, TestProviderSchema, type CreateProviderInput } from '../types/provider.js'
+import { applyMainStationPricingFilter } from '../services/mainStationExtensions/pricing.js'
+import { applyMissingCapabilityLimits, fetchMainStationCapabilityMap } from '../services/mainStationExtensions/capabilities.js'
+import { MainStationContentClient } from '../services/mainStationContent/contentClient.js'
 
 const providerService = new ProviderService()
 const ECHOFLOW_PRESET_ID = 'echoflowai'
@@ -53,6 +57,7 @@ const EchoFlowModelsSchema = z.object({
   userId: userIdSchema.optional(),
   endpoint: z.enum(['main', 'dedicated']),
   tokenId: z.string().trim().min(1),
+  raw: z.boolean().optional(),
 })
 
 const EchoFlowTokenSchema = z.object({
@@ -64,6 +69,29 @@ const CreateEchoFlowTokenSchema = z.object({
   endpoint: z.enum(['main', 'dedicated']).default('main'),
   name: z.string().trim().min(1).max(64).optional(),
 })
+
+const BindTokenKeySchema = z.object({
+  endpoint: z.enum(['main', 'dedicated']).default('main'),
+  tokenId: z.string().trim().min(1).max(128),
+  key: z.string().trim().min(1).max(256),
+})
+
+const UpdateTokensSchema = z.object({
+  endpoint: z.literal('main').default('main'),
+  ids: z.array(z.string().trim().min(1)).min(1).max(100),
+  updateFields: z.array(z.string().trim().min(1)).min(1).max(4),
+  fields: z.object({
+    name: z.string().optional(),
+    groupIds: z.array(z.number().int().positive()).optional(),
+    routingPriority: z.string().optional(),
+    unlimitedQuota: z.boolean().optional(),
+  }),
+})
+
+const REMOTE_BLOCKED_ACTIONS = new Set([
+  'free-tier', 'account', 'accounts', 'balance', 'tokens', 'token-key', 'token',
+  'groups', 'token-usage', 'desktop-auth', 'desktop-auth-status', 'desktop-auth-start', 'desktop-auth-cancel',
+])
 
 const keyName = z.string().trim().min(1).max(64)
 const keyChange = z.discriminatedUnion('action', [
@@ -261,7 +289,7 @@ export async function handleEchoFlowApi(
   try {
     const action = segments[2]
 
-    if (context.remoteBrowser && (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || action === 'free-tier')) {
+    if (context.remoteBrowser && (['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) || REMOTE_BLOCKED_ACTIONS.has(action ?? ''))) {
       return Response.json({ error: 'desktop_only' }, { status: 403 })
     }
 
@@ -400,6 +428,60 @@ export async function handleEchoFlowApi(
       return Response.json({ account: await service.createAccountToken(input.endpoint, input.name) })
     }
 
+    if (action === 'bind-token-key' && req.method === 'POST') {
+      const input = BindTokenKeySchema.parse(await req.json())
+      const token = await service.bindAccountTokenKey(input.endpoint, input.tokenId, input.key)
+      const account = await service.getAccount(input.endpoint)
+      if (account && token.keyPreview) {
+        const full = await service.selectAccountToken(input.endpoint, token.id, account.userId).catch(() => null)
+        if (full?.key) await providerService.updateEchoFlowAccountTokenKey(input.endpoint, token.id, account.userId, full.key)
+      }
+      return Response.json({ token })
+    }
+
+    if (action === 'update-tokens' && req.method === 'PUT') {
+      const input = UpdateTokensSchema.parse(await req.json())
+      const tokens = await service.updateAccountTokens(input.endpoint, input)
+      return Response.json({ tokens })
+    }
+
+    if (action === 'groups' && req.method === 'GET') {
+      const endpoint = z.enum(['main', 'dedicated']).default('main').parse(_url.searchParams.get('endpoint') ?? 'main')
+      return Response.json(await service.listAccountGroups(endpoint), { headers: { 'Cache-Control': 'no-store' } })
+    }
+
+    if (action === 'token-usage' && req.method === 'GET') {
+      const params = _url.searchParams
+      const startRaw = params.get('startTimestamp')
+      const endRaw = params.get('endTimestamp')
+      const result = await service.getAccountTokenUsage('main', {
+        ...(startRaw !== null ? { startTimestamp: Number(startRaw) } : {}),
+        ...(endRaw !== null ? { endTimestamp: Number(endRaw) } : {}),
+      })
+      const account = await service.getAccount('main')
+      const tokenUsage: Record<string, number> = {}
+      for (const token of account?.tokens ?? []) {
+        if (token.name in result.usage) tokenUsage[token.id] = result.usage[token.name]!
+      }
+      return Response.json({ ...result, tokenUsage }, { headers: { 'Cache-Control': 'no-store' } })
+    }
+
+    if (action === 'desktop-auth-start' && req.method === 'POST') {
+      const result = await echoFlowDesktopAuthService.startDesktopAuth()
+      return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
+    }
+
+    if (action === 'desktop-auth-status' && req.method === 'GET') {
+      const attemptId = _url.searchParams.get('attemptId') ?? ''
+      if (!attemptId || attemptId.length > 128) return Response.json({ error: 'invalid_request' }, { status: 400 })
+      return Response.json(echoFlowDesktopAuthService.getDesktopAuthStatus(attemptId), { headers: { 'Cache-Control': 'no-store' } })
+    }
+
+    if (action === 'desktop-auth-cancel' && req.method === 'POST') {
+      const input = z.object({ attemptId: z.string().trim().min(1).max(128) }).parse(await req.json())
+      return Response.json(echoFlowDesktopAuthService.cancelDesktopAuth(input.attemptId), { headers: { 'Cache-Control': 'no-store' } })
+    }
+
     if (action === 'token' && req.method === 'POST') {
       const input = EchoFlowTokenSchema.parse(await req.json())
       const token = await service.selectAccountToken(input.endpoint, input.tokenId)
@@ -409,10 +491,20 @@ export async function handleEchoFlowApi(
     if (action === 'models' && req.method === 'POST') {
       const input = EchoFlowModelsSchema.parse(await req.json())
       const token = await service.selectAccountToken(input.endpoint, input.tokenId, input.userId)
-      return Response.json(await fetchProviderModels({
+      const result = await fetchProviderModels({
         baseUrl: ECHOFLOW_BASE_URLS[input.endpoint],
         apiKey: token.key,
-      }))
+      })
+      if (input.endpoint !== 'main') return Response.json(result)
+      const priced = await applyMainStationPricingFilter(result, ECHOFLOW_BASE_URLS.main, { enabled: !input.raw })
+      if (priced.ok) {
+        const capabilityMap = await fetchMainStationCapabilityMap(new MainStationContentClient(), { providerScope: 'echoflow' })
+          .catch(() => new Map())
+        if (capabilityMap.size > 0) {
+          priced.models = applyMissingCapabilityLimits(priced.models, capabilityMap)
+        }
+      }
+      return Response.json(priced)
     }
 
     if (action === 'test-provider' && req.method === 'POST') {
@@ -472,7 +564,7 @@ export async function handleEchoFlowApi(
     if (error instanceof EchoFlowApiError) {
       return Response.json(
         { error: error.code, ...(error.detail ? { detail: error.detail } : {}) },
-        { status: error.code === 'token_invalid' ? 400 : 502 },
+        { status: ['token_invalid', 'invalid_request', 'invalid_key_format', 'token_key_mismatch'].includes(error.code) ? 400 : 502 },
       )
     }
     return errorResponse(error)

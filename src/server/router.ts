@@ -22,6 +22,7 @@ import { handleProvidersApi } from './api/providers.js'
 import { handlePluginsApi } from './api/plugins.js'
 import { handleSkillsApi } from './api/skills.js'
 import { handleMarketApi } from './api/market.js'
+import { handleExpertMarketApi } from './api/expertMarket.js'
 import { handleComputerUseApi } from './api/computer-use.js'
 import { handleEchoFlowOAuthApi } from './api/echoflow-oauth.js'
 import { handleEchoFlowOpenAIOAuthApi } from './api/echoflow-openai-oauth.js'
@@ -33,6 +34,7 @@ import { handleHahaDeepSeekOAuthApi } from './api/haha-deepseek-oauth.js'
 import { handleEchoFlowApi } from './api/echoflow.js'
 import { handleEchoFlowSiHubOAuthApi } from './api/echoflowsihub-app-oauth.js'
 import { handleMcpApi } from './api/mcp.js'
+import { handleMainStationExtensionsApi } from './api/mainStationExtensions.js'
 import { handleDiagnosticsApi } from './api/diagnostics.js'
 import { handleDoctorApi } from './api/doctor.js'
 import { handleH5AccessApi } from './api/h5-access.js'
@@ -220,8 +222,14 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
     case 'market':
       return handleMarketApi(req, url, segments)
 
+    case 'expert-market':
+      return handleExpertMarketApi(req, url, segments, context)
+
     case 'mcp':
       return handleMcpApi(req, url, segments)
+
+    case 'main-station-ext':
+      return handleMainStationExtensionsApi(req, url, segments, context)
 
     case 'connectors':
       return (await import('./api/connectors.js')).handleConnectorsApi(req, url, segments)

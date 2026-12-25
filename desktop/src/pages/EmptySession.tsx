@@ -204,17 +204,22 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   const t = useTranslation()
   const leanModeEnabled = useSettingsStore((state) => state.leanModeEnabled)
   const [selectedAgentProfile, setAgentProfile] = useState<AgentProfile>('standard')
+  const launchAgentTypeRef = useRef<string | null>(null)
+  const [hasExpertLaunch, setHasExpertLaunch] = useState(false)
   const agentProfile = leanModeEnabled ? selectedAgentProfile : 'standard'
   useEffect(() => {
-    if (!leanModeEnabled) setAgentProfile('standard')
-  }, [leanModeEnabled])
-  const isLean = agentProfile === 'lean'
+    if (!leanModeEnabled || hasExpertLaunch) setAgentProfile('standard')
+  }, [leanModeEnabled, hasExpertLaunch])
+  const isLean = agentProfile === 'lean' && !hasExpertLaunch
   const mounted = useRef(true)
   useEffect(() => {
     mounted.current = true
     return () => { mounted.current = false }
   }, [])
+
   const [input, setInput] = useState('')
+  const pendingSceneDraft = useUIStore(state => state.pendingSceneDraft)
+  const consumedSceneNonceRef = useRef<string | null>(null)
   const [mentions, setMentions] = useState<ComposerMention[]>([])
   const [referenceDetail, setReferenceDetail] = useState<ComposerMention | null>(null)
   const [referenceOptionId, setReferenceOptionId] = useState<string | undefined>()
@@ -254,6 +259,13 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
   const [slashCommandsCwd, setSlashCommandsCwd] = useState<string | null>(null)
   const [agentSlashCommands, setAgentSlashCommands] = useState<SlashCommandOption[]>([])
   const composerRef = useRef<MentionComposerHandle>(null)
+  useEffect(() => {
+    if (!pendingSceneDraft || consumedSceneNonceRef.current === pendingSceneDraft.nonce) return
+    consumedSceneNonceRef.current = pendingSceneDraft.nonce
+    setInput(pendingSceneDraft.text)
+    useUIStore.getState().clearPendingSceneDraft(pendingSceneDraft.nonce)
+    composerRef.current?.focus()
+  }, [pendingSceneDraft])
   const materializingRef = useRef<{
     revision: number | undefined
     promise: Promise<{ sessionId: string, ownedDraft: boolean } | null>
@@ -354,6 +366,29 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       setMentions(pills)
     },
   })
+
+  const pendingExpertLaunch = useUIStore(state => state.pendingExpertLaunch)
+  useEffect(() => {
+    if (!pendingExpertLaunch) return
+    const { prompt, agentType } = pendingExpertLaunch
+    launchAgentTypeRef.current = agentType
+    setHasExpertLaunch(true)
+    setAgentProfile('standard')
+    setInput(prompt)
+    setMentions([])
+    setSlashMenuOpen(false)
+    composerRef.current?.replaceContent(prompt, [], 'end')
+    useUIStore.getState().clearExpertLaunch()
+  }, [pendingExpertLaunch])
+
+  useEffect(() => {
+    if (visible) return
+    launchAgentTypeRef.current = null
+    setHasExpertLaunch(false)
+  }, [visible])
+  useEffect(() => () => {
+    launchAgentTypeRef.current = null
+  }, [])
 
   useEffect(() => {
     if (visible) composerRef.current?.focus()
@@ -770,7 +805,15 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
       const sendAsTeam = capabilityMenu.agentTeamArmed
       if (serializedText || attachmentPayload.length > 0) {
         draftActions.remember(sessionId, text)
-        sendMessage(sessionId, sendAsTeam ? withAgentTeamRequest(serializedText) : serializedText, attachmentPayload, { displayContent: text })
+        const launchAgentType = launchAgentTypeRef.current
+        const outboundContent = launchAgentType
+          ? `/agent ${launchAgentType} ${serializedText}`
+          : sendAsTeam ? withAgentTeamRequest(serializedText) : serializedText
+        sendMessage(sessionId, outboundContent, attachmentPayload, { displayContent: text })
+        if (launchAgentType) {
+          launchAgentTypeRef.current = null
+          setHasExpertLaunch(false)
+        }
       }
       recordRecentSkills(mentions.flatMap(mention => mention.kind === 'skill' && mention.id ? [mention.id] : []))
       if (sendAsTeam) capabilityMenu.disarmAgentTeam()
@@ -878,6 +921,10 @@ export function EmptySession({ initialWorkDir = '', visible = true, draftRevisio
 
   const handleComposerChange = (value: string, nextMentions: ComposerMention[]) => {
     draftActions.edited()
+    if (launchAgentTypeRef.current && value.trim() === '') {
+      launchAgentTypeRef.current = null
+      setHasExpertLaunch(false)
+    }
     setInput(value)
     setMentions(nextMentions)
     const cursorPos = composerRef.current?.getSelectionOffsets().start ?? value.length
