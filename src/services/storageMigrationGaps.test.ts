@@ -211,7 +211,7 @@ describe('local recovery CLI argument handling', () => {
   test.each([['-v'], ['--version'], ['-V']])('%s prints the version and stops parsing', async flag => {
     const out = captureCli()
     await run([flag, '--print', 'ignored'], Readable.from([]))
-    expect(out.stdout).toBe('999.0.0-local (Claude Code local recovery)\n')
+    expect(out.stdout).toBe('999.0.0-local (EchoFlow AgentMates local recovery)\n')
     expect(out.requests).toEqual([])
   })
 
