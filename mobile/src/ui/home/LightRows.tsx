@@ -3,6 +3,7 @@ import { Pressable, View } from 'react-native'
 import { LinearGradient } from 'expo-linear-gradient'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Text } from '../Text'
+import { type } from '../palette'
 import { Icon, IconButton, Mono, StatusGlyph, useColors, type StatusKind } from '../kit'
 import { relativeLabel, type DashboardRow } from '../../core/dashboard'
 import { pendingWhileOffline } from './homeModel'
@@ -17,9 +18,6 @@ import {
   type RowState,
 } from './homeList'
 import { Elapsed, TimeLabel, useNow } from './parts'
-
-const floatShadow = (hair: string) =>
-  `0 1px 2px rgba(28,25,23,0.06), 0 4px 14px rgba(28,25,23,0.09), 0 0 0 1px ${hair}`
 
 const glyphOf: Record<RowState, StatusKind> = {
   waiting: 'attention',
@@ -44,44 +42,6 @@ function useTone() {
         : tone === 'run'
           ? colors.run
           : colors.ink3
-}
-
-/* ───────────── 顶部浮动按钮 ───────────── */
-
-/** 44pt 白色圆形浮动按钮。 */
-export function FloatButton({
-  label,
-  onPress,
-  disabled,
-  children,
-}: {
-  label: string
-  onPress(): void
-  disabled?: boolean
-  children: ReactNode
-}) {
-  const colors = useColors()
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        backgroundColor: colors.card,
-        boxShadow: floatShadow(colors.hair),
-        alignItems: 'center',
-        justifyContent: 'center',
-        opacity: disabled ? 0.4 : pressed ? 0.7 : 1,
-      })}
-    >
-      {children}
-    </Pressable>
-  )
 }
 
 /* ───────────── 范围药丸 ───────────── */
@@ -196,15 +156,14 @@ export function RecentRow({
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Text
           numberOfLines={1}
-          style={{ fontSize: 16, lineHeight: 23, fontWeight: state === 'review' ? '600' : '500', color: colors.ink }}
+          style={{ ...type.body, fontWeight: state === 'review' ? '600' : '500', color: colors.ink }}
         >
           {title(row)}
         </Text>
         <Sub
           numberOfLines={1}
           style={{
-            fontSize: line.mono ? 12.5 : 13,
-            lineHeight: 18,
+            ...type.meta,
             color: toneColor(line.tone),
           }}
         >
@@ -215,7 +174,7 @@ export function RecentRow({
         <View style={{ alignItems: 'flex-end', gap: 2 }}>
           {row.activity?.startedAt ? <Elapsed since={row.activity.startedAt} /> : null}
           {background ? (
-            <Text style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>后台 {background}</Text>
+            <Text style={{ ...type.caption, color: colors.ink3 }}>后台 {background}</Text>
           ) : null}
         </View>
       ) : (
@@ -267,10 +226,10 @@ export function OfflineRow({ row }: { row: DashboardRow }) {
         <StatusGlyph status={state === 'waiting' ? 'attention' : 'idle'} />
       </Lead>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text numberOfLines={1} style={{ fontSize: 16, lineHeight: 23, fontWeight: '500', color: colors.ink }}>
+        <Text numberOfLines={1} style={{ ...type.body, fontWeight: '500', color: colors.ink }}>
           {title(row)}
         </Text>
-        <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+        <Text numberOfLines={1} style={{ ...type.meta, color: colors.ink3 }}>
           {state === 'waiting' ? pendingWhileOffline(row.activity) : '断开时在运行 · 状态未知'}
         </Text>
       </View>

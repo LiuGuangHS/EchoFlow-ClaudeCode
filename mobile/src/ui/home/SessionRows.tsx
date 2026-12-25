@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { Pressable, View } from 'react-native'
 import { Text } from '../Text'
+import { type } from '../palette'
 import { StatusGlyph, Spinner, useColors, type StatusKind } from '../kit'
 import { relativeLabel, type DashboardRow } from '../../core/dashboard'
 import {
@@ -52,7 +53,7 @@ export function RunningRow({
           <View style={{ alignItems: 'flex-end', gap: 3 }}>
             {activity?.startedAt ? <Elapsed since={activity.startedAt} /> : null}
             {background ? (
-              <Text style={{ fontSize: 12, lineHeight: 18, color: colors.ink3 }}>
+              <Text style={{ ...type.caption, color: colors.ink3 }}>
                 后台 {background}
               </Text>
             ) : null}

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { Linking, Pressable, View } from 'react-native'
 import type { ProfileOverview, ProfileStats } from '../../core/profile'
 import { Button, EmptyState, InlineError, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { ProfileAvatar } from './ProfileAvatar'
 import { profileModel, subtitleLink, tokenAmount, tokenParts } from './profileModel'
@@ -23,10 +24,10 @@ export function ProfileContent({ overview, onRetry }: { overview: ProfileOvervie
                 setLinkError('')
                 void Linking.openURL(href).catch(() => setLinkError('暂时无法打开链接，请稍后重试。'))
               }} style={({ pressed }) => ({ paddingVertical: 4, opacity: pressed ? 0.6 : 1 })}>
-                <Text style={{ fontSize: 11, lineHeight: 17, color: colors.ink3 }}>{profile.subtitle}</Text>
+                <Text style={{ ...type.caption, color: colors.ink3 }}>{profile.subtitle}</Text>
               </Pressable>
-            ) : <Text style={{ fontSize: 12, lineHeight: 18, color: colors.ink3 }}>{profile.subtitle}</Text>
-          ) : !profile ? <Text style={{ fontSize: 12, lineHeight: 18, color: colors.ink3 }}>头像和昵称来自你的电脑</Text> : null}
+            ) : <Text style={{ ...type.caption, color: colors.ink3 }}>{profile.subtitle}</Text>
+          ) : !profile ? <Text style={{ ...type.caption, color: colors.ink3 }}>头像和昵称来自你的电脑</Text> : null}
         </View>
       </View>
       {overview.profileError ? <SyncNotice text={overview.profileError} onRetry={onRetry} /> : null}
@@ -41,7 +42,7 @@ function SyncNotice({ text, onRetry }: { text: string; onRetry?: () => void }) {
   const colors = useColors()
   return (
     <View style={{ padding: 12, gap: 6, borderRadius: 10, backgroundColor: colors.fill, marginBottom: 18 }}>
-      <Text accessibilityLiveRegion="polite" style={{ fontSize: 12, lineHeight: 18, color: colors.ink2 }}>{text}</Text>
+      <Text accessibilityLiveRegion="polite" style={{ ...type.caption, color: colors.ink2 }}>{text}</Text>
       {onRetry ? <Button title="重新同步" variant="plain" onPress={onRetry} style={{ alignSelf: 'flex-start', height: 36, paddingHorizontal: 0 }} /> : null}
     </View>
   )
@@ -61,11 +62,11 @@ function UsageOverview({ stats }: { stats: ProfileStats }) {
   return (
     <>
       <View style={{ paddingTop: 12, paddingBottom: 26 }}>
-        <Text style={{ color: colors.ink3, fontSize: 12, lineHeight: 18 }}>累计 Token</Text>
+        <Text style={{ color: colors.ink3, ...type.caption }}>累计 Token</Text>
         <Text selectable numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.55} accessibilityLabel={`累计 ${model.total.toLocaleString('zh-CN')} Token`} style={{ color: colors.ink, fontSize: 68, lineHeight: 80, fontWeight: '600', letterSpacing: -3, fontVariant: ['tabular-nums'], paddingTop: 2 }}>
           {total.amount}<Text style={{ fontSize: 30, fontWeight: '500', letterSpacing: 0, color: colors.brand }}> {total.unit}</Text>
         </Text>
-        <Text style={{ color: colors.ink3, fontSize: 12, lineHeight: 18, marginTop: 4 }}>{stats.activeDays} 个活跃日<Text style={{ color: colors.chevron }}>  /  </Text>{stats.totalSessions} 次会话</Text>
+        <Text style={{ color: colors.ink3, ...type.caption, marginTop: 4 }}>{stats.activeDays} 个活跃日<Text style={{ color: colors.chevron }}>  /  </Text>{stats.totalSessions} 次会话</Text>
       </View>
       {!hasUsage ? <EmptyState icon="activity" title="还没有使用记录" detail="在电脑上开始一个任务后，这里会展示你的用量和活跃记录。" /> : (
         <>
@@ -102,7 +103,7 @@ function UsageOverview({ stats }: { stats: ProfileStats }) {
             {model.models.length ? model.models.map((item) => (
               <View key={item.id} style={{ paddingVertical: 10, gap: 8 }}>
                 <View style={{ flexDirection: 'row', gap: 12, alignItems: 'baseline' }}>
-                  <Text style={{ flex: 1, minWidth: 0, color: colors.ink2, fontSize: 12, lineHeight: 18 }}>{item.id}</Text>
+                  <Text style={{ flex: 1, minWidth: 0, color: colors.ink2, ...type.caption }}>{item.id}</Text>
                   <Text style={{ color: colors.ink3, fontSize: 12, fontVariant: ['tabular-nums'] }}>{tokenAmount(item.total)}</Text>
                 </View>
                 <View style={{ height: 3, backgroundColor: colors.fill, borderRadius: 2, overflow: 'hidden' }}>

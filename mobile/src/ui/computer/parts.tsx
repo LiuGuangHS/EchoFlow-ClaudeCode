@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { Pressable, View, type ViewStyle } from 'react-native'
 import Svg, { Path } from 'react-native-svg'
 import { Text } from '../Text'
+import { type } from '../palette'
 import { Callout, Icon, Mono, useColors, type IconName } from '../kit'
 
 /**
@@ -54,12 +55,12 @@ export function SettingRow({
       <View style={grow ? { flex: 1, minWidth: 0, gap: 2 } : { flexShrink: 0, gap: 2 }}>
         <Text
           numberOfLines={1}
-          style={{ fontSize: 16, lineHeight: 21, color: destructive ? colors.err : colors.ink }}
+          style={{ ...type.body, color: destructive ? colors.err : colors.ink }}
         >
           {title}
         </Text>
         {subtitle ? (
-          <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+          <Text numberOfLines={2} style={{ ...type.meta, color: colors.ink3 }}>
             {subtitle}
           </Text>
         ) : null}
@@ -174,7 +175,7 @@ export function ModelOption({
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Text
           numberOfLines={1}
-          style={{ fontSize: 16, lineHeight: 21, fontWeight: selected ? '600' : '400', color: colors.ink }}
+          style={{ ...type.body, fontWeight: selected ? '600' : '400', color: colors.ink }}
         >
           {title}
         </Text>
@@ -182,7 +183,7 @@ export function ModelOption({
           <Detail
             numberOfLines={1}
             ellipsizeMode={mono ? 'middle' : 'tail'}
-            style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}
+            style={{ ...type.caption, color: colors.ink3 }}
           >
             {detail}
           </Detail>
@@ -207,7 +208,7 @@ export function ErrorCallout({
   return (
     <Callout tone="error" style={style}>
       <View style={{ gap: 6 }}>
-        <Text selectable style={{ fontSize: 13, lineHeight: 19, color: colors.err }}>
+        <Text selectable style={{ ...type.meta, color: colors.err }}>
           {text}
         </Text>
         {onRetry ? (
@@ -217,7 +218,7 @@ export function ErrorCallout({
             onPress={onRetry}
             style={({ pressed }) => ({ alignSelf: 'flex-start', opacity: pressed ? 0.5 : 1 })}
           >
-            <Text style={{ fontSize: 13, lineHeight: 19, fontWeight: '600', color: colors.err }}>
+            <Text style={{ ...type.section, color: colors.err }}>
               重新读取
             </Text>
           </Pressable>

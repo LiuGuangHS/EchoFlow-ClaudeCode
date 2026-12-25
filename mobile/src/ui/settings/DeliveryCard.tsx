@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Pressable, View } from 'react-native'
 import Svg, { Circle, Path } from 'react-native-svg'
 import { Button, Group, Icon, InlineError, Separator, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import type { Delivery, RowTone } from './deliveryModel'
 
@@ -57,10 +58,10 @@ export function DeliveryCard({
           <BellGlyph off={blocked} color={tint} />
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-          <Text style={{ fontSize: 16, lineHeight: 21, fontWeight: '500', color: colors.ink }}>
+          <Text style={{ ...type.body, fontWeight: '500', color: colors.ink }}>
             通知
           </Text>
-          <Text style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+          <Text style={{ ...type.meta, color: colors.ink3 }}>
             {delivery.title}
           </Text>
         </View>
@@ -70,7 +71,7 @@ export function DeliveryCard({
         <>
           <Separator />
           <View style={{ padding: 14, gap: 12 }}>
-            <Text style={{ fontSize: 13, lineHeight: 19, color: colors.ink3 }}>
+            <Text style={{ ...type.meta, color: colors.ink3 }}>
               {delivery.subtitle}
             </Text>
             <View>
@@ -87,8 +88,7 @@ export function DeliveryCard({
                     <Text style={{ flex: 1, fontSize: 14, color: colors.ink }}>{row.label}</Text>
                     <Text
                       style={{
-                        fontSize: 13,
-                        lineHeight: 18,
+                        ...type.meta,
                         color: row.tone === 'bad' || row.tone === 'warn' ? color : colors.ink3,
                         flexShrink: 1,
                         maxWidth: '55%',
@@ -102,7 +102,7 @@ export function DeliveryCard({
               })}
             </View>
             {delivery.actions.some((action) => action.kind === 'test') && (
-              <Text style={{ fontSize: 13, lineHeight: 19, color: colors.ink3 }}>
+              <Text style={{ ...type.meta, color: colors.ink3 }}>
                 发送一条通知，检查手机能否收到提醒。
               </Text>
             )}
@@ -138,7 +138,7 @@ export function DeliveryCard({
             {error ? (
               <InlineError text={error} />
             ) : note ? (
-              <Text accessibilityLiveRegion="polite" style={{ fontSize: 13, lineHeight: 20, color: colors.ink2 }}>
+              <Text accessibilityLiveRegion="polite" style={{ ...type.meta, color: colors.ink2 }}>
                 {note}
               </Text>
             ) : null}

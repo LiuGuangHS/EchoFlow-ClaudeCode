@@ -8,6 +8,7 @@ import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import * as Clipboard from 'expo-clipboard'
 import { getRandomValues } from 'expo-crypto'
 import { Text } from '../../ui/Text'
+import { type } from '../../ui/palette'
 import { useApp, useConnection } from '../../state/AppContext'
 import { isH5, reconnectH5 } from '../../state/h5'
 import { useDashboard } from '../../state/DashboardContext'
@@ -1311,8 +1312,7 @@ function ChatSession({
             selectable
             style={{
               flex: 1,
-              fontSize: 13,
-              lineHeight: 19,
+              ...type.meta,
               color: connectionProblem.tone === 'error' ? colors.err : colors.attnInk,
             }}
           >
@@ -1645,10 +1645,10 @@ function ChatSession({
             ListEmptyComponent={
               ready ? (
                 <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32, gap: 8 }}>
-                  <Text style={{ fontSize: 16, lineHeight: 22, fontWeight: '600', color: colors.ink, textAlign: 'center' }}>
+                  <Text style={{ ...type.headline, color: colors.ink, textAlign: 'center' }}>
                     从这里开始
                   </Text>
-                  <Text style={{ fontSize: 14, lineHeight: 21, color: colors.ink3, textAlign: 'center' }}>
+                  <Text style={{ ...type.sub, color: colors.ink3, textAlign: 'center' }}>
                     {`说说你想做什么，任务会在 ${host?.name ?? '电脑'} 上执行。下面可以换模型和权限模式。`}
                   </Text>
                 </View>
@@ -1670,7 +1670,7 @@ function ChatSession({
                       操作电脑需要在电脑上确认
                     </Text>
                     {request.request.reason ? (
-                      <Text style={{ fontSize: 14, lineHeight: 20, color: colors.ink2 }}>
+                      <Text style={{ ...type.sub, color: colors.ink2 }}>
                         {request.request.reason}
                       </Text>
                     ) : null}

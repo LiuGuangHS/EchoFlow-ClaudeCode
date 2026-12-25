@@ -2,7 +2,7 @@ import { View } from 'react-native'
 import { Text } from '../Text'
 import { Mono, Spinner, useColors } from '../kit'
 import { Logo } from '../Logo'
-import { dark } from '../palette'
+import { dark, type } from '../palette'
 import { PRODUCT_NAME } from '../../config/productIdentity.generated'
 
 /**
@@ -65,13 +65,13 @@ export function LockPreview({ hostName }: { hostName: string }) {
         </View>
         <Text
           numberOfLines={1}
-          style={{ color: dark.ink, fontSize: 15, lineHeight: 20, fontWeight: '600' }}
+          style={{ color: dark.ink, ...type.callout, fontWeight: '600' }}
         >
           {hostName} 想运行命令
         </Text>
         <Mono
           numberOfLines={1}
-          style={{ color: dark.ink2, fontSize: 12.5, lineHeight: 18 }}
+          style={{ color: dark.ink2, ...type.meta }}
         >
           $ bun test src/core/sessionTransport.test.ts
         </Mono>

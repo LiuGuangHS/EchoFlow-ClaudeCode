@@ -7,7 +7,7 @@ import { useApp, useConnection } from '../state/AppContext'
 import { useDashboard } from '../state/DashboardContext'
 import { isH5, reconnectH5 } from '../state/h5'
 import { groupDashboard, type DashboardRow } from '../core/dashboard'
-import { EmptyState, Icon, InlineError, Loading, ScreenView, useColors } from '../ui/kit'
+import { EmptyState, FloatingButton, Icon, InlineError, Loading, ScreenView, useColors } from '../ui/kit'
 import { Logo } from '../ui/Logo'
 import { canStartTask, hostLink, projectsOf } from '../ui/home/homeModel'
 import {
@@ -26,7 +26,6 @@ import { useHostCardInfo } from '../ui/home/useHostCardInfo'
 import { Welcome } from '../ui/home/Welcome'
 import {
   FilterPills,
-  FloatButton,
   FloatingComposer,
   MoreSessions,
   OfflineRow,
@@ -164,16 +163,17 @@ export default function Home() {
               {PRODUCT_NAME}
             </Text>
           </View>
-          <FloatButton
+          <FloatingButton
+            hitSlop={0}
             label="搜索任务或项目"
             disabled={!host || disconnected}
             onPress={() => setSearching(true)}
           >
             <Icon name="search" size={20} color={colors.ink} strokeWidth={2} />
-          </FloatButton>
-          <FloatButton label="设置" onPress={() => router.push('/settings')}>
+          </FloatingButton>
+          <FloatingButton hitSlop={0} label="设置" onPress={() => router.push('/settings')}>
             <Icon name="settings" size={21} color={colors.ink} strokeWidth={1.9} />
-          </FloatButton>
+          </FloatingButton>
         </View>
         <ScrollView
           keyboardShouldPersistTaps="handled"

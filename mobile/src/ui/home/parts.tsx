@@ -1,7 +1,8 @@
 import React, { Fragment, useEffect, useState } from 'react'
 import { Pressable, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native'
 import { Text } from '../Text'
-import { Dot, Mono, useColors } from '../kit'
+import { radius, type } from '../palette'
+import { Dot, Group, Mono, useColors } from '../kit'
 import { elapsedLabel } from '../../core/dashboard'
 import { highlightParts, type StatusTone } from './homeModel'
 
@@ -54,7 +55,7 @@ export function RowGroup({
   const colors = useColors()
   const items = React.Children.toArray(children).filter(Boolean)
   return (
-    <View style={[{ backgroundColor: colors.card, borderRadius: 18, overflow: 'hidden' }, style]}>
+    <Group style={[{ borderRadius: radius.card }, style]}>
       {items.map((child, index) => (
         <Fragment key={index}>
           {index > 0 && (
@@ -63,7 +64,7 @@ export function RowGroup({
           {child}
         </Fragment>
       ))}
-    </View>
+    </Group>
   )
 }
 
@@ -99,18 +100,14 @@ export function TaskRow({
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
         <Text
           numberOfLines={1}
-          style={{ fontSize: 16, lineHeight: 22, fontWeight: titleWeight, color: colors.ink }}
+          style={{ ...type.headline, fontWeight: titleWeight, color: colors.ink }}
         >
           {title}
         </Text>
         {subtitle ? (
           <Sub
             numberOfLines={1}
-            style={
-              subtitleMono
-                ? { fontSize: 12.5, lineHeight: 18, color: subtitleColor ?? colors.ink3 }
-                : { fontSize: 13, lineHeight: 18, color: subtitleColor ?? colors.ink3 }
-            }
+            style={{ ...type.meta, color: subtitleColor ?? colors.ink3 }}
           >
             {subtitle}
           </Sub>
@@ -143,9 +140,9 @@ export function TaskRow({
 export function TimeLabel({ text, unread }: { text: string; unread?: boolean }) {
   const colors = useColors()
   return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: 23 }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, height: type.body.lineHeight }}>
       {unread ? <Dot color={colors.run} size={8} /> : null}
-      <Text style={{ fontSize: 13, lineHeight: 23, color: colors.ink3 }}>{text}</Text>
+      <Text style={{ ...type.meta, lineHeight: type.body.lineHeight, color: colors.ink3 }}>{text}</Text>
     </View>
   )
 }
@@ -155,7 +152,7 @@ export function Elapsed({ since, style }: { since: number; style?: StyleProp<Tex
   const colors = useColors()
   const now = useNow(1000)
   return (
-    <Mono style={[{ fontSize: 13, lineHeight: 23, color: colors.ink2 }, style]}>
+    <Mono style={[{ ...type.meta, lineHeight: type.body.lineHeight, color: colors.ink2 }, style]}>
       {elapsedLabel(since, now)}
     </Mono>
   )

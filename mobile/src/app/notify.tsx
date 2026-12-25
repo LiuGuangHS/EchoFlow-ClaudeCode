@@ -12,6 +12,7 @@ import {
 } from '../state/notifyPromptGate'
 import { LockPreview } from '../ui/onboarding/LockPreview'
 import { Text } from '../ui/Text'
+import { type } from '../ui/palette'
 import { Button, Icon, ScreenView, goBack, useColors } from '../ui/kit'
 import { isH5 } from '../state/h5'
 
@@ -93,8 +94,7 @@ function NotifyPrime() {
           style={{
             marginTop: 10,
             color: colors.ink2,
-            fontSize: 15,
-            lineHeight: 23,
+            ...type.callout,
           }}
         >
           命令要你批准、计划等你确认、任务做完或出错，都会推到锁屏。哪几类要提醒，之后在设置里随时改。
@@ -114,8 +114,7 @@ function NotifyPrime() {
           style={{
             paddingBottom: 14,
             color: colors.ink3,
-            fontSize: 13,
-            lineHeight: 19,
+            ...type.meta,
             textAlign: 'center',
           }}
         >

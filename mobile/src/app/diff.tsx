@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Pressable, View } from 'react-native'
+import { View } from 'react-native'
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router'
 import * as Clipboard from 'expo-clipboard'
 import { Text } from '../ui/Text'
@@ -22,7 +22,6 @@ import {
   BottomBar,
   Callout,
   DiffView,
-  Icon,
   IconButton,
   InlineError,
   Loading,
@@ -299,22 +298,14 @@ function StepButton({
   const colors = useColors()
   const disabled = !target
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
+    <IconButton
+      icon={icon}
+      label={label}
       disabled={disabled}
-      hitSlop={4}
       onPress={() => onPress(target)}
-      style={({ pressed }) => ({
-        width: 44,
-        height: 44,
-        alignItems: 'center',
-        justifyContent: 'center',
-        opacity: pressed ? 0.5 : 1,
-      })}
-    >
-      <Icon name={icon} size={22} color={disabled ? colors.chevron : colors.ink} strokeWidth={2.2} />
-    </Pressable>
+      color={disabled ? colors.chevron : colors.ink}
+      strokeWidth={2.2}
+      style={disabled ? { opacity: 1 } : undefined}
+    />
   )
 }

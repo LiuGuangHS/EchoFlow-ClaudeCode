@@ -2,6 +2,7 @@ import React from 'react'
 import { Pressable, View } from 'react-native'
 import Svg, { Path } from 'react-native-svg'
 import { Text } from '../Text'
+import { type } from '../palette'
 import {
   Chevron,
   DiffStat,
@@ -56,12 +57,12 @@ export function FileChangeRow({
       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
         <Mono
           numberOfLines={1}
-          style={{ fontSize: 14, lineHeight: 19, fontWeight: '500', color: colors.ink }}
+          style={{ ...type.sub, fontWeight: '500', color: colors.ink }}
         >
           {name}
         </Mono>
         {dir || detail ? (
-          <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>
+          <Text numberOfLines={1} style={{ ...type.caption, color: colors.ink3 }}>
             {dir ? <Mono style={{ fontSize: 12, color: colors.ink3 }}>{dir}</Mono> : null}
             {dir && detail ? ' · ' : null}
             {detail}
@@ -171,7 +172,7 @@ export function ReaderScreen({
 export function SubtitleLine({ children }: React.PropsWithChildren) {
   const colors = useColors()
   return (
-    <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>
+    <Text numberOfLines={1} style={{ ...type.caption, color: colors.ink3 }}>
       {children}
     </Text>
   )

@@ -7,14 +7,14 @@ test('home shows visible checkouts once, opens revision-bound PR checks and drop
     mock.module('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }))
     mock.module('./src/ui/kit', () => ({
       ScreenView: 'ScreenView', EmptyState: 'EmptyState', InlineError: 'InlineError', Loading: 'Loading', useColors: () => ({}),
-      Sheet: 'Sheet', TextButton: 'TextButton', Card: 'Card', Mono: 'Mono', Icon: 'Icon', Spinner: 'Spinner', Callout: 'Callout',
+      Sheet: 'Sheet', FloatingButton: 'FloatingButton', TextButton: 'TextButton', Card: 'Card', Mono: 'Mono', Icon: 'Icon', Spinner: 'Spinner', Callout: 'Callout',
     }))
     stub('./src/ui/Logo', 'Logo')
     stub('./src/ui/home/HomeSearch', 'HomeSearch')
     stub('./src/ui/home/ComputerCard', 'ComputerCard')
     stub('./src/ui/home/Welcome', 'Welcome')
     stub('./src/ui/home/LightRows', 'RecentRow', 'SectionTitle', 'ProjectHeader', 'ProjectSessionRow',
-      'FilterPills', 'FloatButton', 'FloatingComposer', 'MoreSessions', 'OfflineRow')
+      'FilterPills', 'FloatingComposer', 'MoreSessions', 'OfflineRow')
     mock.module('./src/ui/home/useBackgroundCounts', () => ({ useBackgroundCounts: () => ({}) }))
     mock.module('./src/ui/home/useHostCardInfo', () => ({ useHostCardInfo: () => ({}) }))
     mock.module('./src/state/h5', () => ({ isH5: false, reconnectH5() {} }))

@@ -3,7 +3,8 @@ import { ScrollView, View } from 'react-native'
 import Svg, { Path, Rect } from 'react-native-svg'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Text } from '../Text'
-import { Button, InlineError, useColors } from '../kit'
+import { type } from '../palette'
+import { Button, Group, InlineError, useColors } from '../kit'
 import { Logo } from '../Logo'
 import { PRODUCT_NAME } from '../../config/productIdentity.generated'
 
@@ -46,15 +47,13 @@ export function Welcome({
       >
         {PRODUCT_NAME}
       </Text>
-      <Text style={{ marginTop: 8, fontSize: 16, lineHeight: 24, color: colors.ink2 }}>
+      <Text style={{ marginTop: 8, ...type.body, color: colors.ink2 }}>
         电脑上的任务在跑，你在手机上看着、拍板。
       </Text>
 
       <SettingsSketch />
 
-      <View
-        style={{ marginTop: 14, backgroundColor: colors.card, borderRadius: 16, overflow: 'hidden' }}
-      >
+      <Group style={{ marginTop: 14 }}>
         {steps.map((step, index) => (
           <Fragment key={step.title}>
             {index > 0 ? <View style={{ height: 1, backgroundColor: colors.hair }} /> : null}
@@ -85,15 +84,15 @@ export function Welcome({
                 </Text>
               </View>
               <View style={{ flex: 1, gap: 2 }}>
-                <Text style={{ fontSize: 15, lineHeight: 24, color: colors.ink }}>{step.title}</Text>
+                <Text style={{ ...type.callout, color: colors.ink }}>{step.title}</Text>
                 {step.hint ? (
-                  <Text style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>{step.hint}</Text>
+                  <Text style={{ ...type.meta, color: colors.ink3 }}>{step.hint}</Text>
                 ) : null}
               </View>
             </View>
           </Fragment>
         ))}
-      </View>
+      </Group>
 
       <View style={{ flex: 1, minHeight: 24 }} />
       <Button title="扫码连接" icon="scan" size="lg" onPress={onScan} />

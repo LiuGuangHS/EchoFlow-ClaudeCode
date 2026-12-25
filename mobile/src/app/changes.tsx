@@ -77,21 +77,21 @@ function TurnCard({
     >
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
         <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 8 }}>
-          <Text style={{ fontSize: 16, lineHeight: 21, fontWeight: '600', color: colors.ink }}>
+          <Text style={{ ...type.headline, color: colors.ink }}>
             第 {turnNumber(checkpoint)} 轮
           </Text>
           {time ? <Text style={{ fontSize: 13, color: colors.ink3 }}>{time}</Text> : null}
         </View>
         {prompt ? (
           <View style={{ flexDirection: 'row' }}>
-            <Text style={{ fontSize: 14, lineHeight: 18, color: colors.ink2 }}>「</Text>
+            <Text style={{ ...type.sub, color: colors.ink2 }}>「</Text>
             <Text
               numberOfLines={1}
-              style={{ flexShrink: 1, fontSize: 14, lineHeight: 18, color: colors.ink2 }}
+              style={{ flexShrink: 1, ...type.sub, color: colors.ink2 }}
             >
               {prompt}
             </Text>
-            <Text style={{ fontSize: 14, lineHeight: 18, color: colors.ink2 }}>」</Text>
+            <Text style={{ ...type.sub, color: colors.ink2 }}>」</Text>
           </View>
         ) : null}
       </View>

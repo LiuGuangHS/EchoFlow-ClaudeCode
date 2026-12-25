@@ -7,6 +7,7 @@ import { loadProfileOverview } from '../core/profile'
 import { useFocusedResource } from '../core/useFocusedResource'
 import type { ApiClient } from '../core/client'
 import { Button, EmptyState, FloatingButton, InlineError, Loading, NavBar, ScreenView, useColors } from '../ui/kit'
+import { type } from '../ui/palette'
 import { Text } from '../ui/Text'
 import { ProfileContent, ProfileSkeleton } from '../ui/profile/ProfileContent'
 
@@ -42,8 +43,8 @@ function ProfileBody({ client, hostName }: { client: ApiClient; hostName: string
         <>
           <ProfileContent overview={value} onRetry={() => void resource.refresh()} />
           <View style={{ borderTopWidth: 1, borderTopColor: colors.hair, paddingTop: 16, marginTop: 26, gap: 6 }}>
-            <Text style={{ color: colors.ink3, fontSize: 11, lineHeight: 17 }}>来自 {hostName} · 包含缓存读取</Text>
-            {value.profile ? <Text style={{ color: colors.ink3, fontSize: 11, lineHeight: 17 }}>头像和昵称在电脑端「个人主页」中编辑。</Text> : null}
+            <Text style={{ color: colors.ink3, ...type.caption }}>来自 {hostName} · 包含缓存读取</Text>
+            {value.profile ? <Text style={{ color: colors.ink3, ...type.caption }}>头像和昵称在电脑端「个人主页」中编辑。</Text> : null}
           </View>
         </>
       ) : <InlineError text={resource.error} />}

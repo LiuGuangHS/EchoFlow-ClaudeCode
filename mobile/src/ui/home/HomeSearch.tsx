@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Pressable, ScrollView, View } from 'react-native'
 import { Text } from '../Text'
+import { type } from '../palette'
 import { KeyboardViewport } from '../KeyboardViewport'
 import { EmptyState, SearchField, TextButton, useColors } from '../kit'
 import type { DashboardRow } from '../../core/dashboard'
@@ -97,7 +98,7 @@ export function HomeSearch({
             <>
               <Text
                 accessibilityLiveRegion="polite"
-                style={{ paddingVertical: 8, paddingHorizontal: 4, fontSize: 13, lineHeight: 18, color: colors.ink3 }}
+                style={{ paddingVertical: 8, paddingHorizontal: 4, ...type.meta, color: colors.ink3 }}
               >
                 在{scope ? ` ${scope} ` : '全部项目'}中找到 {results.length} 个任务
               </Text>

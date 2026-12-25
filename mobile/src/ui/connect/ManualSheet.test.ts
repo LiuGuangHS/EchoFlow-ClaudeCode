@@ -21,7 +21,7 @@ test('scanner connection form retains native parent boundaries as fields and key
     mock.module(${JSON.stringify(import.meta.resolve('react-native-safe-area-context'))}, () => ({ useSafeAreaInsets: () => ({ bottom: 34 }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => ({
       Button: 'Button', FieldRow: 'FieldRow', Footnote: 'Footnote', Group: 'Group',
-      Icon: 'Icon', InlineError: 'InlineError', Segmented: 'Segmented', Separator: 'Separator',
+      IconButton: 'IconButton', TextButton: 'TextButton', InlineError: 'InlineError', Segmented: 'Segmented', Separator: 'Separator',
       Sheet: 'Sheet', Spinner: 'Spinner', useColors: () => ({}),
     }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))

@@ -2,10 +2,12 @@ import { useState } from 'react'
 import { Alert, Pressable, ScrollView, View } from 'react-native'
 import { router, useLocalSearchParams } from 'expo-router'
 import { Text } from '../ui/Text'
+import { radius, type } from '../ui/palette'
 import { useApp, useConnection } from '../state/AppContext'
 import { isH5 } from '../state/h5'
 import type { Host, PermissionMode } from '../core/types'
 import {
+  DangerRowButton,
   EmptyState,
   Footnote,
   Group,
@@ -139,7 +141,7 @@ function ComputerBody({ host }: { host: Host }) {
             </Text>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
               <StatusDot tone={status.tone} size={6} />
-              <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+              <Text numberOfLines={1} style={{ flexShrink: 1, ...type.meta, color: colors.ink3 }}>
                 {status.text}
               </Text>
             </View>
@@ -255,7 +257,7 @@ function ComputerBody({ host }: { host: Host }) {
             <View style={{ marginTop: 1 }}>
               <Glyph name="monitor" color={colors.ink2} />
             </View>
-            <Text style={{ flex: 1, fontSize: 14, lineHeight: 21, color: colors.ink2 }}>
+            <Text style={{ flex: 1, ...type.sub, color: colors.ink2 }}>
               {desktopOnlyText}
             </Text>
           </View>
@@ -263,23 +265,13 @@ function ComputerBody({ host }: { host: Host }) {
 
         {isH5 ? null : (
           <>
-            <Group style={{ marginTop: 28 }}>
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel={`从这台手机移除 ${host.name}`}
-                disabled={removing}
-                onPress={removeHost}
-                style={({ pressed }) => ({
-                  minHeight: 52,
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  backgroundColor: pressed ? colors.fill : 'transparent',
-                  opacity: removing ? 0.45 : 1,
-                })}
-              >
-                <Text style={{ fontSize: 16, color: colors.err }}>从这台手机移除</Text>
-              </Pressable>
-            </Group>
+            <DangerRowButton
+              title="从这台手机移除"
+              accessibilityLabel={`从这台手机移除 ${host.name}`}
+              disabled={removing}
+              onPress={removeHost}
+              style={{ marginTop: 28, minHeight: 52, borderRadius: radius.group }}
+            />
             <InlineError text={removeError} style={{ marginTop: 8 }} />
             <Footnote>只删掉手机上的连接，电脑上的会话都还在。</Footnote>
           </>

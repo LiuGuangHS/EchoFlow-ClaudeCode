@@ -13,8 +13,10 @@ import {
   SectionHeader,
   Separator,
   Switch,
+  TextButton,
   useColors,
 } from '../ui/kit'
+import { type } from '../ui/palette'
 import { LockScreenPreview } from '../ui/liveActivity/LockScreenPreview'
 import { Text } from '../ui/Text'
 import { errorText } from '../ui/theme'
@@ -100,10 +102,10 @@ function LiveActivitySettings() {
                       <RadioMark selected={selected} />
                     </View>
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text style={{ fontSize: 16, lineHeight: 21, fontWeight: '600', color: colors.ink }}>
+                      <Text style={{ ...type.headline, color: colors.ink }}>
                         {mode.title}
                       </Text>
-                      <Text style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+                      <Text style={{ ...type.meta, color: colors.ink3 }}>
                         {mode.detail}
                       </Text>
                     </View>
@@ -127,8 +129,8 @@ function LiveActivitySettings() {
             }}
           >
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ fontSize: 16, lineHeight: 21, color: colors.ink }}>锁屏上显示命令</Text>
-              <Text style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+              <Text style={{ ...type.body, color: colors.ink }}>锁屏上显示命令</Text>
+              <Text style={{ ...type.meta, color: colors.ink3 }}>
                 关掉后只写「想运行命令」，不露出命令和路径
               </Text>
             </View>
@@ -142,21 +144,14 @@ function LiveActivitySettings() {
         <InlineError text={error} style={{ marginTop: 12 }} />
 
         <Footnote>{`想完全关掉实时活动，去系统设置 › ${PRODUCT_NAME} › 实时活动。`}</Footnote>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="打开系统设置"
-          hitSlop={8}
+        <TextButton
+          title="打开系统设置"
+          strong
+          color={colors.ink2}
+          fontSize={type.sub.fontSize}
           onPress={() => void Linking.openSettings().catch(() => {})}
-          style={({ pressed }) => ({
-            alignSelf: 'flex-start',
-            height: 36,
-            marginLeft: 4,
-            justifyContent: 'center',
-            opacity: pressed ? 0.5 : 1,
-          })}
-        >
-          <Text style={{ fontSize: 14, fontWeight: '600', color: colors.ink2 }}>打开系统设置</Text>
-        </Pressable>
+          style={{ alignSelf: 'flex-start', height: 36, marginLeft: 4 }}
+        />
         <Footnote style={{ paddingTop: 12 }}>
           电脑通过系统推送更新锁屏时同样遵守这两项设置；电脑端版本较旧时，只对手机在前台生成的内容生效。
         </Footnote>

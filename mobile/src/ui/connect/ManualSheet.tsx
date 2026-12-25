@@ -1,18 +1,20 @@
-import { Pressable, View, useWindowDimensions } from 'react-native'
+import { View, useWindowDimensions } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import {
   Button,
   FieldRow,
   Footnote,
   Group,
-  Icon,
+  IconButton,
   InlineError,
   Segmented,
   Separator,
   Sheet,
   Spinner,
+  TextButton,
   useColors,
 } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import {
   addressPlaceholder,
@@ -88,29 +90,23 @@ export function ManualSheet({
       left={
         <Text
           accessibilityRole="header"
-          style={{ fontSize: 20, lineHeight: 26, fontWeight: '600', color: colors.ink, paddingLeft: 4 }}
+          style={{ ...type.title, color: colors.ink, paddingLeft: 4 }}
         >
           手动连接
         </Text>
       }
       right={
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="关闭"
+        <IconButton
+          label="关闭"
+          icon="x"
+          size={32}
+          iconSize={14}
+          color={colors.ink2}
+          strokeWidth={3}
           hitSlop={8}
+          filled
           onPress={onClose}
-          style={({ pressed }) => ({
-            width: 32,
-            height: 32,
-            borderRadius: 16,
-            backgroundColor: colors.fill,
-            alignItems: 'center',
-            justifyContent: 'center',
-            opacity: pressed ? 0.6 : 1,
-          })}
-        >
-          <Icon name="x" size={14} color={colors.ink2} strokeWidth={3} />
-        </Pressable>
+        />
       }
       footer={
         <View style={{ gap: 8 }}>
@@ -185,22 +181,16 @@ export function ManualSheet({
                 returnKeyType="go"
                 onSubmitEditing={onConnect}
                 trailing={
-                  <Pressable
-                    accessibilityRole="button"
+                  <TextButton
+                    title="粘贴"
                     accessibilityLabel="粘贴访问令牌"
                     disabled={busy}
                     onPress={onPasteToken}
-                    style={({ pressed }) => ({
-                      height: 32,
-                      paddingHorizontal: 10,
-                      borderRadius: 8,
-                      backgroundColor: colors.fill,
-                      justifyContent: 'center',
-                      opacity: busy ? 0.45 : pressed ? 0.6 : 1,
-                    })}
-                  >
-                    <Text style={{ fontSize: 13, color: colors.ink }}>粘贴</Text>
-                  </Pressable>
+                    fontSize={type.meta.fontSize}
+                    color={colors.ink}
+                    hitSlop={0}
+                    style={{ height: 32, paddingHorizontal: 10, borderRadius: 8, backgroundColor: colors.fill }}
+                  />
                 }
               />
             </>
@@ -214,7 +204,7 @@ export function ManualSheet({
             <Spinner size={15} />
             <Text
               accessibilityLiveRegion="polite"
-              style={{ flex: 1, fontSize: 14, lineHeight: 20, color: colors.ink2 }}
+              style={{ flex: 1, ...type.sub, color: colors.ink2 }}
             >
               {status}
             </Text>

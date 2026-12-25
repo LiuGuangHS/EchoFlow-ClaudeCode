@@ -1,6 +1,7 @@
 import { Pressable, View } from 'react-native'
 import Svg, { Circle, Path } from 'react-native-svg'
 import { Text } from '../Text'
+import { type } from '../palette'
 import { Button, Card, HaloDot, Mono, useColors } from '../kit'
 import { formatDuration, relativeLabel, type DashboardRow } from '../../core/dashboard'
 import {
@@ -48,7 +49,7 @@ export function DecisionCard({
           </View>
           <Text
             numberOfLines={1}
-            style={{ flex: 1, minWidth: 0, fontSize: 16, lineHeight: 22, fontWeight: '600', color: colors.ink }}
+            style={{ flex: 1, minWidth: 0, ...type.headline, color: colors.ink }}
           >
             {title}
           </Text>
@@ -56,12 +57,12 @@ export function DecisionCard({
             {relativeLabel(session.modifiedAt)}
           </Text>
         </View>
-        <Text numberOfLines={1} style={{ paddingLeft: 26, fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+        <Text numberOfLines={1} style={{ paddingLeft: 26, ...type.meta, color: colors.ink3 }}>
           {project ? `${project} · ` : ''}
           <Text style={{ color: colors.attn }}>{action}</Text>
         </Text>
         {question ? (
-          <Text style={{ paddingLeft: 26, paddingTop: 6, fontSize: 15, lineHeight: 22, color: colors.ink }}>
+          <Text style={{ paddingLeft: 26, paddingTop: 6, ...type.callout, color: colors.ink }}>
             {question}
           </Text>
         ) : null}
@@ -76,8 +77,7 @@ export function DecisionCard({
             overflow: 'hidden',
             paddingVertical: 10,
             paddingHorizontal: 12,
-            fontSize: 13,
-            lineHeight: 18,
+            ...type.meta,
             color: colors.ink,
           }}
         >
@@ -96,12 +96,12 @@ export function DecisionCard({
           }}
         >
           {plan.lines.map((line, index) => (
-            <Text key={index} numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, color: colors.ink2 }}>
+            <Text key={index} numberOfLines={1} style={{ ...type.sub, color: colors.ink2 }}>
               {line}
             </Text>
           ))}
           {plan.more ? (
-            <Text style={{ fontSize: 14, lineHeight: 20, color: colors.ink3 }}>
+            <Text style={{ ...type.sub, color: colors.ink3 }}>
               还有 {plan.more} 步
             </Text>
           ) : null}

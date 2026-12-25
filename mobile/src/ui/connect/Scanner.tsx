@@ -5,7 +5,7 @@ import { CameraView, scanFromURLAsync, useCameraPermissions } from 'expo-camera'
 import { getPendingResultAsync, launchImageLibraryAsync, type ImagePickerResult } from 'expo-image-picker'
 import { BrandMark, Icon, useColors, type IconName } from '../kit'
 import { Text } from '../Text'
-import { dark } from '../palette'
+import { dark, type } from '../palette'
 import { errorText } from '../theme'
 import { ScanLine } from './motion'
 import { simulatedPhoneChrome } from '../webChrome'
@@ -172,8 +172,7 @@ export function Scanner({
         <Text
           accessibilityRole="alert"
           style={{
-            fontSize: 14,
-            lineHeight: 21,
+            ...type.sub,
             color: 'rgba(255,255,255,0.85)',
             textAlign: 'center',
           }}
@@ -294,8 +293,7 @@ export function Scanner({
           </Text>
           <Text
             style={{
-              fontSize: 14,
-              lineHeight: 21,
+              ...type.sub,
               color: 'rgba(255,255,255,0.7)',
               textAlign: 'center',
             }}
@@ -316,7 +314,7 @@ export function Scanner({
               <View style={{ marginTop: 2 }}>
                 <Icon name="circle-alert" size={15} color={dark.err} strokeWidth={2} />
               </View>
-              <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 19, color: dark.err }}>
+              <Text style={{ flexShrink: 1, ...type.meta, color: dark.err }}>
                 {notice}
               </Text>
             </View>
@@ -347,8 +345,7 @@ export function Scanner({
               paddingTop: 6,
               paddingHorizontal: 12,
               paddingBottom: 8,
-              fontSize: 12.5,
-              lineHeight: 18,
+              ...type.meta,
               color: colors.ink3,
             }}
           >

@@ -2,6 +2,7 @@ import { Fragment, useMemo, useState } from 'react'
 import { Alert, Animated, PanResponder, Pressable, RefreshControl, ScrollView, View } from 'react-native'
 import { Redirect, router } from 'expo-router'
 import { Text } from '../ui/Text'
+import { type } from '../ui/palette'
 import { useApp } from '../state/AppContext'
 import type { Host } from '../core/types'
 import {
@@ -134,17 +135,16 @@ function HostRow({
             <Text
               numberOfLines={1}
               style={{
-                fontSize: 16,
-                lineHeight: 21,
+                ...type.body,
                 color: check.state === 'online' ? colors.ink : colors.ink2,
               }}
             >
               {host.name}
             </Text>
-            <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>
+            <Text numberOfLines={1} style={{ ...type.meta, color: colors.ink3 }}>
               {detail}
             </Text>
-            <Mono numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 18, color: colors.ink3 }}>
+            <Mono numberOfLines={1} style={{ ...type.meta, color: colors.ink3 }}>
               {address}
             </Mono>
           </View>

@@ -1,6 +1,7 @@
-import { Pressable, TextInput, View } from 'react-native'
+import { Pressable, View } from 'react-native'
 import { Text } from '../Text'
-import { Icon, Mono, useColors } from '../kit'
+import { type } from '../palette'
+import { Icon, Mono, SearchField, useColors } from '../kit'
 import { isImagePath, type BadgeStatus } from '../../core/changesView'
 import {
   changedRowLabel,
@@ -9,9 +10,6 @@ import {
   type SearchRow,
   type TreeItem,
 } from './filesModel'
-
-export const floatShadow = (hair: string) =>
-  `0 1px 2px rgba(28,25,23,0.06), 0 4px 14px rgba(28,25,23,0.09), 0 0 0 1px ${hair}`
 
 /* ───────────── 分段 ───────────── */
 
@@ -125,11 +123,11 @@ export function ChangedFileRow({ row, onPress }: { row: ChangedRow; onPress(): v
     >
       <FileGlyph path={row.path} color={colors.ink2} />
       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-        <Mono numberOfLines={1} style={{ fontSize: 14, lineHeight: 20, fontWeight: '500', color: colors.ink }}>
+        <Mono numberOfLines={1} style={{ ...type.sub, fontWeight: '500', color: colors.ink }}>
           {row.name}
         </Mono>
         {row.dir ? (
-          <Mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>
+          <Mono numberOfLines={1} ellipsizeMode="head" style={{ ...type.caption, color: colors.ink3 }}>
             {row.dir}
           </Mono>
         ) : null}
@@ -267,11 +265,11 @@ export function SearchResultRow({ row, onPress }: { row: SearchRow; onPress(): v
     >
       <FileGlyph path={row.path} color={colors.ink2} />
       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-        <Text numberOfLines={1} style={{ fontSize: 16, lineHeight: 21, color: colors.ink }}>
+        <Text numberOfLines={1} style={{ ...type.body, color: colors.ink }}>
           {row.name}
         </Text>
         {row.dir ? (
-          <Mono numberOfLines={1} ellipsizeMode="head" style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>
+          <Mono numberOfLines={1} ellipsizeMode="head" style={{ ...type.caption, color: colors.ink3 }}>
             {row.dir}
           </Mono>
         ) : null}
@@ -294,57 +292,18 @@ export function FilesSearchBar({
 }) {
   const colors = useColors()
   return (
-    <View
+    <SearchField
+      variant="floating"
+      value={value}
+      onChangeText={onChangeText}
+      placeholder="搜索文件"
       style={{
         position: 'absolute',
         left: 16,
         right: 16,
         bottom,
-        height: 52,
-        borderRadius: 26,
-        backgroundColor: colors.card,
         boxShadow: `0 1px 2px rgba(28,25,23,0.05), 0 6px 20px rgba(28,25,23,0.10), 0 0 0 1px ${colors.hair}`,
-        flexDirection: 'row',
-        alignItems: 'center',
-        gap: 10,
-        paddingLeft: 18,
-        paddingRight: 8,
       }}
-    >
-      <Icon name="search" size={20} color={colors.ink3} strokeWidth={2} />
-      <TextInput
-        accessibilityLabel="搜索文件"
-        value={value}
-        onChangeText={onChangeText}
-        placeholder="搜索文件"
-        placeholderTextColor={colors.ink3}
-        autoCapitalize="none"
-        autoCorrect={false}
-        returnKeyType="search"
-        style={{ flex: 1, minWidth: 0, fontSize: 16, color: colors.ink, paddingVertical: 10 }}
-      />
-      {value ? (
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="清除搜索"
-          hitSlop={8}
-          onPress={() => onChangeText('')}
-          style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
-        >
-          <View
-            style={{
-              width: 20,
-              height: 20,
-              borderRadius: 10,
-              backgroundColor: colors.chevron,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Icon name="x" size={11} color="#FFFFFF" strokeWidth={3.5} />
-          </View>
-        </Pressable>
-      ) : null}
-    </View>
+    />
   )
 }

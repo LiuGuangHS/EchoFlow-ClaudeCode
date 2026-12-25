@@ -128,7 +128,7 @@ export function RewindSheet({
             <Text accessibilityRole="header" style={[type.title, { color: colors.ink }]}>
               回到第 {turnNumber(shown)} 轮开始之前
             </Text>
-            <Text style={{ fontSize: 14, lineHeight: 20, color: colors.ink2 }}>
+            <Text style={{ ...type.sub, color: colors.ink2 }}>
               会先停下当前的运行。
             </Text>
           </View>
