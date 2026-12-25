@@ -12,7 +12,7 @@ import { Modal } from '@/components/ui/Modal'
 import { Badge } from '@/components/ui/Badge'
 import { Card } from '@/components/ui/Card'
 import { Checkbox } from '@/components/ui/Checkbox'
-import { FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES, Input, fieldStateClasses } from '@/components/ui/Input'
+import { Input } from '@/components/ui/Input'
 import { SelectField } from '@/components/ui/SelectField'
 import { Button } from '@/components/ui/Button'
 import { PromptEditor } from './PromptEditor'
@@ -310,14 +310,13 @@ export function NewTaskModal({ open, onClose, editTask }: Props) {
               would break that pairing. Same treatment `SelectField` gives its
               own `labelHidden` fields. */}
           {showTime && (
-            <input
+            <Input
               type="time"
               aria-label={t('newTask.time')}
               value={time}
               onChange={(e) => setTime(e.target.value)}
-              // The shared field classes, so this sits flush with the
-              // `SelectField` beside it in height, corner and focus ring.
-              className={`${FIELD_BASE_CLASSES} ${FIELD_SIZE_CLASSES.lg} ${fieldStateClasses(false)} w-40 font-mono tabular-nums`}
+              containerClassName="w-40"
+              className="font-mono tabular-nums"
             />
           )}
         </div>

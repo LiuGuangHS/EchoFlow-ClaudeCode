@@ -394,12 +394,17 @@ export function PluginDetail() {
           hint={!canNavigateSharedCapabilities ? t('settings.plugins.sharedNavigationDisabled') : undefined}
         >
           {selectedPlugin.skillEntries.map((skill) => (
-            <SkillPreviewCard
+            <CapabilityEntry
               key={skill.name}
               name={skill.displayName || skill.name}
-              rawName={skill.displayName ? skill.name : undefined}
+              badges={(
+                <>
+                  {skill.version && <Badge mono>v{skill.version}</Badge>}
+                  <Badge variant="outline">{t('settings.skills.slashCommand')}</Badge>
+                </>
+              )}
+              command={skill.name}
               description={skill.description}
-              version={skill.version}
               onClick={() => void handleOpenSkill(skill.name)}
               disabled={!canNavigateSharedCapabilities}
             />
@@ -414,11 +419,12 @@ export function PluginDetail() {
           hint={!canNavigateSharedCapabilities ? t('settings.plugins.sharedNavigationDisabled') : undefined}
         >
           {selectedPlugin.mcpServerEntries.map((server) => (
-            <McpPreviewCard
+            <CapabilityEntry
               key={server.name}
               name={server.displayName || server.name}
-              transport={server.transport}
-              summary={server.summary}
+              badges={<Badge mono>{server.transport}</Badge>}
+              description={server.summary}
+              mono
               onClick={() => void handleOpenMcpServer(server.name)}
               disabled={!canNavigateSharedCapabilities}
             />
@@ -448,7 +454,7 @@ export function PluginDetail() {
           hint={!canNavigateSharedCapabilities ? t('settings.plugins.sharedNavigationDisabled') : undefined}
         >
           {selectedPlugin.agentEntries.map((agent) => (
-            <AgentPreviewCard
+            <CapabilityEntry
               key={agent.name}
               name={agent.displayName || agent.name}
               description={agent.description}
@@ -569,47 +575,41 @@ function CapabilityPreviewSection({
 const ENTRY_BUTTON =
   'group flex w-full items-start justify-between gap-3 px-4 py-3 text-left transition-colors duration-150 hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)] disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent'
 
-function EntryChevron() {
-  return (
-    <ChevronRight
-      className="mt-0.5 flex-shrink-0 text-[var(--color-text-tertiary)] opacity-60 transition-opacity group-hover:opacity-100"
-      size={14}
-      strokeWidth={1.75}
-      aria-hidden="true"
-    />
-  )
-}
-
-function SkillPreviewCard({
+function CapabilityEntry({
   name,
-  rawName,
+  badges,
+  command,
   description,
-  version,
+  mono = false,
   onClick,
   disabled,
 }: {
   name: string
-  rawName?: string
+  badges?: ReactNode
+  command?: string
   description: string
-  version?: string
+  mono?: boolean
   onClick: () => void
-  disabled?: boolean
+  disabled: boolean
 }) {
-  const t = useTranslation()
-  const slashName = rawName || name
-
   return (
     <button type="button" onClick={onClick} disabled={disabled} className={ENTRY_BUTTON}>
-      <div className="min-w-0">
-        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+      <span className="min-w-0">
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5">
           <span className="break-all text-[13px] font-medium text-[var(--color-text-primary)]">{name}</span>
-          {version && <Badge mono>v{version}</Badge>}
-          <Badge variant="outline">{t('settings.skills.slashCommand')}</Badge>
-        </div>
-        <div className="mt-0.5 break-all font-mono text-[11px] text-[var(--color-text-tertiary)]">/{slashName}</div>
-        <div className="mt-1 break-words text-xs leading-5 text-[var(--color-text-secondary)]">{description}</div>
-      </div>
-      <EntryChevron />
+          {badges}
+        </span>
+        {command && <span className="mt-0.5 block break-all font-mono text-[11px] text-[var(--color-text-tertiary)]">/{command}</span>}
+        <span className={`mt-1 block leading-5 text-[var(--color-text-secondary)] ${mono ? 'break-all font-mono text-[11px]' : 'break-words text-xs'}`}>
+          {description}
+        </span>
+      </span>
+      <ChevronRight
+        className="mt-0.5 shrink-0 text-[var(--color-text-tertiary)] opacity-60 transition-opacity group-hover:opacity-100"
+        size={14}
+        strokeWidth={1.75}
+        aria-hidden="true"
+      />
     </button>
   )
 }
@@ -626,55 +626,6 @@ function CommandPreviewCard({
       <div className="break-all font-mono text-xs text-[var(--color-text-primary)]">/{name}</div>
       <div className="mt-1 break-words text-xs leading-5 text-[var(--color-text-secondary)]">{description}</div>
     </div>
-  )
-}
-
-function AgentPreviewCard({
-  name,
-  description,
-  onClick,
-  disabled,
-}: {
-  name: string
-  description: string
-  onClick: () => void
-  disabled?: boolean
-}) {
-  return (
-    <button type="button" onClick={onClick} disabled={disabled} className={ENTRY_BUTTON}>
-      <div className="min-w-0">
-        <div className="break-all text-[13px] font-medium text-[var(--color-text-primary)]">{name}</div>
-        <div className="mt-1 break-words text-xs leading-5 text-[var(--color-text-secondary)]">{description}</div>
-      </div>
-      <EntryChevron />
-    </button>
-  )
-}
-
-function McpPreviewCard({
-  name,
-  transport,
-  summary,
-  onClick,
-  disabled,
-}: {
-  name: string
-  transport: string
-  summary: string
-  onClick: () => void
-  disabled?: boolean
-}) {
-  return (
-    <button type="button" onClick={onClick} disabled={disabled} className={ENTRY_BUTTON}>
-      <div className="min-w-0">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="break-all text-[13px] font-medium text-[var(--color-text-primary)]">{name}</span>
-          <Badge mono>{transport}</Badge>
-        </div>
-        <div className="mt-1 break-all font-mono text-[11px] leading-5 text-[var(--color-text-secondary)]">{summary}</div>
-      </div>
-      <EntryChevron />
-    </button>
   )
 }
 

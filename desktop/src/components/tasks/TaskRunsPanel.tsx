@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowUpRight, CircleAlert, CircleCheck, LoaderCircle, TimerOff, X } from 'lucide-react'
+import { ArrowUpRight, CircleAlert, CircleCheck, TimerOff, X } from 'lucide-react'
 import { useTaskStore } from '../../stores/taskStore'
 import { useChatStore } from '../../stores/chatStore'
 import { useTabStore } from '../../stores/tabStore'
@@ -13,6 +13,7 @@ import { Card } from '@/components/ui/Card'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { IconButton } from '@/components/ui/IconButton'
+import { Spinner } from '@/components/ui/Spinner'
 import { LoadingState } from '@/components/ui/LoadingState'
 
 function RunOutput({ run }: { run: TaskRun }) {
@@ -69,7 +70,7 @@ type Props = {
 // which elsewhere means "waiting for you".
 const ICON_PROPS = { size: 12, strokeWidth: 2, 'aria-hidden': true } as const
 const STATUS_CONFIG: Record<string, { icon: ReactNode; tone: Tone }> = {
-  running:   { icon: <LoaderCircle {...ICON_PROPS} className="animate-spin" />, tone: 'info' },
+  running:   { icon: <Spinner size={ICON_PROPS.size} />, tone: 'info' },
   completed: { icon: <CircleCheck {...ICON_PROPS} />, tone: 'success' },
   failed:    { icon: <CircleAlert {...ICON_PROPS} />, tone: 'danger' },
   timeout:   { icon: <TimerOff {...ICON_PROPS} />, tone: 'danger' },
@@ -328,8 +329,8 @@ export function TaskRunsPanel({ taskId, onClose, refreshKey }: Props) {
                   {isExpanded && (run.output || run.error) ? (
                     <RunOutput run={run} />
                   ) : isExpanded && detailState?.runId === run.id && detailState.status === 'loading' ? (
-                    <Card radius="lg" surface="lowest" padding="none" className="mt-2.5 px-4 py-3 text-xs text-[var(--color-text-tertiary)]">
-                      {t('common.loading')}
+                    <Card radius="lg" surface="lowest" padding="none" className="mt-2.5 px-4 py-3">
+                      <LoadingState variant="inline" size="sm" label={t('common.loading')} />
                     </Card>
                   ) : isExpanded && detailState?.runId === run.id && detailState.status === 'error' ? (
                     <ErrorState

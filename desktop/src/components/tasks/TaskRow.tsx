@@ -1,12 +1,14 @@
 import { describeTaskSchedule } from '@/lib/scheduledTask'
 import { Fragment, useCallback, useState, useRef } from 'react'
-import { CirclePause, CirclePlay, Clock, Ellipsis, LoaderCircle, Pencil, Play, ScrollText, Trash2 } from 'lucide-react'
+import { CirclePause, CirclePlay, Clock, Ellipsis, Pencil, Play, ScrollText, Trash2 } from 'lucide-react'
 import type { CronTask } from '../../types/task'
 import { useTaskStore } from '../../stores/taskStore'
 import { useTranslation } from '../../i18n'
 import { TaskRunsPanel } from './TaskRunsPanel'
 import { ConfirmPopover } from '@/components/tasks/ConfirmPopover'
 import { Badge, StatusDot } from '@/components/ui/Badge'
+import { Button } from '@/components/ui/Button'
+import { Spinner } from '@/components/ui/Spinner'
 import { IconButton } from '@/components/ui/IconButton'
 import { useDismissable } from '@/hooks/useDismissable'
 
@@ -77,8 +79,6 @@ export function TaskRow({ task, showLogs, onToggleLogs }: Props) {
     }
   }
 
-  const menuItem = 'flex h-8 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] transition-colors'
-
   // One meta line rather than three stacked fragments, per the handoff: the
   // row is scanned for its name and its schedule, and the rest reads as a
   // single caption. Dates sit in tabular mono so they line up down the list;
@@ -126,12 +126,13 @@ export function TaskRow({ task, showLogs, onToggleLogs }: Props) {
           <div className="relative" ref={confirmAction === 'run' ? confirmRef : undefined}>
             <IconButton
               icon={isRunning
-                ? <LoaderCircle size={16} strokeWidth={1.75} aria-hidden="true" className="animate-spin text-[var(--color-info)]" />
+                ? <Spinner className="text-[var(--color-info)]" />
                 : <Play size={16} strokeWidth={1.75} aria-hidden="true" />}
               label={t('tasks.runNow')}
               showTooltip={task.enabled}
               size="sm"
               tone="secondary"
+              aria-busy={isRunning || undefined}
               disabled={isRunning || !task.enabled}
               onClick={() => setConfirmAction(confirmAction === 'run' ? null : 'run')}
             />
@@ -175,39 +176,44 @@ export function TaskRow({ task, showLogs, onToggleLogs }: Props) {
             {showMenu && !confirmAction && (
               <div className="glass-panel absolute right-0 top-full z-[var(--z-dropdown)] mt-1.5 w-44 rounded-[var(--radius-lg)] p-1">
                 {/* Edit */}
-                <button
-                  onClick={() => { setShowMenu(false); openTaskEditor(task.id) }}
-                  className={`${menuItem} text-[var(--color-text-primary)] hover:bg-[var(--color-surface-hover)]`}
+                <Button
+                  variant="ghost"
+                  size="base"
+                  block
+                  onClick={() => {
+                    setShowMenu(false)
+                    openTaskEditor(task.id)
+                  }}
+                  icon={<Pencil size={14} strokeWidth={1.75} aria-hidden="true" />}
                 >
-                  <Pencil size={14} strokeWidth={1.75} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />
-                  {t('tasks.edit')}
-                </button>
+                  <span className="flex-1 text-left">{t('tasks.edit')}</span>
+                </Button>
 
-                {/* Toggle */}
                 {!finished && (
-                  <button
+                  <Button
+                    variant="ghost"
+                    size="base"
+                    block
                     onClick={() => setConfirmAction('toggle')}
-                    className={`${menuItem} text-[var(--color-text-primary)] hover:bg-[var(--color-surface-hover)]`}
+                    icon={task.enabled
+                      ? <CirclePause size={14} strokeWidth={1.75} aria-hidden="true" />
+                      : <CirclePlay size={14} strokeWidth={1.75} aria-hidden="true" />}
                   >
-                    {task.enabled
-                      ? <CirclePause size={14} strokeWidth={1.75} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />
-                      : <CirclePlay size={14} strokeWidth={1.75} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />}
-                    {task.enabled ? t('common.disable') : t('common.enable')}
-                  </button>
+                    <span className="flex-1 text-left">{task.enabled ? t('common.disable') : t('common.enable')}</span>
+                  </Button>
                 )}
 
                 <div className="mx-1 my-1 h-px bg-[var(--color-border)]" />
 
-                {/* Delete — the hover fill was `--color-error-container` at `/18`
-                    alpha, which Safari 15 WebView drops; `-soft` is the opaque
-                    token for exactly this. */}
-                <button
+                <Button
+                  variant="danger-ghost"
+                  size="base"
+                  block
                   onClick={() => setConfirmAction('delete')}
-                  className={`${menuItem} text-[var(--color-error)] hover:bg-[var(--color-error-soft)]`}
+                  icon={<Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />}
                 >
-                  <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
-                  {t('common.delete')}
-                </button>
+                  <span className="flex-1 text-left">{t('common.delete')}</span>
+                </Button>
               </div>
             )}
 

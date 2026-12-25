@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
 import { ChevronDown } from 'lucide-react'
+import { Badge } from '@/components/ui/Badge'
+import { Button } from '@/components/ui/Button'
 import { useTranslation } from '../../i18n'
 import {
   toFrontmatterEntries,
@@ -11,20 +13,14 @@ import {
 /** Below this, the list always renders expanded — a toggle would be noise. */
 const COLLAPSIBLE_THRESHOLD = 8
 
-function Chip({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="inline-flex max-w-full items-center rounded-[var(--radius-xs)] bg-[var(--color-surface-container)] px-1.5 text-[11px] leading-5 text-[var(--color-text-secondary)] break-words">
-      {children}
-    </span>
-  )
-}
-
 function ValueCell({ value }: { value: FrontmatterValue }) {
   if (Array.isArray(value)) {
     return (
       <span className="flex flex-wrap gap-1">
         {value.map((item, i) => (
-          <Chip key={`${String(item)}-${i}`}>{String(item)}</Chip>
+          <Badge key={`${String(item)}-${i}`} pill={false} wrap className="max-w-full">
+            {String(item)}
+          </Badge>
         ))}
       </span>
     )
@@ -32,15 +28,9 @@ function ValueCell({ value }: { value: FrontmatterValue }) {
 
   if (typeof value === 'boolean') {
     return (
-      <span
-        className={`inline-flex items-center gap-1 rounded-[var(--radius-xs)] px-1.5 font-mono text-[11px] leading-5 ${
-          value
-            ? 'bg-[var(--color-success-container)] text-[var(--color-on-success-container)]'
-            : 'bg-[var(--color-surface-container)] text-[var(--color-text-secondary)]'
-        }`}
-      >
-        {value ? 'true' : 'false'}
-      </span>
+      <Badge tone={value ? 'success' : 'neutral'} mono pill={false}>
+        {String(value)}
+      </Badge>
     )
   }
 
@@ -58,16 +48,18 @@ function ValueCell({ value }: { value: FrontmatterValue }) {
 function CollapseToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const t = useTranslation()
   return (
-    <button
-      type="button"
+    <Button
+      variant="ghost"
+      size="sm"
       data-testid="skill-frontmatter-toggle"
       aria-expanded={open}
       onClick={onToggle}
-      className="-mr-1 inline-flex min-h-6 items-center gap-1 rounded-[var(--radius-sm)] px-1.5 text-xs font-normal text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:shadow-[var(--shadow-focus-ring)]"
+      className="-mr-1"
+      iconPosition="end"
+      icon={<ChevronDown className={`transition-transform motion-reduce:transition-none ${open ? 'rotate-180' : ''}`} size={14} strokeWidth={1.75} aria-hidden="true" />}
     >
       {open ? t('market.detail.metadataCollapse') : t('market.detail.metadataExpand')}
-      <ChevronDown className={`transition-transform ${open ? 'rotate-180' : ''}`} size={14} strokeWidth={1.75} aria-hidden="true" />
-    </button>
+    </Button>
   )
 }
 

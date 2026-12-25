@@ -97,10 +97,12 @@ describe('FrontmatterPanel', () => {
     render(<FrontmatterPanel frontmatter={frontmatter} />)
 
     const toggle = screen.getByTestId('skill-frontmatter-toggle')
+    expect(toggle).toHaveAccessibleName('Collapse')
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByTestId('skill-frontmatter-row-field_0')).toBeInTheDocument()
 
     fireEvent.click(toggle)
+    expect(toggle).toHaveAccessibleName('Expand')
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     expect(screen.queryByTestId('skill-frontmatter-row-field_0')).not.toBeInTheDocument()
 

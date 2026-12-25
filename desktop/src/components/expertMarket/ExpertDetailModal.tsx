@@ -6,6 +6,7 @@ import type { ExpertCatalogItem } from '@/api/expertMarket'
 import { Modal } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
+import { LoadingState } from '@/components/ui/LoadingState'
 import { ErrorState } from '@/components/ui/ErrorState'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { ExpertAvatar } from './ExpertAvatar'
@@ -137,6 +138,7 @@ export function ExpertDetailModal({ slug, onClose, onUse }: Props) {
                 <button
                   key={prompt}
                   type="button"
+                  aria-pressed={selectedPrompt === prompt}
                   onClick={() => setSelectedPrompt(prompt)}
                   className={`w-full rounded-[var(--radius-md)] border px-3 py-2 text-left text-xs text-[var(--color-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${
                     selectedPrompt === prompt
@@ -151,7 +153,7 @@ export function ExpertDetailModal({ slug, onClose, onUse }: Props) {
           </div>
         )}
 
-        {detailLoading.has(slug) && !detail && <p className="text-xs text-[var(--color-text-tertiary)]">{t('expertMarket.loadingDetail')}</p>}
+        {detailLoading.has(slug) && !detail && <LoadingState variant="inline" size="sm" label={t('expertMarket.loadingDetail')} />}
 
         {error && (
           <div className="space-y-2">

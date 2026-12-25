@@ -44,10 +44,8 @@ const LANGUAGE_NEUTRAL: Record<string, string[]> = {
   'components/chat/ToolCallBlock.tsx': ['bash', 'powershell'], // shell names, as a code block labels them
   'components/chat/ContextUsageDetails.tsx': ['TTFT'], // time-to-first-token metric abbreviation
   'components/controls/ReasoningEffortPopover.tsx': ['Claude Fast', 'Ultracode'], // model names
-  'components/trace/detail/LlmCallDetail.tsx': ['stack'], // monospace label for a JS error stack, a technical term
   'components/layout/H5ConnectionView.tsx': ['https://chat.example.com'], // example URL
   'components/layout/Sidebar.tsx': ['GitHub'], // external site name
-  'components/market/FrontmatterPanel.tsx': ['true', 'false'], // YAML values, shown as written
   'components/market/InstallConfirmDialog.tsx': ['…/skills/'], // a path
   'components/market/MarketSkillDetail.tsx': ['SKILL.md'], // a file name
   'components/settings/ProviderImageGenerationFields.tsx': ['sk-...'], // key format
@@ -55,13 +53,12 @@ const LANGUAGE_NEUTRAL: Record<string, string[]> = {
   'components/workspace/WorkspaceDiffSurface.tsx': ['diff --git'], // the git header, read to screen readers
   'features/pets/PetSettings.tsx': ['px', 'moon-cat'], // unit, example ID
   'pages/Connectors.tsx': ['MCP', 'CLI'], // transport names
-  'components/search/GlobalSearchModal.tsx': ['esc'], // the key, as printed on its keycap
   'pages/MemorySettings.tsx': ['Markdown'], // file format
   'pages/mcp/McpImportDialog.tsx': ['mcp.json'], // configuration file name
   'pages/settings/AboutSettings.tsx': [ // product, repository and author; example proxy
     'EchoFlow AI', 'GitHub', 'http://127.0.0.1:7890',
   ],
-  'pages/settings/ChatAppearanceSettings.tsx': ['px', '${}px'], // unit
+  'pages/settings/ChatAppearanceSettings.tsx': ['${}px'], // unit
   'pages/settings/GeneralSettings.tsx': ['http://127.0.0.1:7890', 'tvly-...'], // example proxy, key format
   'pages/settings/NetworkSettings.tsx': ['http://127.0.0.1:7890', 'tvly-...'], // same example fields in the split-out network page
   'pages/settings/ProviderSettings.tsx': [

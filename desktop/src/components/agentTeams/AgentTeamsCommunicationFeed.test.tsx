@@ -243,10 +243,10 @@ describe('AgentTeamsCommunicationFeed', () => {
 
     expect(screen.getByTestId('agent-teams-message-long-body').getAttribute('data-collapsed')).toBe('true')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show more', expanded: false }))
     expect(screen.getByTestId('agent-teams-message-long-body').getAttribute('data-collapsed')).toBe('false')
 
-    fireEvent.click(screen.getByRole('button', { name: 'Show less' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Show less', expanded: true }))
     expect(screen.getByTestId('agent-teams-message-long-body').getAttribute('data-collapsed')).toBe('true')
   })
 

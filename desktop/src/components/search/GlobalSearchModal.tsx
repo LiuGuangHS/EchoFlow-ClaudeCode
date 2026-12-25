@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
-import { Folder, MessageSquare, Search } from 'lucide-react'
+import { Folder, MessageSquare } from 'lucide-react'
 import { useTranslation, type TranslationKey } from '../../i18n'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useTabStore } from '../../stores/tabStore'
@@ -8,6 +8,9 @@ import { useSessionRuntimeStore } from '@/stores/sessionRuntimeStore'
 import { sessionsApi } from '@/api/sessions'
 import { searchApi, type SessionSearchResult, type SessionMatch, type SessionMatchRole } from '../../api/search'
 import { Badge } from '@/components/ui/Badge'
+import { Button } from '@/components/ui/Button'
+import { SearchField } from '@/components/ui/SearchField'
+import { LoadingState } from '@/components/ui/LoadingState'
 import { Spinner } from '@/components/ui/Spinner'
 
 const DEBOUNCE_MS = 250
@@ -283,31 +286,35 @@ export function GlobalSearchModal({ open, onClose, projects, onProject }: Props)
       >
         {/* Search input */}
         <div className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-[var(--color-border)] px-3.5">
-          <Search size={18} strokeWidth={1.75} className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true" />
-          <input
+          <SearchField
             ref={inputRef}
-            type="text"
+            size="lg"
+            containerClassName="min-w-0 flex-1"
             value={query}
+            onChange={setQuery}
+            clearable={false}
+            clearLabel={t('common.clearSearch')}
+            placeholder={t('search.global.placeholder')}
+            label={t('search.global.placeholder')}
             onCompositionStart={() => setIsComposing(true)}
             onCompositionEnd={() => setIsComposing(false)}
-            onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={t('search.global.placeholder')}
-            aria-label={t('search.global.placeholder')}
-            className="min-w-0 flex-1 bg-transparent text-[15px] text-[var(--color-text-primary)] outline-none placeholder:text-[var(--color-text-tertiary)]"
           />
-          {loading && <Spinner size={14} className="text-[var(--color-text-tertiary)]" />}
+          {loading && rows.length > 0 && (
+            <Spinner size={14} label={t('search.global.loading')} className="text-[var(--color-text-tertiary)]" />
+          )}
           {/* Esc closes from the keyboard; this is the same exit for the
               pointer, drawn as the key it stands for. */}
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="xs"
             onClick={onClose}
             aria-label={t('search.global.close')}
             title={t('search.global.close')}
-            className={`${KEYCAP_CLASS} cursor-pointer transition-colors hover:border-[var(--color-outline)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]`}
+            className="shrink-0"
           >
-            esc
-          </button>
+            <Keycap>esc</Keycap>
+          </Button>
         </div>
 
         {/* Results */}
@@ -328,11 +335,9 @@ export function GlobalSearchModal({ open, onClose, projects, onProject }: Props)
               ))}
             </>
           ) : loading && rows.length === 0 ? (
-            <div className="px-4 py-8 text-center text-[13px] text-[var(--color-text-tertiary)]">
-              {t('search.global.loading')}
-            </div>
+            <LoadingState size="sm" variant="inline" className="w-full justify-center px-4 py-8" label={t('search.global.loading')} />
           ) : error && !rows.length ? (
-            <div className="px-4 py-8 text-center text-[13px] text-[var(--color-error)]">
+            <div role="alert" className="px-4 py-8 text-center text-[13px] text-[var(--color-error)]">
               {t('search.global.error')}
             </div>
           ) : rows.length === 0 ? (

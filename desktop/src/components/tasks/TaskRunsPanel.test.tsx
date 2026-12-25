@@ -77,6 +77,7 @@ describe('TaskRunsPanel', () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     ))
     expect(screen.getByText('Loading...')).toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('Loading...')
     expect(screen.queryByText('No output')).not.toBeInTheDocument()
     resolveDetail({
       ...summary,

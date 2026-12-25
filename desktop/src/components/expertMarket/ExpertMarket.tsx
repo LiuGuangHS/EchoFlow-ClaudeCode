@@ -87,25 +87,23 @@ export function ExpertMarket() {
 
         {store.categories.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={t('expertMarket.categoriesLabel')}>
-            <button
-              type="button"
-              onClick={() => store.setCategoryId(null)}
-              aria-pressed={store.categoryId === null}
-              className={`rounded-[var(--radius-lg)] px-3 py-1 text-xs focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${store.categoryId === null ? 'bg-[var(--color-brand-soft)] text-[var(--color-on-brand-soft)]' : 'bg-[var(--color-surface-container)] text-[var(--color-text-secondary)]'}`}
-            >
-              {t('expertMarket.categoryAll')}
-            </button>
-            {store.categories.map(cat => (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => store.setCategoryId(store.categoryId === cat.id ? null : cat.id)}
-                aria-pressed={store.categoryId === cat.id}
-                className={`rounded-[var(--radius-lg)] px-3 py-1 text-xs focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${store.categoryId === cat.id ? 'bg-[var(--color-brand-soft)] text-[var(--color-on-brand-soft)]' : 'bg-[var(--color-surface-container)] text-[var(--color-text-secondary)]'}`}
-              >
-                {isZh ? cat.nameZh : cat.nameEn}
-              </button>
-            ))}
+            {[
+              { id: null, label: t('expertMarket.categoryAll') },
+              ...store.categories.map(cat => ({ id: cat.id, label: isZh ? cat.nameZh : cat.nameEn })),
+            ].map(({ id, label }) => {
+              const selected = store.categoryId === id
+              return (
+                <Button
+                  key={id ?? 'all'}
+                  size="sm"
+                  variant={selected ? 'tonal' : 'secondary'}
+                  aria-pressed={selected}
+                  onClick={() => store.setCategoryId(selected ? null : id)}
+                >
+                  {label}
+                </Button>
+              )
+            })}
           </div>
         )}
       </div>
@@ -140,14 +138,16 @@ export function ExpertMarket() {
                   {chips.length > 0 && (
                     <div className="mt-auto flex flex-wrap gap-1.5 pt-1">
                       {chips.map(item => (
-                        <button
+                        <Button
                           key={item.slug}
-                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          className="max-w-full"
+                          title={isZh ? item.name : item.nameEn || item.name}
                           onClick={() => setDetailSlug(item.slug)}
-                          className="rounded-[var(--radius-md)] border border-[var(--color-border)] px-2 py-0.5 text-xs text-[var(--color-text-primary)] hover:bg-[var(--color-surface-container-high)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
                         >
-                          {isZh ? item.name : item.nameEn || item.name}
-                        </button>
+                          <span className="truncate">{isZh ? item.name : item.nameEn || item.name}</span>
+                        </Button>
                       ))}
                     </div>
                   )}

@@ -97,6 +97,7 @@ describe('GlobalSearchModal', () => {
     render(<GlobalSearchModal open onClose={() => {}} />)
     const input = screen.getByPlaceholderText(/search all chats/i)
     await waitFor(() => expect(input).toHaveFocus())
+    expect(screen.getByRole('searchbox', { name: /search all chats/i })).toBe(input)
   })
 
   it('shows recent sessions from the store when the query is empty', () => {
@@ -293,6 +294,15 @@ describe('GlobalSearchModal', () => {
     expect(useSessionStore.getState().sessions).toEqual([recent])
   })
 
+  it('exposes the Escape keycap as a named close action', () => {
+    const close = vi.fn()
+    render(<GlobalSearchModal open onClose={close} />)
+    const button = screen.getByRole('button', { name: 'Close' })
+    expect(button).toHaveTextContent('esc')
+    fireEvent.click(button)
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it('closes on Escape', () => {
     const onClose = vi.fn()
     render(<GlobalSearchModal open onClose={onClose} />)
@@ -337,9 +347,11 @@ describe('GlobalSearchModal', () => {
     fireEvent.change(input, { target: { value: 'one' } })
     await waitFor(() => expect(mockSearch).toHaveBeenCalledTimes(1))
 
+    expect(screen.getByRole('status')).toHaveTextContent('Searching…')
     fireEvent.change(input, { target: { value: 'two' } })
     await waitFor(() => expect(mockSearch).toHaveBeenCalledTimes(2))
     await screen.findByText('Session Two')
+    expect(screen.queryByRole('status')).toBeNull()
 
     // The stale first request resolves last — it must not overwrite the newer results.
     await act(async () => {

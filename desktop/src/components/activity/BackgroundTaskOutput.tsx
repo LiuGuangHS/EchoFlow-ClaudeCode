@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { connectionSignal, subscribeConnection } from '@/api/connectionLifetime'
 import { sessionsApi, type BackgroundOutput } from '@/api/sessions'
 import { Button } from '@/components/ui/Button'
+import { LoadingState } from '@/components/ui/LoadingState'
 import { CopyButton } from '@/components/ui/CopyButton'
 import { useTranslation } from '@/i18n'
 import { useChatStore } from '@/stores/chatStore'
@@ -98,7 +99,7 @@ function OutputReader({ sessionId, taskId, toolUseId, running }: Props) {
       </Button>}
     </div>
     {failed && <div role="alert" className="mt-2 text-sm text-[var(--color-error)]">{t('chat.backgroundTasks.outputFailed')}</div>}
-    {!failed && !output && <div role="status">{t('common.loading')}</div>}
+    {!failed && !output && <LoadingState variant="inline" size="sm" label={t('common.loading')} className="mt-2" />}
     {output?.state === 'missing' && <div role="status">{t('workspace.previewState.missing')}</div>}
     {output?.state === 'empty' && <div role="status">{t('tool.noOutput')}</div>}
     {text && <pre ref={body} tabIndex={0} aria-label={t('trajectory.context.commandOutput')}

@@ -1,6 +1,7 @@
 import { memo, useMemo, useState } from 'react'
 import { ArrowRight, Megaphone, MessageSquare, Settings2 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
+import { Button } from '@/components/ui/Button'
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer'
 import { useTranslation, type TranslationKey } from '../../i18n'
 import type { TeamMember, TeamWorkbenchMessage, TeamWorkbenchSnapshot } from '../../types/team'
@@ -515,13 +516,15 @@ const FeedRow = memo(function FeedRow({
       </div>
 
       {isTruncatable ? (
-        <button
-          type="button"
+        <Button
+          variant="link"
+          size="xs"
+          aria-expanded={expanded}
           onClick={() => setExpanded((current) => !current)}
-          className="relative mt-2 rounded-[var(--radius-sm)] text-[11px] font-medium text-[var(--color-text-accent)] outline-none transition-[transform,color] duration-200 hover:underline focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] active:scale-[0.98]"
+          className="relative mt-2"
         >
           {t(expanded ? 'agentTeams.communication.collapse' : 'agentTeams.communication.expand')}
-        </button>
+        </Button>
       ) : null}
     </article>
   )

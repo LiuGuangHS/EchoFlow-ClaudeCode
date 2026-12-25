@@ -1,17 +1,30 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
 import { NewTaskModal } from './NewTaskModal'
 import { useAdapterStore } from '../../stores/adapterStore'
+import { useHahaOAuthStore } from '@/stores/hahaOAuthStore'
+import { useHahaOpenAIOAuthStore } from '@/stores/hahaOpenAIOAuthStore'
+import { useHahaGrokOAuthStore } from '@/stores/hahaGrokOAuthStore'
+import { useHahaDeepSeekOAuthStore } from '@/stores/hahaDeepSeekOAuthStore'
 import { useProviderStore } from '../../stores/providerStore'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useSettingsStore } from '../../stores/settingsStore'
 import { useTaskStore } from '../../stores/taskStore'
 import { invalidateRecentProjectsCache, setCachedRecentProjects } from '../../lib/recentProjectsCache'
 
+beforeEach(() => {
+  // Scheduling uses the mounted model picker with a local provider snapshot.
+  useProviderStore.setState({ hasLoadedProviders: true })
+  for (const store of [useHahaOAuthStore, useHahaOpenAIOAuthStore, useHahaGrokOAuthStore, useHahaDeepSeekOAuthStore]) {
+    vi.spyOn(store.getState(), 'fetchStatus').mockResolvedValue(undefined)
+  }
+})
+
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   invalidateRecentProjectsCache()
   useAdapterStore.setState(useAdapterStore.getInitialState(), true)
   useProviderStore.setState(useProviderStore.getInitialState(), true)
@@ -186,7 +199,14 @@ describe('NewTaskModal', () => {
       // One「频率」heading covers both controls, so the time input carries its
       // name on `aria-label` rather than a second visible label.
       renderModal()
-      expect(screen.getByLabelText('Run time')).toHaveValue('09:00')
+      const time = screen.getByLabelText('Run time')
+      expect(time).toHaveValue('09:00')
+      expect(time).toHaveAttribute('type', 'time')
+      fireEvent.change(time, { target: { value: '17:45' } })
+      fireEvent.change(screen.getByLabelText('Frequency'), { target: { value: 'everyNHours' } })
+      expect(screen.queryByLabelText('Run time')).toBeNull()
+      fireEvent.change(screen.getByLabelText('Frequency'), { target: { value: 'weekdays' } })
+      expect(screen.getByLabelText('Run time')).toHaveValue('17:45')
     })
 
     it('announces an invalid custom cron instead of only printing it', () => {

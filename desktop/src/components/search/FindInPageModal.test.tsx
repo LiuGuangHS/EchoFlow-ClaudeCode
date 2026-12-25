@@ -15,6 +15,16 @@ describe('FindInPageModal', () => {
     useSettingsStore.setState({ locale: 'en' })
   })
 
+  it('focuses the named search field and closes on Escape with a query', async () => {
+    const close = vi.fn()
+    render(<FindInPageModal open onClose={close} />)
+    const field = screen.getByRole('searchbox', { name: 'Find' })
+    await waitFor(() => expect(field).toHaveFocus())
+    fireEvent.change(field, { target: { value: 'match' } })
+    fireEvent.keyDown(field, { key: 'Escape' })
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps DOM-scoped search for non-chat pages', async () => {
     Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
       configurable: true,

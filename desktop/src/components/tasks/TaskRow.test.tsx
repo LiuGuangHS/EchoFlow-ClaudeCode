@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom'
 
 import { TaskRow } from './TaskRow'
@@ -54,6 +54,24 @@ describe('TaskRow', () => {
   it('keeps the run button unavailable while the task is disabled', () => {
     renderRow({ task: { ...task, enabled: false } })
     expect(screen.getByRole('button', { name: 'Run now' })).toBeDisabled()
+  })
+
+  it('prevents a second run until the confirmed request settles', async () => {
+    let finish!: () => void
+    const runTask = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    useTaskStore.setState({ runTask })
+    renderRow()
+    const run = screen.getByRole('button', { name: 'Run now' })
+    fireEvent.click(run)
+    expect(runTask).not.toHaveBeenCalled()
+    const confirm = screen.getAllByRole('button', { name: 'Run now' }).find(button => button !== run)
+    fireEvent.click(confirm!)
+    expect(runTask).toHaveBeenCalledWith(task.id)
+    expect(run).toBeDisabled()
+    expect(run).toHaveAttribute('aria-busy', 'true')
+    await act(async () => { finish() })
+    expect(run).toBeEnabled()
+    expect(run).not.toHaveAttribute('aria-busy')
   })
 
   it('names the menu items by their label alone, not by the icon ligature', () => {
