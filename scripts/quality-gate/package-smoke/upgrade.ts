@@ -179,6 +179,22 @@ async function launch(command: string[], stage: string, env: Record<string, stri
     child.once('error', error => { failure = error })
   })
   const deadline = Date.now() + 90_000
+  const seen = new Set<number>()
+  const observe = setInterval(() => {
+    if (previous || process.platform !== 'linux') return
+    const rows = execFileSync('/bin/ps', ['-u', String(process.getuid!()), '-o', 'pid=,ppid=,pgid=,comm='], { encoding: 'utf8' })
+    for (const row of rows.trim().split('\n')) {
+      const [pid, parent, group, name] = row.trim().split(/\s+/)
+      if (Number(group) !== child.pid || seen.has(Number(pid))) continue
+      try {
+        const args = readFileSync('/proc/' + pid + '/cmdline', 'utf8').split('\0')
+        const role = args.find(arg => /^--type=[a-z-]+$/.test(arg))
+        const executable = realpathSync('/proc/' + pid + '/exe')
+        console.log('[probe]', { pid, parent, group, name, role, executable: basename(executable), argv0: basename(args[0]) })
+        seen.add(Number(pid))
+      } catch {}
+    }
+  }, 80)
   try {
     while (true) {
       signal.throwIfAborted()
@@ -198,6 +214,7 @@ async function launch(command: string[], stage: string, env: Record<string, stri
     diagnostics(stage, root, log, env.HOME)
     throw error
   } finally {
+    clearInterval(observe)
     if (child.pid) {
       try {
         await stopGroup(child.pid)
