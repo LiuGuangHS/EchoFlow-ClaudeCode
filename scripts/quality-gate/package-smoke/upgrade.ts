@@ -98,6 +98,15 @@ function validationGroups(root: string) {
   return groups
 }
 
+export function hasLiveGroup(pid: number, listing: string) {
+  for (const row of listing.trim().split('\n')) {
+    const match = /^\s*(\d+)\s+(\S+)\s*$/.exec(row)
+    assert(match, 'Incomplete process group evidence')
+    if (Number(match[1]) === pid && !match[2].startsWith('Z')) return true
+  }
+  return false
+}
+
 function signalGroup(pid: number, signal: NodeJS.Signals | 0) {
   assert(Number.isSafeInteger(pid) && pid > 1, 'Invalid process group')
   try {
@@ -105,6 +114,13 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0) {
     return true
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ESRCH') return false
+    // Darwin may return EPERM during teardown. Verify group membership
+    // independently before considering the detached Electron process gone.
+    if (process.platform === 'darwin' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+      const listing = execFileSync('/bin/ps', ['-ax', '-o', 'pgid=,stat='], { encoding: 'utf8', timeout: 5000 })
+      if (!hasLiveGroup(pid, listing)) return false
+      if (signal === 0) return true
+    }
     throw error
   }
 }
