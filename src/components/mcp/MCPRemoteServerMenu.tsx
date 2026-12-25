@@ -1,4 +1,3 @@
-import figures from 'figures';
 import React, { useEffect, useRef, useState } from 'react';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from 'src/services/analytics/index.js';
 import type { CommandResultDisplay } from '../../commands.js';
@@ -7,7 +6,7 @@ import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithK
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { setClipboard } from '../../ink/termio/osc.js';
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- raw j/k/arrow menu navigation
-import { Box, color, Link, Text, useInput, useTheme } from '../../ink.js';
+import { Box, Link, Text, useInput } from '../../ink.js';
 import { useKeybinding } from '../../keybindings/useKeybinding.js';
 import { AuthenticationCancelledError, performMCPOAuthFlow, revokeServerTokens } from '../../services/mcp/auth.js';
 import { clearServerCache } from '../../services/mcp/client.js';
@@ -22,9 +21,11 @@ import { capitalize } from '../../utils/stringUtils.js';
 import { ConfigurableShortcutHint } from '../ConfigurableShortcutHint.js';
 import { Select } from '../CustomSelect/index.js';
 import { Byline } from '../design-system/Byline.js';
+import { StatusIcon } from '../design-system/StatusIcon.js'
 import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { Spinner } from '../Spinner.js';
 import TextInput from '../TextInput.js';
+import { MCPConnectionStatus } from './MCPConnectionStatus.js'
 import { CapabilitiesSection } from './CapabilitiesSection.js';
 import type { ClaudeAIServerInfo, HTTPServerInfo, SSEServerInfo } from './types.js';
 import { handleReconnectError, handleReconnectResult } from './utils/reconnectHelpers.js';
@@ -46,7 +47,6 @@ export function MCPRemoteServerMenu({
   onComplete,
   borderless = false
 }: Props): React.ReactNode {
-  const [theme] = useTheme();
   const exitState = useExitOnCtrlCDWithKeybindings();
   const {
     columns: terminalColumns
@@ -539,23 +539,14 @@ export function MCPRemoteServerMenu({
         </Box>
 
         <Box flexDirection="column" gap={0}>
-          <Box>
-            <Text bold>Status: </Text>
-            {server.client.type === 'disabled' ? <Text>{color('inactive', theme)(figures.radioOff)} disabled</Text> : server.client.type === 'connected' ? <Text>{color('success', theme)(figures.tick)} connected</Text> : server.client.type === 'pending' ? <>
-                <Text dimColor>{figures.radioOff}</Text>
-                <Text> connecting…</Text>
-              </> : server.client.type === 'needs-auth' ? <Text>
-                {color('warning', theme)(figures.triangleUpOutline)} needs
-                authentication
-              </Text> : <Text>{color('error', theme)(figures.cross)} failed</Text>}
-          </Box>
+          <MCPConnectionStatus status={server.client.type} remote />
 
           {server.transport !== 'claudeai-proxy' && <Box>
               <Text bold>Auth: </Text>
               {isEffectivelyAuthenticated ? <Text>
-                  {color('success', theme)(figures.tick)} authenticated
+                  <StatusIcon status="success" /> authenticated
                 </Text> : <Text>
-                  {color('error', theme)(figures.cross)} not authenticated
+                  <StatusIcon status="error" /> not authenticated
                 </Text>}
             </Box>}
 

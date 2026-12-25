@@ -9,6 +9,7 @@ import { ConfigurableShortcutHint } from '../ConfigurableShortcutHint.js';
 import { Select } from '../CustomSelect/index.js';
 import { Byline } from '../design-system/Byline.js';
 import { Dialog } from '../design-system/Dialog.js';
+import { StatusIcon } from '../design-system/StatusIcon.js'
 import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { Spinner } from '../Spinner.js';
 import type { AgentMcpServerInfo } from './types.js';
@@ -151,7 +152,7 @@ export function MCPAgentServerMenu({
 
         {agentServer.needsAuth && <Box>
             <Text bold>Auth: </Text>
-            {agentServer.isAuthenticated ? <Text>{color('success', theme)(figures.tick)} authenticated</Text> : <Text>
+            {agentServer.isAuthenticated ? <Text><StatusIcon status="success" /> authenticated</Text> : <Text>
                 {color('warning', theme)(figures.triangleUpOutline)} may need
                 authentication
               </Text>}

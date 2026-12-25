@@ -3,6 +3,7 @@ import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEve
 import { setupTerminal, shouldOfferTerminalSetup } from '../commands/terminalSetup/terminalSetup.js';
 import { useExitOnCtrlCDWithKeybindings } from '../hooks/useExitOnCtrlCDWithKeybindings.js';
 import { Box, Link, Newline, Text, useTheme } from '../ink.js';
+import { DialogShortcutHints } from './design-system/DialogShortcutHints.js'
 import { useKeybindings } from '../keybindings/useKeybinding.js';
 import { normalizeApiKeyForConfig } from '../utils/authPortable.js';
 import { getCustomApiKeyStatus } from '../utils/config.js';
@@ -129,9 +130,7 @@ export function Onboarding({
               goToNextStep();
             }
           }} onCancel={() => goToNextStep()} />
-            <Text dimColor>
-              {exitState.pending ? <>Press {exitState.keyName} again to exit</> : <>Enter to confirm · Esc to skip</>}
-            </Text>
+            <DialogShortcutHints exitState={exitState} enterAction="confirm" escapeAction="skip" />
           </Box>
         </Box>
   const stepComponents: Record<StepId, React.ReactNode> = {

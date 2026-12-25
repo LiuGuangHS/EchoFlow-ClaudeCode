@@ -1,5 +1,4 @@
 import { c as _c } from "react/compiler-runtime";
-import figures from 'figures';
 import React, { useMemo, useState } from 'react';
 import type { SDKMessage } from 'src/entrypoints/agentSdkTypes.js';
 import type { ToolUseContext } from 'src/Tool.js';
@@ -9,6 +8,7 @@ import { DIAMOND_FILLED, DIAMOND_OPEN } from '../../constants/figures.js';
 import { useElapsedTime } from '../../hooks/useElapsedTime.js';
 import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
 import { Box, Link, Text } from '../../ink.js';
+import { StatusIcon } from '../design-system/StatusIcon.js'
 import type { RemoteAgentTaskState } from '../../tasks/RemoteAgentTask/RemoteAgentTask.js';
 import { getRemoteTaskSessionUrl } from '../../tasks/RemoteAgentTask/RemoteAgentTask.js';
 import { AGENT_TOOL_NAME, LEGACY_AGENT_TOOL_NAME } from '../../tools/AgentTool/constants.js';
@@ -247,7 +247,7 @@ function UltraplanSessionDetail(t0) {
   }
   let t11;
   if ($[27] !== phase) {
-    t11 = phase === "plan_ready" && <Text color="success">{figures.tick} </Text>;
+    t11 = phase === "plan_ready" && <StatusIcon status="success" withSpace />;
     $[27] = phase;
     $[28] = t11;
   } else {

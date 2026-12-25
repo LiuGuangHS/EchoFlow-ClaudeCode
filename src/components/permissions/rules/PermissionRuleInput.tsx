@@ -6,6 +6,7 @@ import TextInput from '../../../components/TextInput.js';
 import { useExitOnCtrlCDWithKeybindings } from '../../../hooks/useExitOnCtrlCDWithKeybindings.js';
 import { useTerminalSize } from '../../../hooks/useTerminalSize.js';
 import { Box, Newline, Text } from '../../../ink.js';
+import { DialogShortcutHints } from '../../design-system/DialogShortcutHints.js'
 import { useKeybinding } from '../../../keybindings/useKeybinding.js';
 import { BashTool } from '../../../tools/BashTool/BashTool.js';
 import { WebFetchTool } from '../../../tools/WebFetchTool/WebFetchTool.js';
@@ -117,7 +118,7 @@ export function PermissionRuleInput(t0) {
   }
   let t10;
   if ($[18] !== exitState.keyName || $[19] !== exitState.pending) {
-    t10 = <Box marginLeft={3}>{exitState.pending ? <Text dimColor={true}>Press {exitState.keyName} again to exit</Text> : <Text dimColor={true}>Enter to submit · Esc to cancel</Text>}</Box>;
+    t10 = <Box marginLeft={3}><DialogShortcutHints exitState={exitState} enterAction="submit" escapeAction="cancel" /></Box>;
     $[18] = exitState.keyName;
     $[19] = exitState.pending;
     $[20] = t10;

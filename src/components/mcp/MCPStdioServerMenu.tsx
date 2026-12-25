@@ -1,8 +1,7 @@
-import figures from 'figures';
 import React, { useState } from 'react';
 import type { CommandResultDisplay } from '../../commands.js';
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
-import { Box, color, Text, useTheme } from '../../ink.js';
+import { Box, Text } from '../../ink.js';
 import { getMcpConfigByName } from '../../services/mcp/config.js';
 import { useMcpReconnect, useMcpToggleEnabled } from '../../services/mcp/MCPConnectionManager.js';
 import { describeMcpConfigFilePath, filterMcpPromptsByServer } from '../../services/mcp/utils.js';
@@ -14,6 +13,7 @@ import { Select } from '../CustomSelect/index.js';
 import { Byline } from '../design-system/Byline.js';
 import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { Spinner } from '../Spinner.js';
+import { MCPConnectionStatus } from './MCPConnectionStatus.js'
 import { CapabilitiesSection } from './CapabilitiesSection.js';
 import type { StdioServerInfo } from './types.js';
 import { handleReconnectError, handleReconnectResult } from './utils/reconnectHelpers.js';
@@ -35,7 +35,6 @@ export function MCPStdioServerMenu({
   onComplete,
   borderless = false
 }: Props): React.ReactNode {
-  const [theme] = useTheme();
   const exitState = useExitOnCtrlCDWithKeybindings();
   const mcp = useAppState(s => s.mcp);
   const reconnectMcpServer = useMcpReconnect();
@@ -104,13 +103,7 @@ export function MCPStdioServerMenu({
         </Box>
 
         <Box flexDirection="column" gap={0}>
-          <Box>
-            <Text bold>Status: </Text>
-            {server.client.type === 'disabled' ? <Text>{color('inactive', theme)(figures.radioOff)} disabled</Text> : server.client.type === 'connected' ? <Text>{color('success', theme)(figures.tick)} connected</Text> : server.client.type === 'pending' ? <>
-                <Text dimColor>{figures.radioOff}</Text>
-                <Text> connecting…</Text>
-              </> : <Text>{color('error', theme)(figures.cross)} failed</Text>}
-          </Box>
+          <MCPConnectionStatus status={server.client.type} />
 
           <Box>
             <Text bold>Command: </Text>
