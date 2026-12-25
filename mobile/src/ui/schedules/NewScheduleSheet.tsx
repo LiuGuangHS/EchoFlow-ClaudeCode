@@ -6,10 +6,10 @@ import type { RecentProject } from '../../core/newTask'
 import { createScheduleInput, newScheduleDraft, type ScheduleCreateOptions } from '../../core/scheduleDraft'
 import { projectLabel } from '../../core/schedulesView'
 import { runtimeProviderIdentity, type Model } from '../../core/runtimeCatalog'
-import { Button, Chevron, Group, InlineError, PageSheet, Separator, TextButton, useColors } from '../kit'
+import { Button, Chevron, FieldRow, Group, InlineError, PageSheet, Separator, TextButton, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { KeyboardViewport } from '../KeyboardViewport'
-import { FormRow } from './parts'
 import { ProjectPickerSheet } from './ProjectPickerSheet'
 import { ScheduleFields } from './ScheduleFields'
 import { ScheduleExecutionFields } from './ScheduleExecutionFields'
@@ -107,10 +107,20 @@ export function NewScheduleSheet({ visible, client, onClose, onCreated }: {
         <Group>
           <View style={{ gap: 6, padding: 14 }}>
             <Text style={{ fontSize: 16, color: colors.ink }}>要做什么</Text>
-            <TextInput accessibilityLabel="要做什么" value={options.prompt} onChangeText={prompt => edit({ prompt })} editable={!busy} multiline placeholder="例如：检查项目构建，把失败原因告诉我" placeholderTextColor={colors.ink3} style={{ minHeight: 66, fontSize: 15, lineHeight: 22, color: colors.ink, padding: 0, textAlignVertical: 'top' }} />
+            <TextInput accessibilityLabel="要做什么" value={options.prompt} onChangeText={prompt => edit({ prompt })} editable={!busy} multiline placeholder="例如：检查项目构建，把失败原因告诉我" placeholderTextColor={colors.ink3} style={{ minHeight: 66, ...type.callout, color: colors.ink, padding: 0, textAlignVertical: 'top' }} />
           </View>
           <Separator />
-          <FormRow label="名称"><TextInput accessibilityLabel="名称（可选）" value={options.name} onChangeText={name => edit({ name })} editable={!busy} placeholder="可选，默认使用执行内容" placeholderTextColor={colors.ink3} style={{ flex: 1, minWidth: 0, fontSize: 15, color: colors.ink, paddingVertical: 12 }} /></FormRow>
+          <FieldRow
+            compact
+            label="名称"
+            autoCapitalize={undefined}
+            autoCorrect={undefined}
+            accessibilityLabel="名称（可选）"
+            value={options.name}
+            onChangeText={name => edit({ name })}
+            editable={!busy}
+            placeholder="可选，默认使用执行内容"
+          />
           {options.execution.kind === 'new-session' ? <><Separator /><Pressable accessibilityRole="button" accessibilityLabel={`项目，${project}`} disabled={busy} onPress={() => { setPickerKey(value => value + 1); setPicking(true) }} style={({ pressed }) => ({ minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, backgroundColor: pressed ? colors.fill : undefined })}>
             <Text style={{ width: 64, fontSize: 16, color: colors.ink }}>项目</Text><Text numberOfLines={1} style={{ flex: 1, fontSize: 16, color: colors.ink2 }}>{project}</Text><Chevron />
           </Pressable></> : null}
@@ -119,7 +129,7 @@ export function NewScheduleSheet({ visible, client, onClose, onCreated }: {
         <TextButton title={advanced ? '收起执行设置' : '执行设置 · 模型、会话、工作树、通知'} disabled={busy} onPress={() => setAdvanced(!advanced)} />
         {advanced ? <ScheduleExecutionFields client={client} value={options} onChange={edit} disabled={busy} /> : null}
         {options.execution.kind === 'new-session' && !options.runtime ? <View><InlineError text={runtimeError} /><TextButton title="重新读取默认模型" disabled={busy} onPress={() => setReload(value => value + 1)} /></View> : null}
-        <Text style={{ fontSize: 13, lineHeight: 19, color: colors.ink3 }}>{options.execution.kind === 'session' ? '到点后在所选会话中发送执行内容，沿用会话的项目、模型与权限。' : `到点后新建会话，${options.followDefaultRuntime ? '沿用电脑默认模型' : `使用 ${options.runtime?.modelId ?? '电脑默认模型'}`} 无人值守执行，可修改文件和执行命令。`}</Text>
+        <Text style={{ ...type.meta, color: colors.ink3 }}>{options.execution.kind === 'session' ? '到点后在所选会话中发送执行内容，沿用会话的项目、模型与权限。' : `到点后新建会话，${options.followDefaultRuntime ? '沿用电脑默认模型' : `使用 ${options.runtime?.modelId ?? '电脑默认模型'}`} 无人值守执行，可修改文件和执行命令。`}</Text>
         <InlineError text={error} />
       </ScrollView>
       <View style={{ paddingHorizontal: 16, paddingTop: 12, paddingBottom: Math.max(insets.bottom, 16) }}><Button title="创建定时任务" size="lg" busy={busy} disabled={!client || !options.prompt.trim()} onPress={() => void create()} /></View>

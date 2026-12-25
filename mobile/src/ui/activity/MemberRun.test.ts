@@ -11,7 +11,7 @@ test('member questions use the leader socket and expire on archive, host replace
     mock.module('react-native', () => ({ FlatList: 'FlatList', View: 'View', AppState }))
     mock.module('./src/ui/kit', () => ({
       useColors: () => ({}), Spinner: 'Spinner', Footnote: 'Footnote', InlineError: 'InlineError', Loading: 'Loading',
-      NavBar: 'NavBar', ScreenView: 'ScreenView', Mono: 'Mono', Card: 'Card', EmptyState: 'EmptyState',
+      NavBar: 'NavBar', ScreenView: 'ScreenView', Mono: 'Mono', Card: 'Card', Group: 'Group', EmptyState: 'EmptyState',
     }))
     stub('./src/ui/Message', 'Message')
     stub('./src/ui/chat/StepGroup', 'StepGroup', 'TurnFold')

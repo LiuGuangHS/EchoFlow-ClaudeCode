@@ -18,7 +18,7 @@ test('mobile schedule controls preserve weekday aliases, explicit execution targ
     mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({ View: 'View', Pressable: 'Pressable', TextInput: 'TextInput', ScrollView: 'ScrollView', FlatList: 'FlatList' }))
     mock.module(${JSON.stringify(import.meta.resolve('react-native-safe-area-context'))}, () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => Object.fromEntries([
-      ...['Group', 'InlineError', 'Separator', 'TextButton', 'Button', 'Callout', 'PageSheet', 'SearchField', 'Segmented', 'Sheet', 'Switch'].map(name => [name, name]),
+      ...['Group', 'InlineError', 'Input', 'Separator', 'TextButton', 'Button', 'Callout', 'PageSheet', 'SearchField', 'Segmented', 'Sheet', 'Switch'].map(name => [name, name]),
       ['useColors', () => ({})],
     ]))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))

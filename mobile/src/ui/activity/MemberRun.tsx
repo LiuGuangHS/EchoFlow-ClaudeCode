@@ -8,7 +8,8 @@ import { Approval } from '../Approval'
 import { teamModel, type TeamRow } from '../../core/sessionActivityModel'
 import type { HistoryEntry } from '../../core/types'
 import { useFocusedResource } from '../../core/useFocusedResource'
-import { EmptyState, Footnote, InlineError, Loading, NavBar, ScreenView, Spinner, useColors } from '../kit'
+import { EmptyState, Footnote, Group, InlineError, Loading, NavBar, ScreenView, Spinner, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { Message } from '../Message'
 import { ToolImageLoaderContext } from '../chat/toolImageContext'
@@ -109,9 +110,9 @@ export function MemberRun({ hostId, sessionId, agentId }: { hostId: string; sess
           member ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
               {working ? <Spinner size={11} thickness={2.6} /> : null}
-              <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: '500', color: memberTone(member, colors) }}>{member.state}</Text>
+              <Text style={{ ...type.caption, fontWeight: '500', color: memberTone(member, colors) }}>{member.state}</Text>
               {member.model ? (
-                <Text numberOfLines={1} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, color: colors.ink3 }}>{`· ${member.model}`}</Text>
+                <Text numberOfLines={1} style={{ flexShrink: 1, ...type.caption, color: colors.ink3 }}>{`· ${member.model}`}</Text>
               ) : null}
             </View>
           ) : undefined
@@ -138,11 +139,11 @@ export function MemberRun({ hostId, sessionId, agentId }: { hostId: string; sess
           }}
           ListHeaderComponent={
             member?.tasks.length ? (
-              <View style={{ backgroundColor: colors.card, borderRadius: 16, boxShadow: `0 0 0 1px ${colors.hair}`, overflow: 'hidden', marginBottom: 2 }}>
+              <Group style={{ boxShadow: `0 0 0 1px ${colors.hair}`, marginBottom: 2 }}>
                 <View style={{ marginTop: -1 }}>
                   <TaskLines tasks={member.tasks} />
                 </View>
-              </View>
+              </Group>
             ) : undefined
           }
           ListEmptyComponent={

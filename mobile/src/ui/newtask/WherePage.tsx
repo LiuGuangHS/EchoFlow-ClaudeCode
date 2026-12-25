@@ -5,6 +5,7 @@ import { type RecentProject, type RepositoryContext } from '../../core/newTask'
 import { DirectoryBrowser } from '../DirectoryBrowser'
 import { KeyboardViewport } from '../KeyboardViewport'
 import { Text } from '../Text'
+import { type } from '../palette'
 import {
   Button,
   Callout,
@@ -183,7 +184,7 @@ export function WherePage(props: WherePageProps) {
                   >
                     <View style={{ flex: 1, gap: 2 }}>
                       <Text style={{ fontSize: 16, color: colors.ink }}>新开一个工作树</Text>
-                      <Text style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>{model.worktree.detail}</Text>
+                      <Text style={{ ...type.meta, color: colors.ink3 }}>{model.worktree.detail}</Text>
                     </View>
                     <Switch
                       label="新开一个工作树"
@@ -240,21 +241,7 @@ export function WherePage(props: WherePageProps) {
             backgroundColor: colors.bg,
           }}
         >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="完成"
-            onPress={onClose}
-            style={({ pressed }) => ({
-              height: 52,
-              borderRadius: 16,
-              backgroundColor: colors.btn,
-              alignItems: 'center',
-              justifyContent: 'center',
-              opacity: pressed ? 0.8 : 1,
-            })}
-          >
-            <Text style={{ fontSize: 16, fontWeight: '600', color: colors.btnInk }}>完成</Text>
-          </Pressable>
+          <Button title="完成" size="xl" onPress={onClose} />
         </View>
       </KeyboardViewport>
     </PageSheet>

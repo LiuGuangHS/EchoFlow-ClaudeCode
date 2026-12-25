@@ -1,6 +1,7 @@
 import { Alert, View } from 'react-native'
 import type { TeamPlanRecord, TeamPlanSurface } from '../../core/teamPlan'
 import { Button, Callout, InlineError, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import type { TeamPlanController } from './useTeamPlan'
 
@@ -30,10 +31,10 @@ export function TeamPlanCard({
     return (
       <Callout icon="users">
         <View style={{ gap: 8 }}>
-          <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: '600', color: colors.attnInk }}>
+          <Text style={{ ...type.sub, fontWeight: '600', color: colors.attnInk }}>
             {addition ? '要追加的成员等你确认' : '团队组好了，等你确认'}
           </Text>
-          <Text numberOfLines={2} style={{ fontSize: 13, lineHeight: 19, color: colors.attnInk }}>
+          <Text numberOfLines={2} style={{ ...type.meta, color: colors.attnInk }}>
             {plan.members.length} 位成员 · {plan.tasks.length} 项任务{names ? `：${names}` : ''}
           </Text>
           <View style={{ flexDirection: 'row', justifyContent: 'flex-end' }}>
@@ -54,11 +55,11 @@ export function TeamPlanCard({
   return (
     <Callout tone={failed ? 'error' : 'info'}>
       <View style={{ gap: 8 }}>
-        <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: '600', color: failed ? colors.err : colors.ink }}>
+        <Text style={{ ...type.sub, fontWeight: '600', color: failed ? colors.err : colors.ink }}>
           {failed ? `团队「${plan.teamName}」没能启动` : `团队「${plan.teamName}」已中断，已开始的任务不会自动重跑`}
         </Text>
         {detail ? (
-          <Text selectable numberOfLines={4} style={{ fontSize: 13, lineHeight: 19, color: colors.err }}>
+          <Text selectable numberOfLines={4} style={{ ...type.meta, color: colors.err }}>
             {detail}
           </Text>
         ) : null}

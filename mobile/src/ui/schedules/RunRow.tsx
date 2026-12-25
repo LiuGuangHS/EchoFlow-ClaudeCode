@@ -1,6 +1,7 @@
 import { Pressable, View } from 'react-native'
 import { dayTimeLabel, runDuration, runResultLine, type RunSummary } from '../../core/schedulesView'
 import { Chevron, Dot, Mono, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { useToneColor } from './parts'
 
@@ -39,14 +40,13 @@ export function RunRow({
     >
       <Dot color={toneColor(result.tone)} size={8} />
       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-        <Text numberOfLines={1} style={{ fontSize: 15, lineHeight: 20, color: colors.ink }}>
+        <Text numberOfLines={1} style={{ ...type.callout, color: colors.ink }}>
           {when}
         </Text>
         <Text
           numberOfLines={1}
           style={{
-            fontSize: 13,
-            lineHeight: 18,
+            ...type.meta,
             color: result.tone === 'err' ? colors.err : result.tone === 'attn' ? colors.attn : colors.ink3,
           }}
         >

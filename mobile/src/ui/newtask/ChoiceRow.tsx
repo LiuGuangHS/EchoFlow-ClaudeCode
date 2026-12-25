@@ -1,6 +1,7 @@
 import type React from 'react'
 import { Pressable, View } from 'react-native'
 import { Text } from '../Text'
+import { type } from '../palette'
 import { Icon, Mono, useColors } from '../kit'
 
 /**
@@ -14,7 +15,7 @@ export function ChoiceRow({
   titleWeight = '500',
   detail,
   detailMono,
-  detailSize = 13,
+  detailSize = type.meta.fontSize,
   detailColor,
   trailingText,
   selected,
@@ -69,8 +70,7 @@ export function ChoiceRow({
         <Title
           numberOfLines={1}
           style={{
-            fontSize: titleMono ? 14.5 : 16,
-            lineHeight: titleMono ? 20 : 21,
+            ...(titleMono ? { fontSize: 14.5, lineHeight: 20 } : type.body),
             fontWeight: titleMono ? '400' : titleWeight,
             color: titleColor ?? colors.ink,
           }}
@@ -83,7 +83,7 @@ export function ChoiceRow({
             ellipsizeMode={detailMono ? 'middle' : 'tail'}
             style={{
               fontSize: detailSize,
-              lineHeight: 18,
+              lineHeight: type.meta.lineHeight,
               color: detailColor ?? colors.ink3,
             }}
           >

@@ -1,14 +1,8 @@
 import { Pressable, View } from 'react-native'
 import type { TeamRow, TeamTask } from '../../core/sessionActivityModel'
-import { Icon, Mono, Spinner, useColors } from '../kit'
+import { Group, Icon, Mono, Spinner, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
-
-const card = (colors: ReturnType<typeof useColors>) => ({
-  backgroundColor: colors.card,
-  borderRadius: 16,
-  boxShadow: `0 0 0 1px ${colors.hair}`,
-  overflow: 'hidden' as const,
-})
 
 const stateLabel = (state: TeamTask['state']) =>
   state === 'done' ? '已完成' : state === 'active' ? '进行中' : state === 'waiting' ? '等待依赖' : '待开始'
@@ -84,8 +78,7 @@ export function MemberTaskLine({ task }: { task: TeamTask }) {
         <Text
           numberOfLines={1}
           style={{
-            fontSize: 15,
-            lineHeight: 20,
+            ...type.callout,
             fontWeight: active ? '600' : '400',
             color: done ? colors.ink3 : colors.ink,
             textDecorationLine: done ? 'line-through' : 'none',
@@ -94,7 +87,7 @@ export function MemberTaskLine({ task }: { task: TeamTask }) {
           {task.title}
         </Text>
         {active && task.detail ? (
-          <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 17, color: colors.run }}>
+          <Text numberOfLines={1} style={{ ...type.meta, color: colors.run }}>
             {task.detail}
           </Text>
         ) : null}
@@ -128,11 +121,11 @@ export function MemberCard({ row, onOpen }: { row: TeamRow; onOpen?(): void }) {
     <View style={{ minHeight: 56, paddingHorizontal: 14, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
       <MemberMark row={row} />
       <View style={{ flex: 1, minWidth: 0 }}>
-        <Text numberOfLines={1} style={{ fontSize: 15, lineHeight: 20, fontWeight: '600', color: colors.ink }}>
+        <Text numberOfLines={1} style={{ ...type.callout, fontWeight: '600', color: colors.ink }}>
           {row.name}
         </Text>
         {row.model ? (
-          <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>
+          <Text numberOfLines={1} style={{ ...type.caption, color: colors.ink3 }}>
             {row.model}
           </Text>
         ) : null}
@@ -142,7 +135,7 @@ export function MemberCard({ row, onOpen }: { row: TeamRow; onOpen?(): void }) {
     </View>
   )
   return (
-    <View style={card(colors)}>
+    <Group style={{ boxShadow: `0 0 0 1px ${colors.hair}` }}>
       {onOpen ? (
         <Pressable
           accessibilityRole="button"
@@ -158,7 +151,7 @@ export function MemberCard({ row, onOpen }: { row: TeamRow; onOpen?(): void }) {
         </View>
       )}
       <TaskLines tasks={row.tasks} />
-    </View>
+    </Group>
   )
 }
 
@@ -166,11 +159,11 @@ export function MemberCard({ row, onOpen }: { row: TeamRow; onOpen?(): void }) {
 export function UnassignedCard({ tasks }: { tasks: TeamTask[] }) {
   const colors = useColors()
   return (
-    <View style={card(colors)}>
+    <Group style={{ boxShadow: `0 0 0 1px ${colors.hair}` }}>
       <View accessibilityRole="header" style={{ height: 40, paddingHorizontal: 14, justifyContent: 'center' }}>
         <Text style={{ fontSize: 13, fontWeight: '600', color: colors.ink2 }}>{`待认领 · ${tasks.length}`}</Text>
       </View>
       <TaskLines tasks={tasks} />
-    </View>
+    </Group>
   )
 }

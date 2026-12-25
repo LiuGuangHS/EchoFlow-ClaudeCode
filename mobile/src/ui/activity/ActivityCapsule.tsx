@@ -1,6 +1,7 @@
 import { Pressable, View } from 'react-native'
 import type { ActivityProgress } from '../../core/sessionActivityModel'
 import { Icon, Mono, Spinner, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { capsuleBadge, capsuleLabel, capsuleText } from './activityView'
 
@@ -69,7 +70,7 @@ export function ActivityCapsule({
               justifyContent: 'center',
             }}
           >
-            <Text style={{ fontSize: 13, lineHeight: 18, fontWeight: '600', color: colors.card }}>!</Text>
+            <Text style={{ ...type.meta, fontWeight: '600', color: colors.card }}>!</Text>
           </View>
         ) : active || starting ? (
           <Spinner size={16} thickness={2.4} />
@@ -102,7 +103,7 @@ export function ActivityCapsule({
             justifyContent: 'center',
           }}
         >
-          <Mono style={{ fontSize: 12, lineHeight: 18, fontWeight: '600', color: colors.btnInk }}>
+          <Mono style={{ ...type.caption, fontWeight: '600', color: colors.btnInk }}>
             {badge}
           </Mono>
         </View>

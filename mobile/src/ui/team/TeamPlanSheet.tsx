@@ -16,7 +16,8 @@ import {
 } from '../../core/teamPlan'
 import { DetentSheet } from '../DetentSheet'
 import { EffortControl } from '../EffortControl'
-import { Button, Callout, Icon, InlineError, Mono, Sheet, TextButton, useColors } from '../kit'
+import { Button, Callout, Group, Icon, InlineError, Mono, Sheet, TextButton, useColors } from '../kit'
+import { type } from '../palette'
 import { ChoiceRow } from '../newtask/ChoiceRow'
 import { RuntimeSheet } from '../RuntimePicker'
 import { Text } from '../Text'
@@ -46,7 +47,7 @@ function SectionTitle({ title, count, right }: { title: string; count?: number; 
   const colors = useColors()
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', paddingTop: 10, paddingHorizontal: 4, minHeight: 36 }}>
-      <Text accessibilityRole="header" style={{ flex: 1, fontSize: 13, lineHeight: 18, fontWeight: '600', color: colors.ink2 }}>
+      <Text accessibilityRole="header" style={{ flex: 1, ...type.section, color: colors.ink2 }}>
         {title}
         {count !== undefined ? <Text style={{ color: colors.ink3, fontWeight: '400' }}>{`  ${count}`}</Text> : null}
       </Text>
@@ -95,12 +96,12 @@ function SettingRow({
         <Text
           numberOfLines={1}
           ellipsizeMode="middle"
-          style={{ fontSize: 15, lineHeight: 20, color: danger ? colors.err : inactive ? colors.ink3 : colors.ink }}
+          style={{ ...type.callout, color: danger ? colors.err : inactive ? colors.ink3 : colors.ink }}
         >
           {value}
         </Text>
         {detail ? (
-          <Text numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 17, color: colors.ink3 }}>
+          <Text numberOfLines={1} style={{ ...type.meta, color: colors.ink3 }}>
             {detail}
           </Text>
         ) : null}
@@ -119,7 +120,7 @@ function Tag({ text }: { text: string }) {
   const colors = useColors()
   return (
     <View style={{ borderRadius: 6, paddingHorizontal: 7, paddingVertical: 2, backgroundColor: colors.fill }}>
-      <Text style={{ fontSize: 12, lineHeight: 16, color: colors.ink2 }}>{text}</Text>
+      <Text style={{ ...type.caption, color: colors.ink2 }}>{text}</Text>
     </View>
   )
 }
@@ -152,17 +153,17 @@ function MemberCard({
   const runtime = teamRuntimeConfig(member.runtime)
   return (
     <View style={{ gap: 6 }}>
-      <View style={{ backgroundColor: colors.card, borderRadius: 16, overflow: 'hidden' }}>
+      <Group>
         <View style={{ paddingHorizontal: 14, paddingTop: 12, paddingBottom: member.reason ? 10 : 8, gap: 4 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             <Mono style={{ fontSize: 12, color: colors.ink3 }}>{String(index + 1).padStart(2, '0')}</Mono>
-            <Text numberOfLines={1} style={{ flex: 1, fontSize: 16, lineHeight: 22, fontWeight: '600', color: colors.ink }}>
+            <Text numberOfLines={1} style={{ flex: 1, ...type.headline, color: colors.ink }}>
               {member.name}
             </Text>
             {difficulty ? <Tag text={difficulty} /> : null}
           </View>
           {member.reason ? (
-            <Text numberOfLines={3} style={{ fontSize: 14, lineHeight: 20, color: colors.ink2 }}>
+            <Text numberOfLines={3} style={{ ...type.sub, color: colors.ink2 }}>
               {member.reason}
             </Text>
           ) : null}
@@ -210,11 +211,11 @@ function MemberCard({
           <Icon name={briefOpen ? 'chevron-up' : 'chevron-down'} size={15} color={colors.chevron} strokeWidth={2.2} />
         </Pressable>
         {briefOpen ? (
-          <Text selectable style={{ paddingHorizontal: 14, paddingBottom: 14, fontSize: 14, lineHeight: 21, color: colors.ink2 }}>
+          <Text selectable style={{ paddingHorizontal: 14, paddingBottom: 14, ...type.sub, color: colors.ink2 }}>
             {member.prompt}
           </Text>
         ) : null}
-      </View>
+      </Group>
       {suggestionDiffers(member) ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 4 }}>
           <Text numberOfLines={1} style={{ flex: 1, fontSize: 13, color: colors.ink3 }}>
@@ -242,7 +243,7 @@ function TaskList({
   if (!tasks.length)
     return <Text style={{ paddingHorizontal: 4, fontSize: 14, color: colors.ink3 }}>尚未分配任务</Text>
   return (
-    <View style={{ backgroundColor: colors.card, borderRadius: 16, overflow: 'hidden' }}>
+    <Group>
       {tasks.map((task, index) => {
         const owner = members.find((member) => member.id === task.ownerId)
         const dependencies = task.dependencies
@@ -257,12 +258,12 @@ function TaskList({
                 <Text style={{ flex: 1, fontSize: 15, lineHeight: 21, fontWeight: '500', color: colors.ink }}>{task.subject}</Text>
               </View>
               {task.description ? (
-                <Text numberOfLines={3} style={{ marginLeft: 28, fontSize: 13, lineHeight: 19, color: colors.ink2 }}>
+                <Text numberOfLines={3} style={{ marginLeft: 28, ...type.meta, color: colors.ink2 }}>
                   {task.description}
                 </Text>
               ) : null}
               {dependencies ? (
-                <Text numberOfLines={2} style={{ marginLeft: 28, fontSize: 12.5, lineHeight: 18, color: colors.ink3 }}>
+                <Text numberOfLines={2} style={{ marginLeft: 28, ...type.meta, color: colors.ink3 }}>
                   前置任务：{dependencies}
                 </Text>
               ) : null}
@@ -277,7 +278,7 @@ function TaskList({
           </View>
         )
       })}
-    </View>
+    </Group>
   )
 }
 
@@ -387,7 +388,7 @@ export function TeamPlanSheet({
     >
       <View style={{ gap: 4, paddingHorizontal: 4 }}>
         <Mono numberOfLines={1} style={{ fontSize: 13, color: colors.ink3 }}>{plan.teamName}</Mono>
-        <Text style={{ fontSize: 14, lineHeight: 21, color: colors.ink2 }}>
+        <Text style={{ ...type.sub, color: colors.ink2 }}>
           {addition
             ? '团队已经在跑，确认后这些成员才会加入。改动只对这次生效，每个成员单独计费。'
             : '确认每个成员的模型和分工后再启动。改动只对这次团队生效，每个成员单独计费。'}
@@ -418,7 +419,7 @@ export function TeamPlanSheet({
           onRuntime={(runtime) => setRuntime(member, runtime)}
         />
       ))}
-      <Text style={{ paddingHorizontal: 4, fontSize: 13, lineHeight: 19, color: colors.ink3 }}>
+      <Text style={{ paddingHorizontal: 4, ...type.meta, color: colors.ink3 }}>
         队长：{teamRuntimeLabel(leader, providers)}
       </Text>
 
@@ -454,7 +455,7 @@ export function TeamPlanSheet({
         onClose={() => setPicker(null)}
         title="Agent 预设"
       >
-        <View style={{ backgroundColor: colors.card, borderRadius: 16, overflow: 'hidden' }}>
+        <Group>
           {agents.map(([agentType, snapshot], index) => (
             <View key={agentType}>
               {index > 0 ? <Hair /> : null}
@@ -472,18 +473,18 @@ export function TeamPlanSheet({
               />
             </View>
           ))}
-        </View>
-        <Text style={{ paddingHorizontal: 4, fontSize: 13, lineHeight: 19, color: colors.ink3 }}>
+        </Group>
+        <Text style={{ paddingHorizontal: 4, ...type.meta, color: colors.ink3 }}>
           换预设后，没手动改过模型的成员会改用该预设建议的模型。
         </Text>
       </Sheet>
       <Sheet visible={picker?.kind === 'owner'} onClose={() => setPicker(null)} title="负责人">
         {picker?.kind === 'owner' ? (
-          <Text numberOfLines={2} style={{ paddingHorizontal: 4, fontSize: 14, lineHeight: 20, color: colors.ink2 }}>
+          <Text numberOfLines={2} style={{ paddingHorizontal: 4, ...type.sub, color: colors.ink2 }}>
             {picker.task.subject}
           </Text>
         ) : null}
-        <View style={{ backgroundColor: colors.card, borderRadius: 16, overflow: 'hidden' }}>
+        <Group>
           {plan.members.map((member, index) => (
             <View key={member.id}>
               {index > 0 ? <Hair /> : null}
@@ -501,7 +502,7 @@ export function TeamPlanSheet({
               />
             </View>
           ))}
-        </View>
+        </Group>
       </Sheet>
     </DetentSheet>
   )

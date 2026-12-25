@@ -1,6 +1,6 @@
 import { ActivityIndicator, Image, Pressable, View } from 'react-native'
 import { Text } from '../Text'
-import { Icon, useColors, type IconName } from '../kit'
+import { Icon, IconButton, useColors, type IconName } from '../kit'
 import type { ComposerAttachment } from '../../core/chatComposer'
 
 /** 运行设置 chip（36 高、圆角 18、发丝描边、尾部下箭头）。长模型名截断而不撑破一行。 */
@@ -64,25 +64,16 @@ export function RoundButton({
 }) {
   const colors = useColors()
   return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      accessibilityState={{ disabled }}
+    <IconButton
+      icon={icon}
+      label={label}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => ({
-        width: 44,
-        height: 44,
-        borderRadius: 22,
-        backgroundColor: colors.card,
-        boxShadow: `inset 0 0 0 1px ${colors.hair}`,
-        alignItems: 'center',
-        justifyContent: 'center',
-        opacity: disabled ? 0.45 : pressed ? 0.7 : 1,
-      })}
-    >
-      <Icon name={icon} size={20} color={colors.ink} strokeWidth={2} />
-    </Pressable>
+      iconSize={20}
+      strokeWidth={2}
+      hitSlop={0}
+      style={{ backgroundColor: colors.card, boxShadow: `inset 0 0 0 1px ${colors.hair}` }}
+    />
   )
 }
 

@@ -1,9 +1,9 @@
 import type { PropsWithChildren } from 'react'
-import { Pressable, TextInput, View, type StyleProp, type ViewStyle } from 'react-native'
+import { TextInput, View } from 'react-native'
 import { isClockValid, taskScheduleParts, type Tone } from '../../core/schedulesView'
 import type { ScheduledTask } from '../../core/operations'
-import { monoFont } from '../palette'
-import { Dot, Icon, Mono, useColors } from '../kit'
+import { monoFont, type } from '../palette'
+import { Dot, Mono, useColors } from '../kit'
 import { Text } from '../Text'
 
 export function useToneColor() {
@@ -53,7 +53,7 @@ export function DotLine({ tone, text }: { tone: Tone; text: string }) {
       <Dot color={toneColor(tone)} size={6} />
       <Text
         numberOfLines={1}
-        style={{ flexShrink: 1, fontSize: 13, lineHeight: 18, color: tone === 'err' ? colors.err : colors.ink3 }}
+        style={{ flexShrink: 1, ...type.meta, color: tone === 'err' ? colors.err : colors.ink3 }}
       >
         {text}
       </Text>
@@ -120,86 +120,5 @@ export function TimeField({
         color: invalid ? colors.err : colors.ink,
       }}
     />
-  )
-}
-
-/** 卡片底、红字的整行按钮（删除这个定时任务）。 */
-export function DangerRowButton({
-  title,
-  onPress,
-  disabled,
-  style,
-}: {
-  title: string
-  onPress(): void
-  disabled?: boolean
-  style?: StyleProp<ViewStyle>
-}) {
-  const colors = useColors()
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => [
-        {
-          height: 50,
-          borderRadius: 14,
-          backgroundColor: pressed ? colors.fill : colors.card,
-          alignItems: 'center',
-          justifyContent: 'center',
-          opacity: disabled ? 0.45 : 1,
-        },
-        style,
-      ]}
-    >
-      <Text style={{ fontSize: 16, color: colors.err }}>{title}</Text>
-    </Pressable>
-  )
-}
-
-/** 详情页按钮行：48 高、14 圆角；主按钮带 14 号实心播放图标。 */
-export function ActionButton({
-  title,
-  onPress,
-  primary,
-  play,
-  disabled,
-}: {
-  title: string
-  onPress(): void
-  primary?: boolean
-  play?: boolean
-  disabled?: boolean
-}) {
-  const colors = useColors()
-  const fg = primary ? (disabled ? colors.ink3 : colors.btnInk) : colors.ink
-  return (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel={title}
-      accessibilityState={{ disabled }}
-      disabled={disabled}
-      onPress={onPress}
-      style={({ pressed }) => ({
-        flex: 1,
-        height: 48,
-        borderRadius: 14,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 8,
-        backgroundColor: primary ? (disabled ? colors.fill : colors.btn) : colors.card,
-        boxShadow: primary ? undefined : `inset 0 0 0 1px ${colors.hair}`,
-        opacity: pressed ? 0.7 : !primary && disabled ? 0.45 : 1,
-      })}
-    >
-      {play ? <Icon name="play" size={14} color={fg} /> : null}
-      <Text numberOfLines={1} style={{ fontSize: 15, fontWeight: '600', color: fg }}>
-        {title}
-      </Text>
-    </Pressable>
   )
 }

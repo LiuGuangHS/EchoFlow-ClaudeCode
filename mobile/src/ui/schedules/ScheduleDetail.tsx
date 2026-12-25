@@ -15,6 +15,7 @@ import { useFocusedResource } from '../../core/useFocusedResource'
 import {
   Button,
   Card,
+  DangerRowButton,
   EmptyState,
   Footnote,
   Group,
@@ -28,11 +29,12 @@ import {
   goBack,
   useColors,
 } from '../kit'
+import { radius, type } from '../palette'
 import { Text } from '../Text'
 import { ConfirmSheet } from '../activity/ConfirmSheet'
 import { useNow } from '../activity/useNow'
 import { EditTimeSheet } from './EditTimeSheet'
-import { ActionButton, DangerRowButton, ScheduleLine } from './parts'
+import { ScheduleLine } from './parts'
 import { RunResultSheet } from './RunResultSheet'
 import { RunRow } from './RunRow'
 import { schedulePath } from './ScheduleList'
@@ -50,6 +52,8 @@ const confirmCopy = {
     action: '确认删除',
   },
 } as const
+
+const actionStyle = { flex: 1, height: 48, borderRadius: radius.button, paddingHorizontal: 0 }
 
 /** 定时任务详情（ScheduleDetail 稿）：执行内容、现在跑一次、改执行时间、最近运行、删除。 */
 export function ScheduleDetail({ hostId, id }: { hostId: string; id: string }) {
@@ -214,21 +218,24 @@ export function ScheduleDetail({ hostId, id }: { hostId: string; id: string }) {
         </View>
         <InlineError text={pageError} style={{ marginBottom: 12 }} />
         <Card style={{ borderRadius: 16, gap: 6 }}>
-          <Text style={{ fontSize: 13, lineHeight: 18, color: colors.ink3 }}>执行内容</Text>
-          <Text selectable style={{ fontSize: 16, lineHeight: 24, color: colors.ink }}>
+          <Text style={{ ...type.meta, color: colors.ink3 }}>执行内容</Text>
+          <Text selectable style={{ ...type.reading, color: colors.ink }}>
             {task.prompt}
           </Text>
         </Card>
         <View style={{ flexDirection: 'row', gap: 8, paddingTop: 12 }}>
-          <ActionButton
+          <Button
             title="现在跑一次"
-            primary
-            play
+            icon="play"
+            iconSize={14}
+            style={actionStyle}
             disabled={resource.busy || !client || latest?.status === 'running'}
             onPress={() => ask('run')}
           />
-          <ActionButton
+          <Button
             title="改执行时间"
+            variant="outline"
+            style={actionStyle}
             disabled={resource.busy || !client}
             onPress={() => {
               setEditKey((value) => value + 1)

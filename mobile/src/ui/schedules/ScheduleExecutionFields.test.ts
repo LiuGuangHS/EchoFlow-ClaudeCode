@@ -26,7 +26,7 @@ test('notification capability failures can be retried and configured remote chan
     mock.module(${JSON.stringify(import.meta.resolve('react-native'))}, () => ({ View: 'View', FlatList: 'FlatList' }))
     mock.module(${JSON.stringify(import.meta.resolve('../Text'))}, () => ({ Text: 'Text' }))
     mock.module(${JSON.stringify(import.meta.resolve('../kit'))}, () => Object.fromEntries([
-      ...['Group', 'InlineError', 'SearchField', 'Segmented', 'Sheet', 'Switch', 'TextButton'].map(name => [name, name]), ['useColors', () => ({})],
+      ...['Group', 'InlineError', 'Input', 'SearchField', 'Segmented', 'Sheet', 'Switch', 'TextButton'].map(name => [name, name]), ['useColors', () => ({})],
     ]))
     mock.module(${JSON.stringify(import.meta.resolve('../RuntimePicker'))}, () => ({ RuntimeSheet: 'RuntimeSheet' }))
     mock.module(${JSON.stringify(import.meta.resolve('../newtask/ChoiceRow'))}, () => ({ ChoiceRow: 'ChoiceRow' }))

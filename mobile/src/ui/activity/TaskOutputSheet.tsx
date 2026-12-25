@@ -48,7 +48,7 @@ export function TaskOutputSheet({
         <View style={{ gap: 12 }}>
           <View style={{ alignItems: 'center', gap: 2, paddingTop: 6, paddingBottom: 4 }}>
             <Text style={[type.nav, { color: colors.ink }]}>任务输出</Text>
-            <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>
+            <Text numberOfLines={1} style={{ ...type.caption, color: colors.ink3 }}>
               {taskTitle(task)}
             </Text>
           </View>
@@ -107,7 +107,7 @@ function OutputBody({
           style={{ maxHeight, borderRadius: 12, backgroundColor: colors.code }}
           contentContainerStyle={{ padding: 12 }}
         >
-          <Mono selectable style={{ fontSize: 12, lineHeight: 18, color: colors.ink }}>
+          <Mono selectable style={{ ...type.code, color: colors.ink }}>
             {text}
           </Mono>
         </ScrollView>

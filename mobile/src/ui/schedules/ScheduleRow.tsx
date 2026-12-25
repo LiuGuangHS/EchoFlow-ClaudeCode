@@ -2,6 +2,7 @@ import { Pressable, View } from 'react-native'
 import type { ScheduledTask } from '../../core/operations'
 import { latestRunLine, projectLabel, type RunSummary } from '../../core/schedulesView'
 import { Switch, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { DotLine, ScheduleLine } from './parts'
 
@@ -36,7 +37,7 @@ export function ScheduleRow({
       >
         <Text
           numberOfLines={1}
-          style={{ fontSize: 16, lineHeight: 22, fontWeight: '500', color: enabled ? colors.ink : colors.ink2 }}
+          style={{ ...type.headline, fontWeight: '500', color: enabled ? colors.ink : colors.ink2 }}
         >
           {name}
         </Text>

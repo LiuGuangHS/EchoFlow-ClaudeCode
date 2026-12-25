@@ -25,6 +25,7 @@ import {
   Spinner,
   useColors,
 } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { Message } from '../Message'
 import { ToolImageLoaderContext } from '../chat/toolImageContext'
@@ -63,7 +64,7 @@ export function TaskPrompt({ text }: { text: string }) {
   const long = text.length > 220 || text.split('\n').length > 6
   return (
     <View style={{ maxWidth: '88%', backgroundColor: colors.bubble, borderRadius: 18, paddingHorizontal: 14, paddingVertical: 10, gap: 6 }}>
-      <Text numberOfLines={open || !long ? undefined : 6} style={{ fontSize: 15, lineHeight: 22, color: colors.ink }}>
+      <Text numberOfLines={open || !long ? undefined : 6} style={{ ...type.callout, color: colors.ink }}>
         {text}
       </Text>
       {long ? (
@@ -235,9 +236,9 @@ export function SubagentRun({
         subtitle={
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
             {live ? <Spinner size={11} thickness={2.6} /> : null}
-            <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: '500', color: statusColor }}>{status}</Text>
-            <Text style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>· 子 Agent</Text>
-            {time ? <Mono style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>{`· ${time}`}</Mono> : null}
+            <Text style={{ ...type.caption, fontWeight: '500', color: statusColor }}>{status}</Text>
+            <Text style={{ ...type.caption, color: colors.ink3 }}>· 子 Agent</Text>
+            {time ? <Mono style={{ ...type.caption, color: colors.ink3 }}>{`· ${time}`}</Mono> : null}
           </View>
         }
         right={

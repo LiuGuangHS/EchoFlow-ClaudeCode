@@ -1,6 +1,6 @@
 import { View } from 'react-native'
 import { Mono } from '../kit'
-import { dark } from '../palette'
+import { dark, type } from '../palette'
 import { Text } from '../Text'
 
 /**
@@ -59,18 +59,18 @@ export function LockScreenPreview({ showCommand }: { showCommand: boolean }) {
           <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: AMBER }} />
           <Text style={{ fontSize: 13, fontWeight: '600', color: AMBER }}>想运行命令</Text>
         </View>
-        <Text numberOfLines={1} style={{ fontSize: 15, lineHeight: 20, fontWeight: '600', color: TEXT }}>
+        <Text numberOfLines={1} style={{ ...type.callout, fontWeight: '600', color: TEXT }}>
           修复 WebSocket 重连后消息重复
         </Text>
         {showCommand ? (
           <Mono
             numberOfLines={1}
-            style={{ fontSize: 12.5, lineHeight: 18, color: 'rgba(243,241,236,0.78)' }}
+            style={{ ...type.meta, color: 'rgba(243,241,236,0.78)' }}
           >
             $ bun test src/core/sessionTransport.test.ts
           </Mono>
         ) : (
-          <Text numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 18, color: 'rgba(243,241,236,0.78)' }}>
+          <Text numberOfLines={1} style={{ ...type.meta, color: 'rgba(243,241,236,0.78)' }}>
             打开 App 查看命令
           </Text>
         )}

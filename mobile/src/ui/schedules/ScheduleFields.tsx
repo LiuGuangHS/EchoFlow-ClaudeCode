@@ -1,12 +1,16 @@
 import { useState } from 'react'
-import { Pressable, TextInput, View } from 'react-native'
+import { Pressable, View } from 'react-native'
 import { applySchedulePreset, scheduleFromDraft, type ScheduleDraft, type SchedulePreset } from '../../core/scheduleDraft'
 import { scheduleParts } from '../../core/schedulesView'
-import { Group, InlineError, Separator, TextButton, useColors } from '../kit'
+import { Group, InlineError, Input, Separator, TextButton, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { useNow } from '../activity/useNow'
 import { FormRow, TimeField } from './parts'
 import type { TaskSchedule } from '../../../../src/shared/taskSchedule'
+
+const fieldStyle = { paddingVertical: 8, borderRadius: 10, fontSize: type.body.fontSize, flex: 1 }
+const numberStyle = { ...fieldStyle, flex: 0, width: 72 }
 
 /** Large, wrapping targets stay usable on narrow screens and with larger text. */
 export function ScheduleChoice({ label, selected, disabled, compact, onPress }: { label: string; selected?: boolean; disabled?: boolean; compact?: boolean; onPress(): void }) {
@@ -53,7 +57,6 @@ export function ScheduleFields({ value, onChange, disabled = false, originalSche
       preview = parts ? `${parts.repeat} ${parts.time}` : schedule.expression
     }
   } catch (e) { invalid = (e as Error).message }
-  const inputStyle = { minHeight: 44, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 10, backgroundColor: colors.fill, color: colors.ink, fontSize: 16, flex: 1 }
   const selectedDate = value.runAt.slice(0, 10)
   const shownMonth = month || selectedDate.slice(0, 7)
   const monthDate = new Date(`${shownMonth}-01T12:00:00Z`)
@@ -102,24 +105,24 @@ export function ScheduleFields({ value, onChange, disabled = false, originalSche
         return <ScheduleChoice key={day} label={`周${dayNames[day]}`} selected={selected} disabled={disabled} onPress={() => edit({ selectedDays: selected ? value.selectedDays.filter(item => item % 7 !== day) : [...value.selectedDays, day] })} />
       })}</View> : null}
       {value.frequency === 'monthly' ? <View style={{ padding: 14, gap: 8 }}>
-        <FormRow label="每月几号" labelFlex><TextInput accessibilityLabel="每月几号" value={String(value.monthDay)} onChangeText={text => edit({ monthDay: Number(text) })} keyboardType="number-pad" editable={!disabled} style={[inputStyle, { flex: 0, width: 72 }]} /></FormRow>
+        <FormRow label="每月几号" labelFlex><Input accessibilityLabel="每月几号" value={String(value.monthDay)} onChangeText={text => edit({ monthDay: Number(text) })} keyboardType="number-pad" editable={!disabled} style={numberStyle} /></FormRow>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{[1, 5, 10, 15, 20, 25, 28].map(day => <ScheduleChoice key={day} label={`${day} 号`} selected={day === value.monthDay} disabled={disabled} onPress={() => edit({ monthDay: day })} />)}</View>
         {value.monthDay > 28 ? <Text style={{ fontSize: 13, color: colors.ink3 }}>没有 {value.monthDay} 号的月份会跳过。</Text> : null}
       </View> : null}
       {value.frequency === 'everyNMinutes' || value.frequency === 'everyNHours' ? <View style={{ padding: 14, gap: 10 }}>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{(value.frequency === 'everyNMinutes' ? [5, 10, 15, 20, 30] : [1, 2, 3, 4, 6, 8, 12]).map(n => <ScheduleChoice key={n} label={`${n} ${value.frequency === 'everyNMinutes' ? '分钟' : '小时'}`} selected={n === (value.frequency === 'everyNMinutes' ? value.minuteInterval : value.hourInterval)} disabled={disabled} onPress={() => edit(value.frequency === 'everyNMinutes' ? { minuteInterval: n } : { hourInterval: n })} />)}</View>
-        {value.frequency === 'everyNHours' ? <FormRow label="第几分钟" labelFlex><TextInput accessibilityLabel="每小时的第几分钟" value={String(value.minuteOffset)} onChangeText={text => edit({ minuteOffset: Number(text) })} keyboardType="number-pad" editable={!disabled} style={[inputStyle, { flex: 0, width: 72 }]} /></FormRow> : null}
+        {value.frequency === 'everyNHours' ? <FormRow label="第几分钟" labelFlex><Input accessibilityLabel="每小时的第几分钟" value={String(value.minuteOffset)} onChangeText={text => edit({ minuteOffset: Number(text) })} keyboardType="number-pad" editable={!disabled} style={numberStyle} /></FormRow> : null}
         <Text style={{ fontSize: 13, color: colors.ink3 }}>按时钟刻度触发，和桌面端一致。</Text>
       </View> : null}
-      {value.frequency === 'customCron' ? <View style={{ padding: 14, gap: 6 }}><TextInput accessibilityLabel="自定义 Cron" value={value.customCron} onChangeText={customCron => edit({ customCron })} editable={!disabled} autoCapitalize="none" autoCorrect={false} placeholder="0 9 * * 1-5" placeholderTextColor={colors.ink3} style={inputStyle} /><Text style={{ fontSize: 12, color: colors.ink3 }}>分 时 日 月 星期 · 与桌面端使用相同规则</Text></View> : null}
+      {value.frequency === 'customCron' ? <View style={{ padding: 14, gap: 6 }}><Input accessibilityLabel="自定义 Cron" value={value.customCron} onChangeText={customCron => edit({ customCron })} editable={!disabled} autoCapitalize="none" autoCorrect={false} placeholder="0 9 * * 1-5" style={fieldStyle} /><Text style={{ fontSize: 12, color: colors.ink3 }}>分 时 日 月 星期 · 与桌面端使用相同规则</Text></View> : null}
       <Separator />
       <View style={{ paddingHorizontal: 14 }}><TextButton title={`时区 · ${value.legacy && value.frequency !== 'once' ? '电脑本地时间' : value.timeZone}`} disabled={disabled} onPress={() => setZoneOpen(!zoneOpen)} /></View>
       {zoneOpen ? <View style={{ paddingHorizontal: 14, paddingBottom: 12, gap: 8 }}>
-        <TextInput accessibilityLabel="时区" value={value.timeZone} onChangeText={timeZone => edit({ timeZone, legacy: false })} editable={!disabled} autoCapitalize="none" autoCorrect={false} style={inputStyle} />
+        <Input accessibilityLabel="时区" value={value.timeZone} onChangeText={timeZone => edit({ timeZone, legacy: false })} editable={!disabled} autoCapitalize="none" autoCorrect={false} style={fieldStyle} />
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>{[...new Set([Intl.DateTimeFormat().resolvedOptions().timeZone, 'Asia/Shanghai', 'UTC'])].map(zone => <ScheduleChoice key={zone} label={zone} disabled={disabled} onPress={() => edit({ timeZone: zone, legacy: false })} />)}</View>
       </View> : null}
     </Group>
-    <Text accessibilityLiveRegion="polite" style={{ color: colors.ink2, fontSize: 13, lineHeight: 19 }}>{preview ? `${preview} · ${value.legacy && value.frequency !== 'once' ? '电脑本地时间' : value.timeZone}` : ''}</Text>
+    <Text accessibilityLiveRegion="polite" style={{ color: colors.ink2, ...type.meta }}>{preview ? `${preview} · ${value.legacy && value.frequency !== 'once' ? '电脑本地时间' : value.timeZone}` : ''}</Text>
     <InlineError text={invalid} />
   </View>
 }

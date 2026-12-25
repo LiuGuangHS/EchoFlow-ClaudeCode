@@ -1,5 +1,6 @@
 import { Pressable, View } from 'react-native'
 import { Text } from '../Text'
+import { type } from '../palette'
 import { Icon, Mono, useColors } from '../kit'
 import { targetAccessibility, targetLine } from './whereModel'
 
@@ -48,7 +49,7 @@ export function TargetCard({
       <Icon name="folder" size={20} color={colors.ink2} strokeWidth={1.75} />
       <Text
         numberOfLines={1}
-        style={{ flexShrink: 1, maxWidth: '55%', fontSize: 16, lineHeight: 21, fontWeight: '600', color: colors.ink }}
+        style={{ flexShrink: 1, maxWidth: '55%', ...type.headline, color: colors.ink }}
       >
         {line.name}
       </Text>

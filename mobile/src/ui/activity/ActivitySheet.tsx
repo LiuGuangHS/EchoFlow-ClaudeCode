@@ -14,7 +14,8 @@ import {
 import type { BackgroundTask } from '../../core/operations'
 import type { Host } from '../../core/types'
 import { DetentSheet } from '../DetentSheet'
-import { EmptyState, Icon, InlineError, Mono, Spinner, useColors, type IconName } from '../kit'
+import { EmptyState, Icon, InlineError, Mono, Spinner, TextButton, useColors, type IconName } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { ConfirmSheet } from './ConfirmSheet'
 import { TaskOutputSheet } from './TaskOutputSheet'
@@ -92,7 +93,7 @@ export function ActivitySheet({
           style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 4 }}
         >
           {active ? <Spinner size={15} thickness={2.4} /> : null}
-          <Text style={{ fontSize: 17, lineHeight: 22, fontWeight: '600', color: colors.ink }}>
+          <Text style={{ ...type.nav, color: colors.ink }}>
             {active ? '运行中' : '任务'}
           </Text>
           {active && elapsed ? (
@@ -102,24 +103,17 @@ export function ActivitySheet({
       }
       right={
         running.length > 0 ? (
-          <Pressable
-            accessibilityRole="button"
+          <TextButton
+            title={allStopping ? '停止中' : '全部停止'}
             accessibilityLabel="全部停止"
-            accessibilityState={{ disabled: allStopping }}
+            strong
+            color={colors.err}
+            fontSize={type.callout.fontSize}
+            hitSlop={0}
             disabled={allStopping}
             onPress={() => setConfirm({ ids: running.map((row) => row.id), all: true })}
-            style={({ pressed }) => ({
-              height: 44,
-              paddingHorizontal: 14,
-              marginRight: -10,
-              justifyContent: 'center',
-              opacity: allStopping ? 0.45 : pressed ? 0.6 : 1,
-            })}
-          >
-            <Text style={{ fontSize: 15, fontWeight: '600', color: colors.err }}>
-              {allStopping ? '停止中' : '全部停止'}
-            </Text>
-          </Pressable>
+            style={{ paddingHorizontal: 14, marginRight: -10 }}
+          />
         ) : undefined
       }
     >
@@ -407,8 +401,7 @@ function TaskLine({ task }: { task: PlanTask }) {
         <Text
           numberOfLines={1}
           style={{
-            fontSize: 15,
-            lineHeight: 20,
+            ...type.callout,
             fontWeight: active ? '600' : '400',
             color: done ? colors.ink3 : colors.ink,
             textDecorationLine: done ? 'line-through' : 'none',
@@ -417,7 +410,7 @@ function TaskLine({ task }: { task: PlanTask }) {
           {task.title}
         </Text>
         {active && task.detail ? (
-          <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 17, color: colors.run }}>
+          <Text numberOfLines={1} style={{ ...type.meta, color: colors.run }}>
             {task.detail}
           </Text>
         ) : null}
@@ -484,7 +477,7 @@ function SubagentCard({ row, now, onPress }: { row: SubagentRow; now: number; on
         </View>
       </View>
       {row.stats ? (
-        <Text style={{ fontSize: 13, lineHeight: 18, color: colors.ink3, paddingLeft: 23, paddingTop: 1 }}>
+        <Text style={{ ...type.meta, color: colors.ink3, paddingLeft: 23, paddingTop: 1 }}>
           {row.stats}
         </Text>
       ) : null}
@@ -511,7 +504,7 @@ function SubagentCard({ row, now, onPress }: { row: SubagentRow; now: number; on
 function StepRow({ step, current }: { step: StepLine; current: boolean }) {
   const colors = useColors()
   const text = [step.verb, step.object].filter(Boolean).join(' ')
-  const style = { flex: 1, minWidth: 0, fontSize: 12, lineHeight: 16, color: current ? colors.ink : colors.ink3 }
+  const style = { flex: 1, minWidth: 0, ...type.caption, color: current ? colors.ink : colors.ink3 }
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7 }}>
       {current ? (
@@ -615,7 +608,7 @@ function CommandLine({
         {running ? <View style={{ width: row.stopping ? 82 : 66 }} /> : null}
       </View>
       {row.lastLine ? (
-        <Mono numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: colors.ink3, paddingLeft: 25 }}>
+        <Mono numberOfLines={1} style={{ ...type.caption, color: colors.ink3, paddingLeft: 25 }}>
           {row.lastLine}
         </Mono>
       ) : null}

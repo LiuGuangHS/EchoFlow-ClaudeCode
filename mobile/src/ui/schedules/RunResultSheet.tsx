@@ -14,7 +14,7 @@ export function RunResultSheet({ run, onClose }: { run: TaskRun | null; onClose(
         <View style={{ gap: 12 }}>
           <View style={{ alignItems: 'center', gap: 2, paddingTop: 6, paddingBottom: 4 }}>
             <Text style={[type.nav, { color: colors.ink }]}>执行结果</Text>
-            <Text numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>
+            <Text numberOfLines={1} style={{ ...type.caption, color: colors.ink3 }}>
               {[run.taskName, dayTimeLabel(run.startedAt)].filter(Boolean).join(' · ')}
             </Text>
           </View>
@@ -24,12 +24,12 @@ export function RunResultSheet({ run, onClose }: { run: TaskRun | null; onClose(
               style={{ maxHeight: height * 0.55, borderRadius: 12, backgroundColor: colors.code }}
               contentContainerStyle={{ padding: 12 }}
             >
-              <Mono selectable style={{ fontSize: 12, lineHeight: 18, color: colors.ink }}>
+              <Mono selectable style={{ ...type.code, color: colors.ink }}>
                 {run.output}
               </Mono>
             </ScrollView>
           ) : !run.error ? (
-            <Text style={{ fontSize: 14, lineHeight: 21, color: colors.ink3, textAlign: 'center', paddingVertical: 12 }}>
+            <Text style={{ ...type.sub, color: colors.ink3, textAlign: 'center', paddingVertical: 12 }}>
               电脑尚未记录输出。
             </Text>
           ) : null}

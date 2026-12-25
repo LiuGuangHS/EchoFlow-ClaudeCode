@@ -4,6 +4,7 @@ import type { ApiClient } from '../../core/client'
 import type { ScheduleCreateOptions } from '../../core/scheduleDraft'
 import type { Session } from '../../core/types'
 import { Group, InlineError, SearchField, Segmented, Sheet, Switch, TextButton, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { RuntimeSheet } from '../RuntimePicker'
 import { ChoiceRow } from '../newtask/ChoiceRow'
@@ -61,12 +62,12 @@ export function ScheduleExecutionFields({ client, value, onChange, disabled }: {
       }} />
       {value.execution.kind === 'session' ? <>
         <TextButton title={sessions.find(session => session.id === selectedSession)?.title || '选择要执行的会话'} disabled={disabled} onPress={() => setSessionOpen(true)} />
-        <Text style={{ fontSize: 13, lineHeight: 19, color: colors.ink3 }}>沿用该会话的项目、模型与权限。</Text>
+        <Text style={{ ...type.meta, color: colors.ink3 }}>沿用该会话的项目、模型与权限。</Text>
         <InlineError text={error} />
       </> : <>
         <TextButton title={`模型 · ${value.runtime?.modelId ?? '选择模型'}`} disabled={disabled} onPress={() => setModelOpen(true)} />
         <FormRow label="在新工作树中运行" labelFlex><Switch label="在新工作树中运行" value={value.useWorktree} disabled={disabled} onValueChange={useWorktree => onChange({ useWorktree })} /></FormRow>
-        <Text style={{ fontSize: 13, lineHeight: 19, color: colors.ink3 }}>工作树需要 Git 项目，基于默认分支创建独立目录。</Text>
+        <Text style={{ ...type.meta, color: colors.ink3 }}>工作树需要 Git 项目，基于默认分支创建独立目录。</Text>
       </>}
     </Group>
     <Group style={{ padding: 14, gap: 10 }}>

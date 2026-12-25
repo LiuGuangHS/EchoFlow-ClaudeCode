@@ -1,5 +1,6 @@
 import { View } from 'react-native'
 import { Button, InlineError, Sheet, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 
 /** 二次确认弹层：标题 · 对象 · 说明 · 主操作 · 取消。忙时不能点遮罩关闭。 */
@@ -33,11 +34,11 @@ export function ConfirmSheet({
     <Sheet visible={visible} onClose={onClose} title={title} dismissable={!busy}>
       <View style={{ gap: 6, paddingHorizontal: 4 }}>
         {subject ? (
-          <Text style={{ fontSize: 16, lineHeight: 23, fontWeight: '500', color: colors.ink }}>
+          <Text style={{ ...type.body, fontWeight: '500', color: colors.ink }}>
             {subject}
           </Text>
         ) : null}
-        <Text style={{ fontSize: 14, lineHeight: 21, color: colors.ink2 }}>{detail}</Text>
+        <Text style={{ ...type.sub, color: colors.ink2 }}>{detail}</Text>
       </View>
       <InlineError text={error} />
       <View style={{ gap: 8, paddingTop: 4 }}>

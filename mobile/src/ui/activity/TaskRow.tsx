@@ -1,6 +1,7 @@
 import { Pressable, View, type ViewStyle } from 'react-native'
 import { isAgent, type BackgroundTask } from '../../core/operations'
 import { Mono, StatusGlyph, useColors } from '../kit'
+import { type } from '../palette'
 import { Text } from '../Text'
 import { outputPreview, taskGlyph, taskSubline, taskTitle } from './taskLabels'
 
@@ -40,8 +41,7 @@ export function TaskRow({
           <Text
             numberOfLines={1}
             style={{
-              fontSize: 16,
-              lineHeight: 22,
+              ...type.headline,
               fontWeight: '500',
               color: task.status === 'stopped' ? colors.ink2 : colors.ink,
             }}
@@ -62,11 +62,11 @@ export function TaskRow({
           </Mono>
         )}
         {line.mono ? (
-          <Mono numberOfLines={1} style={{ fontSize: 12.5, lineHeight: 17, color: lineColor }}>
+          <Mono numberOfLines={1} style={{ ...type.meta, color: lineColor }}>
             {line.text}
           </Mono>
         ) : (
-          <Text numberOfLines={1} style={{ fontSize: 13, lineHeight: 17, color: lineColor }}>
+          <Text numberOfLines={1} style={{ ...type.meta, color: lineColor }}>
             {line.text}
           </Text>
         )}
@@ -153,7 +153,7 @@ function OutputPreview({
     paddingHorizontal: 11,
   }
   const content = lines.map((text, index) => (
-    <Mono key={index} numberOfLines={1} style={{ fontSize: 12, lineHeight: 18, color: colors.ink2 }}>
+    <Mono key={index} numberOfLines={1} style={{ ...type.code, color: colors.ink2 }}>
       {text}
     </Mono>
   ))

@@ -15,6 +15,7 @@ import {
   Sheet,
   useColors,
 } from '../kit'
+import { type } from '../palette'
 
 /** 新会话必须明确项目：最近项目或手动输入电脑路径。 */
 export function ProjectPickerSheet({
@@ -52,7 +53,7 @@ export function ProjectPickerSheet({
             <ListRow
               title={project.projectName}
               subtitle={
-                <Mono numberOfLines={1} style={{ fontSize: 12, lineHeight: 16, color: colors.ink3 }}>
+                <Mono numberOfLines={1} style={{ ...type.caption, color: colors.ink3 }}>
                   {project.realPath}
                 </Mono>
               }
