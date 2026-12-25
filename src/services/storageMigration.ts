@@ -698,7 +698,7 @@ async function ownership(markerRoot: string): Promise<void> {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(`Unproven or future storage ownership: ${markerRoot}`)
     throw error
   }
-  if (!isEchoFlowOwnershipMarker(value)) throw new Error(`Unproven or future storage ownership: ${markerRoot}`)
+  if (!isEchoFlowOwnershipMarker(value, markerRoot)) throw new Error(`Unproven or future storage ownership: ${markerRoot}`)
 }
 
 const handoffDirectory = path.join('echoflow-code', 'storage-handoffs')
