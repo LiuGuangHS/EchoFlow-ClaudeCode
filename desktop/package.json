@@ -115,6 +115,7 @@
   },
   "scripts": {
     "dev": "vite",
+    "dev:browser": "bun run ./scripts/browser-dev.ts",
     "build": "bun run build:preview-agent && node ./node_modules/typescript/bin/tsc -b && node ./node_modules/vite/bin/vite.js build && bun run build:h5-mobile",
     "build:h5-mobile": "bun ../mobile/scripts/export-h5.ts ./dist/m",
     "prepare:node-pty": "bun run ./scripts/prepare-node-pty.ts",

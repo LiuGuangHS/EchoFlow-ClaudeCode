@@ -55,15 +55,31 @@ function callbackPage(state, code, denied) {
   wake.searchParams.set('state', state)
 
   const wakeUrl = wake.href
+  const callbackUrl = new URL('/oauth/callback', callbackOrigin)
+  callbackUrl.search = wake.search
   const nonceBytes = crypto.getRandomValues(new Uint8Array(18))
   const nonce = Array.from(nonceBytes, byte => byte.toString(16).padStart(2, '0')).join('')
   const scriptUrl = JSON.stringify(wakeUrl).replace(/</g, '\\u003c')
+  const browserCallbackUrl = JSON.stringify(callbackUrl.href).replace(/</g, '\\u003c')
+  const handoff = String.raw`history.replaceState(null,"",location.pathname)
+    if (window.opener && !window.opener.closed) {
+      const receive = event => {
+        if (event.source !== window.opener || event.data?.source !== 'echoflow-sihub-oauth-request') return
+        if (event.data.state !== ${JSON.stringify(state)}) return
+        if (!/^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/.test(event.origin)) return
+        window.removeEventListener('message', receive)
+        window.opener.postMessage({ source: 'echoflow-sihub-oauth', callback: ${browserCallbackUrl} }, event.origin)
+        setTimeout(() => window.close(), 50)
+      }
+      window.addEventListener('message', receive)
+      window.opener.postMessage({ source: 'echoflow-sihub-oauth-ready' }, '*')
+    } else location.assign(${scriptUrl})`
   const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1"><title>EchoFlow AgentMates</title>' +
     '<style nonce="' + nonce + '">body{color-scheme:light dark;font:16px/1.6 system-ui;color:CanvasText;background:Canvas;margin:15vh auto;padding:24px;max-width:430px}h1{font-size:24px}a{display:inline-block;border-radius:24px;padding:10px 22px;background:CanvasText;color:Canvas;text-decoration:none}</style>' +
     '<h1>EchoFlow AgentMates</h1><p>正在返回 EchoFlow AgentMates。若应用没有自动打开，请点击下方按钮。<br>Returning to EchoFlow AgentMates. If it does not open, use the button below.</p>' +
     '<a id="open-app" href="' + escapeHtmlAttribute(wakeUrl) + '">打开 EchoFlow AgentMates</a>' +
-    '<script nonce="' + nonce + '">history.replaceState(null,"",location.pathname);location.assign(' + scriptUrl + ')</script></html>'
+    '<script nonce="' + nonce + '">' + handoff + '</script></html>'
 
   return new Response(html, {
     headers: {

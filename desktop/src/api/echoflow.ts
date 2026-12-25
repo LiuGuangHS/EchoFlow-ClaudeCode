@@ -50,7 +50,7 @@ export type EchoFlowFreeTierStatus = {
   enabled: boolean
   expiresAt?: number
   freeModels: string[]
-  /** Free models the station also delivers for chat; every free model when the station declares none. */
+  /** Kept for compatibility with older local state; the free model list is authoritative. */
   chatFreeModels: string[]
   perMinute?: number
   perDay?: number
@@ -107,6 +107,17 @@ export type EchoFlowDesktopAuthStatus = {
   account?: EchoFlowAccount
   message?: string
 }
+
+export type EchoFlowSiHubBrowserAuthStart = {
+  state: string
+  authorizeUrl: string
+  redirectUri: string
+  expiresAt: number
+}
+
+export type EchoFlowSiHubBrowserAuthResult =
+  | { ok: true }
+  | { pending: true; syncFailed: true }
 type PersonalKeyChange =
   | { action: 'add'; name: string; key: string }
   | { action: 'rename'; id: string; name: string }
@@ -126,6 +137,12 @@ export const echoflowApi = {
   echoflowsihubSync: (subject: string, bindingId: string) =>
     api.post<EchoFlowCatalog>('/api/echoflowsihub-app-oauth/models', { subject, bindingId, sync: true }),
   echoflowsihubLogout: () => api.delete<{ revoked: boolean }>('/api/echoflowsihub-app-oauth'),
+  echoflowsihubBrowserStart: () =>
+    api.post<EchoFlowSiHubBrowserAuthStart>('/api/echoflowsihub-app-oauth/browser-start', {}),
+  echoflowsihubBrowserCallback: (callback: string) =>
+    api.post<EchoFlowSiHubBrowserAuthResult>('/api/echoflowsihub-app-oauth/callback', { callback }),
+  echoflowsihubBrowserCancel: (state: string) =>
+    api.post<{ ok: true }>('/api/echoflowsihub-app-oauth/cancel', { state }),
   getAccounts: () => api.get<{
     account: EchoFlowAccount | null
     accounts: Record<EchoFlowEndpoint, EchoFlowAccount | null>
