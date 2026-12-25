@@ -3333,6 +3333,7 @@ export const jp: Record<TranslationKey, string> = {
   'settings.themes.new': 'テーマを作成',
   'settings.themes.base': 'ベースカラー',
   'settings.themes.saveApply': '保存して適用',
+  'settings.themes.redo': 'やり直す',
   'settings.themes.copy': 'コピーを保存',
   'settings.themes.restore': '標準配色に戻す',
   'settings.themes.export': 'テーマを書き出す',

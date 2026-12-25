@@ -3332,6 +3332,7 @@ export const zh: Record<TranslationKey, string> = {
   'settings.themes.new': '新增主題',
   'settings.themes.base': '基礎配色',
   'settings.themes.saveApply': '儲存並套用',
+  'settings.themes.redo': '重做',
   'settings.themes.copy': '另存為副本',
   'settings.themes.restore': '還原內建配色',
   'settings.themes.export': '匯出主題',

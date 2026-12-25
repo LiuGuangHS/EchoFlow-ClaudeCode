@@ -3332,6 +3332,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'settings.themes.new': 'New theme',
   'settings.themes.base': 'Base palette',
   'settings.themes.saveApply': 'Save and apply',
+  'settings.themes.redo': 'Redo',
   'settings.themes.copy': 'Save a copy',
   'settings.themes.restore': 'Restore built-in palette',
   'settings.themes.export': 'Export theme',

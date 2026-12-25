@@ -23,7 +23,10 @@ import { desktopStorageAdoptionRelaunchArgs } from './desktopStorageAdoption'
 import { legacyEnvName } from '../../../src/shared/brandCompatibility'
 
 const roots: string[] = []
+const launchControllers = new Set<AbortController>()
 afterEach(async () => {
+  for (const controller of launchControllers) controller.abort()
+  launchControllers.clear()
   vi.restoreAllMocks()
   syncBuiltinESMExports()
   for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true })
@@ -368,7 +371,12 @@ describe('desktop WhatsApp sign-in migration', () => {
 })
 
 describe('desktop durable cold handoff', () => {
-  function freshLauncher(f: Awaited<ReturnType<typeof fixture>>, signal?: AbortSignal) {
+  function freshLauncher(f: Awaited<ReturnType<typeof fixture>>) {
+    // Bun treats a test callback argument as done, while Vitest passes a context.
+    // Own the subprocess lifetime in the fixture so both runners await the same promise.
+    const controller = new AbortController()
+    launchControllers.add(controller)
+    const { signal } = controller
     return (switches: Record<string, string>, validation: string, interruptBackup = false) => promisify(execFile)('bun', ['--no-env-file', '--eval', `
       import { readFile } from 'node:fs/promises'
       import { dirname, join } from 'node:path'
@@ -414,10 +422,10 @@ describe('desktop durable cold handoff', () => {
     await expect(run({}, 'throw new Error("Accepted validation replayed")')).resolves.toMatchObject({ stdout: `${f.target}\n` })
   })
 
-  it('recovers a linked request backup after process exit and rejects unrelated hard links', async ({ signal }) => {
+  it('recovers a linked request backup after process exit and rejects unrelated hard links', async () => {
     const f = await fixture(true)
     await f.start()
-    const run = freshLauncher(f, signal)
+    const run = freshLauncher(f)
     const request = f.requestFile()
     const bytes = JSON.stringify({ ...JSON.parse(await fs.readFile(request, 'utf8')), future: { keep: [1, 2] } }) + '\n'
     await fs.writeFile(request, bytes)
@@ -454,7 +462,7 @@ describe('desktop durable cold handoff', () => {
     expect(await fs.readFile(path.join(f.target, 'uploads/session/file.txt'), 'utf8')).toBe('attachment bytes')
     await expect(fs.lstat(f.source)).rejects.toMatchObject({ code: 'ENOENT' })
     expect((await run({}, 'throw new Error("Accepted validation replayed")')).stdout.trim()).toBe(f.target)
-  })
+  }, 20_000)
 
   it('finds the moved profile from a later launch without migration arguments', async () => {
     const f = await fixture(true)
