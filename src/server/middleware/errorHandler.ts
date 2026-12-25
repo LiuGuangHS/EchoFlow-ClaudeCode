@@ -2,8 +2,6 @@
  * Unified error handling utilities
  */
 
-import { diagnosticsService } from '../services/diagnosticsService.js'
-
 export class ApiError extends Error {
   constructor(
     public statusCode: number,
@@ -31,6 +29,8 @@ export class ApiError extends Error {
   }
 }
 
+const loadDiagnostics = (specifier: string) => import(specifier)
+
 function isRequestAbortError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false
   const name = 'name' in error ? String(error.name) : ''
@@ -52,12 +52,14 @@ export function errorResponse(error: unknown): Response {
     return new Response(null, { status: 499 })
   }
 
-  void diagnosticsService.recordEvent({
-    type: 'api_unhandled_error',
-    severity: 'error',
-    summary: error instanceof Error ? error.message : String(error),
-    details: error,
-  })
+  void loadDiagnostics('../services/diagnosticsService.js')
+    .then(({ diagnosticsService }) => diagnosticsService.recordEvent({
+      type: 'api_unhandled_error',
+      severity: 'error',
+      summary: error instanceof Error ? error.message : String(error),
+      details: error,
+    }))
+    .catch(() => {})
   console.error('[Server] Unexpected error:', error)
   return Response.json(
     { error: 'INTERNAL_ERROR', message: 'An unexpected error occurred' },

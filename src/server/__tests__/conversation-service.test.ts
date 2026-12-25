@@ -1625,7 +1625,7 @@ describe('ConversationService', () => {
     )) as Record<string, string>
 
     expect(readEnvWithLegacy(env, 'COMPUTER_USE_HOST_BUNDLE_ID')).toBe(
-      'com.echoflow.code.desktop',
+      'com.echoflow.agentmates.desktop',
     )
     expect(readEnvWithLegacy(env, 'DESKTOP_SERVER_URL')).toBe('http://127.0.0.1:3456')
     expect(readEnvWithLegacy(env, 'TRACE_API_CALLS')).toBe('1')

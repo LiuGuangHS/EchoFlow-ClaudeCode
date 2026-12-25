@@ -99,10 +99,10 @@ test('the phone test reaches a pull registration and Expo reports removed device
   expect(await f.service.sendTest(pullToken, undefined, {})).toEqual({ status: 'sent' })
   // The test must be able to show a banner: the phone creates "completed" at default
   // importance (no heads-up), so the test rides the high-importance decisions channel.
-  expect(await f.service.pull(pullToken, undefined, {}, new AbortController().signal)).toMatchObject([{ title: '测试通知 · AgentMates', category: 'agentmatesResult', channelId: 'agentmates-decisions', data: { hostId: 'local-phone-host-a', eventType: 'test' } }])
+  expect(await f.service.pull(pullToken, undefined, {}, new AbortController().signal)).toMatchObject([{ title: '测试通知 · EchoFlow AgentMates', category: 'agentmatesResult', channelId: 'agentmates-decisions', data: { hostId: 'local-phone-host-a', eventType: 'test' } }])
   f.service.register(input({ provider: 'expo', token: expoToken }), {})
   expect(await f.service.sendTest(expoToken, undefined, {})).toEqual({ status: 'sent' })
-  expect(f.sent[0]?.payload).toMatchObject({ title: '测试通知 · AgentMates', categoryId: 'agentmatesResult', data: { eventType: 'test' } })
+  expect(f.sent[0]?.payload).toMatchObject({ title: '测试通知 · EchoFlow AgentMates', categoryId: 'agentmatesResult', data: { eventType: 'test' } })
 })
 
 test('a remote listener restart pauses delivery but keeps the registration; only losing the pairing deletes it', async () => {
@@ -604,7 +604,7 @@ test('old registration store without delivery migration loads unchanged and beha
   next.start(() => true)
   await next.tick(); await next.stop()
   const ios = f.sent.find(row => row.platform === 'ios')!, droid = f.sent.find(row => row.platform === 'android')!
-  expect(ios.payload.aps).toEqual({ alert: { title: 'AgentMates 会话', body: '需要你做决定' }, sound: 'default', category: 'agentmatesDecision' })
+  expect(ios.payload.aps).toEqual({ alert: { title: 'EchoFlow AgentMates 会话', body: '需要你做决定' }, sound: 'default', category: 'agentmatesDecision' })
   expect(channelOf(droid)).toBe('cc-haha')
 })
 
@@ -717,9 +717,9 @@ test('explicit push test bypasses preferences and quiet hours, honours ownership
   expect(await f.service.sendTest(input().token, undefined, {})).toEqual({ status: 'noRegistration' })
   expect(f.sent).toHaveLength(0)
   expect(await f.service.sendTest(input().token, 'local-phone-host-a', { remoteDeviceId: 'device-a' })).toEqual({ status: 'sent' })
-  expect(f.sent[0]!.payload).toEqual({ aps: { alert: { title: '测试通知 · AgentMates', body: '电脑推送正常：这条是电脑发给你手机的。' }, sound: 'default', category: 'agentmatesResult' }, hostId: 'local-phone-host-a', eventType: 'test' })
+  expect(f.sent[0]!.payload).toEqual({ aps: { alert: { title: '测试通知 · EchoFlow AgentMates', body: '电脑推送正常：这条是电脑发给你手机的。' }, sound: 'default', category: 'agentmatesResult' }, hostId: 'local-phone-host-a', eventType: 'test' })
   expect(await f.service.sendTest(androidToken, undefined, { remoteDeviceId: 'device-a' })).toEqual({ status: 'sent' })
-  expect(f.sent[1]!.payload).toMatchObject({ notification: { title: '测试通知 · AgentMates' }, android: { notification: { channel_id: 'agentmates-decisions' } } })
+  expect(f.sent[1]!.payload).toMatchObject({ notification: { title: '测试通知 · EchoFlow AgentMates' }, android: { notification: { channel_id: 'agentmates-decisions' } } })
   const lan = fixture()
   lan.service.register(input(), {})
   expect(await lan.service.sendTest(input().token, undefined, {})).toEqual({ status: 'sent' })
