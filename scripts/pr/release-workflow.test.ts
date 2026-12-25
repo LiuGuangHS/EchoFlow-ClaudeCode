@@ -1611,6 +1611,10 @@ fi
     const unix = steps.find((step: { name?: string }) => step.name === 'Verify native Unix upgrade')
     expect(unix.run).toContain('scripts/quality-gate/package-smoke/upgrade.ts')
     expect(unix.run).toContain('xvfb-run')
+    expect(unix.run).toContain('sudo -H -u "$account"')
+    expect(unix.run).toContain('cmp "$PREVIOUS"')
+    expect(unix.run).toContain('cmp "$CANDIDATE"')
+    expect(unix.run).toContain('sudo userdel "$account"')
     expect(build.strategy.matrix.include.find((row: MatrixRow) => row.label === 'macOS-x64').platform).toMatch(/-intel$/)
   })
 

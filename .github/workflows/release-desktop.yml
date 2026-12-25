@@ -1083,9 +1083,30 @@ jobs:
           PREVIOUS: ${{ steps.previous-installer.outputs.previous }}
           CANDIDATE: ${{ steps.previous-installer.outputs.candidate }}
         run: |
-          launcher=()
-          if [[ "$RUNNER_OS" == Linux ]]; then launcher=(xvfb-run -a); fi
-          "${launcher[@]}" bun run scripts/quality-gate/package-smoke/upgrade.ts "$PREVIOUS" "$CANDIDATE" "${{ matrix.arch }}"
+          set -euo pipefail
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            bun run scripts/quality-gate/package-smoke/upgrade.ts "$PREVIOUS" "$CANDIDATE" "${{ matrix.arch }}"
+            exit 0
+          fi
+          # Hosted runners have inaccessible processes under the build UID.
+          # Run both versions under one fresh unprivileged UID with the real
+          # /proc inventory, including any processes left by the previous app.
+          work=$(mktemp -d /tmp/upgrade.XXXXXXXX)
+          account="upgrade-$RANDOM-$$"
+          trap 'rm -rf -- "$work"' EXIT
+          bun build scripts/quality-gate/package-smoke/upgrade.ts --target=bun --outfile="$work/upgrade.mjs"
+          install -m 0755 "$(command -v bun)" "$work/bun"
+          install -m 0644 "$PREVIOUS" "$work/previous.AppImage"
+          install -m 0644 "$CANDIDATE" "$work/candidate.AppImage"
+          cmp "$PREVIOUS" "$work/previous.AppImage"
+          cmp "$CANDIDATE" "$work/candidate.AppImage"
+          sudo useradd --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$account"
+          trap 'sudo userdel "$account"; sudo rm -rf -- "$work"' EXIT
+          sudo install -d -m 0700 -o "$account" "$work/home"
+          chmod 0711 "$work"
+          cd "$work"
+          sudo -H -u "$account" env CI=true xvfb-run -a ./bun --no-env-file ./upgrade.mjs \
+            ./previous.AppImage ./candidate.AppImage "${{ matrix.arch }}"
 
       - name: Verify Windows installer execution
         if: matrix.smoke_platform == 'windows'
