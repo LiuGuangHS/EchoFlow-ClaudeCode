@@ -30,6 +30,7 @@ import { SessionSelectionController } from '../common/session-selection.js'
 import { type RecentProject } from '../common/http-client.js'
 import { createAdapterClient } from '../common/adapter-client.js'
 import {
+  formatProjectPicker,
   formatProjectSelectionOutcome,
   ProjectSelectionController,
   ProjectPicker,
@@ -718,7 +719,7 @@ async function showProjectPicker(chatId: string): Promise<void> {
     const scopeHint = projectPicker.notice(chatId)
     if (projects.length === 0) {
       await sendText(chatId,
-        scopeHint || `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`)
+        scopeHint || formatProjectPicker({ projects: [], filteredCount: 0 }, defaultWorkDir))
       return
     }
     const cardId = await sendCard(chatId, buildProjectPickerCard(projects, scopeHint))
