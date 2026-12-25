@@ -10,7 +10,7 @@
     "ios": {
       "icon": "./assets/icon-ios.png",
       "supportsTablet": true,
-      "bundleIdentifier": "com.echoflow.agentmates.mobile",
+      "bundleIdentifier": "com.echoflow.agentmates",
       "entitlements": {
         "com.apple.developer.usernotifications.time-sensitive": true
       },
@@ -23,7 +23,7 @@
       }
     },
     "android": {
-      "package": "com.echoflow.agentmates.mobile",
+      "package": "com.echoflow.agentmates",
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#FFFFFF"
@@ -64,8 +64,8 @@
       [
         "expo-widgets",
         {
-          "bundleIdentifier": "com.echoflow.agentmates.mobile.widgets",
-          "groupIdentifier": "group.com.echoflow.agentmates.mobile",
+          "bundleIdentifier": "com.echoflow.agentmates.widgets",
+          "groupIdentifier": "group.com.echoflow.agentmates",
           "enablePushNotifications": true,
           "frequentUpdates": false,
           "widgets": []

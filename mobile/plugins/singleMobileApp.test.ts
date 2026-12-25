@@ -32,7 +32,7 @@ test('the single app keeps one Android/iOS identity and one user version', () =>
   const expo = JSON.parse(read('mobile/app.json')).expo
   const pkg = JSON.parse(read('mobile/package.json'))
   expect(pkg.version).toBe(expo.version)
-  expect(expo.android.package).toBe('com.echoflow.agentmates.mobile')
+  expect(expo.android.package).toBe('com.echoflow.agentmates')
   expect(expo.ios.bundleIdentifier).toBe(expo.android.package)
   expect(expo.scheme).toBe('codemobile')
 })

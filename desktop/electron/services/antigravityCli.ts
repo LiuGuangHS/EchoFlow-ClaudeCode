@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline'
 import { Readable, Writable } from 'node:stream'
 import { stripVTControlCharacters } from 'node:util'
 import { AGENT_METHODS, PROTOCOL_VERSION, RequestError, client, ndJsonStream } from '@agentclientprotocol/sdk'
+import { PRODUCT_CLI_COMMAND } from '../../src/lib/productIdentity.generated'
 import type { AntigravityRequest, AntigravityResult } from '../../src/lib/desktopHost/types'
 import { findAntigravityExecutable, probeAntigravityVersion } from './runtimeDiscovery'
 import { describeAntigravityAccount } from './antigravityDiscovery'
@@ -175,10 +176,10 @@ async function inspectAccount(proc: CliProcess, appVersion: string, logout?: { e
   const output = Writable.toWeb(proc.child.stdin)
   // Node and Bun declare different BYOB overloads. ACP reads stdout with the default byte reader.
   const input = Readable.toWeb(proc.child.stdout) as unknown as ReadableStream<Uint8Array>
-  const connection = client({ name: 'echoflow-code' }).connect(ndJsonStream(output, input))
+  const connection = client({ name: PRODUCT_CLI_COMMAND }).connect(ndJsonStream(output, input))
   try {
     const hello = await connection.agent.request(AGENT_METHODS.initialize, {
-      protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: 'echoflow-code', version: appVersion },
+      protocolVersion: PROTOCOL_VERSION, clientCapabilities: {}, clientInfo: { name: PRODUCT_CLI_COMMAND, version: appVersion },
     })
     if (hello.protocolVersion !== PROTOCOL_VERSION) return { result: failure('unsupported') }
     const canLogout = Boolean(hello.agentCapabilities?.auth?.logout)

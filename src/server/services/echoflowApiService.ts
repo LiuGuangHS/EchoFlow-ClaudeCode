@@ -6,6 +6,7 @@ import { z } from 'zod'
 import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot.js'
 import { diagnosticsService } from './diagnosticsService.js'
 import { getNetworkProxyFetchOptions, loadNetworkSettings } from './networkSettings.js'
+import { PRODUCT_CLI_COMMAND } from '../../utils/productIdentity.generated.js'
 
 export type EchoFlowApiErrorCode = 'token_invalid' | 'service_unavailable' | 'invalid_response' | 'invalid_request' | 'invalid_key_format' | 'token_key_mismatch'
 
@@ -537,7 +538,7 @@ export class EchoFlowApiService {
    * must be selected when smart routing is disabled" — smart routing on.
    */
   async createAccountToken(endpoint: EchoFlowEndpoint = 'main', name?: string): Promise<EchoFlowAccount> {
-    const resolvedName = name?.trim() || (endpoint === 'main' ? deviceTokenName() : 'echoflow-code')
+    const resolvedName = name?.trim() || (endpoint === 'main' ? deviceTokenName() : PRODUCT_CLI_COMMAND)
     const version = this.credentialSignal(endpoint)
     try {
       return await this.createToken(endpoint, resolvedName, version)
