@@ -53,6 +53,7 @@ describe('product identity generator', () => {
     expect(nsis).toContain(`!define ECHOFLOW_PRODUCT_SLUG "${identity.slug}"`)
     expect(nsis).toContain(`!define ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME "${identity.legacyDesktopPackageNames[0]}"`)
     expect(nsis).toContain(`!define ECHOFLOW_PRODUCT_CONFIG_DIR "${identity.configDir}"`)
+    expect(nsis).toContain('!define ECHOFLOW_LEGACY_SIDECAR_FINDSTR_ARGS "/C:$\\"claude-sidecar-x86_64-pc-windows-msvc.exe$\\"')
 
     const contents = TARGETS.map(target =>
       readFileSync(path.join(dir, target), 'utf8'),

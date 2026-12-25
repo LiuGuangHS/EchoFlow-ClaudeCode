@@ -8,4 +8,4 @@
 !define ECHOFLOW_LEGACY_SLUG_PROFILE_NAME "echoflow-code"
 !define ECHOFLOW_LEGACY_PORTABLE_ENV "CC_HAHA_APP_PORTABLE_DIR"
 !define ECHOFLOW_LEGACY_PROCESS_CSV "agentmates-processes.csv"
-!define ECHOFLOW_LEGACY_SIDECAR_FINDSTR_ARGS "/C:"claude-sidecar-x86_64-pc-windows-msvc.exe" /C:"claude-sidecar-aarch64-pc-windows-msvc.exe" /C:"claude-sidecar.exe""
+!define ECHOFLOW_LEGACY_SIDECAR_FINDSTR_ARGS "/C:$\"claude-sidecar-x86_64-pc-windows-msvc.exe$\" /C:$\"claude-sidecar-aarch64-pc-windows-msvc.exe$\" /C:$\"claude-sidecar.exe$\""

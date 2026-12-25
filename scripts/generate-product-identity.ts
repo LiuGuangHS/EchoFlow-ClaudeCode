@@ -67,6 +67,7 @@ export const NSIS_TARGET = 'desktop/build/product-identity.generated.nsh'
 export const PRODUCT_SOURCE = 'brand/product.json'
 
 const HEADER = '// GENERATED FROM brand/product.json — do not edit. Run `bun run product:identity`.\n'
+const escapeNsisValue = (value: string): string => value.replaceAll('"', '$\\"')
 
 export function renderNsis(identity: ProductIdentity): string {
   const values = {
@@ -86,7 +87,7 @@ export function renderNsis(identity: ProductIdentity): string {
     ].map(suffix => `/C:"${LEGACY_SIDECAR_PREFIX}${suffix ? `-${suffix}` : ''}.exe"`).join(' '),
   }
   return '; GENERATED FROM brand/product.json — do not edit.\n' + Object.entries(values)
-    .map(([key, value]) => `!define ${key} "${value}"\n`).join('')
+    .map(([key, value]) => `!define ${key} "${escapeNsisValue(value)}"\n`).join('')
 }
 
 export function render(identity: ProductIdentity): string {
