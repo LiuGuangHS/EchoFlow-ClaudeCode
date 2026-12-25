@@ -90,8 +90,8 @@ final class ResolvedTargetAuthorizationTests: XCTestCase {
             "com.spotify.client",
             "com.apple.Music",
             "com.amazon.Kindle",
-            "com.claude-code-haha.desktop",
-            "dev.cchaha.cu-helper",
+            "com.echoflow.agentmates.desktop",
+            "com.echoflow.agentmates.computer-use",
             "com.example.custom-host",
             "com.example.new-app",
         ]
@@ -141,10 +141,10 @@ final class ResolvedTargetAuthorizationTests: XCTestCase {
     func testWorktreeHostPathResolutionAuthorizesExactProcess() throws {
         let installed = AppTargetCandidate(
             pid: 100,
-            bundleIdentifier: "com.claude-code-haha.desktop",
+            bundleIdentifier: "com.echoflow.agentmates.desktop",
             bundleURL: URL(fileURLWithPath: "/Applications/EchoFlow AgentMates.app"),
-            localizedName: "Claude Code Haha",
-            executableName: "Claude Code Haha"
+            localizedName: "EchoFlow AgentMates",
+            executableName: "EchoFlow AgentMates"
         )
         let worktree = AppTargetCandidate(
             pid: 200,

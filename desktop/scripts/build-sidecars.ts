@@ -260,7 +260,7 @@ async function compileExecutable({
       // stay a console program (see assert-windows-console-subsystem.ts).
       windows: {
         title: productName,
-        publisher: 'Claude Code',
+        publisher: 'EchoFlow',
         description: productName,
       },
     },
