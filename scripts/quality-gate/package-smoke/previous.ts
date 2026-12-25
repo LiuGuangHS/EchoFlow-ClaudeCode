@@ -8,8 +8,8 @@ import { PRODUCT_IDENTITY } from '../../../src/utils/productIdentity.generated'
 const digests = new Map([
   ['linux-arm64.AppImage', 'a0110ee586f56b3fcfb24cce7d3a840626d02c91ab772e1d5de2daee5b3a4b51'],
   ['linux-x86_64.AppImage', '75539cbc147e70b72bcfe79f192f1cde746d9813afcd9b64111f98959d848a1b'],
-  ['mac-arm64.zip', '203fdbb9e2e500909f7aaa16298dd5d8481a48a447d303ec37ce549e5c8d5c69'],
-  ['mac-x64.zip', 'b71efba6231f132f408073f4f4a327ab89ae91ad184840efbba08e479b51c558'],
+  ['mac-arm64.dmg', '9963f83554f53fa0f7e0122cd01823233156e7629730c35ef9f7bcfacc0a37b1'],
+  ['mac-x64.dmg', '6d63c8965982e618ca402e8dad995e16c44330a8f5f308ac8302b7a8aa1bbb0b'],
   ['win-arm64.exe', 'b9d89a225371849651f012df86ce4288f7b66030110c26a103a90bd8e799c485'],
   ['win-x64.exe', '554731ec32a94ebb6220176b328135d15f4b089f70c73336e3e4dab262753634'],
 ])
@@ -18,7 +18,7 @@ export function upgradePackages(platform: string, arch: string) {
   assert.ok(arch === 'x64' || arch === 'arm64', 'Invalid upgrade architecture')
   const suffix = {
     linux: `linux-${arch === 'x64' ? 'x86_64' : arch}.AppImage`,
-    darwin: `mac-${arch}.zip`,
+    darwin: `mac-${arch}.dmg`,
     win32: `win-${arch}.exe`,
   }[platform]
   assert.ok(suffix, 'Unsupported upgrade platform')
