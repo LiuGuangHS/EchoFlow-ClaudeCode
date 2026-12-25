@@ -203,8 +203,12 @@ describe('OpenProjectMenu', () => {
     render(<OpenProjectMenu path="/repo" />)
 
     await waitFor(() => expect(storeMocks.ensureTargets).toHaveBeenCalled())
+    const action = screen.getByRole('button', { name: 'Open in Finder' })
+    expect(action).toHaveAttribute('title', 'Open in Finder')
+    expect(action).not.toHaveAttribute('aria-haspopup')
+    expect(action).not.toHaveAttribute('aria-expanded')
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: 'Open in Finder' }))
+      fireEvent.click(action)
     })
 
     expect(storeMocks.openTarget).toHaveBeenCalledWith('finder', '/repo')

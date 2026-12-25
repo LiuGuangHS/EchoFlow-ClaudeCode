@@ -1,10 +1,12 @@
+import { WorkspaceMenuItem } from '@/components/workbench/WorkspaceMenuItem'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { SearchField } from '@/components/ui/SearchField'
 import { Button } from '@/components/ui/Button'
 import { WorkspaceFileIcon } from '@/components/workbench/WorkspaceFileIcon'
 import { sessionsApi, type WorkspaceSearchResult } from '@/api/sessions'
-import { Spinner } from '@/components/ui/Spinner'
+import { EmptyState } from '@/components/ui/EmptyState'
+import { LoadingState } from '@/components/ui/LoadingState'
 import { useTranslation } from '../../i18n'
 import { EMPTY_WORKSPACE_TREE_VIEW, useWorkspaceContentStore } from '../../stores/workspaceContentStore'
 import { basenameOf } from '../../lib/workspace/types'
@@ -313,13 +315,9 @@ export function WorkspaceFileTreePane({
       ) : null}
       <div ref={scrollRef} onScroll={(event) => setTreeView(sessionId, { scrollTop: event.currentTarget.scrollTop })} className="min-h-0 flex-1 overflow-auto px-2 pb-2" role="tree" aria-label={t('workspace.files.tree')}>
         {rootLoading && rows.length === 0 ? (
-          <div className="flex items-center justify-center py-6">
-            <Spinner size={16} label={t('common.loading')} />
-          </div>
+          <LoadingState size="sm" labelHidden label={t('common.loading')} />
         ) : rows.length === 0 && (treeFailures.length > 0 || searchError) ? null : rows.length === 0 ? (
-          <p className="px-2 py-3 text-[12px] text-[var(--color-text-tertiary)]">
-            {t('workspace.files.empty')}
-          </p>
+          <EmptyState variant="inline" title={t('workspace.files.empty')} />
         ) : (
           rows.map((row) => {
             const isSelected = !row.isDirectory && row.path === selectedTreePath
@@ -391,15 +389,16 @@ export function WorkspaceFileTreePane({
           style={menuPosition.style}
           className="fixed z-[var(--z-dropdown)] min-w-[160px] overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1 shadow-[var(--shadow-dropdown)]"
         >
-          <Button role="menuitem" variant="ghost" size="sm" onClick={() => {
-            useWorkspaceChatContextStore.getState().addReference(sessionId, {
-              kind: 'file', path: menu.row.path, name: menu.row.name,
-              isDirectory: menu.row.isDirectory,
-            })
-            closeMenu()
-          }}>
-            {t('workspace.addSelectionToChat')}
-          </Button>
+          <WorkspaceMenuItem
+            label={t('workspace.addSelectionToChat')}
+            onSelect={() => {
+              useWorkspaceChatContextStore.getState().addReference(sessionId, {
+                kind: 'file', path: menu.row.path, name: menu.row.name,
+                isDirectory: menu.row.isDirectory,
+              })
+              closeMenu()
+            }}
+          />
           {workDir ? (
             <WorkspaceFileOpenWith
               absolutePath={resolveAbsoluteOpenPath(menu.row.path, workDir)}

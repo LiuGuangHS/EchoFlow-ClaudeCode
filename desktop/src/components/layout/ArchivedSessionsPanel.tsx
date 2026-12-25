@@ -1,3 +1,5 @@
+import { LoadingState } from '@/components/ui/LoadingState'
+import { Button } from '@/components/ui/Button'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronLeft, Folder, RotateCcw } from 'lucide-react'
@@ -195,14 +197,13 @@ function ArchivedSessionList({ projectRoot, onBack }: Props) {
         <div id={errorId} role="alert" className="flex items-center gap-2 py-1 pl-8 pr-2 text-[12px] text-[var(--color-error)]">
           <span className="min-w-0 flex-1">{t(loadError ? 'sidebar.archiveLoadFailed' : 'sidebar.archiveRestoreFailed')}</span>
           {loadError && (
-            <button
-              type="button"
+            <Button
+              variant="ghost" size="sm" className="shrink-0"
               disabled={loading}
               onClick={() => void loadPage(retryResetRef.current)}
-              className="h-6 flex-shrink-0 rounded-[var(--radius-sm)] px-1.5 font-medium text-[var(--color-text-primary)] hover:bg-[var(--color-sidebar-item-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:opacity-50"
             >
               {t('common.retry')}
-            </button>
+            </Button>
           )}
         </div>
       )}
@@ -272,7 +273,7 @@ function ArchivedSessionList({ projectRoot, onBack }: Props) {
       </div>
 
       {showInitialLoading && (
-        <div role="status" className="px-2 py-4 text-center text-[12px] text-[var(--color-text-tertiary)]">{t('common.loading')}</div>
+        <LoadingState variant="inline" size="sm" className="w-full justify-center px-2 py-4" label={t('common.loading')} />
       )}
       {!loading && !loadError && page.sessions.length === 0 && (
         <div className="px-2 py-2">
@@ -280,14 +281,13 @@ function ArchivedSessionList({ projectRoot, onBack }: Props) {
         </div>
       )}
       {page.hasMore && !loadError && (
-        <button
-          type="button"
+        <Button
+          variant="ghost" size="sm" className="ml-6"
           disabled={loading || restoringId !== null}
           onClick={() => void loadPage(false)}
-          className="inline-flex h-7 items-center rounded-[var(--radius-sm)] pl-8 pr-2 text-[12px] text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:opacity-50"
         >
           {loading ? t('common.loading') : t('sidebar.archiveLoadMore')}
-        </button>
+        </Button>
       )}
 
       {/* The panel renders inside the sidebar's list section, whose transform

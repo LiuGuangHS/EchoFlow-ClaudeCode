@@ -91,34 +91,35 @@ export function OpenProjectMenu({ path }: Props) {
   }
   if (!primaryTarget) return null
 
-  const buttonLabel = hasMenu
-    ? t('openProject.openProject')
-    : t('openProject.openIn', { target: primaryTarget.label })
+  if (!hasMenu) {
+    return (
+      <IconButton
+        ref={buttonRef}
+        label={t('openProject.openIn', { target: primaryTarget.label })}
+        size="sm"
+        tone="muted"
+        bordered
+        icon={<TargetIcon target={primaryTarget} />}
+        onClick={() => void handleOpenTarget(primaryTarget.id)}
+      />
+    )
+  }
 
+  const buttonLabel = t('openProject.openProject')
   return (
     <div className="relative flex items-center">
       <button
         ref={buttonRef}
         type="button"
         aria-label={buttonLabel}
-        aria-haspopup={hasMenu ? 'menu' : undefined}
-        aria-expanded={hasMenu ? menuOpen : undefined}
+        aria-haspopup="menu"
+        aria-expanded={menuOpen}
         title={buttonLabel}
-        onClick={() => {
-          if (hasMenu) {
-            setOpen((value) => !value)
-            return
-          }
-          void handleOpenTarget(primaryTarget.id)
-        }}
-        className={`inline-flex h-7 items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] text-[var(--color-text-tertiary)] transition-[background-color,color,border-color,box-shadow] duration-150 ease-out hover:border-[var(--color-outline)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface)] ${
-          hasMenu
-            ? 'min-w-[2.75rem] px-1.5 hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]'
-            : 'w-7 hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)]'
-        }`}
+        onClick={() => setOpen((value) => !value)}
+        className="inline-flex h-7 min-w-[2.75rem] items-center justify-center gap-1 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] px-1.5 text-[var(--color-text-tertiary)] transition-[background-color,color,border-color,box-shadow] duration-150 ease-out hover:border-[var(--color-outline)] hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface)]"
       >
         <TargetIcon target={primaryTarget} />
-        {hasMenu && <ChevronDown size={12} strokeWidth={2} aria-hidden="true" />}
+        <ChevronDown size={12} strokeWidth={1.75} aria-hidden="true" />
       </button>
 
       {menuOpen ? createPortal(

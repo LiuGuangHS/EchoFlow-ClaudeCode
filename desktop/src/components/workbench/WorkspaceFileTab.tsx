@@ -1,3 +1,4 @@
+import { FileRefreshStatus } from '@/components/workspace/FileRefreshStatus'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { Binary, ChevronDown, ChevronRight, CircleAlert, Database, ExternalLink, FolderClosed, FolderOpen, PanelLeftClose, PanelLeftOpen, SearchX } from 'lucide-react'
 import { MediaPlayer } from '@/components/media/MediaPlayer'
@@ -380,12 +381,7 @@ export function WorkspaceFileTab({ sessionId, tab }: WorkspaceFileTabProps) {
             />
           )}
           {entry?.refreshError ? (
-            <p
-              role="status"
-              className="shrink-0 border-t border-[var(--color-border)] px-3 py-1.5 text-[12px] text-[var(--color-text-tertiary)]"
-            >
-              {t('workspace.files.refreshFailed', { reason: entry.refreshError })}
-            </p>
+            <FileRefreshStatus reason={entry.refreshError} />
           ) : null}
         </div> : null}
 

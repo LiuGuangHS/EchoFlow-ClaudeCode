@@ -1,3 +1,5 @@
+import { LoadingState } from '@/components/ui/LoadingState'
+import { WorkspaceMenuItem } from '@/components/workbench/WorkspaceMenuItem'
 import { useTranslation, type TranslationKey } from '@/i18n'
 import { useOpenTargetStore } from '@/stores/openTargetStore'
 import { buildOpenWithMenuItems } from '@/lib/openWithMenuItems'
@@ -40,22 +42,50 @@ export function WorkspaceFileOpenWith({ absolutePath, sessionId, workspacePath, 
     void useOpenTargetStore.getState().openTarget(target.id, absolutePath).catch(() => reportOpenFailure(absolutePath))
     onAfterSelect?.()
   }
-  const itemClass = 'flex h-8 w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2 text-left text-[13px] text-[var(--color-text-primary)] hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)]'
   const failure = error ?? discovery.error
   return (
     <>
-      {(loading ?? discovery.loading) && applications.length === 0 ? <p role="status" className="px-2 py-2 text-xs text-[var(--color-text-tertiary)]">{t('common.loading')}</p> : null}
+      {(loading ?? discovery.loading) && applications.length === 0 ? <LoadingState variant="inline" size="sm" className="p-2" label={t('common.loading')} /> : null}
       {failure ? <p role="alert" className="break-words px-2 py-2 text-xs text-[var(--color-error)]">{failure}</p> : null}
       {applications.map((target) => (
-        <button key={target.id} type="button" role="menuitem" onClick={() => selectTarget(target)} className={itemClass}>
-          <span aria-hidden="true" className="flex h-4 w-4 shrink-0 items-center justify-center"><TargetIcon target={target} size={16} /></span>
-          <span className="truncate">{target.kind === 'system_default' ? t('openWith.systemDefault') : target.label}</span>
-        </button>
+        <WorkspaceMenuItem
+          key={target.id}
+          onSelect={() => selectTarget(target)}
+          label={
+            <>
+              <span aria-hidden="true" className="flex h-4 w-4 shrink-0 items-center justify-center">
+                <TargetIcon target={target} size={16} />
+              </span>
+              <span className="truncate">{target.kind === 'system_default' ? t('openWith.systemDefault') : target.label}</span>
+            </>
+          }
+        />
       ))}
       {applications.length > 0 && (folders.length > 0 || usefulActions.length > 0 || onRefresh) ? <div className="-mx-1 my-1 border-t border-[var(--color-border)]" role="separator" /> : null}
-      {folders.map((target) => <button key={target.id} type="button" role="menuitem" onClick={() => selectTarget(target)} className={itemClass}>{t('workspace.files.openContainingFolder')}</button>)}
-      {usefulActions.map((item) => <button key={item.id} type="button" role="menuitem" onClick={() => { if (item.id === 'preview' && onPreview) onPreview(); else item.onSelect(); onAfterSelect?.() }} className={itemClass}><span className="truncate">{item.label}</span></button>)}
-      {onRefresh ? <button type="button" role="menuitem" className={itemClass} onClick={() => { onRefresh(); onAfterSelect?.() }}>{t('workspace.refresh')}</button> : null}
+      {folders.map((target) => (
+        <WorkspaceMenuItem
+          key={target.id}
+          label={t('workspace.files.openContainingFolder')}
+          onSelect={() => selectTarget(target)}
+        />
+      ))}
+      {usefulActions.map((item) => (
+        <WorkspaceMenuItem
+          key={item.id}
+          label={<span className="truncate">{item.label}</span>}
+          onSelect={() => {
+            if (item.id === 'preview' && onPreview) onPreview()
+            else item.onSelect()
+            onAfterSelect?.()
+          }}
+        />
+      ))}
+      {onRefresh ? (
+        <WorkspaceMenuItem
+          label={t('workspace.refresh')}
+          onSelect={() => { onRefresh(); onAfterSelect?.() }}
+        />
+      ) : null}
     </>
   )
 }

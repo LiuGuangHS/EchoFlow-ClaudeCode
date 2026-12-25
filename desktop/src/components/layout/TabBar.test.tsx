@@ -170,6 +170,7 @@ vi.mock('../../i18n', () => ({
     const translations: Record<string, string> = {
       'sidebar.extensions': 'Extension Market',
       'sidebar.sessionNeedsAttention': 'Waiting for your approval',
+      'workspace.tabMenu': 'Tab actions',
       'tabs.close': 'Close',
       'tabs.closeOthers': 'Close Others',
       'tabs.closeLeft': 'Close Left',
@@ -3448,6 +3449,17 @@ describe('TabBar', () => {
     await act(async () => {
       render(<TabBar />)
     })
+
+    const previous = screen.getByRole('button', { name: 'Close Session B' })
+    previous.focus()
+    fireEvent.contextMenu(screen.getByText('Session B'))
+    const menu = screen.getByRole('menu', { name: 'Tab actions' })
+    expect(screen.getByRole('menuitem', { name: 'Close' })).toHaveFocus()
+    fireEvent.keyDown(menu, { key: 'ArrowUp' })
+    expect(screen.getByRole('menuitem', { name: 'Close All' })).toHaveFocus()
+    fireEvent.keyDown(menu, { key: 'Escape' })
+    expect(menu).not.toBeInTheDocument()
+    expect(previous).toHaveFocus()
 
     fireEvent.contextMenu(screen.getByText('Session B'))
     expect(screen.getByText('Reopen Closed Tab')).toBeDisabled()

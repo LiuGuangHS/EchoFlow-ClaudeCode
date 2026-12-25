@@ -1,3 +1,5 @@
+import { WorkspaceMenuItem } from '@/components/workbench/WorkspaceMenuItem'
+import { useMenuKeyboard } from '@/components/workbench/menuKeyboard'
 import { forwardRef, useMemo, useRef, useState, useEffect, useLayoutEffect, useCallback, useId } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -270,6 +272,7 @@ export function TabBar() {
   const pendingDragRef = useRef<{ index: number; startX: number; startY: number } | null>(null)
   const suppressClickRef = useRef(false)
   const tabRefs = useRef(new Map<string, HTMLDivElement | null>())
+  const priorFocusRef = useRef<HTMLElement | null>(null)
   const contextMenuRef = useRef<HTMLDivElement>(null)
   const t = useTranslation()
   const runningSessionIds = useMemo(() => {
@@ -408,6 +411,13 @@ export function TabBar() {
 
   const closeContextMenu = useCallback(() => setContextMenu(null), [])
 
+  const handleMenuKeyDown = useMenuKeyboard({
+    open: contextMenu !== null,
+    menuRef: contextMenuRef,
+    triggerRef: priorFocusRef,
+    onClose: closeContextMenu,
+  })
+
   // Every item in the menu clears `contextMenu` itself, so excluding the menu
   // from "outside" keeps the previous behavior while dropping the hand-rolled
   // document listener.
@@ -448,6 +458,9 @@ export function TabBar() {
 
   const handleContextMenu = (e: React.MouseEvent, sessionId: string) => {
     e.preventDefault()
+    if (!contextMenu && document.activeElement instanceof HTMLElement) {
+      priorFocusRef.current = document.activeElement
+    }
     setContextMenu({ sessionId, x: e.clientX, y: e.clientY })
   }
 
@@ -831,48 +844,27 @@ export function TabBar() {
       {contextMenu && (
         <div
           ref={contextMenuRef}
+          role="menu"
+          aria-label={t('workspace.tabMenu')}
+          onKeyDown={handleMenuKeyDown}
           className="fixed z-[var(--z-dropdown)] min-w-[180px] overflow-hidden rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1 shadow-[var(--shadow-dropdown)]"
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
-          <button
-            onClick={() => { handleClose(contextMenu.sessionId); setContextMenu(null) }}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
-          >
-            {t('tabs.close')}
-          </button>
-          <button
-            onClick={() => handleCloseOthers(contextMenu.sessionId)}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
-          >
-            {t('tabs.closeOthers')}
-          </button>
-          <button
-            onClick={() => handleCloseLeft(contextMenu.sessionId)}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
-          >
-            {t('tabs.closeLeft')}
-          </button>
-          <button
-            onClick={() => handleCloseRight(contextMenu.sessionId)}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
-          >
-            {t('tabs.closeRight')}
-          </button>
-          <div className="mx-1 my-1 border-t border-[var(--color-border)]" />
-          <button
-            onClick={handleCloseAll}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)]"
-          >
-            {t('tabs.closeAll')}
-          </button>
-          <div className="mx-1 my-1 border-t border-[var(--color-border)]" />
-          <button
+          <WorkspaceMenuItem
+            label={t('tabs.close')}
+            onSelect={() => { handleClose(contextMenu.sessionId); closeContextMenu() }}
+          />
+          <WorkspaceMenuItem label={t('tabs.closeOthers')} onSelect={() => handleCloseOthers(contextMenu.sessionId)} />
+          <WorkspaceMenuItem label={t('tabs.closeLeft')} onSelect={() => handleCloseLeft(contextMenu.sessionId)} />
+          <WorkspaceMenuItem label={t('tabs.closeRight')} onSelect={() => handleCloseRight(contextMenu.sessionId)} />
+          <div role="separator" className="mx-1 my-1 border-t border-[var(--color-border)]" />
+          <WorkspaceMenuItem label={t('tabs.closeAll')} onSelect={handleCloseAll} />
+          <div role="separator" className="mx-1 my-1 border-t border-[var(--color-border)]" />
+          <WorkspaceMenuItem
+            label={t('tabs.reopenClosed')}
             disabled={!canReopenClosedTab}
-            onClick={() => { setContextMenu(null); void reopenClosedSessionTab() }}
-            className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] disabled:cursor-default disabled:text-[var(--color-text-tertiary)] disabled:hover:bg-transparent"
-          >
-            {t('tabs.reopenClosed')}
-          </button>
+            onSelect={() => { closeContextMenu(); void reopenClosedSessionTab() }}
+          />
         </div>
       )}
 

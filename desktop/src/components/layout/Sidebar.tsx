@@ -1,9 +1,10 @@
+import { LoadingState } from '@/components/ui/LoadingState'
 import { Copy, Download } from 'lucide-react'
 import { runSessionMarkdown } from '@/lib/sessionMarkdown'
 import { useSessionPins } from './useSessionPins'
 import { SessionScheduleMark } from '@/components/tasks/SessionScheduleMark'
 import { forwardRef, useEffect, useLayoutEffect, useState, useCallback, useMemo, useRef } from 'react'
-import { Archive, Bell, CalendarClock, Check, ChevronRight, Clock, Ellipsis, Folder, FolderOpen, FolderPlus, GitBranch, ListChecks, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, SquarePen, Store, Trash2, X } from 'lucide-react'
+import { Archive, Bell, CalendarClock, Check, Clock, Ellipsis, Folder, FolderOpen, FolderPlus, GitBranch, ListChecks, Pencil, Pin, PinOff, Plus, RefreshCw, RotateCcw, Search, Settings, Smartphone, SquarePen, Store, Trash2, X } from 'lucide-react'
 import { releaseWorkspaceSession } from '../../lib/workspace/releaseSession'
 import { useSessionStore } from '../../stores/sessionStore'
 import { useWorkbenchPreferences } from '@/stores/workbenchPreferences'
@@ -15,7 +16,7 @@ import { Button } from '@/components/ui/Button'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { IconButton } from '@/components/ui/IconButton'
-import { Spinner } from '@/components/ui/Spinner'
+import { SessionRunningMark } from '@/components/layout/SessionRunningMark'
 import { useDismissable } from '@/hooks/useDismissable'
 import { GlobalSearchModal } from '../search/GlobalSearchModal'
 import { FindInPageModal } from '../search/FindInPageModal'
@@ -1267,8 +1268,8 @@ export function Sidebar({
                   <span className="min-w-0 flex-1 text-[12px] font-medium tabular-nums text-[var(--color-text-primary)]">
                     {t('sidebar.batchSelectedCount', { count: selectedCount })}
                   </span>
-                  <button
-                    type="button"
+                  <Button
+                    variant="ghost" size="sm" className="shrink-0"
                     onClick={() => {
                       if (filteredSessionIds.every((id) => selectedSessionIds.has(id))) {
                         deselectSessions(filteredSessionIds)
@@ -1277,12 +1278,11 @@ export function Sidebar({
                       }
                     }}
                     disabled={filteredSessionIds.length === 0}
-                    className="h-6 flex-shrink-0 rounded-[var(--radius-sm)] px-1.5 text-[11px] font-medium text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:opacity-50"
                   >
                     {filteredSessionIds.length > 0 && filteredSessionIds.every((id) => selectedSessionIds.has(id))
                       ? t('sidebar.batchDeselectAll')
                       : t('sidebar.batchSelectAll')}
-                  </button>
+                  </Button>
                   <IconButton
                     icon={<X size={14} strokeWidth={ICON_STROKE} aria-hidden="true" />}
                     label={t('sidebar.batchExit')}
@@ -1343,9 +1343,7 @@ export function Sidebar({
                 />
               )}
               {archiveView ? null : showInitialLoading ? (
-                <div className="px-2 py-4 text-center text-[12px] text-[var(--color-text-tertiary)]">
-                  {t('common.loading')}
-                </div>
+                <LoadingState variant="inline" size="sm" className="w-full justify-center px-2 py-4" label={t('common.loading')} />
               ) : filteredSessions.length === 0 && (isTaskView || visibleProjectGroups.length === 0) && (
                 <div className="px-2 py-2">
                   <EmptyState variant="inline" title={t('sidebar.noSessions')} />
@@ -1454,20 +1452,17 @@ export function Sidebar({
                       </button>
                       <div className="flex flex-shrink-0 items-center gap-1">
                         {isBatchMode && !archiveOnly && (
-                          <button
-                            type="button"
+                          <Button
+                            variant="ghost" size="sm"
                             onClick={() => toggleGroupSelection(groupIds)}
-                            className={`h-6 rounded-[var(--radius-sm)] px-1.5 text-[11px] font-medium transition-colors hover:bg-[var(--color-sidebar-item-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] ${
-                              groupSelectedCount > 0
-                                ? 'text-[var(--color-text-primary)]'
-                                : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-secondary)]'
-                            }`}
                             aria-label={t('sidebar.batchSelectGroup', { group: project.title })}
                           >
-                            {groupSelectedCount === groupIds.length
-                              ? t('sidebar.batchDeselectAll')
-                              : t('sidebar.batchSelectAll')}
-                          </button>
+                            <span className={groupSelectedCount > 0 ? 'text-[var(--color-text-primary)]' : undefined}>
+                              {groupSelectedCount === groupIds.length
+                                ? t('sidebar.batchDeselectAll')
+                                : t('sidebar.batchSelectAll')}
+                            </span>
+                          </Button>
                         )}
                         {!isBatchMode && (
                           // Revealed on row hover, in place of the session
@@ -1607,16 +1602,15 @@ export function Sidebar({
                         )}
                         {showSessionFoldControl && (
                           <div className="mt-px flex justify-start">
-                            <button
-                              type="button"
+                            <Button
+                              variant="ghost" size="sm" className="ml-6"
                               onClick={() => toggleProjectSessionExpansion(project.key)}
-                              className={`inline-flex items-center justify-start rounded-[var(--radius-sm)] pl-8 pr-2 text-[12px] text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] h-7`}
                               aria-expanded={sessionsExpanded}
                             >
                               {sessionsExpanded
                                 ? t('sidebar.showFewerSessions')
                                 : t('sidebar.showMoreSessions')}
-                            </button>
+                            </Button>
                           </div>
                         )}
                       </div>
@@ -2058,12 +2052,12 @@ const ProjectHeaderMenu = forwardRef<HTMLDivElement, {
   if (type === 'create') {
     return (
       <div ref={ref} role="menu" className={className} style={style} onClick={(event) => event.stopPropagation()}>
-        <HeaderMenuItem icon={<SquarePen size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} onClick={onCreateBlank}>
+        <SidebarMenuItem icon={<SquarePen size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} onClick={onCreateBlank}>
           {t('sidebar.newBlankSession')}
-        </HeaderMenuItem>
-        <HeaderMenuItem icon={<FolderOpen size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} onClick={onUseExistingFolder}>
+        </SidebarMenuItem>
+        <SidebarMenuItem icon={<FolderOpen size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} onClick={onUseExistingFolder}>
           {t('sidebar.useExistingFolder')}
-        </HeaderMenuItem>
+        </SidebarMenuItem>
       </div>
     )
   }
@@ -2071,15 +2065,15 @@ const ProjectHeaderMenu = forwardRef<HTMLDivElement, {
   if (type === 'organize') {
     return (
       <div ref={ref} role="menu" className={className} style={style} onClick={(event) => event.stopPropagation()}>
-        <HeaderMenuItem icon={<Folder size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={organization === 'project'} onClick={() => onSetOrganization('project')}>
+        <SidebarMenuItem icon={<Folder size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={organization === 'project'} onClick={() => onSetOrganization('project')}>
           {t('sidebar.organizeByProject')}
-        </HeaderMenuItem>
-        <HeaderMenuItem icon={<FolderOpen size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={organization === 'recentProject'} onClick={() => onSetOrganization('recentProject')}>
+        </SidebarMenuItem>
+        <SidebarMenuItem icon={<FolderOpen size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={organization === 'recentProject'} onClick={() => onSetOrganization('recentProject')}>
           {t('sidebar.organizeByRecentProject')}
-        </HeaderMenuItem>
-        <HeaderMenuItem icon={<Clock size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={organization === 'time'} onClick={() => onSetOrganization('time')}>
+        </SidebarMenuItem>
+        <SidebarMenuItem icon={<Clock size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={organization === 'time'} onClick={() => onSetOrganization('time')}>
           {t('sidebar.organizeByTime')}
-        </HeaderMenuItem>
+        </SidebarMenuItem>
       </div>
     )
   }
@@ -2087,83 +2081,48 @@ const ProjectHeaderMenu = forwardRef<HTMLDivElement, {
   if (type === 'sort') {
     return (
       <div ref={ref} role="menu" className={className} style={style} onClick={(event) => event.stopPropagation()}>
-        <HeaderMenuItem icon={<Clock size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={sortBy === 'createdAt'} onClick={() => onSetSortBy('createdAt')}>
+        <SidebarMenuItem icon={<Clock size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={sortBy === 'createdAt'} onClick={() => onSetSortBy('createdAt')}>
           {t('sidebar.sortByCreatedAt')}
-        </HeaderMenuItem>
-        <HeaderMenuItem icon={<RefreshCw size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={sortBy === 'updatedAt'} onClick={() => onSetSortBy('updatedAt')}>
+        </SidebarMenuItem>
+        <SidebarMenuItem icon={<RefreshCw size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} checked={sortBy === 'updatedAt'} onClick={() => onSetSortBy('updatedAt')}>
           {t('sidebar.sortByUpdatedAt')}
-        </HeaderMenuItem>
+        </SidebarMenuItem>
       </div>
     )
   }
 
   return (
     <div ref={ref} role="menu" className={className} style={style} onClick={(event) => event.stopPropagation()}>
-      <HeaderMenuItem
+      <SidebarMenuItem
         icon={<Folder size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-        trailing
+        submenu
         onMouseEnter={(event) => onOpenSubmenu(event, 'organize')}
         onClick={(event) => onOpenSubmenu(event, 'organize')}
       >
         {t('sidebar.organizeSidebar')}
-      </HeaderMenuItem>
-      <HeaderMenuItem
+      </SidebarMenuItem>
+      <SidebarMenuItem
         icon={<Clock size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-        trailing
+        submenu
         onMouseEnter={(event) => onOpenSubmenu(event, 'sort')}
         onClick={(event) => onOpenSubmenu(event, 'sort')}
       >
         {t('sidebar.sortCondition')}
-      </HeaderMenuItem>
+      </SidebarMenuItem>
       {hiddenProjectCount > 0 && (
-        <HeaderMenuItem
+        <SidebarMenuItem
           icon={<RotateCcw size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />}
           onClick={onRestoreHiddenProjects}
         >
           {t('sidebar.restoreHiddenProjects', { count: hiddenProjectCount })}
-        </HeaderMenuItem>
+        </SidebarMenuItem>
       )}
-      <HeaderMenuItem icon={<Archive size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} onClick={onOpenArchives}>
+      <SidebarMenuItem icon={<Archive size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />} onClick={onOpenArchives}>
         {t('sidebar.archivedSessions')}
-      </HeaderMenuItem>
+      </SidebarMenuItem>
     </div>
   )
 })
-
-function HeaderMenuItem({
-  icon,
-  children,
-  onClick,
-  onMouseEnter,
-  checked = false,
-  trailing = false,
-}: {
-  icon: React.ReactNode
-  children: React.ReactNode
-  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void
-  onMouseEnter?: (event: React.MouseEvent<HTMLButtonElement>) => void
-  checked?: boolean
-  trailing?: boolean
-}) {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      onClick={onClick}
-      onMouseEnter={onMouseEnter}
-      className={`flex h-8 w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2.5 text-left text-[13px] text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:bg-[var(--color-surface-hover)] ${checked ? 'bg-[var(--color-surface-hover)]' : ''}`}
-    >
-      <span className="flex h-4 w-4 shrink-0 items-center justify-center text-[var(--color-text-tertiary)]">
-        {icon}
-      </span>
-      <span className="min-w-0 flex-1 truncate">{children}</span>
-      {checked && <Check size={14} strokeWidth={2} className="shrink-0 text-[var(--color-brand)]" aria-hidden="true" />}
-      {trailing && !checked && (
-        <ChevronRight size={14} strokeWidth={ICON_STROKE} className="shrink-0 text-[var(--color-text-tertiary)]" aria-hidden="true" />
-      )}
-    </button>
-  )
-}
 
 function groupByProject(
   sessions: SessionListItem[],
@@ -2376,14 +2335,7 @@ function SessionRowMeta({
       ) : (
         <>
           {isRunning && (
-            <span
-              className="inline-flex h-4 w-4 flex-shrink-0 items-center justify-center text-[var(--color-info)]"
-              aria-label={t('sidebar.sessionRunning')}
-              title={t('sidebar.sessionRunning')}
-            >
-              {/* The wrapper already carries the name, so the spinner stays silent. */}
-              <Spinner size={12} />
-            </span>
+            <SessionRunningMark label={t('sidebar.sessionRunning')} />
           )}
           {/* Only a session that really runs in its own worktree gets the
               branch glyph; an ordinary session in its project needs no badge. */}

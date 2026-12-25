@@ -1,3 +1,4 @@
+import { WorkspaceMenuItem } from '@/components/workbench/WorkspaceMenuItem'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { MessageCircle, FolderClosed, Globe, Ellipsis, Plus, SquareTerminal, SquareSplitVertical, X } from 'lucide-react'
 import { IconButton } from '@/components/ui/IconButton'
@@ -402,30 +403,30 @@ export function WorkspaceTabStrip({
           style={menuPosition.style}
         >
           {menuRuntime ? <>
-            <WorkspaceTabMenuItem
+            <WorkspaceMenuItem
               label={t('settings.terminal.clear')}
               disabled={!menuRuntime.terminal}
               onSelect={() => { menuRuntime.terminal?.clear(); closeMenu(); menuRuntime.terminal?.focus() }}
             />
-            <WorkspaceTabMenuItem
+            <WorkspaceMenuItem
               label={t('settings.terminal.restart')}
               disabled={!menuRuntime.restart || menuRuntime.status === 'starting' || menuRuntime.status === 'unavailable'}
               onSelect={() => { menuRuntime.restart?.(); closeMenu() }}
             />
             <div className="-mx-1 my-1 border-t border-[var(--color-border)]" />
           </> : null}
-          <WorkspaceTabMenuItem label={t('workspace.tabCloseCurrent')} onSelect={() => { onClose(menu.tabId); closeMenu() }} />
-          <WorkspaceTabMenuItem label={t('workspace.tabCloseOthers')} disabled={!canCloseOthers} onSelect={() => { onCloseScope(menu.tabId, 'others'); closeMenu() }} />
-          <WorkspaceTabMenuItem label={t('workspace.tabCloseRight')} disabled={!canCloseRight} onSelect={() => { onCloseScope(menu.tabId, 'right'); closeMenu() }} />
-          <WorkspaceTabMenuItem label={t('workspace.tabCloseAll')} onSelect={() => { onCloseScope(menu.tabId, 'all'); closeMenu() }} />
+          <WorkspaceMenuItem label={t('workspace.tabCloseCurrent')} onSelect={() => { onClose(menu.tabId); closeMenu() }} />
+          <WorkspaceMenuItem label={t('workspace.tabCloseOthers')} disabled={!canCloseOthers} onSelect={() => { onCloseScope(menu.tabId, 'others'); closeMenu() }} />
+          <WorkspaceMenuItem label={t('workspace.tabCloseRight')} disabled={!canCloseRight} onSelect={() => { onCloseScope(menu.tabId, 'right'); closeMenu() }} />
+          <WorkspaceMenuItem label={t('workspace.tabCloseAll')} onSelect={() => { onCloseScope(menu.tabId, 'all'); closeMenu() }} />
           <div className="-mx-1 my-1 border-t border-[var(--color-border)]" />
-          <WorkspaceTabMenuItem
+          <WorkspaceMenuItem
             label={t('workspace.tabReopenClosed')}
             disabled={!canReopenClosed}
             onSelect={() => { onReopenClosed(); closeMenu() }}
           />
           {onMoveDock && tabs.find((tab) => tab.id === menu.tabId)?.kind === 'terminal' ? (
-            <WorkspaceTabMenuItem
+            <WorkspaceMenuItem
               label={dock === 'side' ? t('workspace.tabMoveToBottom') : t('workspace.tabMoveToSide')}
               onSelect={() => {
                 onMoveDock(menu.tabId, dock === 'side' ? 'bottom' : 'side')
@@ -436,27 +437,5 @@ export function WorkspaceTabStrip({
         </div>
       ) : null}
     </div>
-  )
-}
-
-function WorkspaceTabMenuItem({
-  label,
-  onSelect,
-  disabled = false,
-}: {
-  label: string
-  onSelect: () => void
-  disabled?: boolean
-}) {
-  return (
-    <button
-      type="button"
-      role="menuitem"
-      disabled={disabled}
-      onClick={onSelect}
-      className="flex h-8 w-full items-center rounded-[var(--radius-sm)] px-2 text-left text-[13px] text-[var(--color-text-primary)] outline-none transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)] disabled:cursor-not-allowed disabled:text-[var(--color-text-tertiary)] disabled:hover:bg-transparent"
-    >
-      {label}
-    </button>
   )
 }

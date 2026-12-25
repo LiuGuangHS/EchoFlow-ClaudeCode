@@ -1,6 +1,6 @@
 import { SessionScheduleMark } from '@/components/tasks/SessionScheduleMark'
 import { Check, Folder, GitBranch } from 'lucide-react'
-import { Spinner } from '@/components/ui/Spinner'
+import { SessionRunningMark } from '@/components/layout/SessionRunningMark'
 import type { TranslationKey } from '../../i18n'
 import type { SessionListItem } from '../../types/session'
 import { SessionAttentionMark } from './SessionAttentionMark'
@@ -180,14 +180,7 @@ function SidebarTaskRow({
               <SessionAttentionMark label={t('sidebar.sessionNeedsAttention')} />
             </span>
           ) : isRunning ? (
-            <span
-              className="inline-flex h-4 w-4 items-center justify-center text-[var(--color-info)]"
-              aria-label={t('sidebar.sessionRunning')}
-              title={t('sidebar.sessionRunning')}
-            >
-              {/* 外层已经带名字了，spinner 本身保持静默。 */}
-              <Spinner size={12} />
-            </span>
+            <SessionRunningMark label={t('sidebar.sessionRunning')} />
           ) : null}
         </span>
       </span>

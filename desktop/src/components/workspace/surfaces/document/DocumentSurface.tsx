@@ -1,3 +1,4 @@
+import { FileRefreshStatus } from '@/components/workspace/FileRefreshStatus'
 import { FileQuestion } from 'lucide-react'
 import { Suspense, useCallback, useEffect, useState } from 'react'
 import type { WorkspaceDocumentPreviewType } from '@/api/sessions'
@@ -153,14 +154,9 @@ export function DocumentSurface({
         />
       ) : null}
       {error ? (
-        <p role="status" className="shrink-0 border-t border-[var(--color-border)] px-3 py-1.5 text-[11px] text-[var(--color-text-tertiary)]">
-          {/* The server's own words are its response body, JSON and English; a refusal has a status to word. */}
-          {t('workspace.files.refreshFailed', { reason: errorStatus === null ? error : failureMessage(errorStatus, t) })}
-        </p>
+        <FileRefreshStatus reason={errorStatus === null ? error : failureMessage(errorStatus, t)} />
       ) : loading ? (
-        <p role="status" className="shrink-0 border-t border-[var(--color-border)] px-3 py-1.5 text-[11px] text-[var(--color-text-tertiary)]">
-          {t('workspace.document.updating')}
-        </p>
+        <FileRefreshStatus updating />
       ) : null}
     </div>
   )

@@ -1,3 +1,4 @@
+import { FileRefreshStatus } from '@/components/workspace/FileRefreshStatus'
 import { FloatingSelectionMenu } from '@/components/workspace/surfaces/FloatingSelectionMenu'
 import { usePageAnnotation } from '@/components/workspace/surfaces/document/usePageAnnotation'
 import {
@@ -292,9 +293,7 @@ export default function DocxSurface({
         </div>
       )}
       {current && error ? (
-        <p role="status" className="shrink-0 border-t border-[var(--color-border)] px-3 py-1.5 text-[12px] text-[var(--color-text-tertiary)]">
-          {t('workspace.files.refreshFailed', { reason: failureMessage(error, t) })}
-        </p>
+        <FileRefreshStatus reason={failureMessage(error, t)} />
       ) : null}
     </div>
   )

@@ -1,3 +1,5 @@
+import { Button } from '@/components/ui/Button'
+import { WorkspaceMenuItem } from '@/components/workbench/WorkspaceMenuItem'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   ChevronDown,
@@ -54,11 +56,6 @@ import {
   type WorkspaceReviewTab as WorkspaceReviewTabModel,
 } from '../../lib/workspace/types'
 import type { ReviewFile } from '../../api/review'
-
-const REVIEW_MENU_ITEM = 'flex h-8 w-full items-center gap-2 rounded-[var(--radius-sm)] px-2 text-left text-[13px] text-[var(--color-text-primary)] outline-none transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)]'
-
-/** A labelled action inside the floating bulk-action pill. */
-const REVIEW_PILL_BUTTON = 'inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full px-3 text-[12px] text-[var(--color-text-secondary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent'
 
 const SOURCE_OPTIONS: readonly WorkspaceReviewSource[] = [
   { kind: 'unstaged' },
@@ -440,9 +437,9 @@ export function WorkspaceReviewTab({
         className="flex h-10 shrink-0 items-center gap-2 border-b border-[var(--color-border)] pl-3 pr-2"
       >
         <span className="relative shrink-0">
-          <button
+          <Button
             ref={sourceTriggerRef}
-            type="button"
+            variant="secondary" size="sm"
             data-testid="workspace-review-source"
             /*
               `aria-label` used to sit here and overrode the visible text, so
@@ -453,14 +450,13 @@ export function WorkspaceReviewTab({
             aria-haspopup="menu"
             aria-expanded={sourceMenuOpen}
             onClick={() => setSourceMenuOpen((open) => !open)}
-            className="flex h-7 items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] pl-2.5 pr-2 text-[12px] text-[var(--color-text-primary)] transition-colors hover:border-[var(--color-outline)] hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
           >
             <span id={`${fieldIds}-source-label`} className="sr-only">
               {t('workspace.review.sourceLabel')}
             </span>
             <span id={`${fieldIds}-source-value`}>{sourceLabel(source)}</span>
             <ChevronDown size={12} strokeWidth={2} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />
-          </button>
+          </Button>
           {sourceMenuOpen ? (
             <div
               ref={sourceMenuRef}
@@ -472,32 +468,29 @@ export function WorkspaceReviewTab({
               {sourceOptions.map((option) => {
                 const current = reviewSourceKey(option) === reviewSourceKey(source)
                 return (
-                  <button
+                  <WorkspaceMenuItem
                     key={`${option.kind}-${'baseRef' in option ? option.baseRef : ''}`}
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
+                    current={current}
+                    onSelect={() => {
                       setSourceMenuOpen(false)
                       useWorkspaceStore.getState().setReviewSource(sessionId, tab.id, option)
                     }}
-                    className={`${REVIEW_MENU_ITEM} ${current ? 'bg-[var(--color-surface-hover)]' : ''}`}
-                  >
-                    <span className="min-w-0 flex-1 truncate">{sourceLabel(option)}</span>
-                    {current ? <Check size={14} strokeWidth={2} aria-hidden="true" className="shrink-0 text-[var(--color-brand)]" /> : null}
-                  </button>
+                    label={
+                      <>
+                        <span className="min-w-0 flex-1 truncate">{sourceLabel(option)}</span>
+                        {current ? <Check size={14} strokeWidth={1.75} aria-hidden="true" className="shrink-0 text-[var(--color-brand)]" /> : null}
+                      </>
+                    }
+                  />
                 )
               })}
               <div role="separator" className="-mx-1 my-1 border-t border-[var(--color-border)]" />
               {(['branch', 'commit'] as const).map(kind => (
-                <button
+                <WorkspaceMenuItem
                   key={kind}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => editRef(kind)}
-                  className={REVIEW_MENU_ITEM}
-                >
-                  <span className="min-w-0 flex-1 truncate">{t(kind === 'branch' ? 'workspace.review.compareBranch' : 'workspace.review.viewCommit')}</span>
-                </button>
+                  onSelect={() => editRef(kind)}
+                  label={<span className="min-w-0 flex-1 truncate">{t(kind === 'branch' ? 'workspace.review.compareBranch' : 'workspace.review.viewCommit')}</span>}
+                />
               ))}
             </div>
           ) : null}
@@ -694,11 +687,12 @@ export function WorkspaceReviewTab({
           {writable && writableFiles.length > 0 ? (
             <div
               data-testid="workspace-review-bulk-bar"
-              className="absolute bottom-4 left-1/2 z-[var(--z-sticky)] flex max-w-[calc(100%-16px)] -translate-x-1/2 items-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-[3px] shadow-[var(--shadow-dropdown)]"
+              className="absolute bottom-4 left-1/2 z-[var(--z-sticky)] flex w-max max-w-[calc(100%-16px)] -translate-x-1/2 flex-wrap items-center justify-center gap-1 rounded-full border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-[3px] shadow-[var(--shadow-dropdown)]"
             >
-              {source.kind !== 'staged' ? <>
-                <button
-                  type="button"
+              {source.kind !== 'staged' ? (
+                <Button
+                  variant="ghost" size="sm"
+                  className="shrink-0 whitespace-nowrap"
                   data-testid="workspace-review-revert-all"
                   disabled={entry.stale || entry.loading}
                   onClick={() => setPendingRevert(
@@ -706,23 +700,21 @@ export function WorkspaceReviewTab({
                     // must not delete files Git has never seen.
                     writableFiles.filter((file) => !untracked.has(file.path)).map((file) => file.path),
                   )}
-                  className={REVIEW_PILL_BUTTON}
+                  icon={<Undo2 size={14} strokeWidth={1.75} aria-hidden="true" />}
                 >
-                  <Undo2 size={14} strokeWidth={1.75} aria-hidden="true" />
                   {t('workspace.review.revertAll')}
-                </button>
-                <span aria-hidden="true" className="h-3.5 w-px shrink-0 bg-[var(--color-border)]" />
-              </> : null}
-              <button
-                type="button"
+                </Button>
+              ) : null}
+              <Button
+                variant="ghost" size="sm"
+                className="shrink-0 whitespace-nowrap"
                 data-testid={source.kind === 'staged' ? 'workspace-review-unstage-all' : 'workspace-review-stage-all'}
                 disabled={entry.stale || entry.loading}
                 onClick={() => { void runWrite(source.kind === 'staged' ? 'unstage' : 'stage', writableFiles.map((file) => file.path)) }}
-                className={REVIEW_PILL_BUTTON}
+                icon={<Plus size={14} strokeWidth={1.75} aria-hidden="true" />}
               >
-                <Plus size={14} strokeWidth={1.75} aria-hidden="true" />
                 {t(source.kind === 'staged' ? 'workspace.review.unstageAll' : 'workspace.review.stageAll')}
-              </button>
+              </Button>
             </div>
           ) : null}
         </div>

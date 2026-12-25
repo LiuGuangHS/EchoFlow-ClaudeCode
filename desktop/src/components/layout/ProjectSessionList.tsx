@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { Button } from '@/components/ui/Button'
-import { Spinner } from '@/components/ui/Spinner'
+import { LoadingState } from '@/components/ui/LoadingState'
 import { useTranslation } from '@/i18n'
 
 type Props = {
@@ -159,9 +159,7 @@ export function ProjectSessionList({
     >
       {children}
       {isLoading && (
-        <div role="status" className="flex items-center justify-center gap-1.5 py-2 text-xs text-[var(--color-text-tertiary)]">
-          <Spinner size={12} />{t('common.loading')}
-        </div>
+        <LoadingState variant="inline" size="sm" className="w-full justify-center py-2" label={t('common.loading')} />
       )}
       {error && (
         <div role="alert" className="px-2 py-1 text-xs text-[var(--color-text-secondary)]">

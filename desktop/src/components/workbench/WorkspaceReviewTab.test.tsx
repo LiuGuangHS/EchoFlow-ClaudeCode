@@ -711,6 +711,10 @@ describe('bulk action bar', () => {
     await renderReview()
 
     const bar = await screen.findByTestId('workspace-review-bulk-bar')
+    expect(bar).toHaveClass('flex-wrap')
+    for (const action of within(bar).getAllByRole('button')) {
+      expect(action).toHaveClass('shrink-0', 'whitespace-nowrap')
+    }
     expect(within(bar).getByRole('button', { name: 'Discard all' })).toBeInTheDocument()
     expect(within(bar).getByRole('button', { name: 'Stage all' })).toBeInTheDocument()
 
@@ -758,6 +762,7 @@ describe('comparison picker accessibility', () => {
 
     fireEvent.click(trigger)
     const items = screen.getAllByRole('menuitem')
+    expect(items.filter(item => item.getAttribute('aria-current') === 'true')).toHaveLength(1)
     expect(document.activeElement).toBe(items[0])
 
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'ArrowDown' })

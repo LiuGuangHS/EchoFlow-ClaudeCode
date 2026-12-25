@@ -1,3 +1,4 @@
+import { FileRefreshStatus } from '@/components/workspace/FileRefreshStatus'
 import { Table } from 'lucide-react'
 import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { SegmentedControl } from '@/components/ui/SegmentedControl'
@@ -215,9 +216,7 @@ export default function SpreadsheetSurface({
         {cover ? <div className="absolute inset-0 bg-[var(--color-surface)]">{cover}</div> : null}
       </div>
       {refreshFailure ? (
-        <p role="status" className="shrink-0 border-t border-[var(--color-border)] px-3 py-1.5 text-[12px] text-[var(--color-text-tertiary)]">
-          {t('workspace.files.refreshFailed', { reason: failureMessage(refreshFailure, t) })}
-        </p>
+        <FileRefreshStatus reason={failureMessage(refreshFailure, t)} />
       ) : null}
     </div>
   )

@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/Button'
 import { CircleAlert, CircleCheck, CircleX, Info, X, type LucideIcon } from 'lucide-react'
 import { IconButton } from '@/components/ui/IconButton'
 import { useUIStore, type Toast as ToastType } from '../../stores/uiStore'
@@ -30,16 +31,15 @@ function ToastItem({ toast }: { toast: ToastType }) {
       <Icon size={16} strokeWidth={1.75} className={`mt-0.5 shrink-0 ${color}`} aria-hidden="true" />
       <span className="min-w-0 flex-1 leading-5">{toast.message}</span>
       {toast.action && (
-        <button
-          type="button"
+        <Button
+          variant="ghost" size="sm" className="shrink-0"
           onClick={() => {
             removeToast(toast.id)
             toast.action!.onClick()
           }}
-          className="h-6 shrink-0 rounded-[var(--radius-sm)] px-1.5 text-[13px] font-medium text-[var(--color-text-primary)] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
         >
           {toast.action.label}
-        </button>
+        </Button>
       )}
       <IconButton
         icon={<X size={14} strokeWidth={1.75} aria-hidden="true" />}
