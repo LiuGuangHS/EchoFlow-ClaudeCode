@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://code.echoflow.cn/sitemap.xml
+Sitemap: https://agentmates.echoflow.cn/sitemap.xml

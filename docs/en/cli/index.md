@@ -1,7 +1,7 @@
 ---
 title: Install and Run
 nav_title: Install and Run
-description: Run the EchoFlow AgentMates CLI (echoflow-code) from source: install dependencies with Bun, configure a provider, and launch from any directory.
+description: Run the EchoFlow AgentMates CLI (agentmates) from source: install dependencies with Bun, configure a provider, and launch from any directory.
 order: 0
 ---
 

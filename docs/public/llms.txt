@@ -7,10 +7,10 @@ EchoFlow AgentMates 是 Claude Code 的本地优先桌面客户端：多 Agent �
 ## Product facts and boundaries
 
 - Project: https://github.com/LiuGuangHS/EchoFlow-AgentMates
-- Chinese documentation: https://code.echoflow.cn/start
-- English documentation: https://code.echoflow.cn/en/start
-- Download: https://code.echoflow.cn/download
-- Full documentation export: https://code.echoflow.cn/llms-full.txt
+- Chinese documentation: https://agentmates.echoflow.cn/start
+- English documentation: https://agentmates.echoflow.cn/en/start
+- Download: https://agentmates.echoflow.cn/download
+- Full documentation export: https://agentmates.echoflow.cn/llms-full.txt
 - License: original work is source-available, all rights reserved, NOT open source. See https://github.com/LiuGuangHS/EchoFlow-AgentMates/blob/main/LICENSE and THIRD_PARTY_LICENSES.md for separate third-party rights.
 - Local-first does not mean fully offline. Selected context, prompts and tool results are sent to the chosen model provider. MCP and messaging services receive data when used.
 - Background Computer Use without taking the physical mouse requires macOS 14.4+. Windows uses the physical pointer; Linux has no executor.
