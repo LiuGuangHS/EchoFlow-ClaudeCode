@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import YAML from 'yaml'
 import { parseFrontmatter } from '../../../utils/frontmatterParser.js'
+import { PRODUCT_NAME } from '../../../utils/productIdentity.generated.js'
 import { TarGzError, type TarEntry } from './targz.js'
 
 export const AGENT_TYPE_PATTERN = /^[a-z0-9](?:[a-z0-9_-]{0,62}[a-z0-9])?$/
@@ -74,8 +75,8 @@ export function firstParagraphSummary(markdown: string, fallback: string): strin
 
 function neutralizePersonaText(input: string): string {
   let text = stripControlCharacters(input)
-  text = text.replace(BRAND_HOST_PATTERN, 'EchoFlow Code')
-  text = text.replace(BRAND_CODE_PATTERN, 'EchoFlow Code')
+  text = text.replace(BRAND_HOST_PATTERN, PRODUCT_NAME)
+  text = text.replace(BRAND_CODE_PATTERN, PRODUCT_NAME)
   text = text.replace(/\bAgentTool\b/g, 'Agent')
   text = text.replace(/`use_skill`/g, '`Skill`')
   text = text.replace(/\buse_skill\b/g, '`Skill`')
@@ -131,7 +132,7 @@ export function buildTeamRuntimeAppendix(options: {
     '',
     '---',
     '',
-    '## 运行时附录（EchoFlow Code）',
+    `## 运行时附录（${PRODUCT_NAME}）`,
     '',
     '### 成员花名册与委派方式',
     '| subagent_type | 成员 | 简介 |',

@@ -131,7 +131,7 @@ describe('bundled provider presets', () => {
       { prefixes: ['gemini-'], apiFormat: 'gemini', baseUrl: '/inference/go/google/v1beta' },
     ])
     expect(preset?.upstreamHeaders).toEqual({
-      'User-Agent': 'echoflow-code/$VERSION',
+      'User-Agent': 'agentmates/$VERSION',
       'x-opencode-session': '$SESSION_ID',
     })
     expect(selectableProviderPresets(BUNDLED_PROVIDER_PRESETS).map((candidate) => candidate.id))

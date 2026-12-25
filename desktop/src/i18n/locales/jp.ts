@@ -5668,7 +5668,7 @@ export const jp: Record<TranslationKey, string> = {
   'echoflowsihub.priority_success_rate': '成功率優先',
   'echoflowsihub.renameFailed': '更新に失敗しました。名前の長さ（30バイト以内）を確認してください。',
   'expertMarket.tabLabel': "エキスパート",
-  'expertMarket.subtitle': "EchoFlow Code 向けに適応したステーション専門家と専門家チームのマーケットです。",
+  'expertMarket.subtitle': "EchoFlow AgentMates 向けに適応したステーション専門家と専門家チームのマーケットです。",
   'expertMarket.searchLabel': "エキスパートを検索",
   'expertMarket.searchPlaceholder': "名前・役割・タグで検索…",
   'expertMarket.clearSearch': "検索をクリア",

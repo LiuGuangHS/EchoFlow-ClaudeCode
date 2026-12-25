@@ -5670,7 +5670,7 @@ export const kr: Record<TranslationKey, string> = {
   'echoflowsihub.priority_success_rate': '최고 성공률 우선',
   'echoflowsihub.renameFailed': '업데이트에 실패했습니다. 이름 길이(30바이트 이하)를 확인하세요.',
   'expertMarket.tabLabel': "전문가",
-  'expertMarket.subtitle': "EchoFlow Code에 맞게 조정된 스테이션 전문가 및 전문가 팀 마켓입니다.",
+  'expertMarket.subtitle': "EchoFlow AgentMates에 맞게 조정된 스테이션 전문가 및 전문가 팀 마켓입니다.",
   'expertMarket.searchLabel': "전문가 검색",
   'expertMarket.searchPlaceholder': "이름, 역할 또는 태그로 검색…",
   'expertMarket.clearSearch': "검색 지우기",

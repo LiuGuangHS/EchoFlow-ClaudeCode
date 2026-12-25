@@ -5665,7 +5665,7 @@ export const zh: Record<TranslationKey, string> = {
   'echoflowsihub.priority_success_rate': '最高成功率优先',
   'echoflowsihub.renameFailed': '令牌更新失败，请检查名称长度（不超过 30 字节）后重试。',
   'expertMarket.tabLabel': "专家",
-  'expertMarket.subtitle': "主站专家与专家团市场，已适配 EchoFlow Code 的委派与技能机制。",
+  'expertMarket.subtitle': "主站专家与专家团市场，已适配 EchoFlow AgentMates 的委派与技能机制。",
   'expertMarket.searchLabel': "搜索专家",
   'expertMarket.searchPlaceholder': "按名称、职责或标签搜索…",
   'expertMarket.clearSearch': "清空专家搜索",

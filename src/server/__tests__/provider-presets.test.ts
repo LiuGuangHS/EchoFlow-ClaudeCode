@@ -246,12 +246,12 @@ describe('provider presets API', () => {
 
     test('sends the session id the gateway requires plus a client-identifying user agent', () => {
       expect(opencodeGo.upstreamHeaders).toEqual({
-        'User-Agent': 'echoflow-code/$VERSION',
+        'User-Agent': 'agentmates/$VERSION',
         'x-opencode-session': '$SESSION_ID',
       })
       const resolved = resolveUpstreamHeaders(opencodeGo.upstreamHeaders, { sessionId: 's-1' })
       expect(resolved['x-opencode-session']).toBe('s-1')
-      expect(resolved['User-Agent']).toMatch(/^echoflow-code\//)
+      expect(resolved['User-Agent']).toMatch(/^agentmates\//)
     })
 
     test('publishes a context window for every model it offers as a default', () => {
