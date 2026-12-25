@@ -120,8 +120,19 @@ async function pathExists(target: string): Promise<boolean> {
   }
 }
 
+async function isRegularDirectory(target: string): Promise<boolean> {
+  try {
+    const stat = await fs.lstat(target)
+    return stat.isDirectory()
+  } catch {
+    return false
+  }
+}
+
 async function readJsonFile<T>(file: string): Promise<T | null> {
   try {
+    const stat = await fs.lstat(file)
+    if (!stat.isFile()) return null
     return JSON.parse(await fs.readFile(file, 'utf8')) as T
   } catch {
     return null
@@ -130,7 +141,9 @@ async function readJsonFile<T>(file: string): Promise<T | null> {
 
 export async function readInstalledManifest(slug: string): Promise<InstalledExpertManifest | null> {
   if (!isValidExpertSlug(slug)) return null
-  const manifest = await readJsonFile<InstalledExpertManifest>(path.join(configPaths().marketRoot, slug, EXPERT_SIDECAR_NAME))
+  const expertRoot = path.join(configPaths().marketRoot, slug)
+  if (!await isRegularDirectory(expertRoot)) return null
+  const manifest = await readJsonFile<InstalledExpertManifest>(path.join(expertRoot, EXPERT_SIDECAR_NAME))
   if (!manifest || manifest.source !== EXPERT_MARKET_ID || !Array.isArray(manifest.agentFiles)) return null
   return manifest
 }
@@ -265,6 +278,10 @@ export async function installExpert(options: {
   if (existingManifest && !overwrite) {
     throw new ExpertMarketError('EXPERT_ALREADY_INSTALLED', `Expert is already installed: ${slug}`)
   }
+  const assetRoot = path.join(paths.marketRoot, slug)
+  if (!existingManifest && await pathExists(assetRoot)) {
+    throw new ExpertMarketError('EXPERT_ALREADY_INSTALLED', `Expert market path is already occupied: ${slug}`)
+  }
 
   let archiveBytes: Buffer
   try {
@@ -307,6 +324,12 @@ export async function installExpert(options: {
       const skillDir = path.join(paths.skillsDir, skillSlug)
       const sidecarPath = path.join(skillDir, EXPERT_SIDECAR_FILE)
       if (await pathExists(skillDir)) {
+        const skillStat = await fs.lstat(skillDir)
+        if (!skillStat.isDirectory()) {
+          skillFailed.push({ slug: skillSlug, reason: 'SKILL_CONFLICT' })
+          skillWarnings.push(`Skipped bundled skill ${skillSlug}: an unsafe non-directory path already exists`)
+          continue
+        }
         const sidecar = await readJsonFile<SkillSidecar>(sidecarPath)
         if (sidecar && sidecar.source === EXPERT_MARKET_ID && Array.isArray(sidecar.referencingExperts)) {
           touchedSkillSidecars.push({ path: sidecarPath, before: await fs.readFile(sidecarPath, 'utf8') })
@@ -354,7 +377,6 @@ export async function installExpert(options: {
       }
     }
 
-    const assetRoot = path.join(paths.marketRoot, slug)
     const adapted = adaptExpertPersonas({
       expertSlug: slug,
       displayName: meta.name || slug,
@@ -546,6 +568,7 @@ export async function uninstallExpert(slug: string): Promise<{ ok: true; removed
     const skillSlug = skill.slug
     if (!isValidExpertSlug(skillSlug)) continue
     const skillDir = path.join(paths.skillsDir, skillSlug)
+    if (!await isRegularDirectory(skillDir)) continue
     const sidecarPath = path.join(skillDir, EXPERT_SIDECAR_FILE)
     const sidecar = await readJsonFile<SkillSidecar>(sidecarPath)
     if (!sidecar || sidecar.source !== EXPERT_MARKET_ID) continue

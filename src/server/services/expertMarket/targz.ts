@@ -45,6 +45,7 @@ export type TarGzErrorCode =
   | 'empty'
   | 'unsafe_path'
   | 'reserved_sidecar'
+  | 'duplicate_path'
 
 export class TarGzError extends Error {
   constructor(
@@ -145,6 +146,7 @@ export function readTarGz(archive: Buffer, limits: ArchiveLimits = ARCHIVE_LIMIT
   }
 
   const entries: TarEntry[] = []
+  const paths = new Set<string>()
   let total = 0
   let override: string | undefined
   for (let offset = 0; offset + BLOCK <= tar.length;) {
@@ -176,7 +178,7 @@ export function readTarGz(archive: Buffer, limits: ArchiveLimits = ARCHIVE_LIMIT
     if (flag === '1' || flag === '2') {
       throw new TarGzError('link', `Links are not allowed in market archives: ${raw}`)
     }
-    if (flag !== '0' && flag !== '5' && flag !== '\0' && flag !== '7') {
+    if (flag !== '0' && flag !== '5' && flag !== '\0') {
       throw new TarGzError('entry_type', `Unsupported tar entry type ${JSON.stringify(flag)} for ${raw}`)
     }
     if (isArchiveRoot(raw)) continue
@@ -186,6 +188,9 @@ export function readTarGz(archive: Buffer, limits: ArchiveLimits = ARCHIVE_LIMIT
     if (basename === EXPERT_SIDECAR_FILE) {
       throw new TarGzError('reserved_sidecar', `Archive must not contain ${EXPERT_SIDECAR_FILE}`)
     }
+    if (paths.has(path)) {
+      throw new TarGzError('duplicate_path', `Archive contains duplicate path: ${path}`)
+    }
     if (entries.length >= limits.maxEntries) {
       throw new TarGzError('too_many_entries', `Archive exceeds ${limits.maxEntries} entries`)
     }
@@ -193,6 +198,7 @@ export function readTarGz(archive: Buffer, limits: ArchiveLimits = ARCHIVE_LIMIT
     if (total > limits.maxTotalBytes) {
       throw new TarGzError('too_large', `Unpacked archive exceeds ${limits.maxTotalBytes} bytes`)
     }
+    paths.add(path)
     entries.push({ path, kind, body: kind === 'directory' ? Buffer.alloc(0) : Buffer.from(body) })
   }
   if (entries.length === 0) throw new TarGzError('empty', 'Archive contains no entries')

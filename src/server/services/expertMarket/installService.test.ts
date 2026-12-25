@@ -139,6 +139,17 @@ describe('installService', () => {
     expect(await fs.readFile(path.join(configDir, 'agents', 'solo.md'), 'utf8')).toContain('user own agent')
   })
 
+  test('refuses to replace an occupied market path, including a symbolic link', async () => {
+    const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'expert-market-outside-'))
+    await fs.mkdir(path.join(configDir, 'market-experts'), { recursive: true })
+    await fs.symlink(outside, path.join(configDir, 'market-experts', 'solo'), 'dir')
+    const archive = buildSimpleArchive([{ path: 'SKILL.md', content: 'market persona' }])
+    await expect(installExpert({ slug: 'solo', client: makeMockClient({ 'expert:solo': archive }) }))
+      .rejects.toMatchObject({ code: 'EXPERT_ALREADY_INSTALLED' })
+    await fs.access(outside)
+    await fs.rm(outside, { recursive: true, force: true })
+  })
+
   test('repeated install without overwrite gives EXPERT_ALREADY_INSTALLED; overwrite updates only market files', async () => {
     const v1 = buildSimpleArchive([{ path: 'SKILL.md', content: 'v1 body' }])
     const v2 = buildSimpleArchive([{ path: 'SKILL.md', content: 'v2 body' }])

@@ -34,8 +34,16 @@ describe('readTarGz', () => {
     }
   })
 
+  test('rejects duplicate archive paths', () => {
+    const archive = packTarGz([
+      makeTarBlock({ name: 'SKILL.md', data: 'first' }),
+      makeTarBlock({ name: 'SKILL.md', data: 'second' }),
+    ])
+    expect(() => readTarGz(archive)).toThrow(/duplicate path/i)
+  })
+
   test('rejects device files and unknown entry types', () => {
-    for (const flag of ['3', '4', '6', 'b']) {
+    for (const flag of ['3', '4', '6', '7', 'b']) {
       expect(() => readTarGz(packTarGz([makeTarBlock({ name: 'x', typeflag: flag })]))).toThrow(TarGzError)
     }
   })
