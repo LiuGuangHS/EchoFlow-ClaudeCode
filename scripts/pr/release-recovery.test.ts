@@ -28,7 +28,7 @@ test('official staging stops at a draft until a main dispatch approves its recei
     expect(jobs[followup].needs).toBe('promote-release')
     expect(jobs[followup].if).toContain("needs.promote-release.result == 'success'")
   }
-  expect(jobs['site-release-sync'].with?.release_tag).toBeUndefined()
+  expect(jobs['site-release-sync'].with?.release_tag).toBe('${{ needs.promote-release.outputs.release_tag }}')
   expect(jobs['release-mobile'].with.release_tag).toBe('${{ needs.promote-release.outputs.release_tag }}')
 })
 

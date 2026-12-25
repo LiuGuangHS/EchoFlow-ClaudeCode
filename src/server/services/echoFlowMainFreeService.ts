@@ -13,6 +13,7 @@ import {
 } from './echoflowApiService.js'
 import { getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot.js'
 import { getNetworkProxyFetchOptions, loadNetworkSettings } from './networkSettings.js'
+import { PRODUCT_CLI_COMMAND } from '../../utils/productIdentity.generated.js'
 
 export const ECHOFLOW_MAIN_FREE_BASE_URL = `${ECHOFLOW_BASE_URLS.main}/desktop/v1`
 
@@ -359,7 +360,7 @@ export class EchoFlowMainFreeService {
     if (candidates.length) return candidates
     signal?.throwIfAborted()
     try {
-      await this.accounts.createAccountToken('main', 'echoflow-code')
+      await this.accounts.createAccountToken('main', PRODUCT_CLI_COMMAND)
     } catch (error) {
       if (error instanceof EchoFlowApiError && error.code === 'token_invalid') {
         throw new EchoFlowMainFreeError('session_required', error.status)

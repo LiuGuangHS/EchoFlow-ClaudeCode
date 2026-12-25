@@ -970,6 +970,7 @@ describe('EchoFlowAPIOfficialLogin', () => {
     const state = 's'.repeat(43)
     const popup = {
       location: { href: '' },
+      postMessage: vi.fn(),
       close: vi.fn(),
       closed: false,
     } as unknown as Window
@@ -989,6 +990,16 @@ describe('EchoFlowAPIOfficialLogin', () => {
     await waitFor(() => expect(echoflowApi.echoflowsihubBrowserStart).toHaveBeenCalledOnce())
     expect(popup.location.href).toContain('https://expapi.echoflowai.cc/app-oauth/authorize')
     expect(hostMocks.openLogin).not.toHaveBeenCalled()
+    const ready = (origin: string) => new MessageEvent('message', {
+      source: popup, origin, data: { source: 'echoflow-sihub-oauth-ready' },
+    })
+    window.dispatchEvent(ready('https://other.example'))
+    expect(popup.postMessage).not.toHaveBeenCalled()
+    window.dispatchEvent(ready('https://code.echoflow.cn'))
+    expect(popup.postMessage).toHaveBeenCalledExactlyOnceWith({
+      source: 'echoflow-sihub-oauth-request', state,
+    }, 'https://code.echoflow.cn')
+    expect(echoflowApi.echoflowsihubBrowserCallback).not.toHaveBeenCalled()
 
     await act(async () => {
       window.dispatchEvent(new MessageEvent('message', {

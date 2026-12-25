@@ -1,6 +1,7 @@
 import type { FetchCredentials } from './client'
 import { connectionHeaders } from './connection'
 import type { Host } from './types'
+import { PRODUCT_CLI_COMMAND } from '../config/productIdentity.generated'
 
 export type DownloadFetch = (
   url: string,
@@ -76,5 +77,5 @@ export function exportFileName(path: string) {
     .pop()
     ?.replace(/[\u0000-\u001f<>:"|?*]/g, '_')
     .slice(0, 160)
-  return name && name !== '.' && name !== '..' ? name : 'echoflow-code-file'
+  return name && name !== '.' && name !== '..' ? name : `${PRODUCT_CLI_COMMAND}-file`
 }

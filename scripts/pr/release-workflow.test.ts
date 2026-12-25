@@ -159,6 +159,13 @@ describe('release desktop workflow', () => {
     }
   })
 
+  test('site release sync receives the exact promoted release tag', () => {
+    const workflow = parse(readFileSync('.github/workflows/release-please.yml', 'utf8'))
+    const job = workflow.jobs['site-release-sync']
+    expect(job.uses).toBe('./.github/workflows/deploy-docs.yml')
+    expect(job.with).toEqual({ release_tag: '${{ needs.promote-release.outputs.release_tag }}' })
+  })
+
   test('release packaging does not run the PR-quality gate', () => {
     const workflow = readReleaseWorkflow()
 
@@ -1487,8 +1494,8 @@ fi
     const desktopIdentifier = nativePolicy.match(/desktopIdentifier = "([^"]+)"/)?.[1]
     expect(desktopIdentifier).toBeTruthy()
     expect(build.mac.appId ?? build.appId).toBe(desktopIdentifier)
-    // Rebranding Windows must not rotate the macOS signing/TCC identity.
-    expect(build.appId).toBe('com.echoflow.code.desktop')
+    // The host bundle id is pinned by the native attestation policy.
+    expect(build.appId).toBe('com.echoflow.agentmates.desktop')
   })
 
   test('Windows NSIS installer lets users choose the install directory', () => {

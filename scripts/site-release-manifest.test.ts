@@ -14,6 +14,10 @@ function tempDir() {
   return mkdtempSync(join(tmpdir(), 'echoflow-code-site-release-'))
 }
 
+const RELEASE_REPOSITORY = 'LiuGuangHS/EchoFlow-AgentMates'
+const RETIRED_RELEASE_REPOSITORY = ['LiuGuangHS', 'EchoFlow' + '-ClaudeCode'].join('/')
+const agentMatesAssetName = (name: string) => name.replace(/^EchoFlow-Code-/, 'EchoFlow-AgentMates-')
+
 // 与 release-desktop.yml 的「Validate complete release asset set」同构：
 // deb/rpm 的架构记号（amd64/aarch64）和 AppImage（x86_64/arm64）不一致，
 // 所以文件名只能来自资产清单，不能从 artifactName 模板推导。
@@ -60,10 +64,10 @@ function fixtureApi(overrides: Partial<SiteReleaseApi> = {}): SiteReleaseApi & {
     fetched,
     async fetchRelease(release) {
       fetched.push(release)
-      return RELEASE_FIXTURE
+      return { ...RELEASE_FIXTURE, assets: RELEASE_FIXTURE.assets.map(asset => ({ ...asset, name: agentMatesAssetName(asset.name) })) }
     },
     async downloadAsset(asset: SiteReleaseAsset) {
-      const content = CHANNEL_FIXTURES[asset.name]
+      const content = CHANNEL_FIXTURES[asset.name.replace(/^EchoFlow-AgentMates-/, 'EchoFlow-Code-')]
       if (!content) throw new Error(`unexpected asset download in test: ${asset.name}`)
       return new TextEncoder().encode(content)
     },
@@ -72,7 +76,7 @@ function fixtureApi(overrides: Partial<SiteReleaseApi> = {}): SiteReleaseApi & {
 }
 
 function withReleaseAssets(names: string[]): SiteReleaseInfo {
-  return { tagName: 'v0.7.2', assets: names.map((name, index) => ({ name, id: index + 1 })) }
+  return { tagName: 'v0.7.2', assets: names.map((name, index) => ({ name: agentMatesAssetName(name), id: index + 1 })) }
 }
 
 function writeReleaseNotes(root: string, tag: string, content: string) {
@@ -83,12 +87,30 @@ function writeReleaseNotes(root: string, tag: string, content: string) {
 }
 
 describe('site release manifest', () => {
+  test('rejects the retired repository before reading release assets', async () => {
+    await expect(generateSiteReleaseManifest({
+      release: 'latest',
+      outDir: tempDir(),
+      repo: RETIRED_RELEASE_REPOSITORY,
+      api: fixtureApi(),
+    })).rejects.toThrow(/must read LiuGuangHS\/EchoFlow-AgentMates/)
+  })
+
+  test('rejects legacy-branded installer assets from the new repository', async () => {
+    await expect(generateSiteReleaseManifest({
+      release: 'latest',
+      outDir: tempDir(),
+      repo: RELEASE_REPOSITORY,
+      api: fixtureApi({ fetchRelease: async () => RELEASE_FIXTURE }),
+    })).rejects.toThrow(/not branded/)
+  })
+
   test('omits the summary when notes are missing or their title does not match the release tag', async () => {
     const missingOutDir = tempDir()
     const missing = await generateSiteReleaseManifest({
       release: 'latest',
       outDir: missingOutDir,
-      repo: 'LiuGuangHS/EchoFlow-ClaudeCode',
+      repo: RELEASE_REPOSITORY,
       api: fixtureApi(),
       releaseNotesDir: join(missingOutDir, 'missing-release-notes'),
     })
@@ -99,7 +121,7 @@ describe('site release manifest', () => {
     const mismatched = await generateSiteReleaseManifest({
       release: 'latest',
       outDir,
-      repo: 'LiuGuangHS/EchoFlow-ClaudeCode',
+      repo: RELEASE_REPOSITORY,
       api: fixtureApi(),
       releaseNotesDir,
     })
@@ -113,7 +135,7 @@ describe('site release manifest', () => {
     const result = await generateSiteReleaseManifest({
       release: 'latest',
       outDir,
-      repo: 'LiuGuangHS/EchoFlow-ClaudeCode',
+      repo: RELEASE_REPOSITORY,
       api,
       releaseNotesDir,
     })
@@ -134,18 +156,18 @@ describe('site release manifest', () => {
       tag: 'v0.7.2',
       summary: '版本摘要：下载体验优化。',
       assets: {
-        'win-x64': 'EchoFlow-Code-0.7.2-win-x64.exe',
-        'win-arm64': 'EchoFlow-Code-0.7.2-win-arm64.exe',
-        'mac-arm64': 'EchoFlow-Code-0.7.2-mac-arm64.dmg',
-        'mac-x64': 'EchoFlow-Code-0.7.2-mac-x64.dmg',
-        'linux-x86_64': 'EchoFlow-Code-0.7.2-linux-x86_64.AppImage',
-        'linux-arm64': 'EchoFlow-Code-0.7.2-linux-arm64.AppImage',
+        'win-x64': agentMatesAssetName('EchoFlow-Code-0.7.2-win-x64.exe'),
+        'win-arm64': agentMatesAssetName('EchoFlow-Code-0.7.2-win-arm64.exe'),
+        'mac-arm64': agentMatesAssetName('EchoFlow-Code-0.7.2-mac-arm64.dmg'),
+        'mac-x64': agentMatesAssetName('EchoFlow-Code-0.7.2-mac-x64.dmg'),
+        'linux-x86_64': agentMatesAssetName('EchoFlow-Code-0.7.2-linux-x86_64.AppImage'),
+        'linux-arm64': agentMatesAssetName('EchoFlow-Code-0.7.2-linux-arm64.AppImage'),
       },
       extras: {
-        'deb-x64': 'EchoFlow-Code-0.7.2-linux-amd64.deb',
-        'rpm-x64': 'EchoFlow-Code-0.7.2-linux-x86_64.rpm',
-        'deb-arm64': 'EchoFlow-Code-0.7.2-linux-arm64.deb',
-        'rpm-arm64': 'EchoFlow-Code-0.7.2-linux-aarch64.rpm',
+        'deb-x64': agentMatesAssetName('EchoFlow-Code-0.7.2-linux-amd64.deb'),
+        'rpm-x64': agentMatesAssetName('EchoFlow-Code-0.7.2-linux-x86_64.rpm'),
+        'deb-arm64': agentMatesAssetName('EchoFlow-Code-0.7.2-linux-arm64.deb'),
+        'rpm-arm64': agentMatesAssetName('EchoFlow-Code-0.7.2-linux-aarch64.rpm'),
       },
     })
     expect(result.manifestPath).toBe(join(outDir, 'download', 'manifest.json'))
@@ -157,7 +179,7 @@ describe('site release manifest', () => {
     await generateSiteReleaseManifest({
       release: '0.7.2',
       outDir: tempDir(),
-      repo: 'LiuGuangHS/EchoFlow-ClaudeCode',
+      repo: RELEASE_REPOSITORY,
       api,
     })
 
@@ -171,7 +193,7 @@ describe('site release manifest', () => {
     await expect(generateSiteReleaseManifest({
       release: 'latest',
       outDir: tempDir(),
-      repo: 'LiuGuangHS/EchoFlow-ClaudeCode',
+      repo: RELEASE_REPOSITORY,
       api,
     })).rejects.toThrow(/latest\.yml/)
   })
@@ -187,7 +209,7 @@ describe('site release manifest', () => {
     await expect(generateSiteReleaseManifest({
       release: 'latest',
       outDir: tempDir(),
-      repo: 'LiuGuangHS/EchoFlow-ClaudeCode',
+      repo: RELEASE_REPOSITORY,
       api,
     })).rejects.toThrow(/linux-loong64/)
   })
@@ -201,7 +223,7 @@ describe('site release manifest', () => {
     await expect(generateSiteReleaseManifest({
       release: 'latest',
       outDir: tempDir(),
-      repo: 'LiuGuangHS/EchoFlow-ClaudeCode',
+      repo: RELEASE_REPOSITORY,
       api,
     })).rejects.toThrow(/win-arm64/)
   })
@@ -211,7 +233,7 @@ describe('site release manifest', () => {
     const options = {
       release: 'latest',
       outDir,
-      repo: 'LiuGuangHS/EchoFlow-ClaudeCode',
+      repo: RELEASE_REPOSITORY,
       api: fixtureApi(),
     }
 

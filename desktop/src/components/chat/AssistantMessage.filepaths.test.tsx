@@ -220,12 +220,12 @@ describe('AssistantMessage file references', () => {
     const { container } = render(<AssistantMessage sessionId="s1" content={content} turnChangedFiles={turnChangedFiles} turnOutputEvidence={shellTurn} />)
     expect(container.querySelectorAll('video')).toHaveLength(1)
     expect(container.querySelector('video')).toHaveAttribute('src', 'http://127.0.0.1:4321/local-file/other/promo/out/movie.mp4')
-    // Nothing in the checkpoint wrote it, so the card waits for the disk.
+    // The current file route sends reachable media through the workspace preview.
     fireEvent.click((await screen.findByText('track.wav')).closest('button')!)
-    await waitFor(() => expect(openPath).toHaveBeenCalledWith('/other/promo/public/audio/track.wav'))
-    openPath.mockClear()
+    await waitFor(() => expect(openPreviewFn).toHaveBeenCalledWith('s1', '/other/promo/public/audio/track.wav', {}))
+    openPreviewFn.mockClear()
     fireEvent.click(await screen.findByRole('link', { name: 'public/audio/track.wav' }))
-    await waitFor(() => expect(openPath).toHaveBeenCalledWith('/other/promo/public/audio/track.wav'))
+    await waitFor(() => expect(openPreviewFn).toHaveBeenCalledWith('s1', '/other/promo/public/audio/track.wav', {}))
   })
 
   it('names and opens the card by the file that exists when the prose could not bound it (#1423)', async () => {
@@ -258,10 +258,10 @@ describe('AssistantMessage file references', () => {
   it('keeps prose and card destinations equal when the project root is stated later', async () => {
     render(<AssistantMessage sessionId="s1" content={'`track.wav`\n\n项目根目录是 `/other/promo/`'} turnOutputEvidence={shellTurn} />)
     fireEvent.click(await screen.findByRole('link', { name: 'track.wav' }))
-    await waitFor(() => expect(openPath).toHaveBeenLastCalledWith('/other/promo/track.wav'))
-    openPath.mockClear()
+    await waitFor(() => expect(openPreviewFn).toHaveBeenLastCalledWith('s1', '/other/promo/track.wav', {}))
+    openPreviewFn.mockClear()
     fireEvent.click((await screen.findByText('track.wav', { selector: 'span' })).closest('button')!)
-    await waitFor(() => expect(openPath).toHaveBeenLastCalledWith('/other/promo/track.wav'))
+    await waitFor(() => expect(openPreviewFn).toHaveBeenLastCalledWith('s1', '/other/promo/track.wav', {}))
   })
 
   describe('a reply that only quotes file names', () => {

@@ -20,6 +20,7 @@ import { useSettingsStore } from '@/stores/settingsStore'
 import { useProviderStore } from '../../stores/providerStore'
 import { useTranslation } from '../../i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
+import { isLoopbackServerUrl } from '@/lib/desktopRuntime'
 import type { DesktopHost, PreviewBounds } from '@/lib/desktopHost/types'
 import { ApiError, getBaseUrl } from '../../api/client'
 
@@ -91,15 +92,6 @@ type BrowserSiHubAuth = {
   syncFailed?: boolean
 }
 
-function isLoopbackServerUrl(value: string): boolean {
-  try {
-    const hostname = new URL(value).hostname.toLowerCase()
-    return hostname === 'localhost' || hostname === '::1' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
-  } catch {
-    return false
-  }
-}
-
 function isLive(account: EchoFlowAccount | null | undefined): account is EchoFlowAccount {
   return Boolean(account && account.live !== false)
 }
@@ -169,7 +161,7 @@ export function EchoFlowAPIOfficialLogin({
   const canUseNativeLogin = desktopHost.capabilities.echoFlowAccount
   const canUseBrowserAuth = !desktopHost.isDesktop
   const canUseAccountAuth = canUseNativeLogin || canUseBrowserAuth
-  const canUseSiHubBrowserAuth = canUseBrowserAuth && isLoopbackServerUrl(getBaseUrl())
+  const canUseSiHubBrowserAuth = canUseBrowserAuth && isLoopbackServerUrl(getBaseUrl()) && isLoopbackServerUrl(window.location.origin)
 
   const endpointLabels: Record<EchoFlowEndpoint, string> = {
     main: t('echoflowApiOfficialLogin.endpointMain'),
@@ -486,6 +478,10 @@ export function EchoFlowAPIOfficialLogin({
         const current = browserSiHubAuthRef.current
         if (!current || event.source !== popup || event.origin !== redirect.origin) return
         const data = event.data
+        if (data?.source === 'echoflow-sihub-oauth-ready') {
+          popup.postMessage({ source: 'echoflow-sihub-oauth-request', state: current.state }, redirect.origin)
+          return
+        }
         if (!data || data.source !== 'echoflow-sihub-oauth' || typeof data.callback !== 'string') return
         try {
           const callback = new URL(data.callback)
@@ -724,10 +720,11 @@ export function EchoFlowAPIOfficialLogin({
   </>
   const mainLogin = canUseNativeLogin && <Button ref={signInButtonRef} size="md" variant={isLive(account) ? 'secondary' : 'primary'}
     onClick={() => signIn()} disabled={isWriting || !!login}>{t(isLive(account) ? 'echoflowsihub.switchAccount' : 'echoflowApiOfficialLogin.signIn')}</Button>
-  const browserAuthLogin = canUseAccountAuth && !browserAuth?.waiting && <Button size="md"
+  const browserLoginInMenu = canUseNativeLogin && isLive(account)
+  const browserAuthLogin = canUseAccountAuth && !browserAuth?.waiting && <Button size={browserLoginInMenu ? 'sm' : 'md'}
     variant={isLive(account) ? 'secondary' : 'primary'} disabled={isWriting || !!login}
     icon={<ExternalLink size={14} strokeWidth={1.75} />} onClick={() => void startBrowserAuth()}>
-    {t(isLive(account) ? 'echoflowsihub.switchAccount' : 'echoflowApiOfficialLogin.browserAuthSignIn')}
+    {t(isLive(account) && !canUseNativeLogin ? 'echoflowsihub.switchAccount' : 'echoflowApiOfficialLogin.browserAuthSignIn')}
   </Button>
   const dedicatedLogin = !login?.echoflowsihub && (
     canUseNativeLogin
@@ -857,8 +854,9 @@ export function EchoFlowAPIOfficialLogin({
         </>} />
       <EchoFlowChannels onChannelSaved={onChannelSaved} endpoint="main" account={account} summary={account ? accountSummary : undefined} currency={currency}
         onAddFromToken={onAddFromToken} busy={!!busy} refresh={isLive(account) ? refreshAccount : undefined} createToken={createToken}
-        login={<div className="flex min-w-0 flex-wrap items-center gap-2">{mainLogin}{browserAuthLogin}</div>}
+        login={<div className="flex min-w-0 flex-wrap items-center gap-2">{mainLogin}{!browserLoginInMenu && browserAuthLogin}</div>}
         actions={<>
+          {browserLoginInMenu && browserAuthLogin}
           <Button variant="secondary" size="sm" onClick={() => setCredentialEditor(true)}>
             {account ? t('echoflowApiOfficialLogin.updateToken') : t('echoflowApiOfficialLogin.manualBind')}
           </Button>

@@ -33,9 +33,10 @@ describe('product identity generator', () => {
   test('reads the real identity from brand/product.json', () => {
     expect(identity.name).toBe('EchoFlow AgentMates')
     expect(identity.slug).toBe('agentmates')
-    expect(identity.appId).toBe('com.echoflow.code.desktop')
-    expect(identity.mobilePackage).toBe('com.echoflow.code.mobile')
-    expect(identity.mobileBundleId).toBe('com.echoflow.code.mobile')
+    expect(identity.mobileExpoSlug).toBe('echoflow-code')
+    expect(identity.appId).toBe('com.echoflow.agentmates.desktop')
+    expect(identity.mobilePackage).toBe('com.echoflow.agentmates.mobile')
+    expect(identity.mobileBundleId).toBe('com.echoflow.agentmates.mobile')
     expect(identity.scheme).toBe('codemobile')
     expect(identity.protocol).toBe('echoflowcode')
     expect(identity.envPrefix).toBe('ECHOFLOW_')
@@ -53,6 +54,7 @@ describe('product identity generator', () => {
     expect(nsis).toContain(`!define ECHOFLOW_PRODUCT_SLUG "${identity.slug}"`)
     expect(nsis).toContain(`!define ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME "${identity.legacyDesktopPackageNames[0]}"`)
     expect(nsis).toContain(`!define ECHOFLOW_PRODUCT_CONFIG_DIR "${identity.configDir}"`)
+    expect(nsis).toContain('!define ECHOFLOW_LEGACY_SIDECAR_FINDSTR_ARGS "/C:$\\"claude-sidecar-x86_64-pc-windows-msvc.exe$\\"')
 
     const contents = TARGETS.map(target =>
       readFileSync(path.join(dir, target), 'utf8'),

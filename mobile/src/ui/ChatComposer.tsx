@@ -427,17 +427,13 @@ export function ChatComposer({
     focus: () => requestAnimationFrame(() => input.current?.focus()),
   })
   const trigger = composerTrigger(draft, selection.start, selection.end)
-  const showCandidates = !voice.live && !bringOpen && !tool && !disabled && !!trigger
-  const needsCatalog = bringOpen || showCandidates
   const providerId = runtime?.providerId
   const hasRuntime = !!runtime
   const scope = JSON.stringify([sessionId, workDir, providerId, runtime?.modelId, hasRuntime, lean, runtimeCommands !== undefined])
   const currentTool = tool?.client === client && tool?.scope === scope && tool.draft === draft && !disabled ? tool : undefined
   const canUndo = !!undo && undo.tool.client === client && undo.tool.scope === scope && undo.result === draft
-  useEffect(() => {
-    if (tool && !currentTool) setTool(undefined)
-    if (undo && !canUndo) setUndo(undefined)
-  }, [tool, currentTool, undo, canUndo])
+  const showCandidates = !voice.live && !bringOpen && !currentTool && !disabled && !!trigger
+  const needsCatalog = bringOpen || showCandidates
   const loaded = catalog?.client === client && catalog?.scope === scope ? catalog : undefined
   const candidates = runtimeCommands ?? loaded?.entries ?? []
   const catalogError = runtimeCommands === undefined ? loaded?.error ?? '' : ''
@@ -457,7 +453,6 @@ export function ChatComposer({
   useEffect(() => {
     const owner = picker.current
     owner.active = true
-    setPicking(null)
     return () => {
       owner.active = false
       owner.attempt = undefined

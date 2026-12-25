@@ -94,19 +94,20 @@ export class RecentSkillsRepository {
     this.queue = result.catch(() => {})
     return result
   }
+  private async loadUnqueued(): Promise<RecentItem[]> {
+    let raw = await this.storage.getItem(recentKey)
+    if (raw === null) {
+      raw = await this.storage.getItem(LEGACY_MOBILE_STORAGE_KEYS.recentSkills)
+      if (raw !== null) await this.storage.setItem(recentKey, raw)
+    }
+    return parseRecent(raw)
+  }
   load(): Promise<RecentItem[]> {
-    return this.serial(async () => {
-      let raw = await this.storage.getItem(recentKey)
-      if (raw === null) {
-        raw = await this.storage.getItem(LEGACY_MOBILE_STORAGE_KEYS.recentSkills)
-        if (raw !== null) await this.storage.setItem(recentKey, raw)
-      }
-      return parseRecent(raw)
-    })
+    return this.serial(() => this.loadUnqueued())
   }
   record(items: Omit<RecentItem, 'usedAt'>[], now = Date.now()): Promise<RecentItem[]> {
     return this.serial(async () => {
-      const next = recordRecents(await this.load(), items, now)
+      const next = recordRecents(await this.loadUnqueued(), items, now)
       await this.storage.setItem(recentKey, serializeRecent(next))
       return next
     })

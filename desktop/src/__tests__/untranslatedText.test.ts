@@ -42,6 +42,8 @@ const LANGUAGE_NEUTRAL: Record<string, string[]> = {
   'components/agentTeams/AgentTeamsCanvas.tsx': ['zZ'], // a sleeping agent's glyph
   'components/chat/MermaidRenderer.tsx': ['mermaid'], // the diagram language, as a code block labels it
   'components/chat/ToolCallBlock.tsx': ['bash', 'powershell'], // shell names, as a code block labels them
+  'components/chat/ContextUsageDetails.tsx': ['TTFT'], // time-to-first-token metric abbreviation
+  'components/controls/ReasoningEffortPopover.tsx': ['Claude Fast', 'Ultracode'], // model names
   'components/trace/detail/LlmCallDetail.tsx': ['stack'], // monospace label for a JS error stack, a technical term
   'components/layout/H5ConnectionView.tsx': ['https://chat.example.com'], // example URL
   'components/layout/Sidebar.tsx': ['GitHub'], // external site name
@@ -55,13 +57,16 @@ const LANGUAGE_NEUTRAL: Record<string, string[]> = {
   'pages/Connectors.tsx': ['MCP', 'CLI'], // transport names
   'components/search/GlobalSearchModal.tsx': ['esc'], // the key, as printed on its keycap
   'pages/MemorySettings.tsx': ['Markdown'], // file format
+  'pages/mcp/McpImportDialog.tsx': ['mcp.json'], // configuration file name
   'pages/settings/AboutSettings.tsx': [ // product, repository and author; example proxy
     'EchoFlow AI', 'GitHub', 'http://127.0.0.1:7890',
   ],
   'pages/settings/ChatAppearanceSettings.tsx': ['px', '${}px'], // unit
   'pages/settings/GeneralSettings.tsx': ['http://127.0.0.1:7890', 'tvly-...'], // example proxy, key format
   'pages/settings/NetworkSettings.tsx': ['http://127.0.0.1:7890', 'tvly-...'], // same example fields in the split-out network page
-  'pages/settings/ProviderSettings.tsx': ['sk-...'], // key format
+  'pages/settings/ProviderSettings.tsx': [
+    'sk-...', 'Google ADC', 'AWS_BEARER_TOKEN_BEDROCK / AWS_ACCESS_KEY_ID',
+  ], // key format and provider credential identifiers
   'pages/settings/PublicAccessSettings.tsx': ['/remote'], // URL path
 }
 

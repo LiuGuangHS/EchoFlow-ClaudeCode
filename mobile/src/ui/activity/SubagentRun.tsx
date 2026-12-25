@@ -180,7 +180,7 @@ export function SubagentRun({
   const canStop = client?.host.id === hostId && !resource.error && !agentId && task?.status === 'running' && !task.stopping &&
     task.toolUseId === toolUseId && (!taskId || task.taskId === taskId)
   const attempt = useMemo(() => canStop && task?.taskId ? { id: task.taskId } : null,
-    [canStop, hostId, sessionId, client, task?.taskId, task?.startedAt, toolUseId])
+    [canStop, task])
   const [confirm, setConfirm] = useState<{ attempt: NonNullable<typeof attempt>; send: ReturnType<typeof captureSessionSender> } | null>(null)
   const [stopping, setStopping] = useState(false)
   const [stopError, setStopError] = useState('')
@@ -196,7 +196,7 @@ export function SubagentRun({
       if (stopTimer.current) clearTimeout(stopTimer.current)
       stopTimer.current = null
     }
-  }, [attempt]))
+  }, [attempt, setConfirm, setStopping, setStopError]))
   const stop = () => {
     if (!attempt || confirm?.attempt !== attempt || active.current !== attempt || stopTimer.current) return
     setConfirm(null)

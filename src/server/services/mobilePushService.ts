@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs'
 import path from 'node:path'
 import { getEchoFlowInternalDir } from '../../utils/echoFlowConfigRoot.js'
 import { CURRENT_NOTIFICATION_CHANNELS, LEGACY_NOTIFICATION_CHANNELS, LEGACY_PERSISTED_TAGS } from '../../shared/brandCompatibility.js'
+import { PRODUCT_NAME } from '../../utils/productIdentity.generated.js'
 import type { PushTransport, MobilePushPlatform, MobilePushProvider, PushDelivery, PulledNotification } from './mobilePushTransport.js'
 import type { MobileSessionActivity } from './mobileSessionActivity.js'
 
@@ -203,7 +204,7 @@ export class MobilePushService {
       // The test exists to show a banner. Android's "completed" channel is created at
       // default importance (sound, never a heads-up), so it uses the decisions channel,
       // the same one the phone's local test uses.
-      const payload = alertPayload(row, { title: '测试通知 · AgentMates', body: '电脑推送正常：这条是电脑发给你手机的。', category: 'agentmatesResult', channel: androidChannel(row.delivery, 'decision'), timeSensitive: false, data: { hostId: row.hostId, eventType: 'test' } })
+      const payload = alertPayload(row, { title: `测试通知 · ${PRODUCT_NAME}`, body: '电脑推送正常：这条是电脑发给你手机的。', category: 'agentmatesResult', channel: androidChannel(row.delivery, 'decision'), timeSensitive: false, data: { hostId: row.hostId, eventType: 'test' } })
       try {
         const result = await this.deps.transport.send({ platform: row.platform, kind: 'notification', ...(row.provider ? { provider: row.provider } : {}), token: this.decrypt(row.encryptedToken), payload } satisfies PushDelivery)
         this.recordExpo(row)
@@ -301,7 +302,7 @@ export class MobilePushService {
           if (generation !== this.generation) return
           if (latest ? this.signature(latest) !== signature : activity.activityState !== 'idle' || hasSuccessfulCompletion(activity)) { this.retries.delete(retryKey); continue }
           if (!this.active(registration) || !this.stored!.registrations.includes(registration)) continue
-          const title = summary?.title?.slice(0, 100) || 'AgentMates 会话'
+          const title = summary?.title?.slice(0, 100) || `${PRODUCT_NAME} 会话`
           const data = { hostId: registration.hostId, sessionId: activity.id, ...(activity.requestId ? { requestId: activity.requestId } : {}), eventType: event ?? activity.activityState }
           const tool = activity.activityState === 'waiting' && activity.requestId && activity.toolName && registration.preferences.decisions && !inQuietHours(registration, this.now()) && !(typeof activity.autoAnswerDeadline === 'number' && activity.autoAnswerDeadline <= this.now()) && !['AskUserQuestion', 'ExitPlanMode', 'ComputerUse'].includes(activity.toolName)
           // 隐私开关也管锁屏上的普通通知：只有 Bash 的 preview 是命令原文，其他工具的 preview 本来就是通用占位。

@@ -13,11 +13,9 @@ describe('workflow YAML', () => {
       const negative = pattern.startsWith('!')
       return new Bun.Glob(negative ? pattern.slice(1) : pattern).match(file) ? !negative : selected
     }, false)
-    const paths = deploy.on.push.paths
-    expect(matches(paths, 'docs/_internal/plan.md')).toBe(false)
-    expect(matches(paths, 'docs/en/_internal/release.md')).toBe(false)
-    expect(matches(paths, 'docs/en/guide/setup.md')).toBe(true)
-    expect(matches(paths, 'site/src/main.tsx')).toBe(true)
+    expect(deploy.on).not.toHaveProperty('push')
+    expect(deploy.on.workflow_call.inputs.release_tag).toMatchObject({ type: 'string', required: true })
+    expect(deploy.on.workflow_dispatch.inputs.release_tag).toMatchObject({ type: 'string', required: true })
     for (const event of [native.on.pull_request, native.on.push]) {
       expect(matches(event.paths, 'native/agent-desktop/PATCHES.md')).toBe(false)
       expect(matches(event.paths, 'native/agent-desktop/src/main.rs')).toBe(true)
@@ -27,8 +25,9 @@ describe('workflow YAML', () => {
 
   test('docs deployment mirrors release metadata before uploading the site', () => {
     const workflow = parse(readFileSync(`${workflowDir}/deploy-docs.yml`, 'utf8'))
-    expect(workflow.on.workflow_call.inputs.release_tag).toMatchObject({ type: 'string', required: false })
-    expect(workflow.on).toHaveProperty('push')
+    expect(workflow.on.workflow_call.inputs.release_tag).toMatchObject({ type: 'string', required: true })
+    expect(workflow.on.workflow_dispatch.inputs.release_tag).toMatchObject({ type: 'string', required: true })
+    expect(workflow.on).not.toHaveProperty('push')
     expect(workflow.on).toHaveProperty('workflow_dispatch')
     const steps = workflow.jobs.build.steps
     const build = steps.findIndex((step: { name: string }) => step.name === 'Build React site')
@@ -41,7 +40,7 @@ describe('workflow YAML', () => {
     expect(upload).toBeGreaterThan(mirror)
     expect(steps[build].env.DOCS_BASE).toBe('/')
     expect(steps[setup].with['bun-version-file']).toBe('package.json')
-    expect(steps[mirror].env).toEqual({ GH_TOKEN: '${{ github.token }}', RELEASE_TAG: "${{ inputs.release_tag || 'latest' }}" })
+    expect(steps[mirror].env).toEqual({ GH_TOKEN: '${{ github.token }}', RELEASE_TAG: '${{ inputs.release_tag }}' })
     expect(steps[mirror].run).toBe('bun run scripts/site-release-manifest.ts --release "$RELEASE_TAG" --out site/dist --repo "$GITHUB_REPOSITORY"')
     expect(steps[mirror]['continue-on-error']).toBeUndefined()
     expect(steps[mirror].if).toBeUndefined()

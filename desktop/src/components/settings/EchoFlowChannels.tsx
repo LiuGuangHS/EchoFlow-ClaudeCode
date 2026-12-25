@@ -381,7 +381,7 @@ export function EchoFlowChannels({
       setFreeTierLoading(false)
     }
   }, [])
-  const freeModels = freeTier?.freeModels ?? []
+  const freeModels = freeTier?.freeModels
   useEffect(() => {
     if (dedicated) {
       setFreeTier(undefined)
@@ -499,16 +499,18 @@ export function EchoFlowChannels({
   }
 
   useEffect(() => {
-    if (dedicated || !createToken || !account?.live || !freeTier?.ready || !freeTier.enabled || !freeModels.length || freeProviderBusy) {
-      if (!account?.live) freeProviderSyncKey.current = ''
+    if (dedicated || !account?.live) {
+      freeProviderSyncKey.current = ''
       return
     }
+    if (!createToken || freeTierLoading || freeTierError || freeProviderBusy || !freeTier?.ready || !freeTier.enabled || !freeModels?.length) return
     const syncKey = `${account.userId}:${freeModels.join('\u0000')}`
     if (freeProviderSyncKey.current === syncKey) return
+    freeProviderSyncKey.current = syncKey
     void addFreeProvider().then(success => {
-      if (success) freeProviderSyncKey.current = syncKey
+      if (!success && freeProviderSyncKey.current === syncKey) freeProviderSyncKey.current = ''
     })
-  }, [account?.live, account?.userId, createToken, dedicated, freeModels, freeProviderBusy, freeTier?.enabled, freeTier?.ready])
+  }, [account?.live, account?.userId, createToken, dedicated, freeModels, freeProviderBusy, freeTierLoading, freeTierError, freeTier?.enabled, freeTier?.ready])
   const resetAccountToken = async () => {
     if (!resetTarget) return
     setResetBusy(true)
@@ -591,7 +593,7 @@ export function EchoFlowChannels({
       <div className="grid min-w-0 grid-cols-1 items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
         <div className="flex min-w-0 items-center gap-3">
           <img aria-hidden="true" alt="" draggable={false} src={logoSrc}
-            className="h-7 w-7 flex-shrink-0 rounded-md object-contain" />
+            className="h-7 w-7 flex-shrink-0 rounded-[var(--radius-md)] object-contain" />
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h3 id={title} className="text-sm font-semibold">{name}</h3>
@@ -624,7 +626,7 @@ export function EchoFlowChannels({
           <h4 className="min-w-0 flex-1 text-sm font-semibold">{t('settings.echoflowAPIOfficialLogin.freeTier')}</h4>
           {freeTier?.ready && freeTier.enabled && <Badge tone="success">{t('settings.echoflowAPIOfficialLogin.freeReady')}</Badge>}
           <Button variant="ghost" size="sm" icon={<RefreshCw size={14} strokeWidth={1.75} />}
-            disabled={freeTierLoading || busy} onClick={() => void reloadFreeTier(true)}>
+            disabled={freeTierLoading || freeProviderBusy || busy} onClick={() => void reloadFreeTier(true)}>
             {t('settings.echoflowAPIOfficialLogin.freeRefresh')}
           </Button>
         </div>

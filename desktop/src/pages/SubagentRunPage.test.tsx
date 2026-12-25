@@ -1759,6 +1759,7 @@ describe('SubagentRunPage', () => {
         'review-team',
         'reviewer@review-team',
         'Please check the regression path.',
+        { incarnationId: snapshot.team.incarnationId, sessionId: undefined },
       )
     })
 

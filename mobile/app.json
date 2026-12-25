@@ -1,8 +1,8 @@
 {
   "expo": {
     "name": "EchoFlow AgentMates",
-    "slug": "agentmates",
-    "version": "0.1.4",
+    "slug": "echoflow-code",
+    "version": "0.1.6",
     "orientation": "portrait",
     "scheme": "codemobile",
     "userInterfaceStyle": "automatic",
@@ -10,7 +10,7 @@
     "ios": {
       "icon": "./assets/icon-ios.png",
       "supportsTablet": true,
-      "bundleIdentifier": "com.echoflow.code.mobile",
+      "bundleIdentifier": "com.echoflow.agentmates.mobile",
       "entitlements": {
         "com.apple.developer.usernotifications.time-sensitive": true
       },
@@ -23,7 +23,7 @@
       }
     },
     "android": {
-      "package": "com.echoflow.code.mobile",
+      "package": "com.echoflow.agentmates.mobile",
       "adaptiveIcon": {
         "foregroundImage": "./assets/icon.png",
         "backgroundColor": "#FFFFFF"
@@ -64,8 +64,8 @@
       [
         "expo-widgets",
         {
-          "bundleIdentifier": "com.echoflow.code.mobile.widgets",
-          "groupIdentifier": "group.com.echoflow.code.mobile",
+          "bundleIdentifier": "com.echoflow.agentmates.mobile.widgets",
+          "groupIdentifier": "group.com.echoflow.agentmates.mobile",
           "enablePushNotifications": true,
           "frequentUpdates": false,
           "widgets": []

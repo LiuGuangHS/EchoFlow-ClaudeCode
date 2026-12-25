@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AppState } from 'react-native'
 import { router } from 'expo-router'
 import type { ApiClient } from '../../core/client'
@@ -45,10 +45,7 @@ export function useRunImages(
   const workspaceKey = `${client?.host.id ?? ''}\n${targetSessionId}\n${memberCwd ?? ''}`
 
   useEffect(() => {
-    if (!client) {
-      setWorkspace(null)
-      return
-    }
+    if (!client) return
     const controller = new AbortController()
     client
       .get<{ workDir?: string | null }>(`/api/sessions/${encodeURIComponent(targetSessionId)}/summary`, {
@@ -83,10 +80,14 @@ export function useRunImages(
   return useMemo(() => {
     if (!client || !loader || !workDir) return null
     return {
+      sessionId: targetSessionId,
       clear: loader.clear,
       peek: loader.peek,
       load,
       workDir,
+      openFile(path: string) {
+        router.push({ pathname: '/file', params: { id: targetSessionId, host: client.host.id, path } })
+      },
     }
-  }, [client, loader, load, workDir])
+  }, [client, loader, load, workDir, targetSessionId])
 }

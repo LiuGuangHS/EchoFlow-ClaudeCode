@@ -52,6 +52,7 @@ import {
   type UserTurn,
 } from './contract.js'
 import { createEventStamper } from './eventStamp.js'
+import { PRODUCT_CLI_COMMAND } from '../../utils/productIdentity.generated.js'
 
 export type DshDriverOptions = {
   acpFlag?: () => '--stdio' | '--process-per-session'
@@ -530,7 +531,7 @@ function createAcpDriver(engineId: 'dsh' | 'antigravity', options: DshDriverOpti
       failStartup(`failed to launch ${command}: ${error.message}`)
     })
 
-    const app = client({ name: 'echoflow-code' })
+    const app = client({ name: PRODUCT_CLI_COMMAND })
     const sessions = new Map<string, ReturnType<typeof createSession>>()
     // An agent can publish its catalog before session/new or resume returns.
     // Keep only the last catalog per opening native id, never a reply or a tool.

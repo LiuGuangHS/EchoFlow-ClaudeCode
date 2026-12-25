@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 import { readFileSync } from 'fs'
 import { createInterface } from 'readline'
 import { normalizeAnthropicBaseUrl } from './services/api/anthropicBaseUrl.js'
+import { PRODUCT_NAME } from './utils/productIdentity.generated.js'
 
 type OutputFormat = 'text' | 'json'
 type RecoveryInput = NodeJS.ReadableStream & { isTTY?: boolean }
@@ -260,7 +261,7 @@ async function runInteractive(parsed: {
   }
 
   process.stdout.write(
-    `AgentMates local interactive mode\nmodel: ${model}\ncommands: /exit, /clear\n\n`,
+    `${PRODUCT_NAME} local interactive mode\nmodel: ${model}\ncommands: /exit, /clear\n\n`,
   )
   prompt()
 

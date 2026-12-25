@@ -208,7 +208,7 @@
       }
     ],
     "upstreamHeaders": {
-      "User-Agent": "echoflow-code/$VERSION",
+      "User-Agent": "agentmates/$VERSION",
       "x-opencode-session": "$SESSION_ID"
     },
     "modelContextWindows": {

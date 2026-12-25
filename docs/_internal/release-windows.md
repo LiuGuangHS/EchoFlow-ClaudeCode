@@ -11,10 +11,10 @@ order: 11
 
 ## 版本、release notes 和 tag
 
-EchoFlow Code 使用自己的版本线。发布版本必须满足：
+EchoFlow AgentMates 使用自己的版本线。发布版本必须满足：
 
 - 桌面版使用 `desktop/package.json` 的版本；移动版独立发布，仅要求 `mobile/package.json` 与 `mobile/app.json` 的 `expo.version` 相同，不要求与桌面版一致；
-- `release-notes/vX.Y.Z.md` 存在，并以 `# EchoFlow Code vX.Y.Z` 开头；
+- `release-notes/vX.Y.Z.md` 存在，并以 `# EchoFlow AgentMates vX.Y.Z` 开头；
 - 正式 tag 是 `vX.Y.Z`，与 `desktop/package.json` 的版本一致；
 - 根 `package.json` 的 `999.0.0-local` 只用于本地开发，不是产品发布版本。
 

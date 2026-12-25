@@ -1,12 +1,12 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { test } from 'bun:test'
 
 function checkQuestionPage(body: string) {
-  const dir = mkdtempSync(join(tmpdir(), 'mobile-question-render-'))
+  const dir = mkdtempSync(join(import.meta.dir, '../../../.tmp-mobile-question-render-'))
   const script = `
+    globalThis.__DEV__ = false
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
     let cursor = 0
@@ -57,7 +57,10 @@ function checkQuestionPage(body: string) {
   writeFileSync(scriptPath, script)
   try {
     try {
-      execFileSync(process.execPath, [scriptPath], { cwd: dir, encoding: 'utf8' })
+      execFileSync(process.execPath, [scriptPath], {
+        cwd: join(import.meta.dir, '../../../'),
+        encoding: 'utf8',
+      })
     } catch (error) {
       const failure = error as { stderr?: string; stdout?: string; signal?: string; status?: number }
       throw new Error(`${failure.status} ${failure.signal || ''} ${failure.stderr || ''} ${failure.stdout || ''}`)

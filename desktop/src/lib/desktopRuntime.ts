@@ -417,7 +417,7 @@ export function isLoopbackHostname(hostname: string) {
   return normalized === 'localhost' || normalized === '::1' || isLoopbackIPv4(normalized)
 }
 
-function isLoopbackServerUrl(serverUrl: string) {
+export function isLoopbackServerUrl(serverUrl: string) {
   try {
     return isLoopbackHostname(new URL(serverUrl).hostname)
   } catch {

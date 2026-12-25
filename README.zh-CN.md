@@ -62,7 +62,7 @@ EchoFlow AgentMates 是一个**本地优先的 Claude Code 与模型服务商桌
 ```bash
 bun install
 cp .env.example .env
-./bin/echoflow-code
+./bin/agentmates
 ```
 
 更多配置见[环境变量](docs/cli/env.md)和[命令行安装与启动](docs/cli/index.md)。

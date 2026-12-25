@@ -427,7 +427,7 @@ export const SettingsSchema = lazySchema(() =>
       agentTeamsEnabled: z
         .boolean()
         .optional()
-        .describe('Enable Agent Teams for new AgentMates managed sessions. Overrides the legacy team environment setting.'),
+        .describe('Enable Agent Teams for new EchoFlow AgentMates managed sessions. Overrides the legacy team environment setting.'),
       workflowKeywordTriggerEnabled: z
         .boolean()
         .optional()

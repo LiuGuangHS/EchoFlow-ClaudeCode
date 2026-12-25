@@ -126,6 +126,17 @@ describe('EchoFlowChannels', () => {
     expect(refresh).toHaveBeenCalledExactlyOnceWith()
   })
 
+  it('retries a failed automatic provider sync only after a user refresh', async () => {
+    createFreeProvider.mockRejectedValueOnce(new Error('temporarily unavailable'))
+    render(<EchoFlowChannels {...props} account={{ ...account, live: true }} createToken={vi.fn()} />)
+    expect(await screen.findByRole('alert')).toHaveTextContent(l('settings.echoflowAPIOfficialLogin.freeStatusFailed'))
+    expect(createFreeProvider).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: l('settings.echoflowAPIOfficialLogin.freeRefresh') }))
+    expect(await screen.findByText(l('settings.echoflowAPIOfficialLogin.freeAdded'))).toBeVisible()
+    expect(createFreeProvider).toHaveBeenCalledTimes(2)
+    expect(fetchProviders).toHaveBeenCalledTimes(1)
+  })
+
   it('does not hide a free model when legacy chat metadata is incomplete', async () => {
     freeTier.mockResolvedValue({ status: {
       signedIn: true, ready: true, enabled: true, freeModels: ['free-model-a', 'free-model-b'],

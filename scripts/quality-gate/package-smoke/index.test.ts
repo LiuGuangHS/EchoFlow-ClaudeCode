@@ -668,7 +668,7 @@ describe('packaged artifact inspection', () => {
             ? 'dev.cchaha.cu-helper'
             : isSidecar
               ? 'com.claude-code-haha.desktop.sidecar'
-              : 'com.echoflow.code.desktop'
+              : 'com.echoflow.agentmates.desktop'
           const authority = isSidecar
             ? sidecarAuthority
             : 'Developer ID Application: Example (TEAM123456)'

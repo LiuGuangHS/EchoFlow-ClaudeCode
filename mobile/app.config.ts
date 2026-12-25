@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import type { ConfigContext, ExpoConfig } from 'expo/config'
-import { readLegacyProductEnv } from '../src/shared/brandCompatibility'
+import { readLegacyProductEnv } from '../src/shared/brandCompatibility.ts'
 
 /** Build-time Firebase client metadata; service-account private keys belong on the desktop. */
 export function withGoogleServicesFile(

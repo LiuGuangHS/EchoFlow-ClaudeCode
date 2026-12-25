@@ -58,6 +58,7 @@ import {
   type MagpieModel,
   type MagpieStatus,
 } from './magpieGateway.js'
+import { ensureMagpieAgentPlugin } from './magpieAgentPlugin.js'
 import { hahaGrokOAuthService } from './hahaGrokOAuthService.js'
 import {
   CURRENT_PROVIDER_INDEX_SCHEMA_VERSION,
@@ -809,6 +810,11 @@ export class ProviderService {
     const models = status.running ? await fetchMagpieModels(status.baseUrl, { force: options?.force, apiKey }) : null
     if (status.running && target) {
       await commitMagpieCatalog(() => this.syncMagpieProvider(target, status.baseUrl, models))
+    }
+    if (status.running) {
+      // Best-effort branding for Magpie's Agents list, Usage and Routing cards;
+      // failures never block Magpie model discovery or session startup.
+      void ensureMagpieAgentPlugin().catch(() => {})
     }
     return { status, models }
   }

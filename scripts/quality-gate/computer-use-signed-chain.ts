@@ -234,7 +234,7 @@ export async function runSignedComputerUseChain(options: SignedChainOptions = {}
     await mkdir(macos, { recursive: true })
     await mkdir(binaries, { recursive: true })
     const host = path.join(macos, 'FixtureHost')
-    await writeFile(path.join(hostApp, 'Contents/Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>FixtureHost</string><key>CFBundleIdentifier</key><string>com.echoflow.code.desktop</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`)
+    await writeFile(path.join(hostApp, 'Contents/Info.plist'), `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>FixtureHost</string><key>CFBundleIdentifier</key><string>${PRODUCT_IDENTITY.appId}</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>`)
     await run('/usr/bin/clang', [path.join(repoRoot, 'scripts/quality-gate/fixtures/computer-use-signed-chain-host.c'), '-o', host])
     const executable = path.join(binaries, `agentmates-sidecar-${process.arch === 'arm64' ? 'aarch64' : 'x86_64'}-apple-darwin`)
     const build = await Bun.build({

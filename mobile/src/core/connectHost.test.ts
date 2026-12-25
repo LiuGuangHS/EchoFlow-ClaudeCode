@@ -1,4 +1,3 @@
-import { LEGACY_MOBILE_STORAGE_KEYS } from '../../../src/shared/brandCompatibility'
 import { expect, test } from 'bun:test'
 import { ApiClient } from './client'
 import { connectHost, pairingMessage, type ConnectPhase } from './connectHost'
@@ -150,7 +149,7 @@ for (const origin of ['https://workstation-fixture.trycloudflare.com', 'https://
     const restored = await repository.load()
     expect(restored.hosts).toEqual([{ id: 'b', name: 'Office', url: origin, auth: 'remote' }])
     expect(await repository.credential('b')).toBe('native_fake')
-    const raw = metadata.get(LEGACY_MOBILE_STORAGE_KEYS.hosts)!
+    const raw = metadata.get('agentmates.hosts')!
     expect(raw).not.toContain('fake-secret')
     expect(raw).not.toContain('native_fake')
     expect(raw).not.toContain('/remote')

@@ -2,7 +2,21 @@ export const config = { matcher: ['/', '/((?!_edgeone|assets|images|favicon).*)'
 
 const primaryOrigin = 'https://agentmates.echoflow.cn'
 const callbackOrigin = 'https://code.echoflow.cn'
+const releaseDownloadBase = 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest/download/'
 const issuer = 'https://expapi.echoflowai.cc'
+const channelFiles = ['latest.yml', 'latest-mac.yml', 'latest-linux.yml', 'latest-linux-arm64.yml']
+const updateAssetPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:exe|dmg|zip|appimage|deb|rpm|blockmap)$/i
+
+function requestOrigin(request) {
+  const eoHost = request.headers.get('eo-pages-host')?.trim()
+  const headerHost = eoHost || request.headers.get('host')?.trim()
+  if (headerHost) {
+    const protoHeader = request.headers.get('x-forwarded-proto')?.split(',', 1)[0]?.trim().toLowerCase()
+    const protocol = protoHeader === 'http' || protoHeader === 'https' ? protoHeader : 'https'
+    return `${protocol}://${headerHost.toLowerCase()}`
+  }
+  return new URL(request.url).origin
+}
 const callbackHeaders = {
   'Cache-Control': 'private, no-store',
   'Referrer-Policy': 'no-referrer',
@@ -34,20 +48,31 @@ function callbackPage(state, code, denied) {
   wake.searchParams.set('state', state)
 
   const wakeUrl = wake.href
-  const callbackUrl = new URL('https://code.echoflow.cn/oauth/callback')
-  if (denied) callbackUrl.searchParams.set('error', 'access_denied')
-  else callbackUrl.searchParams.set('code', code)
-  callbackUrl.searchParams.set('state', state)
+  const callbackUrl = new URL('/oauth/callback', callbackOrigin)
+  callbackUrl.search = wake.search
   const nonceBytes = crypto.getRandomValues(new Uint8Array(18))
   const nonce = Array.from(nonceBytes, byte => byte.toString(16).padStart(2, '0')).join('')
   const scriptUrl = JSON.stringify(wakeUrl).replace(/</g, '\\u003c')
   const browserCallbackUrl = JSON.stringify(callbackUrl.href).replace(/</g, '\\u003c')
+  const handoff = String.raw`history.replaceState(null,"",location.pathname)
+    if (window.opener && !window.opener.closed) {
+      const receive = event => {
+        if (event.source !== window.opener || event.data?.source !== 'echoflow-sihub-oauth-request') return
+        if (event.data.state !== ${JSON.stringify(state)}) return
+        if (!/^https?:\/\/(?:localhost|127(?:\.\d{1,3}){3}|\[::1\])(?::\d+)?$/.test(event.origin)) return
+        window.removeEventListener('message', receive)
+        window.opener.postMessage({ source: 'echoflow-sihub-oauth', callback: ${browserCallbackUrl} }, event.origin)
+        setTimeout(() => window.close(), 50)
+      }
+      window.addEventListener('message', receive)
+      window.opener.postMessage({ source: 'echoflow-sihub-oauth-ready' }, '*')
+    } else location.assign(${scriptUrl})`
   const html = '<!doctype html><html lang="zh-CN"><meta charset="utf-8">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1"><title>EchoFlow AgentMates</title>' +
     '<style nonce="' + nonce + '">body{color-scheme:light dark;font:16px/1.6 system-ui;color:CanvasText;background:Canvas;margin:15vh auto;padding:24px;max-width:430px}h1{font-size:24px}a{display:inline-block;border-radius:24px;padding:10px 22px;background:CanvasText;color:Canvas;text-decoration:none}</style>' +
     '<h1>EchoFlow AgentMates</h1><p>正在返回 EchoFlow AgentMates。若应用没有自动打开，请点击下方按钮。<br>Returning to EchoFlow AgentMates. If it does not open, use the button below.</p>' +
     '<a id="open-app" href="' + escapeHtmlAttribute(wakeUrl) + '">打开 EchoFlow AgentMates</a>' +
-    '<script nonce="' + nonce + '">history.replaceState(null,"",location.pathname);if(window.opener&&!window.opener.closed){window.opener.postMessage({source:"echoflow-sihub-oauth",callback:' + browserCallbackUrl + '},"*");setTimeout(()=>window.close(),50)}else location.assign(' + scriptUrl + ')</script></html>'
+    '<script nonce="' + nonce + '">' + handoff + '</script></html>'
 
   return new Response(html, {
     headers: {
@@ -59,7 +84,7 @@ function callbackPage(state, code, denied) {
 
 function handleCallback(request, expectedOrigin) {
   const url = new URL(request.url)
-  if (request.method !== 'GET' || url.origin !== expectedOrigin || url.search.length > 8192) {
+  if (request.method !== 'GET' || requestOrigin(request) !== expectedOrigin || url.search.length > 8192) {
     return invalidCallback()
   }
 
@@ -84,33 +109,39 @@ function handleCallback(request, expectedOrigin) {
   return callbackPage(state, code, false)
 }
 
-export function middleware({ request, next, rewrite }) {
+export function middleware({ request, next, rewrite, redirect }) {
   const url = new URL(request.url)
+  const origin = requestOrigin(request)
   const legacyOrigin = new URL(callbackOrigin).origin
   const currentOrigin = new URL(primaryOrigin).origin
+  const isSafeMethod = request.method === 'GET' || request.method === 'HEAD'
   const updateMatch = /^\/update\/([^/]+)$/.exec(url.pathname)
   const updateFile = updateMatch ? decodeURIComponent(updateMatch[1]) : null
-  const isChannelFile = updateFile !== null && [
-    'latest.yml',
-    'latest-mac.yml',
-    'latest-linux.yml',
-    'latest-linux-arm64.yml',
-  ].includes(updateFile)
-  if (isChannelFile && typeof rewrite === 'function' && (request.method === 'GET' || request.method === 'HEAD')) {
+  const isChannelFile = updateFile !== null && channelFiles.includes(updateFile)
+  if (url.pathname === '/download/manifest.json' && isSafeMethod && typeof rewrite === 'function') {
+    return rewrite('/download-manifest')
+  }
+  if (isChannelFile && typeof rewrite === 'function' && isSafeMethod) {
     return rewrite('/update-metadata?file=' + encodeURIComponent(updateFile))
+  }
+  // Direct installer/blockmap requests under /update/ redirect to the current
+  // GitHub release assets (302, so GET/Range download semantics are preserved).
+  if (updateFile !== null && !isChannelFile && updateAssetPattern.test(updateFile) && isSafeMethod) {
+    const destination = releaseDownloadBase + encodeURIComponent(updateFile)
+    return typeof redirect === 'function' ? redirect(destination, 302) : Response.redirect(destination, 302)
   }
   // OAuth token grants and update metadata never use 301/302 (POST bodies are
   // dropped on 301/302); serve them directly on both domains.
-  if (url.origin === legacyOrigin && (url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/update/') || (request.method !== 'GET' && request.method !== 'HEAD'))) {
+  if (origin === legacyOrigin && (url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/update/') || !isSafeMethod)) {
     if (url.pathname === '/oauth/callback') return handleCallback(request, legacyOrigin)
     return next()
   }
-  if (url.origin === legacyOrigin) {
+  if (origin === legacyOrigin) {
     const target = new URL(url.pathname + url.search, primaryOrigin)
     return Response.redirect(target.href, 301)
   }
   if (url.pathname === '/oauth/callback') {
-    return handleCallback(request, url.origin === currentOrigin ? currentOrigin : primaryOrigin)
+    return handleCallback(request, origin === currentOrigin ? currentOrigin : primaryOrigin)
   }
   return next()
 }

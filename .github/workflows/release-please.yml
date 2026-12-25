@@ -216,6 +216,8 @@ jobs:
       pages: write
       id-token: write
     uses: ./.github/workflows/deploy-docs.yml
+    with:
+      release_tag: ${{ needs.promote-release.outputs.release_tag }}
     secrets: inherit
 
   release-mobile:

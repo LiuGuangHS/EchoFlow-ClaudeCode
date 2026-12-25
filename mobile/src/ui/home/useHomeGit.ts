@@ -7,18 +7,37 @@ import { projectKey } from '../../core/newTask'
 import { useChatGit } from '../chat/ChatDetails'
 
 type Checkout = { dir: string; sessionId: string; project: string }
-type Branch = Checkout & { label: string; tree: boolean; signal: AbortSignal }
+type Branch = Checkout & {
+  label: string
+  tree: boolean
+  signal: AbortSignal
+  headSha?: string | null
+  revision?: string
+}
 
-function visibleCheckouts(rows: DashboardRow[]) {
-  const targets = new Map<string, Checkout>()
+function checkoutCandidates(rows: DashboardRow[]) {
+  const targets: Checkout[] = []
   for (const { session } of rows) {
     if (!session.workDir || session.workDirExists === false ||
         (session.workspaceState && session.workspaceState !== 'available')) continue
     const dir = projectKey(session.workDir)
-    if (!dir || targets.has(dir)) continue
-    targets.set(dir, { dir, sessionId: session.id, project: projectKey(session.projectRoot || session.workDir) })
+    if (!dir) continue
+    targets.push({ dir, sessionId: session.id, project: projectKey(session.projectRoot || session.workDir) })
   }
-  return JSON.stringify([...targets.values()])
+  return targets
+}
+
+function visibleCheckouts(rows: DashboardRow[]) {
+  const targets = new Map<string, Checkout>()
+  for (const target of checkoutCandidates(rows)) {
+    const previous = targets.get(target.dir)
+    if (!previous || target.sessionId.localeCompare(previous.sessionId) > 0) targets.set(target.dir, target)
+  }
+  return [...targets.values()]
+}
+
+function checkoutKey(rows: DashboardRow[]) {
+  return JSON.stringify(visibleCheckouts(rows).sort((left, right) => left.dir.localeCompare(right.dir)))
 }
 
 async function readBranch(client: ApiClient, target: Checkout, signal: AbortSignal): Promise<Branch | undefined> {
@@ -29,7 +48,13 @@ async function readBranch(client: ApiClient, target: Checkout, signal: AbortSign
   // A nested directory can belong to an ordinary checkout. Only mark an active, matching worktree.
   const tree = git.state === 'legacy' ? git.worktree : target.project !== target.dir
     ? await loadWorktree(client, target.sessionId, signal).catch(() => undefined) : undefined
-  return { ...target, label, tree: !!tree?.active && !!tree.path && projectKey(tree.path) === target.dir, signal }
+  return {
+    ...target,
+    label,
+    tree: !!tree?.active && !!tree.path && projectKey(tree.path) === target.dir,
+    signal,
+    ...(git.state === 'ok' && { headSha: git.headSha, revision: git.revision }),
+  }
 }
 
 function detailLabel(git?: ChatGitStatus) {
@@ -42,9 +67,9 @@ function detailLabel(git?: ChatGitStatus) {
 
 /** Coalesce dashboard polls. Only opening a specific checkout requests PR and CI details. */
 export function useHomeGit(client: ApiClient | null, rows: DashboardRow[]) {
-  const key = client ? visibleCheckouts(rows) : '[]'
+  const key = client ? checkoutKey(rows) : '[]'
   const [revision, refresh] = useState(0)
-  const scope = useMemo(() => ({ client, targets: JSON.parse(key) as Checkout[] }), [client, key, revision])
+  const scope = useMemo(() => ({ client, targets: JSON.parse(key) as Checkout[], revision }), [client, key, revision])
   const [loaded, setLoaded] = useState<{ scope: typeof scope; branches: Map<string, Branch> }>()
   const [selected, select] = useState<Branch>()
   useFocusEffect(useCallback(() => {
@@ -98,7 +123,24 @@ export function useHomeGit(client: ApiClient | null, rows: DashboardRow[]) {
       client, sessionId: current.sessionId, git: details.git, reload: details.reload,
       onClose() {
         if (current.signal.aborted) return
-        const label = detailLabel(details.git) || details.branch
+        if (details.git?.state === 'not_git_repo' || details.git?.state === 'missing_workdir') {
+          setLoaded(previous => {
+            if (!previous || previous.branches.get(current.dir) !== current) return previous
+            const updated = new Map(previous.branches)
+            updated.delete(current.dir)
+            return { scope, branches: updated }
+          })
+          select(undefined)
+          return
+        }
+        const matchingRevision = details.git?.state === 'ok' &&
+          details.git.headSha === current.headSha && details.git.revision === current.revision
+        const refreshedLabel = details.git?.state === 'ok'
+          ? details.git.branch || details.git.headSha?.slice(0, 8)
+          : details.git?.state === 'legacy' ? details.git.branch ?? undefined : undefined
+        const label = matchingRevision
+          ? detailLabel(details.git) || refreshedLabel || current.label
+          : refreshedLabel || current.label
         if (label) setLoaded(previous => {
           if (!previous || previous.branches.get(current.dir) !== current) return previous
           const updated = new Map(previous.branches)

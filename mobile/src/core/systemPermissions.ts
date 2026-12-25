@@ -3,6 +3,7 @@ import Constants from 'expo-constants'
 import * as Notifications from 'expo-notifications'
 import { Camera } from 'expo-camera'
 import * as ImagePicker from 'expo-image-picker'
+import { PRODUCT_IDENTITY } from '../config/productIdentity.generated'
 import { CHANNEL_IDS, type ChannelKind } from '../state/channelIds'
 import {
   readNotificationPermission,
@@ -37,7 +38,7 @@ export async function openNotificationSettings() {
       await Linking.sendIntent('android.settings.APP_NOTIFICATION_SETTINGS', [
         {
           key: 'android.provider.extra.APP_PACKAGE',
-          value: Constants.expoConfig?.android?.package ?? 'com.echoflow.code.mobile',
+          value: Constants.expoConfig?.android?.package ?? PRODUCT_IDENTITY.mobilePackage,
         },
       ])
   } catch {
@@ -62,7 +63,7 @@ export async function openChannelSettings(kind: ChannelKind) {
     await Linking.sendIntent('android.settings.CHANNEL_NOTIFICATION_SETTINGS', [
       {
         key: 'android.provider.extra.APP_PACKAGE',
-        value: Constants.expoConfig?.android?.package ?? 'com.echoflow.code.mobile',
+        value: Constants.expoConfig?.android?.package ?? PRODUCT_IDENTITY.mobilePackage,
       },
       { key: 'android.provider.extra.CHANNEL_ID', value: CHANNEL_IDS[kind] },
     ])

@@ -1,7 +1,6 @@
 import { PRODUCT_IDENTITY, PRODUCT_REPO_URL } from '../../src/lib/productIdentity.generated'
 
 export const DIRECT_GITHUB_RELEASE_FEED_URL = `${PRODUCT_REPO_URL}/releases/latest/download/`
-export const LEGACY_GITHUB_RELEASE_FEED_URLS = PRODUCT_IDENTITY.legacyRepoUrls.map(url => `${url}/releases/latest/download/`)
 // 加速前缀与 site/src/lib/releaseDownload.js 的 GITHUB_ACCELERATOR_PREFIX 必须一致，换镜像两处同改。
 const DEFAULT_PROXY_FEED_URL = `https://gh-proxy.org/${DIRECT_GITHUB_RELEASE_FEED_URL}`
 // 自有域名上的更新元数据镜像（/update/*.yml），发版时从 GitHub 发布资产逐字节镜像。
@@ -95,8 +94,8 @@ export function resolveUpdateFeedConfig(env: NodeJS.ProcessEnv): UpdateFeedConfi
 
   return {
     metadataUrl: SELF_UPDATE_METADATA_URL,
-    metadataFallbackUrls: [...PRODUCT_IDENTITY.legacyDocsUrls.map(url => `${url}/update/`), DIRECT_GITHUB_RELEASE_FEED_URL, ...LEGACY_GITHUB_RELEASE_FEED_URLS],
-    downloadFeedUrls: dedupeUpdateFeedUrls([proxyFeedUrl, DIRECT_GITHUB_RELEASE_FEED_URL, ...LEGACY_GITHUB_RELEASE_FEED_URLS]),
+    metadataFallbackUrls: [DIRECT_GITHUB_RELEASE_FEED_URL],
+    downloadFeedUrls: dedupeUpdateFeedUrls([proxyFeedUrl, DIRECT_GITHUB_RELEASE_FEED_URL]),
     differentialDownloadFeedUrls: [DIRECT_GITHUB_RELEASE_FEED_URL],
     differentialDownloadContracts,
   }
