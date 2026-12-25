@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { isValidTeamMemberName, teamPlanRecordSchema, type TeamPlanIdentity, type TeamPlanMember, type TeamPlanPatch, type TeamPlanRecord, type TeamPlanRuntime } from '../../shared/teamPlan.js'
+import { isValidTeamMemberName, teamPlanRecordSchema, type TeamPlanIdentity, type TeamPlanMember, type TeamPlanPatch, type TeamPlanRecord, type TeamPlanRequest, type TeamPlanRuntime } from '../../shared/teamPlan.js'
 import { replaceLockedFile } from '../lockfile.js'
 import { getTeamsDir } from '../envUtils.js'
 import { assertTaskListLifecycleActive, getCanonicalTeamTaskListId, withTaskListLifecycleLock } from '../tasks.js'
@@ -10,7 +10,14 @@ import { getTeamDir, readTeamFileAsync } from './teamHelpers.js'
 export class TeamPlanError extends Error {
   constructor(message: string, public status = 409) { super(message) }
 }
+const MAX_REQUEST_HISTORY = 64
 const planPath = (name: string) => join(getTeamDir(name), 'plan.json')
+type TeamPlanMutationRequest = {
+  requestId: string
+  operation: Exclude<TeamPlanRequest['operation'], 'approve'>
+  feedback?: string
+}
+export type TeamPlanMutationReceipt = { plan: TeamPlanRecord; committed: boolean }
 function locked<T>(name: string, run: () => Promise<T>) {
   const listId = getCanonicalTeamTaskListId(name)
   return withTaskListLifecycleLock(listId, async () => {
@@ -40,6 +47,73 @@ export async function readTeamPlan(teamName: string): Promise<TeamPlanRecord | n
 async function writePlan(plan: TeamPlanRecord, path = planPath(plan.teamName)): Promise<void> {
   // A plan can only belong to an existing team. Never resurrect a deleted directory.
   await replaceLockedFile(path, JSON.stringify(teamPlanRecordSchema.parse(plan), null, 2))
+}
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize)
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value)
+      .filter(([, entry]) => entry !== undefined)
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([key, entry]) => [key, canonicalize(entry)]))
+  }
+  return value
+}
+
+function fingerprint(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(canonicalize(value))).digest('hex')
+}
+
+function normalizeRequestId(requestId: string): string {
+  const normalized = requestId.trim()
+  if (!normalized) throw new TeamPlanError('requestId is required', 400)
+  if (normalized.length > 256) throw new TeamPlanError('requestId is too long', 400)
+  return normalized
+}
+
+function approvalFingerprint(plan: TeamPlanRecord, identity: TeamPlanIdentity): string {
+  return fingerprint({
+    operation: 'approve',
+    planId: identity.planId,
+    sessionId: identity.sessionId,
+    incarnationId: identity.incarnationId,
+    expectedRevision: identity.expectedRevision,
+    agentCatalog: plan.agentCatalog,
+    leaderRuntime: plan.leaderRuntime,
+    members: plan.members,
+    tasks: plan.tasks,
+  })
+}
+
+function actionFingerprint(identity: TeamPlanIdentity, operation: TeamPlanMutationRequest['operation'], feedback?: string): string {
+  return fingerprint({
+    operation,
+    planId: identity.planId,
+    sessionId: identity.sessionId,
+    incarnationId: identity.incarnationId,
+    expectedRevision: identity.expectedRevision,
+    feedback,
+  })
+}
+
+function requestConflict(requestId: string): never {
+  throw new TeamPlanError(`requestId ${requestId} conflicts with an earlier request`, 409)
+}
+
+function findRequest(plan: TeamPlanRecord, requestId: string, requestFingerprint: string): TeamPlanRequest | undefined {
+  const existing = plan.requestHistory?.find(request => request.requestId === requestId)
+  if (!existing) return undefined
+  if (existing.fingerprint !== requestFingerprint) requestConflict(requestId)
+  return existing
+}
+
+function appendRequest(plan: TeamPlanRecord, request: TeamPlanRequest): TeamPlanRequest[] {
+  return [...(plan.requestHistory ?? []).filter(existing => existing.requestId !== request.requestId), request]
+    .slice(-MAX_REQUEST_HISTORY)
+}
+
+function requestResult(plan: TeamPlanRecord, requestId: string, requestFingerprint: string, operation: TeamPlanRequest['operation'], committedAt: number): TeamPlanRequest {
+  return { requestId, fingerprint: requestFingerprint, operation, revision: plan.revision, state: plan.state, committedAt }
 }
 
 export function validateTeamPlanGraph(plan: Pick<TeamPlanRecord, 'members' | 'tasks'>, runnable = false): void {
@@ -87,17 +161,37 @@ async function requireCurrent(teamName: string, identity: TeamPlanIdentity): Pro
   return plan
 }
 
-export async function mutateTeamPlan(teamName: string, identity: TeamPlanIdentity, update: (plan: TeamPlanRecord) => Promise<TeamPlanRecord> | TeamPlanRecord): Promise<TeamPlanRecord> {
+export async function mutateTeamPlanWithReceipt(teamName: string, identity: TeamPlanIdentity, update: (plan: TeamPlanRecord) => Promise<TeamPlanRecord> | TeamPlanRecord, request?: TeamPlanMutationRequest): Promise<TeamPlanMutationReceipt> {
   return locked(teamName, async () => {
     const plan = await requireCurrent(teamName, identity)
+    const normalizedRequest = request ? { ...request, requestId: normalizeRequestId(request.requestId) } : undefined
+    const requestFingerprint = normalizedRequest ? actionFingerprint(identity, normalizedRequest.operation, normalizedRequest.feedback) : undefined
+    if (normalizedRequest && requestFingerprint && findRequest(plan, normalizedRequest.requestId, requestFingerprint)) return { plan, committed: false }
     if (plan.revision !== identity.expectedRevision) throw new TeamPlanError('Plan changed; refresh before continuing')
     const next = await update(structuredClone(plan))
     next.revision = plan.revision + 1
     next.updatedAt = Date.now()
     validateTeamPlanGraph(next)
+    if (normalizedRequest && requestFingerprint) {
+      next.requestHistory = appendRequest(next, requestResult(next, normalizedRequest.requestId, requestFingerprint, normalizedRequest.operation, next.updatedAt))
+    }
     await writePlan(next)
-    return next
+    return { plan: next, committed: true }
   })
+}
+
+export async function mutateTeamPlan(teamName: string, identity: TeamPlanIdentity, update: (plan: TeamPlanRecord) => Promise<TeamPlanRecord> | TeamPlanRecord): Promise<TeamPlanRecord> {
+  const result = await mutateTeamPlanWithReceipt(teamName, identity, update)
+  return result.plan
+}
+
+function planIdentity(identity: TeamPlanIdentity): TeamPlanIdentity {
+  return {
+    planId: identity.planId,
+    sessionId: identity.sessionId,
+    incarnationId: identity.incarnationId,
+    expectedRevision: identity.expectedRevision,
+  }
 }
 
 function preserveRuntimeExtensions(previous: TeamPlanRuntime | undefined, next: TeamPlanRuntime): TeamPlanRuntime {
@@ -117,14 +211,14 @@ function applyDraftPatch(plan: TeamPlanRecord, patch: TeamPlanPatch, preserveHum
   }
 }
 export function replaceTeamPlan(teamName: string, identity: TeamPlanIdentity, patch: TeamPlanPatch, options: { preserveReview?: boolean } = {}): Promise<TeamPlanRecord> {
-  return mutateTeamPlan(teamName, identity, plan => {
+  return mutateTeamPlan(teamName, planIdentity(identity), plan => {
     if (plan.state !== 'draft' && plan.state !== 'review_pending') throw new TeamPlanError('Only a draft or pending review can be edited')
     return { ...applyDraftPatch(plan, patch, !options.preserveReview), state: options.preserveReview ? plan.state : 'draft' }
   })
 }
 /** A complete model proposal becomes reviewable in one revision and one lock transaction. */
 export function submitTeamPlan(teamName: string, identity: TeamPlanIdentity, patch?: TeamPlanPatch): Promise<TeamPlanRecord> {
-  return mutateTeamPlan(teamName, identity, plan => {
+  return mutateTeamPlan(teamName, planIdentity(identity), plan => {
     if (plan.state !== 'draft' && plan.state !== 'review_pending') throw new TeamPlanError('Plan cannot be submitted')
     const next = patch ? applyDraftPatch(plan, patch, true) : plan
     validateTeamPlanGraph(next, true)
@@ -139,7 +233,7 @@ export async function stageMember(teamName: string, member: TeamPlanMember): Pro
     if (await isTeamExecutionApproved(teamName, member.name)) throw new TeamPlanError(`A running team already has member ${member.name}. Give it more work with SendMessage instead; a stopped member restarts from its saved conversation when messaged.`)
     if (plan.state === 'running') {
       await writePlan(plan, join(getTeamDir(teamName), `plan-${plan.planId}.json`))
-      plan = { ...plan, parentPlanId: plan.planId, planId: randomUUID(), revision: 0, state: 'draft', members: [], tasks: [], approvedSnapshot: undefined, launch: undefined }
+      plan = { ...plan, parentPlanId: plan.planId, planId: randomUUID(), revision: 0, state: 'draft', members: [], tasks: [], approvedSnapshot: undefined, launch: undefined, requestHistory: undefined }
     }
     if (plan.state !== 'draft' && plan.state !== 'review_pending') throw new TeamPlanError('Plan is not editable')
     const previous = plan.members.find(item => item.id === member.id || item.name === member.name)
@@ -245,15 +339,27 @@ export async function isTeamExecutionApproved(teamName: string, memberName?: str
 }
 
 export async function approveTeamPlan(teamName: string, identity: TeamPlanIdentity, requestId: string, validated: TeamPlanRecord): Promise<{ plan: TeamPlanRecord; committed: boolean }> {
-  if (!requestId.trim()) throw new TeamPlanError('requestId is required', 400)
+  const normalizedRequestId = normalizeRequestId(requestId)
   return locked(teamName, async () => {
     const plan = await requireCurrent(teamName, identity)
-    if (plan.approvedSnapshot?.requestId === requestId) return { plan, committed: false }
+    const requestFingerprint = approvalFingerprint(validated, identity)
+    if (findRequest(plan, normalizedRequestId, requestFingerprint)) return { plan, committed: false }
+    if (plan.approvedSnapshot?.requestId === normalizedRequestId) {
+      const legacyFingerprint = approvalFingerprint({
+        ...plan,
+        members: plan.approvedSnapshot.members,
+        tasks: plan.approvedSnapshot.tasks,
+        leaderRuntime: plan.approvedSnapshot.leaderRuntime,
+      }, identity)
+      if (legacyFingerprint !== requestFingerprint) requestConflict(normalizedRequestId)
+      return { plan, committed: false }
+    }
     if (plan.revision !== identity.expectedRevision || validated.revision !== plan.revision) throw new TeamPlanError('Plan changed; review it again')
     if (plan.state !== 'review_pending') throw new TeamPlanError('Plan is not awaiting review')
     validateTeamPlanGraph(validated, true)
     const now = Date.now()
-    const next: TeamPlanRecord = { ...plan, members: validated.members, state: 'launching', revision: plan.revision + 1, updatedAt: now, approvedSnapshot: { revision: plan.revision, members: structuredClone(validated.members), tasks: structuredClone(plan.tasks), leaderRuntime: structuredClone(plan.leaderRuntime), approvedAt: now, requestId }, launch: { ...plan.launch, status: 'pending' } }
+    const next: TeamPlanRecord = { ...plan, members: validated.members, state: 'launching', revision: plan.revision + 1, updatedAt: now, approvedSnapshot: { revision: plan.revision, members: structuredClone(validated.members), tasks: structuredClone(plan.tasks), leaderRuntime: structuredClone(plan.leaderRuntime), approvedAt: now, requestId: normalizedRequestId }, launch: { ...plan.launch, status: 'pending' } }
+    next.requestHistory = appendRequest(next, requestResult(next, normalizedRequestId, requestFingerprint, 'approve', now))
     await writePlan(next)
     return { plan: next, committed: true }
   })

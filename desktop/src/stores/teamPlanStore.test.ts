@@ -28,6 +28,20 @@ beforeEach(() => {
 })
 
 describe('durable team plan review', () => {
+  it('reuses the request after a lost response only for identical feedback', async () => {
+    await load()
+    const act = useTeamPlanStore.getState().act
+    const send = vi.mocked(teamPlansApi.act)
+    send.mockRejectedValueOnce(new Error('lost response')).mockRejectedValueOnce(new Error('lost response'))
+    send.mockResolvedValueOnce({ plan: { ...plan(2), state: 'draft' } })
+    expect(await act('session', 'return', 'revise')).toBe(false)
+    expect(await act('session', 'return', 'revise')).toBe(false)
+    expect(await act('session', 'return', 'replace')).toBe(true)
+    const ids = send.mock.calls.map(call => call[2])
+    expect(ids[1]).toBe(ids[0])
+    expect(ids[2]).not.toBe(ids[0])
+  })
+
   it('freezes the submitted selection, scopes retries to model and member, and blocks pending approvals', async () => {
     const running = { ...plan(), state: 'running' as const }
     const member = { ...running.members[0]!, sessionId: 'child', state: 'start_failed' as const, requestIds: [], selectable: true }
