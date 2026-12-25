@@ -33,6 +33,17 @@ async function iconPng(size: number) {
   return sharp(source).resize(size, size, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 0 } }).png().toBuffer()
 }
 
+async function adaptiveForegroundPng(file: string, size: number) {
+  // At 56 dp the cloud's lower-right tip fits inside Android's 66 dp safe circle.
+  const padding = Math.round(size * (108 - 56) / 2 / 108)
+  const artworkSize = size - 2 * padding
+  await sharp(source)
+    .resize(artworkSize, artworkSize)
+    .extend({ top: padding, bottom: padding, left: padding, right: padding, background: 'transparent' })
+    .png()
+    .toFile(file)
+}
+
 async function writeWindowsIcon(file: string) {
   const sizes = [16, 24, 32, 48, 64, 128, 256]
   const images = await Promise.all(sizes.map(iconPng))
@@ -187,6 +198,7 @@ async function generate() {
   await writeMacIcon(path.join(tauriIcons, 'icon.icns'))
 
   await renderPng(path.join(mobileAssets, 'icon.png'), 1024)
+  await adaptiveForegroundPng(path.join(mobileAssets, 'icon-foreground.png'), 1024)
   await renderPng(path.join(mobileAssets, 'icon-ios.png'), 1024, '#FFFFFF')
 
   await renderPng(path.join(docsImages, 'app-icon.png'), 1024)

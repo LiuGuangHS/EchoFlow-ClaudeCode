@@ -303,6 +303,21 @@ describe('desktopRuntime browser H5 bootstrap', () => {
     })
   })
 
+  it('falls back to the default backend when a loopback dev origin cannot be fetched', async () => {
+    globalThis.fetch = vi.fn((input) => {
+      if (String(input) === `${window.location.origin}/health`) {
+        return Promise.reject(new TypeError('Failed to fetch'))
+      }
+      return Promise.resolve(healthOkResponse())
+    }) as typeof fetch
+
+    await expect(initializeDesktopServerUrl()).resolves.toBe('http://127.0.0.1:3456')
+    expect(clientMocks.setBaseUrl).toHaveBeenLastCalledWith('http://127.0.0.1:3456')
+    expect(globalThis.fetch).toHaveBeenCalledWith('http://127.0.0.1:3456/health', {
+      cache: 'no-store',
+    })
+  })
+
   it('does not fall back when an explicit Vite desktop server URL returns a SPA fallback', async () => {
     vi.useFakeTimers()
     clientMocks.defaultBaseUrl = 'http://127.0.0.1:55189'

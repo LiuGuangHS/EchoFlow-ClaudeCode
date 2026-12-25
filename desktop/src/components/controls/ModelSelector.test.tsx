@@ -33,6 +33,10 @@ import { useProviderStore } from '../../stores/providerStore'
 
 import { useSessionRuntimeStore } from '../../stores/sessionRuntimeStore'
 
+import { translate, type TranslationKey } from '../../i18n'
+
+const l = (key: TranslationKey) => translate('en', key)
+
 import { useSettingsStore } from '../../stores/settingsStore'
 
 import { useTabStore, SETTINGS_TAB_ID } from '../../stores/tabStore'
@@ -143,40 +147,39 @@ describe('ModelSelector', () => {
     }))
   })
 
-  it('lists every chat-capable free model on the free provider, marked and searchable', async () => {
+  it('lists every delivered free model on the free provider, marked and searchable', async () => {
     useSettingsStore.setState({ locale: 'en' })
     useProviderStore.setState({
       activeId: 'free-1', hasLoadedProviders: true, isLoading: false,
       providers: [{
-        id: 'free-1', presetId: 'echoflowai', name: 'EchoFlow · echoflow-code',
+        id: 'free-1', presetId: 'echoflowai', name: 'EchoFlow SiHub 福利模型',
         apiKey: '', baseUrl: 'https://api.echoflowai.cc/desktop/v1', apiFormat: 'openai_chat',
         models: { main: 'free-a', haiku: 'free-a', sonnet: 'free-a', opus: 'free-a' },
         credentialSource: {
-          kind: 'echoflow-main-free', tokenId: '9', tokenName: 'echoflow-code', accountId: '851842',
+          kind: 'echoflow-main-free', tokenId: '9', tokenName: 'EchoFlow SiHub 福利模型', accountId: '851842',
           freeModels: ['free-a', 'free-b', 'free-embedding-only'],
-          chatFreeModels: ['free-a', 'free-b'],
+          chatFreeModels: ['free-a'],
         },
       }],
     })
     const onChange = vi.fn()
     render(<ModelSelector runtimeKey="__draft__" onRuntimeSelectionChange={onChange} />)
-    await clickByRole(/, EchoFlow · echoflow-code$/)
+    await clickByRole(/, EchoFlow SiHub 福利模型$/)
     const dropdown = within(screen.getByTestId('model-selector-dropdown'))
 
     expect(dropdown.getByRole('button', { name: /free-b/ })).toBeInTheDocument()
-    // A free row the station does not deliver for chat must stay out of the picker.
-    expect(dropdown.queryByRole('button', { name: /free-embedding-only/ })).not.toBeInTheDocument()
-    expect(dropdown.getByRole('button', { name: /free-b/ })).toHaveTextContent('Limited-time free models')
+    expect(dropdown.getByRole('button', { name: /free-embedding-only/ })).toBeInTheDocument()
+    expect(dropdown.getByRole('button', { name: /free-b/ })).toHaveTextContent(l('settings.echoflowAPIOfficialLogin.freeTier'))
 
     const search = dropdown.getByRole('searchbox', { name: 'Search models' })
-    fireEvent.change(search, { target: { value: 'Limited-time free models' } })
+    fireEvent.change(search, { target: { value: l('settings.echoflowAPIOfficialLogin.freeTier') } })
     expect(dropdown.getByRole('button', { name: /free-b/ })).toBeInTheDocument()
 
     fireEvent.click(dropdown.getByRole('button', { name: /free-b/ }))
     expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ providerId: 'free-1', modelId: 'free-b' }))
   })
 
-  it('keeps a free provider saved before the chat list existed on its mapped model only', async () => {
+  it('keeps all free models visible on a provider saved before the chat list existed', async () => {
     useSettingsStore.setState({ locale: 'en' })
     useProviderStore.setState({
       activeId: 'free-legacy', hasLoadedProviders: true, isLoading: false,
@@ -196,8 +199,7 @@ describe('ModelSelector', () => {
     const dropdown = within(screen.getByTestId('model-selector-dropdown'))
 
     expect(dropdown.getByRole('button', { name: /free-a/ })).toBeInTheDocument()
-    // Without the chat list the historical free rows cannot be shown safely.
-    expect(dropdown.queryByRole('button', { name: /free-embedding-only/ })).not.toBeInTheDocument()
+    expect(dropdown.getByRole('button', { name: /free-embedding-only/ })).toBeInTheDocument()
   })
 
   it('leaves a custom provider catalog unmarked by the free badge', async () => {

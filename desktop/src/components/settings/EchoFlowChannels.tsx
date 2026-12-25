@@ -15,7 +15,6 @@ import { SelectField } from '@/components/ui/SelectField'
 import { useTranslation, type TranslationKey } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { publicAssetPath } from '@/lib/publicAsset'
-import { PRODUCT_CLI_COMMAND } from '@/lib/productIdentity.generated'
 import { useProviderStore } from '@/stores/providerStore'
 import type { ApiFormat, SavedProvider } from '@/types/provider'
 
@@ -245,7 +244,7 @@ function CredentialDialog({ edit, dedicated, busy, createToken, close, changed }
   changed: (key?: EchoFlowTokenOption) => void
 }) {
   const t = useTranslation()
-  const [alias, setAlias] = useState(edit.action === 'rename' ? edit.token.name : dedicated ? '' : PRODUCT_CLI_COMMAND)
+  const [alias, setAlias] = useState(edit.action === 'rename' ? edit.token.name : dedicated ? '' : t('echoflowsihub.selfTokenDefaultName'))
   const [secret, setSecret] = useState('')
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -348,6 +347,7 @@ export function EchoFlowChannels({
   const [freeTierError, setFreeTierError] = useState(false)
   const [freeProviderBusy, setFreeProviderBusy] = useState(false)
   const [freeProviderAdded, setFreeProviderAdded] = useState(false)
+  const freeProviderSyncKey = useRef('')
   const [resetTarget, setResetTarget] = useState<EchoFlowTokenOption>()
   const [resetBusy, setResetBusy] = useState(false)
   const [resetError, setResetError] = useState(false)
@@ -381,10 +381,9 @@ export function EchoFlowChannels({
       setFreeTierLoading(false)
     }
   }, [])
-  const chatFreeModels = freeTier?.chatFreeModels ?? freeTier?.freeModels ?? []
-  const noChatFreeModels = (freeTier?.freeModels ?? []).filter(model => !chatFreeModels.includes(model))
+  const freeModels = freeTier?.freeModels
   useEffect(() => {
-    if (dedicated || !account?.live) {
+    if (dedicated) {
       setFreeTier(undefined)
       return
     }
@@ -490,12 +489,28 @@ export function EchoFlowChannels({
       await useProviderStore.getState().fetchProviders()
       setFreeProviderAdded(true)
       await reloadFreeTier(true)
+      return true
     } catch {
       setFreeTierError(true)
+      return false
     } finally {
       setFreeProviderBusy(false)
     }
   }
+
+  useEffect(() => {
+    if (dedicated || !account?.live) {
+      freeProviderSyncKey.current = ''
+      return
+    }
+    if (!createToken || freeTierLoading || freeTierError || freeProviderBusy || !freeTier?.ready || !freeTier.enabled || !freeModels?.length) return
+    const syncKey = `${account.userId}:${freeModels.join('\u0000')}`
+    if (freeProviderSyncKey.current === syncKey) return
+    freeProviderSyncKey.current = syncKey
+    void addFreeProvider().then(success => {
+      if (!success && freeProviderSyncKey.current === syncKey) freeProviderSyncKey.current = ''
+    })
+  }, [account?.live, account?.userId, createToken, dedicated, freeModels, freeProviderBusy, freeTierLoading, freeTierError, freeTier?.enabled, freeTier?.ready])
   const resetAccountToken = async () => {
     if (!resetTarget) return
     setResetBusy(true)
@@ -575,19 +590,21 @@ export function EchoFlowChannels({
   )
   return (
     <section aria-labelledby={title} className="flex min-w-0 flex-col gap-3 p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <img aria-hidden="true" alt="" draggable={false} src={logoSrc}
-          className="h-7 w-7 flex-shrink-0 rounded-[var(--radius-md)] object-contain" />
-        <div className="min-w-0 flex-[1_1_170px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <h3 id={title} className="text-sm font-semibold">{name}</h3>
-            {connected && <span className="text-xs text-[var(--color-success)]">{t('echoflowsihub.connected')}</span>}
+      <div className="grid min-w-0 grid-cols-1 items-center gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="flex min-w-0 items-center gap-3">
+          <img aria-hidden="true" alt="" draggable={false} src={logoSrc}
+            className="h-7 w-7 flex-shrink-0 rounded-[var(--radius-md)] object-contain" />
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 id={title} className="text-sm font-semibold">{name}</h3>
+              {connected && <span className="text-xs text-[var(--color-success)]">{t('echoflowsihub.connected')}</span>}
+            </div>
+            <p className="break-words text-xs leading-5 text-[var(--color-text-secondary)]">
+              {oauth?.loggedIn ? oauth.name || oauth.subject : summary || (dedicated ? t('echoflowsihub.hint') : t('echoflowsihub.mainHint'))}
+            </p>
           </div>
-          <p className="break-words text-xs leading-5 text-[var(--color-text-secondary)]">
-            {oauth?.loggedIn ? oauth.name || oauth.subject : summary || (dedicated ? t('echoflowsihub.hint') : t('echoflowsihub.mainHint'))}
-          </p>
         </div>
-        <div className="flex flex-wrap items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center justify-start gap-2 sm:justify-end">
           {login}
           {(connected || account || dedicated) && <Button ref={manageButton} variant="secondary" size="md" onClick={() => toggle('manage')}
             icon={<KeyRound size={14} strokeWidth={1.75} />} aria-expanded={panel === 'manage'}
@@ -603,13 +620,13 @@ export function EchoFlowChannels({
       </div>}
       {feedback}
       {consoleFailed && <p role="alert">{t('echoflowsihub.unavailable')}</p>}
-      {!dedicated && connected && <section aria-label={t('settings.echoflowAPIOfficialLogin.freeTier')}
-        className="flex min-w-0 flex-col gap-2 border-t border-[var(--color-border-separator)] pt-3">
+      {!dedicated && <section aria-label={t('settings.echoflowAPIOfficialLogin.freeTier')}
+        className="flex min-w-0 flex-col gap-2 rounded-[var(--radius-md)] border border-[var(--color-border)] bg-[var(--color-surface)] p-3">
         <div className="flex flex-wrap items-center gap-2">
           <h4 className="min-w-0 flex-1 text-sm font-semibold">{t('settings.echoflowAPIOfficialLogin.freeTier')}</h4>
-          {freeTier?.ready && freeTier.enabled && <Badge tone="success">{t('echoflowsihub.connected')}</Badge>}
+          {freeTier?.ready && freeTier.enabled && <Badge tone="success">{t('settings.echoflowAPIOfficialLogin.freeReady')}</Badge>}
           <Button variant="ghost" size="sm" icon={<RefreshCw size={14} strokeWidth={1.75} />}
-            disabled={freeTierLoading || busy} onClick={() => void reloadFreeTier(true)}>
+            disabled={freeTierLoading || freeProviderBusy || busy} onClick={() => void reloadFreeTier(true)}>
             {t('settings.echoflowAPIOfficialLogin.freeRefresh')}
           </Button>
         </div>
@@ -623,19 +640,12 @@ export function EchoFlowChannels({
           {freeTier.freeModels.length > 0
             ? <p className="break-words">{t('settings.echoflowAPIOfficialLogin.freeModels', { models: freeTier.freeModels.join('、') })}</p>
             : <p>{t('settings.echoflowAPIOfficialLogin.freeNoModels')}</p>}
-          {noChatFreeModels.length > 0 && <p className="break-words text-[var(--color-warning)]">
-            {t('settings.echoflowAPIOfficialLogin.freeNoChatModels', { models: noChatFreeModels.join('、') })}
-          </p>}
-          {freeTier.message && !freeTier.enabled && <p>{t('settings.echoflowAPIOfficialLogin.freeStatusFailed')}</p>}
+          {!connected && <p>{t('settings.echoflowAPIOfficialLogin.freeSignInHint')}</p>}
+          {freeTier.message && !freeTier.enabled && connected && <p>{t('settings.echoflowAPIOfficialLogin.freeStatusFailed')}</p>}
         </div>}
         {freeTierError && <p role="alert" className="text-xs text-[var(--color-error)]">{t('settings.echoflowAPIOfficialLogin.freeStatusFailed')}</p>}
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" disabled={!freeTier?.ready || !freeTier.enabled || !chatFreeModels.length || freeProviderBusy || busy}
-            loading={freeProviderBusy} onClick={() => void addFreeProvider()} icon={<Plus size={14} strokeWidth={1.75} />}>
-            {t('settings.echoflowAPIOfficialLogin.freeAdd')}
-          </Button>
-          {freeProviderAdded && <p role="status" className="text-xs text-[var(--color-success)]">{t('settings.echoflowAPIOfficialLogin.freeAdded')}</p>}
-        </div>
+        {freeProviderBusy && <p role="status" className="text-xs text-[var(--color-text-secondary)]">{t('settings.echoflowAPIOfficialLogin.freeSyncing')}</p>}
+        {freeProviderAdded && <p role="status" className="text-xs text-[var(--color-success)]">{t('settings.echoflowAPIOfficialLogin.freeAdded')}</p>}
       </section>}
       {dedicated && oauth?.loggedIn && !oauth.bindingId && <p className="text-sm text-[var(--color-text-secondary)]">
         {t('echoflowsihub.auth')} · {t('echoflowsihub.unavailable')}

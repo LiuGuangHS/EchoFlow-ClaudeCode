@@ -7,6 +7,7 @@ import { expect, test } from 'bun:test'
 const here = dirname(fileURLToPath(import.meta.url))
 const logoPath = join(here, 'Logo.tsx')
 const iconPath = join(here, '..', '..', 'assets', 'icon.png')
+const adaptiveIconForegroundPath = join(here, '..', '..', 'assets', 'icon-foreground.png')
 const iconIosPath = join(here, '..', '..', 'assets', 'icon-ios.png')
 
 const sourceSvgPath = join(here, '..', '..', '..', 'brand', 'echoflow-logo.svg')
@@ -67,4 +68,16 @@ test('app.json icons are the self-owned artwork, with an opaque iOS derivative',
   expect(ios.readUInt32BE(16)).toBe(1024) // width
   expect(ios.readUInt32BE(20)).toBe(1024) // height
   expect(ios[25]).toBe(2) // PNG colour type 2 = RGB (no alpha)
+})
+
+test('Android adaptive icon ships a separate RGBA foreground over white', () => {
+  const appJson = JSON.parse(readFileSync(join(here, '..', '..', 'app.json'), 'utf8'))
+  expect(appJson.expo.android.adaptiveIcon.foregroundImage).toBe('./assets/icon-foreground.png')
+  expect(appJson.expo.android.adaptiveIcon.backgroundColor).toBe('#FFFFFF')
+
+  const foreground = readFileSync(adaptiveIconForegroundPath)
+  expect(foreground.subarray(0, 8)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  expect(foreground.readUInt32BE(16)).toBe(1024)
+  expect(foreground.readUInt32BE(20)).toBe(1024)
+  expect(foreground[25]).toBe(6) // RGBA. check:brand-assets verifies the visible pixels.
 })

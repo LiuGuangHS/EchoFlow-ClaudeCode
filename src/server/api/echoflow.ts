@@ -404,7 +404,7 @@ export async function handleEchoFlowApi(
         prepared.source,
         prepared.main,
         signal,
-        input.name ?? `EchoFlow · ${prepared.source.tokenName}`,
+        input.name ?? 'EchoFlow SiHub 福利模型',
       ))
       const provider = await providerService.getProvider(id)
       return Response.json({ provider: toPublicProvider(provider) }, { status: 201 })

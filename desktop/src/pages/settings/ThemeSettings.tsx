@@ -32,7 +32,7 @@ const fields = [
 ] as const
 
 type ThemeLabel = typeof fields[number][1] | 'title' | 'new' | 'base' | 'saveApply' | 'copy' | 'restore'
-  | 'export' | 'wallpaper' | 'mascot' | 'prompt' | 'hint' | 'invalid' | 'contrast' | 'conflict'
+  | 'export' | 'wallpaper' | 'mascot' | 'prompt' | 'hint' | 'invalid' | 'contrast' | 'conflict' | 'redo'
   | 'deleteConfirm' | 'unavailable'
   | 'studio' | 'studioPrompt' | 'studioError'
 
@@ -71,7 +71,7 @@ function ThemeEditor({ draft }: { draft: ThemeManifest }) {
   const t = useTranslation()
   const [prompt, setPrompt] = useState('')
   const store = useThemeStore()
-  const { saving, patch, save, targetId, preview, setPreview } = store
+  const { saving, patch, save, targetId, preview, setPreview, history, future } = store
   const invalid = draftFailure(draft)
   const colors = invalid ? { ...themePalettes[draft.base], ...draft.tokens } : resolveThemeColors(draft)
   const expired = !!targetId && store.editRevision !== store.snapshot?.revision
@@ -160,7 +160,8 @@ function ThemeEditor({ draft }: { draft: ThemeManifest }) {
               {t(themeKey('copy'))}
             </Button>
           )}
-          <Button variant="ghost" onClick={store.undo}>{t('common.undo')}</Button>
+          <Button variant="ghost" disabled={history.length === 0} onClick={store.undo}>{t('common.undo')}</Button>
+          <Button variant="ghost" disabled={future.length === 0} onClick={store.redo}>{t(themeKey('redo'))}</Button>
           <Button variant="ghost" onClick={store.cancel}>{t('common.cancel')}</Button>
         </div>
       </SettingsBlock>

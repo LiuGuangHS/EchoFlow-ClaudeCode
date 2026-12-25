@@ -2,7 +2,7 @@
   "expo": {
     "name": "EchoFlow AgentMates",
     "slug": "echoflow-code",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "orientation": "portrait",
     "scheme": "codemobile",
     "userInterfaceStyle": "automatic",
@@ -25,7 +25,7 @@
     "android": {
       "package": "com.echoflow.agentmates.mobile",
       "adaptiveIcon": {
-        "foregroundImage": "./assets/icon.png",
+        "foregroundImage": "./assets/icon-foreground.png",
         "backgroundColor": "#FFFFFF"
       },
       "permissions": [

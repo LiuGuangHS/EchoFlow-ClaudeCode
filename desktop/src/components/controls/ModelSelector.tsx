@@ -218,11 +218,11 @@ function buildProviderModels(
       if (!byId.has(id)) byId.set(id, { id, labels: [] })
     }
   }
-  // A free provider maps all four slots to one model, so its other chat-capable
-  // free rows only reach the picker through the list captured at configuration
-  // time. Providers saved before that list existed keep showing just the slot.
+  // A free provider maps all four slots to one model, so its other free rows
+  // reach the picker through the authoritative catalog captured at configuration
+  // time. Older records may have a narrower chatFreeModels compatibility field.
   if (provider.credentialSource?.kind === 'echoflow-main-free') {
-    for (const id of provider.credentialSource.chatFreeModels ?? []) {
+    for (const id of provider.credentialSource.freeModels) {
       if (!byId.has(id)) byId.set(id, { id, labels: [] })
     }
   }

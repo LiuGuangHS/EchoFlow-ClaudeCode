@@ -3,6 +3,7 @@ import '@testing-library/jest-dom'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { H5Settings } from './H5Settings'
 import { Settings } from '../Settings'
+import * as client from '@/api/client'
 import { ProviderSettings } from './ProviderSettings'
 import { useUIStore } from '@/stores/uiStore'
 import { useSettingsStore } from '@/stores/settingsStore'
@@ -147,7 +148,8 @@ it('changes browser appearance without writing connected computer settings', asy
   expect(update).not.toHaveBeenCalled()
 })
 
-it('routes the actual Settings page to the browser-safe panels', async () => {
+it('routes a remote server to browser-safe panels even in a wide browser', async () => {
+  vi.spyOn(client, 'getBaseUrl').mockReturnValue('https://remote.example')
   useUIStore.setState({ activeSettingsTab: 'general' })
   render(<Settings />)
   expect(screen.queryByTestId('settings-navigation')).not.toBeInTheDocument()
