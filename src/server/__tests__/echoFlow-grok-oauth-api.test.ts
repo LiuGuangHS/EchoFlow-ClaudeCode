@@ -44,7 +44,7 @@ describe('EchoFlow Grok OAuth API', () => {
     expect(response.headers.get('Content-Type')).toContain('text/html')
     const html = await response.text()
     expect(html).toContain('Grok Login Successful')
-    expect(html).toContain('return to EchoFlow Code')
+    expect(html).toContain('return to EchoFlow AgentMates')
   })
 
   test('returns status without exposing token material and logs out', async () => {

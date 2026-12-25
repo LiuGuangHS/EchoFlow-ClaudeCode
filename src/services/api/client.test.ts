@@ -4,7 +4,7 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { createSandboxedTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import { GROK_OAUTH_DUMMY_KEY } from '../grokAuth/fetch.js'
-import { deleteEnvWithLegacy, legacyEnvName, readLegacyProductEnv } from '../../shared/brandCompatibility.js'
+import { currentEnvName } from '../../shared/brandCompatibility.js'
 
 mock.module('src/utils/http.js', () => ({
   getAuthHeaders: mock(() => ({})),
@@ -274,7 +274,7 @@ describe('getAnthropicClient', () => {
       expiresAt: Date.now() + 3600_000,
     }))
     const previous = {
-      marker: readLegacyProductEnv('GROK_OAUTH_PROVIDER'),
+      marker: process.env.ECHOFLOW_GROK_OAUTH_PROVIDER,
       tokenFile: process.env.GROK_OAUTH_FILE,
       configDir: process.env.CLAUDE_CONFIG_DIR,
     }
@@ -287,7 +287,7 @@ describe('getAnthropicClient', () => {
       expect(client.authToken).toBeNull()
       expect(client._options.fetch).toBeFunction()
     } finally {
-      if (previous.marker === undefined) deleteEnvWithLegacy(process.env, 'GROK_OAUTH_PROVIDER')
+      if (previous.marker === undefined) delete process.env.ECHOFLOW_GROK_OAUTH_PROVIDER
       else process.env.ECHOFLOW_GROK_OAUTH_PROVIDER = previous.marker
       if (previous.tokenFile === undefined) delete process.env.GROK_OAUTH_FILE
       else process.env.GROK_OAUTH_FILE = previous.tokenFile
@@ -307,7 +307,7 @@ describe('getAnthropicClient', () => {
       deviceId: 'device-1',
     }))
     const keys = [
-      legacyEnvName('DEEPSEEK_OAUTH_PROVIDER'),
+      currentEnvName('DEEPSEEK_OAUTH_PROVIDER'),
       'DEEPSEEK_OAUTH_FILE',
       'ANTHROPIC_BASE_URL',
       'ANTHROPIC_API_KEY',
@@ -415,7 +415,7 @@ describe('getAnthropicClient', () => {
       authToken: process.env.ANTHROPIC_AUTH_TOKEN,
       apiKey: process.env.ANTHROPIC_API_KEY,
       baseUrl: process.env.ANTHROPIC_BASE_URL,
-      localAccessToken: readLegacyProductEnv('LOCAL_ACCESS_TOKEN'),
+      localAccessToken: process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN,
       providerManagedByHost: process.env.CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST,
       simple: process.env.CLAUDE_CODE_SIMPLE,
     }
@@ -459,7 +459,7 @@ describe('getAnthropicClient', () => {
         ['ANTHROPIC_AUTH_TOKEN', previous.authToken],
         ['ANTHROPIC_API_KEY', previous.apiKey],
         ['ANTHROPIC_BASE_URL', previous.baseUrl],
-        [legacyEnvName('LOCAL_ACCESS_TOKEN'), previous.localAccessToken],
+        [currentEnvName('LOCAL_ACCESS_TOKEN'), previous.localAccessToken],
         ['CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST', previous.providerManagedByHost],
         ['CLAUDE_CODE_SIMPLE', previous.simple],
       ] as const) {
@@ -537,7 +537,7 @@ describe('getAnthropicClient', () => {
     const { withAgentProviderRoute } = await import('../../utils/model/providerEnvScope.js')
     const keys = [
       'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_CUSTOM_HEADERS',
-      legacyEnvName('LOCAL_ACCESS_TOKEN'), 'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST', 'CLAUDE_CODE_SIMPLE',
+      currentEnvName('LOCAL_ACCESS_TOKEN'), 'CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST', 'CLAUDE_CODE_SIMPLE',
     ] as const
     const previous = keys.map(key => process.env[key])
     Object.assign(process.env, {
