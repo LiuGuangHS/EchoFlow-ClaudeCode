@@ -11,7 +11,7 @@ const source = (await readFile(new URL('./docs.js', import.meta.url), 'utf8'))
   .replace("'react'", JSON.stringify(import.meta.resolve('react')))
   .replace("'react-dom/server'", JSON.stringify(import.meta.resolve('react-dom/server')))
   .replace("'lucide-react'", JSON.stringify(import.meta.resolve('lucide-react')))
-const { renderMarkdown } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
+const { findDoc, isDocRoute, renderMarkdown, toSiteHref } = await import(`data:text/javascript;base64,${Buffer.from(source).toString('base64')}`)
 
 const publishedAnchors = {
   zh: [
@@ -89,4 +89,73 @@ test('document directives render shared steps, cards and callouts', () => {
   assert.match(html, /<div class="doc-cards">/)
   assert.match(html, /doc-callout--warning/)
   assert.match(html, /<strong><svg[^>]*aria-hidden="true"[^>]*>.*<\/svg><span>当心<\/span><\/strong>/s)
+})
+
+test('fenced code examples keep directive syntax literal while real directives still render', () => {
+  const doc = { locale: 'zh', sourcePath: 'docs/start/index.md', path: '/start' }
+  for (const [open, close] of [['```md', '```'], ['~~~markdown', '~~~']]) {
+    for (const newline of ['\n', '\r\n']) {
+      const markdown = [
+        open,
+        ':::steps',
+        '1. 示例步骤',
+        ':::',
+        ':::cards',
+        '- **[示例](./account.md)**',
+        ':::',
+        close,
+        '',
+        ':::tip',
+        '真实提示。',
+        ':::'
+      ].join(newline)
+      const { html } = renderMarkdown(doc, markdown)
+      assert.match(html, /<pre[^>]*><code[^>]*>:::steps/)
+      assert.match(html, /:::cards/)
+      assert.doesNotMatch(html, /<div class="doc-steps">/)
+      assert.doesNotMatch(html, /<div class="doc-cards">/)
+      assert.match(html, /doc-callout--tip/)
+    }
+  }
+})
+
+test('an unclosed fence and a literal placeholder token do not leak preprocessing markers', () => {
+  const doc = { locale: 'zh', sourcePath: 'docs/start/index.md', path: '/start' }
+  const { html } = renderMarkdown(doc, [
+    '`__echoflow_fenced_code__0__`',
+    '',
+    '```md',
+    ':::steps',
+    '1. 未闭合示例',
+  ].join('\n'))
+  assert.match(html, /<pre[^>]*><code[^>]*>:::steps/)
+  assert.doesNotMatch(html, /<div class="doc-steps">/)
+  assert.match(html, /__echoflow_fenced_code__0__/)
+  assert.doesNotMatch(html, /__echoflow_fenced_code___/)
+})
+
+test('malformed percent escapes fall back to the normal missing-route path', () => {
+  for (const route of ['/start/%', '/start/%E0%A4%A', '/en/start/%']) {
+    assert.equal(findDoc(route), null)
+    assert.equal(isDocRoute(route), false)
+    assert.equal(typeof toSiteHref(route), 'string')
+  }
+  assert.equal(typeof toSiteHref('/diagram/%.html'), 'string')
+})
+
+test('only internal document routes receive SPA navigation metadata', () => {
+  const doc = { locale: 'zh', sourcePath: 'docs/start/index.md', path: '/start' }
+  const { html } = renderMarkdown(doc, [
+    '[内部](./account.md)',
+    '[静态](./diagram.html)',
+    '[锚点](#section)',
+    '[外部](https://example.test)',
+  ].join('\n\n'))
+  assert.match(html, /href="\/start\/account" data-doc-link data-doc-route="\/start\/account"/)
+  assert.match(html, /href="\/start\/diagram\.html"/)
+  assert.doesNotMatch(html, /href="\/start\/diagram\.html"[^>]*data-doc-link/)
+  assert.match(html, /href="#section"/)
+  assert.doesNotMatch(html, /href="#section"[^>]*data-doc-link/)
+  assert.match(html, /href="https:\/\/example\.test" target="_blank"/)
+  assert.doesNotMatch(html, /href="https:\/\/example\.test"[^>]*data-doc-link/)
 })

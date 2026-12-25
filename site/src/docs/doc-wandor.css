@@ -185,6 +185,7 @@
   width: 100%;
   max-width: 900px;
   min-width: 0;
+  overflow-x: clip;
   padding: 28px clamp(27px, 3vw, 48px) 48px;
   border: 0;
   border-radius: 30px;
@@ -202,9 +203,22 @@
 .docs-site .prose {
   color: var(--text);
   max-width: 72ch;
+  min-width: 0;
   font-size: 16px;
   line-height: 1.85;
 }
+.docs-site .doc-load-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin: var(--sp-6) 0;
+  padding: var(--sp-4) var(--sp-5);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  background: var(--surface-muted);
+}
+.docs-site .doc-load-error p { margin: 0; color: var(--text-2); }
 .docs-site .prose h1 {
   margin-bottom: 17px;
   color: var(--text);
@@ -495,6 +509,7 @@
   .docs-site .doc-mobilebar { padding: 8px 13px; }
   .doc-mobilebar .ui-icon-button { display: inline-flex; }
   .docs-site .doc-card-group { grid-template-columns: minmax(0, 1fr); }
+  .docs-site .doc-load-error { align-items: flex-start; flex-direction: column; }
   .docs-site .doc-steps > ol > li,
   .prose .doc-steps > ol > li { padding-left: 42px; }
 }

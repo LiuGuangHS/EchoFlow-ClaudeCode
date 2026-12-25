@@ -1,8 +1,8 @@
-import type { ReactNode } from 'react'
 import { ArrowRight, ArrowUpRight } from 'lucide-react'
 
 export type DocCard = {
   href: string
+  route?: string
   title: string
   description?: string
   meta?: string
@@ -26,9 +26,9 @@ export function DocCardGroup({ label, cards, onNavigate }: DocCardGroupProps) {
           target={card.external ? '_blank' : undefined}
           rel={card.external ? 'noreferrer noopener' : undefined}
           onClick={event => {
-            if (card.external || !onNavigate || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+            if (!card.route || !onNavigate || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
             event.preventDefault()
-            onNavigate(card.href)
+            onNavigate(card.route)
           }}
         >
           <span className="doc-card__body">

@@ -14,7 +14,13 @@ const SITE_BASE = `/${String(import.meta.env.BASE_URL || '/').replace(/^\/+|\/+$
 
 function cleanRoute(route) {
   const withoutQuery = route.split(/[?#]/, 1)[0]
-  let normalized = decodeURIComponent(withoutQuery || '/')
+  let decoded
+  try {
+    decoded = decodeURIComponent(withoutQuery || '/')
+  } catch {
+    decoded = withoutQuery || '/'
+  }
+  let normalized = decoded
     .replace(/\\/g, '/')
     .replace(/\/{2,}/g, '/')
     .replace(/(?:\.md|\.html)$/i, '')
@@ -33,8 +39,14 @@ export function toSiteHref(href) {
   if (!href || href.startsWith('#') || EXTERNAL_PROTOCOL.test(href)) return href
 
   const { path: rawPath, suffix } = splitHref(href)
+  let decodedPath = rawPath
+  try {
+    decodedPath = decodeURIComponent(rawPath)
+  } catch {
+    decodedPath = rawPath
+  }
   const route = /\.html$/i.test(rawPath)
-    ? `/${decodeURIComponent(rawPath).replace(/^\/+/, '').replace(/\/{2,}/g, '/')}`
+    ? `/${decodedPath.replace(/^\/+/, '').replace(/\/{2,}/g, '/')}`
     : cleanRoute(rawPath)
 
   if (SITE_BASE === '/') return `${route}${suffix}`
@@ -308,23 +320,60 @@ const CALLOUT_ICONS = {
 
 function preprocessDirectives(markdown, locale = 'zh') {
   const headings = CALLOUT_HEADINGS[locale] || CALLOUT_HEADINGS.zh
-  const steps = markdown.replace(
-    /^(:{3,})[ \t]*steps[ \t]*\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
-    (_, _fence, content) => `<div class="doc-steps">\n\n${content.trim()}\n\n</div>\n\n`
-  )
-  const cards = steps.replace(
-    /^(:{3,})[ \t]*cards[ \t]*\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
-    (_, _fence, content) => `<div class="doc-cards">\n\n${content.trim()}\n\n</div>\n\n`
-  )
-  return cards.replace(
-    /^(:{3,})[ \t]*(info|tip|warning|danger)?[ \t]*([^\n]*)\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
-    (_, _fence, kind = 'info', label, content) => {
-      const safeKind = kind || 'info'
-      const heading = label.trim() || headings[safeKind]
-      const icon = renderToStaticMarkup(createElement(CALLOUT_ICONS[safeKind], { size: 18, strokeWidth: 1.75, 'aria-hidden': true }))
-      return `<aside class="doc-callout doc-callout--${safeKind}">\n<strong>${icon}<span>${escapeAttribute(heading)}</span></strong>\n\n${content.trim()}\n</aside>\n\n`
+  const fencedBlocks = []
+  const protectedBlocks = []
+  let fence = null
+  let blockLines = []
+
+  for (const line of markdown.match(/[^\n]*\n|[^\n]+$/g) || []) {
+    if (fence) {
+      blockLines.push(line)
+      const closing = line.match(/^[ \t]*(`{3,}|~{3,})[ \t]*(?:\r?\n)?$/)
+      if (closing && closing[1][0] === fence[0] && closing[1].length >= fence.length) {
+        protectedBlocks.push({ indent: '', lines: blockLines })
+        fencedBlocks.push(blockLines.join(''))
+        fence = null
+        blockLines = []
+      }
+      continue
     }
-  )
+
+    const opener = line.match(/^([ \t]*)(`{3,}|~{3,})([^\r\n]*)/)
+    if (opener && !(opener[2][0] === '`' && opener[3].includes('`'))) {
+      fence = opener[2]
+      blockLines = [line]
+      continue
+    }
+    const last = protectedBlocks[protectedBlocks.length - 1]
+    if (last?.indent === null) last.lines.push(line)
+    else protectedBlocks.push({ indent: null, lines: [line] })
+  }
+  if (fence) {
+    protectedBlocks.push({ indent: '', lines: blockLines })
+    fencedBlocks.push(blockLines.join(''))
+  }
+
+  let fenceRank = 0
+  return protectedBlocks.map(block => {
+    if (block.indent !== null) return fencedBlocks[fenceRank++]
+    const steps = block.lines.join('').replace(
+      /^(:{3,})[ \t]*steps[ \t]*\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
+      (_, _fence, content) => `<div class="doc-steps">\n\n${content.trim()}\n\n</div>\n\n`
+    )
+    const cards = steps.replace(
+      /^(:{3,})[ \t]*cards[ \t]*\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
+      (_, _fence, content) => `<div class="doc-cards">\n\n${content.trim()}\n\n</div>\n\n`
+    )
+    return cards.replace(
+      /^(:{3,})[ \t]*(info|tip|warning|danger)?[ \t]*([^\n]*)\r?\n([\s\S]*?)^\1[ \t]*\r?$/gm,
+      (_, _fence, kind = 'info', label, content) => {
+        const safeKind = kind || 'info'
+        const heading = label.trim() || headings[safeKind]
+        const icon = renderToStaticMarkup(createElement(CALLOUT_ICONS[safeKind], { size: 18, strokeWidth: 1.75, 'aria-hidden': true }))
+        return `<aside class="doc-callout doc-callout--${safeKind}">\n<strong>${icon}<span>${escapeAttribute(heading)}</span></strong>\n\n${content.trim()}\n</aside>\n\n`
+      }
+    )
+  }).join('')
 }
 
 /** 语法高亮按需加载：首屏不为它买单，加载好之后重渲染一次。 */
@@ -406,12 +455,13 @@ export function renderMarkdown(doc, markdown) {
     const resolvedHref = resolveDocHref(doc, href)
     const isExternal = EXTERNAL_PROTOCOL.test(resolvedHref)
     const isStaticHtml = /\.html(?:[?#]|$)/i.test(resolvedHref)
+    const isInternalRoute = !isExternal && !isStaticHtml && resolvedHref.startsWith('/')
     const titleAttribute = title ? ` title="${escapeAttribute(title)}"` : ''
     const extra = isExternal
       ? ' target="_blank" rel="noreferrer noopener"'
-      : isStaticHtml
-        ? ''
-        : ` data-doc-link data-doc-route="${escapeAttribute(resolvedHref)}"`
+      : isInternalRoute
+        ? ` data-doc-link data-doc-route="${escapeAttribute(resolvedHref)}"`
+        : ''
     const publicHref = isExternal ? resolvedHref : toSiteHref(resolvedHref)
     return `<a href="${escapeAttribute(publicHref)}"${titleAttribute}${extra}>${this.parser.parseInline(tokens)}</a>`
   }

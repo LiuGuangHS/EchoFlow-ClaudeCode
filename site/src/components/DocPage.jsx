@@ -26,8 +26,22 @@ import '../docs/doc.css'
 import '../docs/doc-wandor.css'
 
 const copy = {
-  zh: { home: '首页', menu: '目录', reading: '正在打开…', sidebar: '文档目录' },
-  en: { home: 'Home', menu: 'Contents', reading: 'Opening…', sidebar: 'Documentation' }
+  zh: {
+    home: '首页',
+    menu: '目录',
+    reading: '正在打开…',
+    loadFailed: '正文加载失败，请检查网络后重试。',
+    retry: '重新加载',
+    sidebar: '文档目录'
+  },
+  en: {
+    home: 'Home',
+    menu: 'Contents',
+    reading: 'Opening…',
+    loadFailed: 'The document failed to load. Check your connection and try again.',
+    retry: 'Reload',
+    sidebar: 'Documentation'
+  }
 }
 
 function defaultNavigate(href) {
@@ -50,6 +64,8 @@ async function scrollToDocHeading(id) {
 export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathname = path || window.location.pathname }) {
   const doc = useMemo(() => findDoc(pathname), [pathname])
   const [markdown, setMarkdown] = useState(null)
+  const [loadFailed, setLoadFailed] = useState(false)
+  const [loadAttempt, setLoadAttempt] = useState(0)
   const [highlightReady, setHighlightReady] = useState(() => Boolean(getHighlighter()))
   const [navOpen, setNavOpen] = useState(false)
   const [enlargedImage, setEnlargedImage] = useState(null)
@@ -68,18 +84,23 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
   useEffect(() => {
     let cancelled = false
     setMarkdown(null)
+    setLoadFailed(false)
 
     if (!doc) return undefined
 
     Promise.all([loadDocContent(doc.path), ensureHighlighter().catch(() => null)])
       .then(([content]) => {
         if (cancelled) return
+        if (content == null) throw new Error('Missing document content')
         setHighlightReady(true)
-        setMarkdown(content ?? '')
+        setMarkdown(content)
+      })
+      .catch(() => {
+        if (!cancelled) setLoadFailed(true)
       })
 
     return () => { cancelled = true }
-  }, [doc])
+  }, [doc, loadAttempt])
 
   const rendered = useMemo(
     () => (doc && markdown !== null ? renderMarkdown(doc, markdown) : null),
@@ -337,7 +358,16 @@ export function DocPage({ onNavigate = defaultNavigate, onNotFound, path, pathna
                 onKeyDown={handleArticleKeyDown}
               />
             )
-            : <p className="doc-loading">{c.reading}</p>}
+            : loadFailed
+              ? (
+                <div className="doc-load-error" role="alert">
+                  <p>{c.loadFailed}</p>
+                  <Button variant="soft" size="small" onClick={() => setLoadAttempt(attempt => attempt + 1)}>
+                    {c.retry}
+                  </Button>
+                </div>
+              )
+              : <p className="doc-loading" role="status">{c.reading}</p>}
 
           {rendered && (
             <DocEnhancements

@@ -22,8 +22,10 @@ function parseCards(element: HTMLElement): DocCard[] {
       !paragraph.contains(title) && !paragraph.contains(anchor)
     )
     const meta = item.querySelector('em')
+    const route = anchor?.dataset.docRoute
     return {
       href: anchor?.getAttribute('href') || '#',
+      route: route?.startsWith('/') ? route : undefined,
       title: title?.textContent || anchor?.textContent || '',
       description: description?.textContent || undefined,
       meta: meta?.textContent || undefined,

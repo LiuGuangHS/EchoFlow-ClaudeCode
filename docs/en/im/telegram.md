@@ -42,7 +42,7 @@ Codes are valid for 60 minutes, work once, and are invalidated when a new one is
 - `/projects` — list recent projects and switch
 - `/resume` — choose and restore a previous session
 - `/status` — project, model, run state, and task summary
-- `/new` — clear the current binding and choose a project again
+- `/new` — start a new session in the default working directory. `/new <project number, name, or path>` starts one in a specified project
 - `/clear` — clear context, keep the project binding
 - `/stop` — stop the current generation
 - `/provider` — view or switch the provider

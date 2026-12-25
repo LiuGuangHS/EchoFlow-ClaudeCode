@@ -17,7 +17,7 @@ The chat partner is a bot or account you bound yourself. Messages reach your loc
 
 - **The same session, continued.** Messages sent from your phone enter the Claude Code session on your computer, where file edits, commands, and reads really happen.
 - **Resume history.** `/sessions` lists history in the current project; `/sessions <project name or absolute path>` opens another project. Use `/resume <number>` to continue, including sessions created on Desktop.
-- **Project switching.** `/projects` lists recent projects and switches to the one you pick; `/new` starts a fresh session.
+- **Project switching.** `/projects` lists recent projects and switches to the one you pick. `/new` starts a fresh session in the default working directory. `/new <project name or path>` switches to a specified project.
 - **Permission approval.** When Claude wants to write a file or run a risky command, the request is pushed to the chat. Feishu and DingTalk send interactive cards, Telegram sends buttons, and every other platform expects a text reply.
 - **Status and stop.** `/status` reports the current project, model, and run state; `/stop` interrupts the current turn.
 
@@ -62,7 +62,7 @@ Paired accounts appear under **Paired Users**, where **Unbind** revokes one of t
 
 **Default Project** is the working directory for new IM sessions. With it set, the first message from your phone opens a session in that directory. Left empty, it uses the current user's working directory, usually your home directory. Select a directory here when you need a specific project.
 
-Later messages in the same chat reuse that session, and the mapping survives a Desktop restart. `/new` changes the directory; `/clear` empties the context while keeping the project binding.
+Later messages in the same chat reuse that session, and the mapping survives a Desktop restart. `/new` starts a session in the default working directory. Use `/new <project name or path>` to change directories. `/clear` empties the context while keeping the project binding.
 
 ## Find an old session from your phone
 
@@ -108,7 +108,7 @@ Entry points differ slightly per platform — Feishu can expose commands as a bo
 - `/help` — list available commands
 - `/status` — current project, model, and run state
 - `/projects` — list recent projects and switch
-- `/new` — start a new session, optionally with a project number or path
+- `/new` — start a new session in the default working directory. `/new <project number, name, or path>` starts one in a specified project
 - `/sessions [project]` — list old sessions; `/sessions projects` chooses another project; `/sessions next` and `/sessions prev` turn pages
 - `/resume <number>` — continue a session from the list
 - `/cancel` — exit selection and keep the current session
