@@ -2309,6 +2309,14 @@ describe('EmptySession', () => {
   // project only while nothing unsent is in it, so it has to say when it holds
   // something.
   describe('as the retained new-session draft', () => {
+    it('consumes pendingSceneDraft into composer input once without auto-sending', () => {
+      useUIStore.getState().seedSceneDraft('参考 /tmp/internal/playbooks/1-a.html 做同款')
+      render(<EmptySession />)
+      expect(getComposerText()).toBe('参考 /tmp/internal/playbooks/1-a.html 做同款')
+      expect(useUIStore.getState().pendingSceneDraft).toBeNull()
+      expect(mocks.createSession).not.toHaveBeenCalled()
+    })
+
     it('tells the draft whether it holds unsent text', () => {
       useUIStore.getState().startNewSessionDraft('')
       const draft = useUIStore.getState().newSessionDraft!

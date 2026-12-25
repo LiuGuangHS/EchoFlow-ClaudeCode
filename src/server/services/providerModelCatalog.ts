@@ -18,11 +18,16 @@ import { catalogHeaders, catalogProtocol, cloudCatalogEndpoints, cloudCatalogRow
 import { CloudAuthError } from '../proxy/cloudAuth.js'
 import { cloudErrorRedactor } from '../proxy/cloudErrors.js'
 import { getPresetAuthStrategy, resolveProviderApiFormat } from './providerRuntimeEnv.js'
+import type { ModelReferencePricing } from './mainStationExtensions/pricing.js'
 
 export type FetchedModel = {
   id: string
   ownedBy?: string
   protocol?: string
+  pricing?: ModelReferencePricing
+  priceLabel?: string
+  contextWindow?: number
+  maxOutputTokens?: number
 }
 
 export type FetchProviderModelsErrorCode =

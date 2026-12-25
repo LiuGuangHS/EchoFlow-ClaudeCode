@@ -34,6 +34,7 @@ import { handleHahaDeepSeekOAuthApi } from './api/haha-deepseek-oauth.js'
 import { handleEchoFlowApi } from './api/echoflow.js'
 import { handleEchoFlowSiHubOAuthApi } from './api/echoflowsihub-app-oauth.js'
 import { handleMcpApi } from './api/mcp.js'
+import { handleMainStationExtensionsApi } from './api/mainStationExtensions.js'
 import { handleDiagnosticsApi } from './api/diagnostics.js'
 import { handleDoctorApi } from './api/doctor.js'
 import { handleH5AccessApi } from './api/h5-access.js'
@@ -226,6 +227,9 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
 
     case 'mcp':
       return handleMcpApi(req, url, segments)
+
+    case 'main-station-ext':
+      return handleMainStationExtensionsApi(req, url, segments, context)
 
     case 'connectors':
       return (await import('./api/connectors.js')).handleConnectorsApi(req, url, segments)

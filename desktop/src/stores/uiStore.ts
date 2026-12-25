@@ -191,7 +191,7 @@ export type Toast = {
 }
 
 export type MarketTarget = {
-  section: 'plugins' | 'skills' | 'experts'
+  section: 'plugins' | 'skills' | 'experts' | 'connectors' | 'scenes'
   /** Open this connector's detail once the catalog loads. */
   connectorId?: string
 }
@@ -276,6 +276,8 @@ type UIStore = {
   newSessionRequest: number
   /** Ephemeral composer seed. No server session exists until the first send. */
   newSessionDraft: NewSessionDraft | null
+  /** Ephemeral scene/playbook text to prefill into the new-session composer. Memory only. */
+  pendingSceneDraft: { text: string; nonce: string } | null
   /** Set when a workspace control is used before the draft owns a session. */
   draftWorkspaceRequest: DraftWorkspaceRequest | null
   activeModal: string | null
@@ -302,6 +304,8 @@ type UIStore = {
   startNewSessionDraft: (workDir?: string) => void
   /** The composer of draft `revision` reports whether it holds unsent content. */
   setNewSessionDraftContent: (revision: number, hasContent: boolean) => void
+  seedSceneDraft: (text: string) => void
+  clearPendingSceneDraft: (nonce: string) => void
   requestDraftWorkspace: (action: DraftWorkspaceAction, originatingTabId?: string | null, originatingView?: ActiveView) => void
   clearDraftWorkspaceRequest: (nonce: number) => void
   openModal: (id: string) => void
@@ -326,6 +330,7 @@ export const useUIStore = create<UIStore>((set, get) => ({
   pendingExpertLaunch: null,
   newSessionRequest: 0,
   newSessionDraft: null,
+  pendingSceneDraft: null,
   draftWorkspaceRequest: null,
   activeModal: null,
   toasts: [],
@@ -416,6 +421,16 @@ export const useUIStore = create<UIStore>((set, get) => ({
     state.newSessionDraft?.revision === revision && state.newSessionDraft.hasContent !== hasContent
       ? { newSessionDraft: { ...state.newSessionDraft, hasContent } }
       : state
+  )),
+  seedSceneDraft: (text) => set(state => ({
+    activeView: 'code',
+    pendingSceneDraft: { text, nonce: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}` },
+    newSessionDraft: state.newSessionDraft
+      ? { ...state.newSessionDraft, hasContent: true }
+      : { workDir: '', revision: ++newSessionDraftRevision, hasContent: true },
+  })),
+  clearPendingSceneDraft: (nonce) => set(state => (
+    state.pendingSceneDraft?.nonce === nonce ? { pendingSceneDraft: null } : state
   )),
   requestDraftWorkspace: (action, originatingTabId = null, originatingView = 'code') => set(state => state.newSessionDraft
     ? {
