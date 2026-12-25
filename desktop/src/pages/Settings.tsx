@@ -1,5 +1,6 @@
 import { H5Settings } from './settings/H5Settings'
 import { getDesktopHost } from '@/lib/desktopHost'
+import { getServerBaseUrl, isLoopbackServerUrl } from '@/lib/desktopRuntime'
 import { useMobileShellLayout } from '@/components/mobile/mobileShellLayout'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -59,8 +60,10 @@ import { DataSettings } from './settings/DataSettings'
 import { TraceList } from './TraceList'
 
 export function Settings() {
-  const shellLayout = useMobileShellLayout(getDesktopHost().isDesktop)
-  return shellLayout === 'desktop' ? <DesktopSettings /> : <H5Settings />
+  const desktop = getDesktopHost().isDesktop
+  const shellLayout = useMobileShellLayout(desktop)
+  const localPreview = shellLayout === 'desktop' && isLoopbackServerUrl(getServerBaseUrl())
+  return desktop || localPreview ? <DesktopSettings /> : <H5Settings />
 }
 
 type SettingsNavEntry = { tab: SettingsTab; icon: LucideIcon; label: TranslationKey }
