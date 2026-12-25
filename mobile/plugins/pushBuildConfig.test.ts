@@ -10,8 +10,8 @@ afterEach(() => {
     rmSync(directory, { recursive: true, force: true })
 })
 const config = {
-  name: 'cc-haha',
-  slug: 'cc-haha-mobile',
+  name: 'EchoFlow AgentMates',
+  slug: 'agentmates-mobile',
     android: { package: 'com.echoflow.agentmates.mobile', permissions: ['CAMERA'] },
 }
 function fixture(value: unknown) {
