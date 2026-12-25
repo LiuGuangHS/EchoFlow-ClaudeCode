@@ -211,9 +211,18 @@ export function submissionAlreadyFinished(submissions: Submission[], buildId: st
 }
 
 async function command(args: string[], cwd: string, stream = false) {
-  const child = Bun.spawn(args, { cwd, stdout: stream ? 'inherit' : 'pipe', stderr: 'inherit', env: { ...process.env, CI: '1', EXPO_NO_DOTENV: '1' } })
+  const child = Bun.spawn(args, {
+    cwd,
+    stdout: stream ? 'inherit' : 'pipe',
+    stderr: stream ? 'inherit' : 'pipe',
+    env: { ...process.env, CI: '1', EXPO_NO_DOTENV: '1' },
+  })
   const output = stream ? '' : await new Response(child.stdout).text()
-  if (await child.exited !== 0) throw new Error(`${args[0]} ${args[1]} failed`)
+  const errorOutput = stream ? '' : await new Response(child.stderr).text()
+  if (await child.exited !== 0) {
+    const details = [output, errorOutput].map(value => value.trim()).filter(Boolean).join('\n')
+    throw new Error(`${args[0]} ${args[1]} failed${details ? `: ${details}` : ''}`)
+  }
   return output.trim()
 }
 
