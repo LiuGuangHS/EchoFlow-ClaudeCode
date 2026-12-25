@@ -11,6 +11,7 @@ on:
         options:
           - all
           - unix
+          - linux-replay
           - macos-arm64
           - macos-x64
           - windows-x64
@@ -20,13 +21,91 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: build-desktop-dev-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  linux-replay:
+    if: inputs.platforms == 'linux-replay'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            arch: x64
+            image: x86_64
+            digest: 462a37bc1b880e9563d7f1a3d6f8a0dbd1aad4572132e009aedb8c0f85912d9a
+          - platform: ubuntu-22.04-arm
+            arch: arm64
+            image: arm64
+            digest: bb308fe06a56260f19412fc9fb62c3648209602db7817573a35c92bd535fcdc0
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - id: version
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 xvfb xauth
+          test "$(node -p "require('./desktop/package.json').version")" = "0.8.0"
+          echo 'version=0.8.0' >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v7
+        with:
+          name: EchoFlow-AgentMates-v0.8.0-linux-${{ matrix.arch }}
+          run-id: 51848993298
+          github-token: ${{ github.token }}
+          path: desktop/build-artifacts/electron
+      - name: Verify original preview bytes
+        working-directory: desktop/build-artifacts/electron
+        run: echo "${{ matrix.digest }}  EchoFlow-AgentMates-0.8.0-linux-${{ matrix.image }}.AppImage" | sha256sum --check
+      - name: Verify original v0.7.7 installer and fingerprint the candidate
+        id: previous-installer
+        if: steps.version.outputs.version == '0.8.0'
+        run: bun run scripts/quality-gate/package-smoke/previous.ts ${{ matrix.arch }}
+
+      - name: Verify native Unix upgrade
+        if: steps.version.outputs.version == '0.8.0'
+        shell: bash
+        env:
+          PREVIOUS: ${{ steps.previous-installer.outputs.previous }}
+          CANDIDATE: ${{ steps.previous-installer.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            bun run scripts/quality-gate/package-smoke/upgrade.ts "$PREVIOUS" "$CANDIDATE" "${{ matrix.arch }}"
+            exit 0
+          fi
+          # Hosted runners have inaccessible processes under the build UID.
+          # Run both versions under one fresh unprivileged UID with the real
+          # /proc inventory, including any processes left by the previous app.
+          work=$(mktemp -d /tmp/upgrade.XXXXXXXX)
+          account="upgrade-$RANDOM-$$"
+          trap 'rm -rf -- "$work"' EXIT
+          bun build scripts/quality-gate/package-smoke/upgrade.ts --target=bun --outfile="$work/upgrade.mjs"
+          install -m 0755 "$(command -v bun)" "$work/bun"
+          install -m 0644 "$PREVIOUS" "$work/previous.AppImage"
+          install -m 0644 "$CANDIDATE" "$work/candidate.AppImage"
+          cmp "$PREVIOUS" "$work/previous.AppImage"
+          cmp "$CANDIDATE" "$work/candidate.AppImage"
+          sudo useradd --user-group --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$account"
+          trap 'sudo userdel "$account"; sudo rm -rf -- "$work"' EXIT
+          sudo install -d -m 0700 -o "$account" "$work/home"
+          # Bun enumerates the module directory even for an explicit entry file.
+          sudo chgrp "$account" "$work"
+          chmod 0750 "$work"
+          cd "$work"
+          sudo -H -u "$account" env CI=true xvfb-run -a ./bun --no-env-file ./upgrade.mjs \
+            ./previous.AppImage ./candidate.AppImage "${{ matrix.arch }}"
+
   prepare:
+    if: inputs.platforms != 'linux-replay'
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
