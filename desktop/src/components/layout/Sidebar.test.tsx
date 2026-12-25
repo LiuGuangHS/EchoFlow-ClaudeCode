@@ -261,12 +261,12 @@ import {
 import type { SessionListItem } from '../../types/session'
 import type { PerSessionState } from '../../stores/chatStore'
 
-const PROJECT_ORDER_STORAGE_KEY = 'cc-haha-sidebar-project-order'
-const PROJECT_PINNED_STORAGE_KEY = 'cc-haha-sidebar-pinned-projects'
-const PROJECT_HIDDEN_STORAGE_KEY = 'cc-haha-sidebar-hidden-projects'
-const PROJECT_COLLAPSED_STORAGE_KEY = 'cc-haha-sidebar-collapsed-projects'
-const PROJECT_ORGANIZATION_STORAGE_KEY = 'cc-haha-sidebar-project-organization'
-const PROJECT_SORT_STORAGE_KEY = 'cc-haha-sidebar-project-sort'
+const PROJECT_ORDER_STORAGE_KEY = 'agentmates-sidebar-project-order'
+const PROJECT_PINNED_STORAGE_KEY = 'agentmates-sidebar-pinned-projects'
+const PROJECT_HIDDEN_STORAGE_KEY = 'agentmates-sidebar-hidden-projects'
+const PROJECT_COLLAPSED_STORAGE_KEY = 'agentmates-sidebar-collapsed-projects'
+const PROJECT_ORGANIZATION_STORAGE_KEY = 'agentmates-sidebar-project-organization'
+const PROJECT_SORT_STORAGE_KEY = 'agentmates-sidebar-project-sort'
 
 function makeSession(
   id: string,
@@ -883,7 +883,7 @@ describe('Sidebar', () => {
 
     const region = screen.getByTestId('sidebar-title-region')
 
-    expect(region).toHaveTextContent('EchoFlow Code')
+    expect(region).toHaveTextContent('EchoFlow AgentMates')
     expect(region).not.toHaveTextContent('Claude Code')
   })
 

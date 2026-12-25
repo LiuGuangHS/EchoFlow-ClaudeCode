@@ -31,7 +31,7 @@ const contract = `
     ? { endpoint, kind: 'session', userId, cookie: 'session=' + secret }
     : { endpoint, kind: 'bearer', userId, accessToken: secret }
   const selfPath = endpoint === 'main' ? '/api/user/self' : '/api/v1/auth/me'
-  const listPath = endpoint === 'main' ? '/api/token/?p=0&size=100' : '/api/v1/keys?page=1&page_size=100'
+  const listPath = endpoint === 'main' ? '/api/token/?page=1&page_size=100' : '/api/v1/keys?page=1&page_size=100'
   const calls = []
   let upstreamStatus = 200
   const nativeFetch = globalThis.fetch

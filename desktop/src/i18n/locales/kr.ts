@@ -5723,6 +5723,7 @@ export const kr: Record<TranslationKey, string> = {
   'mainStationExt.detailFailed': '커넥터 세부 정보를 불러올 수 없습니다.',
   'mainStationExt.authRequired': '이 콘텐츠를 볼 수 있으려면 먼저 메인 사이트 API 키를 연결하세요.',
   'mainStationExt.noConnectors': '일치하는 커넥터가 없습니다',
+  'mainStationExt.mcp': 'MCP',
   'mainStationExt.install': '설치',
   'mainStationExt.cancel': '취소',
   'mainStationExt.retry': '다시 시도',

@@ -5720,6 +5720,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   'mainStationExt.detailFailed': 'Could not load connector details.',
   'mainStationExt.authRequired': 'Connect a main station API key first to browse this content.',
   'mainStationExt.noConnectors': 'No matching connectors',
+  'mainStationExt.mcp': 'MCP',
   'mainStationExt.install': 'Install',
   'mainStationExt.cancel': 'Cancel',
   'mainStationExt.retry': 'Retry',

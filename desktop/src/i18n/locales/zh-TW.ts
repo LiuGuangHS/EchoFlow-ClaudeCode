@@ -5720,6 +5720,7 @@ export const zh: Record<TranslationKey, string> = {
   'mainStationExt.detailFailed': '無法讀取連接器詳情。',
   'mainStationExt.authRequired': '請先綁定主站 API 金鑰後再瀏覽此內容。',
   'mainStationExt.noConnectors': '沒有符合的連接器',
+  'mainStationExt.mcp': 'MCP',
   'mainStationExt.install': '安裝',
   'mainStationExt.cancel': '取消',
   'mainStationExt.retry': '重試',

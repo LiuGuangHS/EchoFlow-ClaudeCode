@@ -5721,6 +5721,7 @@ export const jp: Record<TranslationKey, string> = {
   'mainStationExt.detailFailed': 'コネクターの詳細を読み込めませんでした。',
   'mainStationExt.authRequired': 'このコンテンツを閲覧するには、先にメインサイトの API キーを連携してください。',
   'mainStationExt.noConnectors': '一致するコネクターがありません',
+  'mainStationExt.mcp': 'MCP',
   'mainStationExt.install': 'インストール',
   'mainStationExt.cancel': 'キャンセル',
   'mainStationExt.retry': '再試行',

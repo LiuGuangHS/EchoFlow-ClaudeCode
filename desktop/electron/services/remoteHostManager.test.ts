@@ -11,6 +11,19 @@ import { createServerPlan } from './sidecarManager'
 import { setStorageWritesFrozen } from './storageMaintenance'
 import type { RemoteConnection } from '../../src/lib/desktopHost/remoteHosts'
 
+// Both Bun and Vitest must settle health-check promises between clock ticks.
+async function advanceTime(milliseconds: number) {
+  if (typeof vi.advanceTimersByTimeAsync === 'function') {
+    await vi.advanceTimersByTimeAsync(milliseconds)
+    return
+  }
+  for (let remaining = milliseconds; remaining > 0; remaining -= 100) {
+    vi.advanceTimersByTime(Math.min(remaining, 100))
+    await new Promise<void>(resolve => queueMicrotask(resolve))
+  }
+}
+
+
 const roots: string[] = []
 const managers: RemoteHostManager[] = []
 const directory = () => {
@@ -291,7 +304,7 @@ describe('paired workspace lifecycle', () => {
     const id = f.store.pair(record('a'), native('a'))
     await f.select(id)
     await f.show()
-    await vi.advanceTimersByTimeAsync(500)
+    await advanceTime(500)
     expect(f.views[0]!.close).toHaveBeenCalledOnce()
     expect(f.manager.status()).toMatchObject({ activeId: id, error: 'expired' })
     expect(f.local).not.toHaveBeenCalled()
@@ -307,7 +320,7 @@ describe('paired workspace lifecycle', () => {
     const id = f.store.pair(record('a'), native('a'))
     await f.select(id)
     await f.show()
-    await vi.advanceTimersByTimeAsync(21_000)
+    await advanceTime(21_000)
     expect(probes).toBe(2)
     expect(f.manager.status()).toMatchObject({ activeId: id, error: 'expired' })
     expect(f.views[0]?.close).toHaveBeenCalledOnce()
@@ -367,10 +380,10 @@ describe('paired workspace lifecycle', () => {
     const pending = f.manager.request(await apply())
     const unused = await apply()
     allowed = false
-    await vi.advanceTimersByTimeAsync(20_000)
+    await advanceTime(20_000)
     expect(f.manager.status().hello?.capabilities.extensions).toBe(false)
     allowed = true
-    await vi.advanceTimersByTimeAsync(20_000)
+    await advanceTime(20_000)
     expect(f.manager.status().hello?.capabilities.extensions).toBe(true)
     approve(Response.json({ status: 'ready' }))
     const cancelled = await pending
@@ -407,7 +420,7 @@ describe('paired workspace lifecycle', () => {
     const login = f.manager.request({ ...f.target(), action: 'login', provider: 'claude' })
     const im = f.manager.request({ ...f.target(), action: 'im' })
     allowed = false
-    await vi.advanceTimersByTimeAsync(20_000)
+    await advanceTime(20_000)
     expect(loginSignal?.aborted).toBe(true)
     expect(imSignal?.aborted).toBe(true)
     expect((await login).cancelled).toBe(true)
