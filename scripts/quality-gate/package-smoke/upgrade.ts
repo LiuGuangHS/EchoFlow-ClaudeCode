@@ -110,7 +110,8 @@ function signalGroup(pid: number, signal: NodeJS.Signals | 0) {
 }
 
 async function stopGroup(pid: number) {
-  for (const signal of ['SIGTERM', 'SIGKILL'] as const) {
+  // Electron handles SIGINT as a clean quit and releases its profile locks.
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGKILL'] as const) {
     if (!signalGroup(pid, signal)) return
     for (let i = 0; i < 50; i++) {
       await Bun.sleep(100)
