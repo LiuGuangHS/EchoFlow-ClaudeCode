@@ -33,7 +33,7 @@ describe('Windows installer recovery prerequisites', () => {
       writeFileSync(path.join(assets, 'installer-storage-recovery-aarch64-pc-windows-msvc.exe'), 'stray')
       expect(run().status).toBe(1)
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   })
 
@@ -684,7 +684,7 @@ SectionEnd
       expect(run.status).toBe(0)
       expect(readFileSync(trace, 'utf8').trim().split(/\r?\n/)).toEqual(expected)
     } finally {
-      rmSync(root, { recursive: true, force: true })
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
     }
   }, 90_000)
 

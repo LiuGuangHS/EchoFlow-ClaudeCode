@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process'
-import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
-import { delimiter, dirname, isAbsolute, join } from 'node:path'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync } from 'node:fs'
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path'
 
 const SAFE_INHERITED_ENV_NAMES = new Set([
   'CI',
@@ -10,6 +10,7 @@ const SAFE_INHERITED_ENV_NAMES = new Set([
   'LANG',
   'LC_ALL',
   'LC_CTYPE',
+  'MISE_DATA_DIR',
   'NUMBER_OF_PROCESSORS',
   'OS',
   'PATH',
@@ -49,6 +50,25 @@ export function createOfflineTestEnvironment(
 
 const disableToolInstallation = { MISE_AUTO_INSTALL: '0', MISE_NOT_FOUND_AUTO_INSTALL: '0', MISE_OFFLINE: '1' }
 
+export function resolveMiseDataDir(executable: string): string | undefined {
+  try {
+    const binDirectory = dirname(realpathSync(executable))
+    const versionDirectory = dirname(binDirectory)
+    const toolDirectory = dirname(versionDirectory)
+    const installsDirectory = dirname(toolDirectory)
+    if (
+      basename(binDirectory) !== 'bin' ||
+      basename(toolDirectory) !== 'bun' ||
+      basename(installsDirectory) !== 'installs'
+    ) {
+      return undefined
+    }
+    return dirname(installsDirectory)
+  } catch {
+    return undefined
+  }
+}
+
 /** Resolve the installed binary before switching HOME, where a shim would lose its toolchain. */
 export function resolveTestNodeExecutable(): string {
   // A piped console write can be lost on process exit under process isolation.
@@ -78,9 +98,11 @@ export function createSandboxedTestEnvironment(
   const runtimePath: Record<string, string> = process.versions.bun && overrides.PATH === undefined
     ? { PATH: [dirname(process.execPath), source.PATH].filter(Boolean).join(delimiter) }
     : {}
+  const runtimeMiseDataDir = process.versions.bun ? resolveMiseDataDir(process.execPath) : undefined
   return createOfflineTestEnvironment({
     ...disableToolInstallation,
     ...runtimePath,
+    ...(runtimeMiseDataDir ? { MISE_DATA_DIR: runtimeMiseDataDir } : {}),
     HOME: sandboxHome,
     USERPROFILE: sandboxHome,
     APPDATA: configHome,

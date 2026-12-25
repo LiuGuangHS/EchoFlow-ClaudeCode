@@ -1,13 +1,36 @@
 import assert from 'node:assert/strict'
-import { execFile } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { promisify } from 'node:util'
+import { pathToFileURL } from 'node:url'
 import { docPages } from './docNavigation.js'
 
-const run = promisify(execFile)
+function run(file, args, options) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, {
+      ...options,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let stdout = ''
+    let stderr = ''
+    child.stdout.setEncoding('utf8')
+    child.stderr.setEncoding('utf8')
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.once('error', reject)
+    child.once('close', (code, signal) => {
+      if (code === 0) {
+        resolve({ stdout, stderr })
+        return
+      }
+      const error = new Error(`check-docs exited with ${signal ?? `code ${code}`}`)
+      Object.assign(error, { code: code ?? 1, signal, stdout, stderr })
+      reject(error)
+    })
+  })
+}
 
 test('the docs CLI checks all README links and screenshot locales', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'check-docs-'))
@@ -63,7 +86,18 @@ test('the docs CLI checks all README links and screenshot locales', async (t) =>
 \`\`\`
 `
   for (const [name, locale] of readmes) await write(name, content(locale))
-  const check = () => run(process.execPath, [path.join(root, 'site/scripts/check-docs.mjs')], { cwd: root })
+  const entrypoint = pathToFileURL(path.join(root, 'site/scripts/check-docs.mjs')).href
+  const check = () => run(process.execPath, [
+    '--input-type=module',
+    '--eval',
+    [
+      "import { writeSync } from 'node:fs'",
+      "const write = (fd, values) => writeSync(fd, values.map(String).join(' ') + '\\n')",
+      'console.log = (...values) => write(1, values)',
+      'console.error = (...values) => write(2, values)',
+      `await import(${JSON.stringify(entrypoint)})`,
+    ].join(';'),
+  ], { cwd: root })
 
   await t.test('accepts valid bilingual README references', async () => {
     assert.match((await check()).stdout, /Documentation check passed/)
