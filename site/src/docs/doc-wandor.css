@@ -204,7 +204,7 @@
   color: var(--text);
   max-width: 72ch;
   min-width: 0;
-  font-size: 16px;
+  font-size: var(--fs-lg);
   line-height: 1.85;
 }
 .docs-site .doc-load-error {
@@ -220,7 +220,7 @@
 }
 .docs-site .doc-load-error p { margin: 0; color: var(--text-2); }
 .docs-site .prose h1 {
-  margin-bottom: 17px;
+  margin: 0 0 17px;
   color: var(--text);
   font: 500 clamp(34px, 3vw, 46px)/1.22 var(--font-sans);
   letter-spacing: -.04em;
@@ -230,11 +230,11 @@
   padding-bottom: 32px;
   border-bottom: 1px solid var(--border);
   color: var(--text-2);
-  font-size: 16px;
+  font-size: inherit;
   line-height: 1.8;
 }
 .docs-site .prose h2 {
-  margin-top: 55px;
+  margin: 55px 0 var(--sp-4);
   padding-top: 25px;
   border-top: 1px solid var(--border);
   color: var(--text);
@@ -242,7 +242,19 @@
   letter-spacing: -.04em;
 }
 .docs-site .prose h1 + p + h2 { margin-top: 46px; padding-top: 0; border-top: 0; }
-.docs-site .prose h3 { color: var(--text); font-size: 21px; font-weight: 500; }
+.docs-site .prose h3 {
+  margin: 37px 0 var(--sp-3);
+  color: var(--text);
+  font: 500 21px/1.35 var(--font-sans);
+}
+.docs-site .prose h4 {
+  margin: var(--sp-8) 0 var(--sp-2);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: 17px;
+  font-weight: 550;
+}
+.docs-site .prose > :first-child { margin-top: 0; }
 .docs-site .prose :is(p, li) { color: var(--text-2); }
 .docs-site .prose strong { color: var(--text); }
 .docs-site .prose a { color: var(--brand); text-decoration-color: var(--brand-border); }
@@ -499,9 +511,8 @@
   .docs-site .doc-layout { padding: 16px 13px 58px; }
   .docs-site .doc-main { padding: 19px 19px 35px; border-radius: 23px; }
   .docs-site .doc-breadcrumb { margin-bottom: 15px; }
-  .docs-site .prose { font-size: 15px; }
+  .docs-site .prose { font-size: var(--fs-md); }
   .docs-site .prose h1 { font-size: clamp(24px, 7.6vw, 33px); text-wrap: balance; }
-  .docs-site .prose h1 + p { font-size: 15px; }
   .docs-site .prose h2 { margin-top: 44px; font-size: 24px; }
   .docs-site .prose h3 { font-size: 19px; }
   .docs-site .prose img { border-radius: 10px; }

@@ -94,48 +94,6 @@
 
 /* ── Markdown 正文 ──────────────────────────────────────────── */
 
-.prose {
-  color: var(--text);
-  font-size: var(--fs-lg);
-  line-height: 1.78;
-}
-
-.prose > *:first-child {
-  margin-top: 0;
-}
-
-.prose h1 {
-  margin: 0 0 var(--sp-4);
-  font-size: var(--fs-5xl);
-  font-weight: 700;
-  letter-spacing: -0.015em;
-}
-
-.prose h2 {
-  margin: var(--sp-16) 0 var(--sp-4);
-  padding-top: var(--sp-6);
-  border-top: 1px solid var(--border);
-  font-size: var(--fs-3xl);
-}
-
-.prose h3 {
-  margin: var(--sp-10) 0 var(--sp-3);
-  font-size: var(--fs-2xl);
-}
-
-.prose h4 {
-  margin: var(--sp-8) 0 var(--sp-2);
-  font-family: var(--font-sans);
-  font-size: var(--fs-lg);
-  font-weight: 600;
-}
-
-.prose h1 + p {
-  color: var(--text-2);
-  font-size: var(--fs-xl);
-  line-height: 1.7;
-}
-
 .prose p,
 .prose ul,
 .prose ol,
@@ -601,23 +559,6 @@
 
   .doc-layout > .doc-nav { display: none; }
 
-  .prose {
-    font-size: var(--fs-md);
-  }
-
-  .prose h1 {
-    font-size: var(--fs-4xl);
-  }
-
-  .prose h2 {
-    margin-top: var(--sp-12);
-    font-size: var(--fs-2xl);
-  }
-
-  .prose h3 {
-    font-size: var(--fs-xl);
-  }
-
   .doc-pager {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -680,35 +621,6 @@
   font-size: 12px;
   font-weight: 650;
 }
-.prose {
-  color: var(--text);
-  font-size: 16px;
-  line-height: 1.83;
-}
-.prose h1 {
-  margin-bottom: 18px;
-  font: 500 clamp(35px, 3.4vw, 49px)/1.22 var(--font-sans);
-  letter-spacing: -.06em;
-}
-.prose h1 + p {
-  margin-top: 0;
-  padding-bottom: 30px;
-  border-bottom: 1px solid var(--border-strong);
-  color: var(--text-2);
-  font-size: 18px;
-  line-height: 1.7;
-}
-.prose h2 {
-  margin-top: 64px;
-  padding: 22px 0 0;
-  border-top: 1px solid var(--border-strong);
-  font: 500 29px/1.25 var(--font-sans);
-  letter-spacing: -.04em;
-}
-.prose h3 { margin-top: 37px; font: 500 21px/1.35 var(--font-sans); }
-.prose h4 { font-size: 17px; font-weight: 550; }
-.prose p, .prose li { color: var(--text-2); }
-.prose strong, .prose h1, .prose h2, .prose h3, .prose h4 { color: var(--text); }
 .prose a { color: var(--brand); text-decoration-color: var(--brand-border); }
 .prose blockquote {
   padding: 14px 21px;
@@ -757,11 +669,6 @@
 }
 @media (max-width: 620px) {
   .doc-breadcrumb { margin: 22px 0; }
-  .prose { font-size: 15px; line-height: 1.8; }
-  .prose h1 { font-size: 36px; }
-  .prose h1 + p { font-size: 16px; }
-  .prose h2 { font-size: 25px; margin-top: 50px; }
-  .prose h3 { font-size: 20px; }
   .prose img { margin-block: 23px; }
   .doc-pager { margin-top: 60px; }
 }
@@ -779,9 +686,6 @@
 .doc-nav__link[aria-current='page']::before { width: 4px; height: 4px; top: 16px; left: 7px; border-radius: 50%; }
 .doc-main { padding-top: 43px; width: 100%; }
 .doc-breadcrumb { margin: 25px 0 28px; font-size: 11px; font-weight: 400; }
-.prose { font-size: 15px; line-height: 1.95; }
-.prose h1 + p { font-size: 17px; line-height: 1.9; border-bottom-color: var(--border); }
-.prose h2 { font-size: 27px; }
 .prose blockquote { border-color: var(--brand-border); border-radius: 0 12px 12px 0; }
 .prose pre { padding: 54px 20px 20px; border-radius: 13px; font-size: 12px; }
 .prose pre[data-language]:not([data-language='text'])::after { top: 14px; left: 20px; right: auto; font-size: 10px; }
@@ -821,11 +725,6 @@
 @media (max-width: 620px) {
   .doc-layout { padding-inline: 23px; padding-bottom: 65px; }
   .doc-breadcrumb { margin-block: 22px; }
-  .prose { font-size: 14px; line-height: 1.9; }
-  .prose h1 { font-size: 35px; }
-  .prose h1 + p { font-size: 15px; }
-  .prose h2 { font-size: 24px; margin-top: 43px; }
-  .prose h3 { font-size: 19px; }
   .prose pre { margin-inline: -4px; padding-inline: 15px; font-size: 11px; }
   .prose pre[data-language]:not([data-language='text'])::after { left: 15px; }
   .prose img { padding: 3px; border-radius: 8px; }
