@@ -8,6 +8,7 @@ vi.mock('@/pages/Connectors', () => ({ Connectors: ({ mode, embedded, externalQu
 vi.mock('@/pages/InstalledSkills', () => ({ InstalledSkills: () => <div data-testid="installed-skills" /> }))
 vi.mock('@/components/plugins/MarketplaceBrowser', () => ({ MarketplaceBrowser: () => <div data-testid="legacy-marketplace" /> }))
 vi.mock('@/pages/Market', () => ({ Market: ({ featured }: { featured: React.ReactNode }) => <div data-testid="existing-skill-market">{featured}</div> }))
+vi.mock('@/components/expertMarket/ExpertMarket', () => ({ ExpertMarket: () => <div data-testid="expert-market" /> }))
 it('defaults to plugins and shows only the skill market on the skills tab', () => {
   render(<ExtensionMarket />)
   expect(screen.getByRole('heading', { name: 'sidebar.extensions' })).toBeInTheDocument()
@@ -68,5 +69,16 @@ it('opens at the section and connector the composer menu asked for, once', () =>
   expect(useUIStore.getState().pendingMarketTarget).toBeNull()
 
   act(() => useUIStore.getState().setPendingMarketTarget({ section: 'skills' }))
+  expect(screen.getByTestId('existing-skill-market')).toBeInTheDocument()
+})
+
+it('switches to the experts market tab without the installed management button', () => {
+  render(<ExtensionMarket />)
+  expect(screen.getByTestId('catalog-plugins')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('radio', { name: 'expertMarket.tabLabel' }))
+  expect(screen.getByTestId('expert-market')).toBeInTheDocument()
+  expect(screen.queryByTestId('catalog-plugins')).not.toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'expertMarket.tabLabel' })).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole('radio', { name: 'extensions.skills' }))
   expect(screen.getByTestId('existing-skill-market')).toBeInTheDocument()
 })

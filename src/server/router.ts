@@ -22,6 +22,7 @@ import { handleProvidersApi } from './api/providers.js'
 import { handlePluginsApi } from './api/plugins.js'
 import { handleSkillsApi } from './api/skills.js'
 import { handleMarketApi } from './api/market.js'
+import { handleExpertMarketApi } from './api/expertMarket.js'
 import { handleComputerUseApi } from './api/computer-use.js'
 import { handleEchoFlowOAuthApi } from './api/echoflow-oauth.js'
 import { handleEchoFlowOpenAIOAuthApi } from './api/echoflow-openai-oauth.js'
@@ -219,6 +220,9 @@ async function routeApiRequest(req: Request, url: URL, context: ApiRequestContex
 
     case 'market':
       return handleMarketApi(req, url, segments)
+
+    case 'expert-market':
+      return handleExpertMarketApi(req, url, segments, context)
 
     case 'mcp':
       return handleMcpApi(req, url, segments)
