@@ -81,7 +81,7 @@ describe('legacy WebView shell parity', () => {
   test('app identity, deep link scheme and version stay aligned with the single mobile app', () => {
     expect(app.name).toBe('EchoFlow AgentMates')
     expect(app.scheme).toBe('codemobile')
-    expect(app.android.package).toBe('com.echoflow.code.mobile')
+    expect(app.android.package).toBe('com.echoflow.agentmates.mobile')
     expect(app.ios.bundleIdentifier).toBe(app.android.package)
     expect(app.icon).toBe('./assets/icon.png')
     expect(app.ios.icon).toBe('./assets/icon-ios.png')

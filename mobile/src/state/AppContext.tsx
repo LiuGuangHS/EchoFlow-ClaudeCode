@@ -265,7 +265,7 @@ export function useConnection(id?: string) {
       try {
         const credential = await credentialOf(host.id)
         if (!current()) return
-        resolved = credential !== null
+        resolved = true
         setRestored({
           host,
           credential,

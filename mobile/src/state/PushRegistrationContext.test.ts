@@ -1,11 +1,12 @@
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test } from 'bun:test'
+import { test as bunTest } from 'bun:test'
+
+const test = bunTest.serial
 
 function runCase(body: string) {
-  const directory = mkdtempSync(join(tmpdir(), 'mobile-push-recovery-'))
+  const directory = mkdtempSync(join(import.meta.dir, '../../.tmp-mobile-push-recovery-'))
   const script = `
     import { mock } from 'bun:test'
     import assert from 'node:assert/strict'
@@ -111,7 +112,11 @@ function runCase(body: string) {
   try {
     const path = join(directory, 'recovery.ts')
     writeFileSync(path, script)
-    execFileSync(process.execPath, [path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] })
+    execFileSync(process.execPath, ['--no-env-file', path], {
+      cwd: join(import.meta.dir, '../..'),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

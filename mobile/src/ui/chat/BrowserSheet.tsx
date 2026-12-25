@@ -81,7 +81,7 @@ function BrowserScreen({ client, tab, replay, endedLive, onReplay, onRefresh, on
     !!current.image && loaded?.image === current.image
   const url = navigationUrl(draft)
   useEffect(() => {
-    setDraft('')
+    queueMicrotask(() => setDraft(''))
   }, [live, paused, view.canControl, current?.revision, current?.documentId])
   function enter(navigate: boolean) {
     if (!ready || !current || !draft || (navigate && !url)) return

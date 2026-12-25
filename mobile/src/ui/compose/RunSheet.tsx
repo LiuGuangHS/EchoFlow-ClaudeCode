@@ -116,7 +116,10 @@ export function AntigravitySheet({ visible, onClose, view, model, mode, workDir,
 }) {
   const config = view.configuration
   const reason = blocked || (!view.canConfigure ? '请在电脑上更改' : undefined)
-  const selection = useMemo(() => Symbol(), [view, visible, reason, mode, workDir])
+  const selection = useMemo(
+    () => Symbol(`${visible}:${reason ?? ''}:${mode ?? ''}:${workDir ?? ''}:${view.configuration ? 'configured' : 'unconfigured'}:${view.canConfigure}`),
+    [visible, reason, mode, workDir, view.configuration, view.canConfigure]
+  )
   const current = useRef<symbol | undefined>(undefined)
   useEffect(() => {
     if (visible && !reason) current.current = selection

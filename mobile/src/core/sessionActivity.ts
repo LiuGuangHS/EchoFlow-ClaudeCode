@@ -93,7 +93,6 @@ export function useSessionActivity({
           })
         : null,
     // 换电脑或换会话就换一个新的仓库，旧请求随之取消。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [client, sessionId, host.id]
   )
   useEffect(() => {

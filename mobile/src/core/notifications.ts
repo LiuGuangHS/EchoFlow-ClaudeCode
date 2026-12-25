@@ -1,7 +1,7 @@
 import type { MobileActivity } from './dashboard'
 import type { Preferences } from '../state/preferences'
 import { isQuietTime } from '../state/preferences'
-import { CURRENT_PUSH_CATEGORIES, LEGACY_PUSH_CATEGORY_ALIASES } from '../../../src/shared/brandCompatibility'
+import { LEGACY_PUSH_CATEGORY_ALIASES } from '../../../src/shared/brandCompatibility'
 
 const SIMPLE_TOOLS = new Set(['AskUserQuestion', 'ExitPlanMode', 'ComputerUse'])
 const FILE_EDIT_TOOLS = new Set(['Edit', 'MultiEdit', 'NotebookEdit'])

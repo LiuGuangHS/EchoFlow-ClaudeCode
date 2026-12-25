@@ -530,7 +530,7 @@ function ChatSession({
   useEffect(() => {
     if (!queue.some(item => item.target !== target)) return
     restoreQueue({ queue, draft, attachments, team, references })
-    setNotice('会话运行环境已变化，排队消息已退回输入框。')
+    queueMicrotask(() => setNotice('会话运行环境已变化，排队消息已退回输入框。'))
   }, [target, queue, draft, attachments, team, references, restoreQueue])
   useFocusEffect(
     useCallback(() => {
