@@ -1,0 +1,173 @@
+import { afterEach, beforeEach, expect, spyOn, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import fs from 'node:fs/promises'
+import * as os from 'node:os'
+import { join } from 'node:path'
+import { migrateLocalIndexDatabase } from '../server/services/localIndex/migrations'
+import { migrateSearchContentDatabase } from '../server/services/localIndex/searchContentMigrations'
+import { LEGACY_INTERNAL_DIRNAMES, LEGACY_SESSION_PARTITIONS } from '../shared/brandCompatibility'
+import { PRODUCT_IDENTITY } from '../utils/productIdentity.generated'
+import { buildEchoFlowOwnershipMarker, resolveStorageBinding } from '../utils/echoFlowConfigRoot'
+import { completeStorageMigration, executeStorageMigration, prepareStorageMigration } from './storageMigration'
+import { validateStorageSQLite } from './storageMigrationValidation'
+import { discoverHeadlessStorageSources } from './storageStartup'
+
+let home: string
+let restoreHome: { mockRestore(): void }
+const hooks = { platform: 'linux' as const, assertQuiescent: async () => {}, validateSQLite: validateStorageSQLite }
+const settings = '{"foreign":{"unknown":true}}\n'
+
+beforeEach(async () => {
+  home = await fs.realpath(await fs.mkdtemp(join(os.tmpdir(), 'published-storage-')))
+  restoreHome = spyOn(os, 'homedir').mockReturnValue(home)
+})
+
+afterEach(async () => {
+  restoreHome.mockRestore()
+  await fs.rm(home, { recursive: true, force: true })
+})
+
+async function fixture(parent = '.claude', name: string = LEGACY_INTERNAL_DIRNAMES[0]) {
+  const shared = join(home, parent)
+  const directory = join(shared, name)
+  const db = join(directory, 'db')
+  await fs.mkdir(db, { recursive: true })
+  await fs.mkdir(join(directory, 'diagnostics'))
+  await fs.writeFile(join(directory, 'diagnostics', 'electron-host.log'), '[local-index] opened\n')
+  await fs.writeFile(join(shared, 'settings.json'), settings)
+  const index = join(db, 'index-v1.sqlite')
+  const search = join(db, 'search-index-v1.sqlite')
+  const local = new Database(index)
+  try {
+    // The published 0.7.7 database ends at migration 8.
+    migrateLocalIndexDatabase({
+      prepare: sql => local.prepare(sql),
+      transaction: operation => local.transaction(operation),
+      exec(sql) {
+        if (local.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version < 8) local.exec(sql)
+      },
+    })
+    local.exec("INSERT INTO schema_meta VALUES ('unknown-key', 'preserved')")
+  } finally { local.close() }
+  const content = new Database(search)
+  try { migrateSearchContentDatabase(content) } finally { content.close() }
+  const binding = resolveStorageBinding({ env: {}, roots: [join(home, 'current')] })
+  const sources = [{ directory, markerRoot: shared, destination: 'echoflow-code', ownership: 'legacy-internal' as const }]
+  return { shared, directory, index, search, binding, sources, hooks }
+}
+
+test.each(['absent', 'present'])('0.7.7 nested indexes prove the published subtree with device store %s', async savedDevices => {
+  const f = await fixture()
+  const sources = await discoverHeadlessStorageSources(f.binding)
+  expect(sources).toEqual(f.sources)
+  const files = ['db/index-v1.sqlite', 'db/search-index-v1.sqlite', 'diagnostics/electron-host.log']
+  if (savedDevices === 'present') {
+    files.push('public-access-devices.json')
+    await fs.writeFile(join(f.directory, 'public-access-devices.json'), '{"version":1,"devices":[],"extra":true}')
+  }
+  const originals = await Promise.all(files.map(file => fs.readFile(join(f.directory, file))))
+  expect((await prepareStorageMigration({ binding: f.binding, sources })).files).toBe(files.length)
+  expect(await fs.exists(f.binding.root)).toBe(false)
+  const result = await executeStorageMigration({ binding: f.binding, sources, hooks })
+  expect(result.state, result.issues.join('\n')).toBe('validation-required')
+  expect((await completeStorageMigration(f.binding, result.id!, hooks)).state).toBe('ready')
+  for (const [i, file] of files.entries()) {
+    expect(await fs.readFile(join(f.binding.internalDir, file))).toEqual(originals[i])
+  }
+  expect(await fs.readdir(f.shared)).toEqual(['settings.json'])
+  expect(await fs.readFile(join(f.shared, 'settings.json'), 'utf8')).toBe(settings)
+})
+
+test.skipIf(process.platform !== 'linux')('0.7.7 Linux splits Chromium and product data between the two XDG directories', async () => {
+  const oldConfig = process.env.XDG_CONFIG_HOME
+  const oldData = process.env.XDG_DATA_HOME
+  process.env.XDG_CONFIG_HOME = join(home, 'config')
+  process.env.XDG_DATA_HOME = join(home, 'data')
+  try {
+    const binding = resolveStorageBinding({ env: { XDG_DATA_HOME: process.env.XDG_DATA_HOME } })
+    const profile = join(process.env.XDG_CONFIG_HOME, PRODUCT_IDENTITY.storageName)
+    const marker = join(binding.root, 'app.json')
+    const previous = { owner: PRODUCT_IDENTITY.storageName, appId: 'com.echoflow.code.desktop', schemaVersion: 1, extra: 77 }
+    await fs.mkdir(binding.root, { recursive: true })
+    await fs.writeFile(marker, JSON.stringify(previous))
+    await fs.mkdir(profile, { recursive: true })
+    await fs.writeFile(join(profile, 'Preferences'), '{}')
+    const sources = await discoverHeadlessStorageSources(binding)
+    expect(sources).toEqual([{ directory: profile, markerRoot: profile }])
+    const plan = { binding, sources }
+    await expect(prepareStorageMigration(plan)).rejects.toThrow('ownership')
+    for (const name of [LEGACY_SESSION_PARTITIONS.workspaceBrowser.slice(8), 'echoflow-site-login', 'echoflow-dedicated-login']) {
+      await fs.mkdir(join(profile, 'Partitions', name), { recursive: true })
+    }
+    await fs.writeFile(join(profile, 'app.json'), JSON.stringify({ ...previous, schemaVersion: 2 }))
+    await expect(prepareStorageMigration(plan)).rejects.toThrow('ownership')
+    await fs.unlink(join(profile, 'app.json'))
+    expect((await prepareStorageMigration(plan)).files).toBe(1)
+    expect(await fs.readFile(marker, 'utf8')).toBe(JSON.stringify(previous))
+    const result = await executeStorageMigration({ ...plan, hooks })
+    expect(result.state, result.issues.join('\n')).toBe('validation-required')
+    const completed = await completeStorageMigration(binding, result.id!, hooks, async () => {})
+    expect(completed.state, completed.issues.join('\n')).toBe('ready')
+    expect(JSON.parse(await fs.readFile(marker, 'utf8'))).toEqual({ ...buildEchoFlowOwnershipMarker(), extra: 77 })
+    expect(await fs.readFile(join(binding.root, 'Preferences'), 'utf8')).toBe('{}')
+    expect(await discoverHeadlessStorageSources(binding)).toEqual([])
+  } finally {
+    if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME
+    else process.env.XDG_CONFIG_HOME = oldConfig
+    if (oldData === undefined) delete process.env.XDG_DATA_HOME
+    else process.env.XDG_DATA_HOME = oldData
+  }
+})
+
+test('rejects a replaced search index between collection and private inspection', async () => {
+  const f = await fixture()
+  const original = await fs.readFile(f.search)
+  const copyFile = fs.copyFile
+  const replace = spyOn(fs, 'copyFile').mockImplementation(async (source, target, flags) => {
+    await copyFile(source, target, flags)
+    if (source === f.index) {
+      await fs.rename(f.search, join(home, 'retained.sqlite'))
+      await fs.writeFile(f.search, original)
+    }
+  })
+  try {
+    await expect(prepareStorageMigration(f)).rejects.toThrow('Legacy database changed during ownership inspection')
+  } finally { replace.mockRestore() }
+  expect(await fs.readFile(f.search)).toEqual(original)
+  expect(await fs.exists(f.binding.root)).toBe(false)
+})
+
+for (const kind of ['wrong-parent', 'wrong-name', 'omitted-sibling', 'flat', 'foreign', 'older', 'future', 'foreign-search',
+  'future-search', 'future-devices', 'extra-file', 'extra-directory', 'missing-log', 'linked-db'] as const) {
+  test(`rejects ${kind} evidence without claiming any shared data`, async () => {
+    const f = await fixture(kind === 'wrong-parent' ? 'other' : '.claude', kind === 'wrong-name' ? 'echoflow-code' : undefined)
+    const db = join(f.directory, 'db')
+    if (kind === 'omitted-sibling') await fs.mkdir(join(f.shared, 'echoflow-code'))
+    if (kind === 'flat') await fs.rename(f.index, join(f.directory, 'index-v1.sqlite'))
+    if (kind === 'extra-file') await fs.writeFile(join(db, 'unknown.json'), settings)
+    if (kind === 'future-devices') await fs.writeFile(join(f.directory, 'public-access-devices.json'), '{"version":2,"devices":[]}')
+    if (kind === 'extra-directory') await fs.mkdir(join(f.directory, 'foreign'))
+    if (kind === 'missing-log') await fs.unlink(join(f.directory, 'diagnostics/electron-host.log'))
+    if (kind === 'linked-db') {
+      const outside = join(home, 'outside')
+      await fs.rename(db, outside)
+      await fs.symlink(outside, db, 'junction')
+    }
+    const changes: Partial<Record<typeof kind, string>> = {
+      foreign: 'DROP TABLE sessions', older: 'PRAGMA user_version = 7', future: 'PRAGMA user_version = 9',
+      'foreign-search': 'DROP TRIGGER search_documents_after_delete', 'future-search': 'PRAGMA user_version = 2',
+    }
+    const sql = changes[kind]
+    if (sql) {
+      const database = new Database(kind.endsWith('-search') ? f.search : f.index)
+      try { database.exec(sql) } finally { database.close() }
+    }
+    const original = await fs.readFile(f.search)
+    await expect(prepareStorageMigration(f)).rejects.toThrow()
+    expect((await executeStorageMigration(f)).state).toBe('blocked')
+    expect(await fs.readFile(f.search)).toEqual(original)
+    expect(await fs.readFile(join(f.shared, 'settings.json'), 'utf8')).toBe(settings)
+    expect(await fs.exists(join(f.shared, 'app.json'))).toBe(false)
+    expect(await fs.exists(join(f.binding.internalDir, 'db'))).toBe(false)
+  })
+}
