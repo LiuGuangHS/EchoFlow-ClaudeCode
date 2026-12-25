@@ -5704,7 +5704,7 @@ Row 9, all 8 cells: continuing from straight down, turning left through lower-le
   "expertMarket.uninstallConfirmBody": "Market-managed agent files and unreferenced skills installed for this expert will be removed.",
   "expertMarket.cancel": "Cancel",
   "expertMarket.overwritePrompt": "This expert is already installed. Overwrite the market-managed files?",
-  "expertMarket.confirmOverwrite": "Overwrite"
+  "expertMarket.confirmOverwrite": "Overwrite",
   'mainStationExt.tabConnectors': 'Connectors',
   'mainStationExt.tabScenes': 'Scenes & cases',
   'mainStationExt.connectorsSubtitle': 'Connect external tools to EchoFlow over MCP. Installs to your user-level MCP configuration on this computer.',

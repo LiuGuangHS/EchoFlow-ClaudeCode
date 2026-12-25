@@ -31,7 +31,6 @@ export function ExtensionMarket() {
     setFocusConnectorId(pendingTarget.connectorId)
     useUIStore.getState().setPendingMarketTarget(null)
   }, [pendingTarget])
-  const extraSection = section === 'connectors' || section === 'scenes'
   const managedSection = section === 'plugins' || section === 'skills'
   const myLabel = t(section === 'plugins' ? 'extensions.myPlugins' : section === 'skills' ? 'extensions.mySkills' : 'expertMarket.tabLabel')
   const description = section === 'plugins'
