@@ -126,7 +126,7 @@ test('update metadata function proxies only allowed channel yml files', async ()
   })
   assert.equal(ok.status, 200)
   assert.match(ok.headers.get('content-type'), /text\/yaml/)
-  assert.equal(requested[0], 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/tags/v0.8.0/download/latest-mac.yml')
+  assert.equal(requested[0], 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/download/v0.8.0/latest-mac.yml')
 
   const head = await onRequest({
     request: new Request('https://code.echoflow.cn/update-metadata?file=latest.yml', { method: 'HEAD' }),
@@ -135,7 +135,7 @@ test('update metadata function proxies only allowed channel yml files', async ()
   })
   assert.equal(head.status, 200)
   assert.equal(await head.text(), '')
-  assert.equal(requested[1], 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/tags/v0.8.0/download/latest.yml')
+  assert.equal(requested[1], 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/download/v0.8.0/latest.yml')
 
   const preview = await onRequest({
     request: new Request('https://code.echoflow.cn/update-metadata?file=latest-linux.yml'),
