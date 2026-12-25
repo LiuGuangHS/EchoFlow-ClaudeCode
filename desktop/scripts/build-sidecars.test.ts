@@ -8,7 +8,7 @@ import path, { join as joinPath } from 'node:path'
 import { promisify } from 'node:util'
 
 import { describe, expect, it, vi } from 'vitest'
-import { buildEchoFlowOwnershipMarker } from '../../src/utils/echoFlowConfigRoot'
+import { buildEchoFlowOwnershipMarker, getDefaultEchoFlowConfigDir } from '../../src/utils/echoFlowConfigRoot'
 import { createSandboxedTestEnvironment } from '../../scripts/pr/test-environment'
 import {
   ADAPTER_FLAGS,
@@ -596,7 +596,11 @@ it.skipIf(!compiledSidecarSmokeEnabled || process.platform !== 'win32')('emits a
   const fixture = await mkdtemp(joinPath(tmpdir(), 'echoflow-compiled-recovery-smoke-'))
   try {
     const env = createSandboxedTestEnvironment(joinPath(fixture, 'profile'))
-    const root = joinPath(env.LOCALAPPDATA, 'EchoFlow Code')
+    const root = getDefaultEchoFlowConfigDir({
+      env,
+      platform: 'win32',
+      homeDir: joinPath(fixture, 'profile'),
+    })
     const { stdout, stderr } = await promisify(execFile)(bridge, [
       '--profile', root, '--install-dir', joinPath(fixture, 'old install'),
     ], { env, windowsHide: true, timeout: 20_000 })
