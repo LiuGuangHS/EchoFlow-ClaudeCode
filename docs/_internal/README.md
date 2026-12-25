@@ -21,6 +21,7 @@
 | [连接器实现与接入证据](connectors-evidence.md) | 连接器说明、固定来源与供应商研究；保留历史数量差异和未联调状态 |
 | [上游学习与后续功能台账](upstream-learning-ledger.md) | 原上游、原生上游与同类项目的固定来源、版本锚点和待验证功能清单 |
 | [未实现功能清单](unimplemented-features-backlog.md) | 按当前 main 复核的未实现或尚未闭环的产品功能 |
+| [未实现功能分析与任务清单](backlog-implementation-plan.md) | 基于 origin/main 独立复核的优先级、证据、任务拆分与验证矩阵（规划稿） |
 
 ## 归档
 
