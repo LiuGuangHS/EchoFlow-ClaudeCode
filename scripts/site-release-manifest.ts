@@ -52,6 +52,9 @@ type DownloadManifest = {
   summary?: string
 }
 
+export const PRIMARY_RELEASE_REPOSITORY = 'LiuGuangHS/EchoFlow-AgentMates'
+export const PRIMARY_RELEASE_ASSET_PREFIX = 'EchoFlow-AgentMates-'
+
 // latest.yml 是 Windows 更新通道的硬依赖，缺了就该红；其余平台 yml 尽量镜像，
 // 老发布缺哪份就少哪份，客户端会按兜底链回退 GitHub。
 const REQUIRED_CHANNEL_FILES = ['latest.yml']
@@ -134,6 +137,9 @@ function buildDownloadManifest(release: SiteReleaseInfo): DownloadManifest {
 
   for (const asset of release.assets) {
     if (!isInstallerName(asset.name)) continue
+    if (!asset.name.startsWith(PRIMARY_RELEASE_ASSET_PREFIX)) {
+      throw new Error(`Installer asset is not branded for ${PRIMARY_RELEASE_REPOSITORY}: ${asset.name}`)
+    }
     const mapped = installerKey(asset.name)
     if (!mapped) {
       // 宁可红也不静默漏：新平台/新架构的安装包必须先补映射再发版。
@@ -216,6 +222,9 @@ function runGh(args: string[], token: string | null): Uint8Array {
 export async function generateSiteReleaseManifest(
   options: GenerateSiteReleaseManifestOptions,
 ): Promise<GenerateSiteReleaseManifestResult> {
+  if (options.repo !== PRIMARY_RELEASE_REPOSITORY) {
+    throw new Error(`Site release manifest must read ${PRIMARY_RELEASE_REPOSITORY}, not ${options.repo}`)
+  }
   const token = options.githubToken ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN ?? null
   const api = options.api ?? createGhApi(options.repo, token)
   const release = await api.fetchRelease(normalizeReleaseRef(options.release))

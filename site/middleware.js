@@ -2,7 +2,21 @@ export const config = { matcher: ['/', '/((?!_edgeone|assets|images|favicon).*)'
 
 const primaryOrigin = 'https://agentmates.echoflow.cn'
 const callbackOrigin = 'https://code.echoflow.cn'
+const releaseDownloadBase = 'https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest/download/'
 const issuer = 'https://expapi.echoflowai.cc'
+const channelFiles = ['latest.yml', 'latest-mac.yml', 'latest-linux.yml', 'latest-linux-arm64.yml']
+const updateAssetPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*\.(?:exe|dmg|zip|appimage|deb|rpm|blockmap)$/i
+
+function requestOrigin(request) {
+  const eoHost = request.headers.get('eo-pages-host')?.trim()
+  const headerHost = eoHost || request.headers.get('host')?.trim()
+  if (headerHost) {
+    const protoHeader = request.headers.get('x-forwarded-proto')?.split(',', 1)[0]?.trim().toLowerCase()
+    const protocol = protoHeader === 'http' || protoHeader === 'https' ? protoHeader : 'https'
+    return `${protocol}://${headerHost.toLowerCase()}`
+  }
+  return new URL(request.url).origin
+}
 const callbackHeaders = {
   'Cache-Control': 'private, no-store',
   'Referrer-Policy': 'no-referrer',
@@ -54,7 +68,7 @@ function callbackPage(state, code, denied) {
 
 function handleCallback(request, expectedOrigin) {
   const url = new URL(request.url)
-  if (request.method !== 'GET' || url.origin !== expectedOrigin || url.search.length > 8192) {
+  if (request.method !== 'GET' || requestOrigin(request) !== expectedOrigin || url.search.length > 8192) {
     return invalidCallback()
   }
 
@@ -79,33 +93,39 @@ function handleCallback(request, expectedOrigin) {
   return callbackPage(state, code, false)
 }
 
-export function middleware({ request, next, rewrite }) {
+export function middleware({ request, next, rewrite, redirect }) {
   const url = new URL(request.url)
+  const origin = requestOrigin(request)
   const legacyOrigin = new URL(callbackOrigin).origin
   const currentOrigin = new URL(primaryOrigin).origin
+  const isSafeMethod = request.method === 'GET' || request.method === 'HEAD'
   const updateMatch = /^\/update\/([^/]+)$/.exec(url.pathname)
   const updateFile = updateMatch ? decodeURIComponent(updateMatch[1]) : null
-  const isChannelFile = updateFile !== null && [
-    'latest.yml',
-    'latest-mac.yml',
-    'latest-linux.yml',
-    'latest-linux-arm64.yml',
-  ].includes(updateFile)
-  if (isChannelFile && typeof rewrite === 'function' && (request.method === 'GET' || request.method === 'HEAD')) {
+  const isChannelFile = updateFile !== null && channelFiles.includes(updateFile)
+  if (url.pathname === '/download/manifest.json' && isSafeMethod && typeof rewrite === 'function') {
+    return rewrite('/download-manifest')
+  }
+  if (isChannelFile && typeof rewrite === 'function' && isSafeMethod) {
     return rewrite('/update-metadata?file=' + encodeURIComponent(updateFile))
+  }
+  // Direct installer/blockmap requests under /update/ redirect to the current
+  // GitHub release assets (302, so GET/Range download semantics are preserved).
+  if (updateFile !== null && !isChannelFile && updateAssetPattern.test(updateFile) && isSafeMethod) {
+    const destination = releaseDownloadBase + encodeURIComponent(updateFile)
+    return typeof redirect === 'function' ? redirect(destination, 302) : Response.redirect(destination, 302)
   }
   // OAuth token grants and update metadata never use 301/302 (POST bodies are
   // dropped on 301/302); serve them directly on both domains.
-  if (url.origin === legacyOrigin && (url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/update/') || (request.method !== 'GET' && request.method !== 'HEAD'))) {
+  if (origin === legacyOrigin && (url.pathname.startsWith('/oauth/') || url.pathname.startsWith('/update/') || !isSafeMethod)) {
     if (url.pathname === '/oauth/callback') return handleCallback(request, legacyOrigin)
     return next()
   }
-  if (url.origin === legacyOrigin) {
+  if (origin === legacyOrigin) {
     const target = new URL(url.pathname + url.search, primaryOrigin)
     return Response.redirect(target.href, 301)
   }
   if (url.pathname === '/oauth/callback') {
-    return handleCallback(request, url.origin === currentOrigin ? currentOrigin : primaryOrigin)
+    return handleCallback(request, origin === currentOrigin ? currentOrigin : primaryOrigin)
   }
   return next()
 }

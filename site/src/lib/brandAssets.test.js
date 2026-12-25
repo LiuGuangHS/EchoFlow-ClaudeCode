@@ -17,6 +17,6 @@ test('public brand icon and social metadata use the official desktop identity', 
   )
   const shell = String(await read('../../index.html'))
   assert.match(shell, /rel="icon" href="\/images\/app-icon\.svg"/)
-  assert.match(shell, /property="og:image" content="https:\/\/code\.echoflow\.cn\/images\/app-icon\.png"/)
+  assert.match(shell, /property="og:image" content="https:\/\/agentmates\.echoflow\.cn\/images\/app-icon\.png"/)
   assert.match(shell, /name="twitter:card" content="summary"/)
 })
