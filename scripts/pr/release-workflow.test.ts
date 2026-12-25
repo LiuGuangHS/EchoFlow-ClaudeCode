@@ -378,6 +378,19 @@ describe('release desktop workflow', () => {
     }
   })
 
+  test('macOS previews use native builders and explicitly select unsigned helper and app builds', () => {
+    const workflow = readFileSync('.github/workflows/build-desktop-dev.yml', 'utf8')
+    const prepare = extractStep(workflow, 'Select unsigned macOS native runtime identities')
+    expect(prepare).toContain("if: matrix.smoke_platform == 'macos'")
+    expect(prepare).toContain('ECHOFLOW_SIGN_IDENTITY=-')
+    expect(prepare).toContain('ECHOFLOW_MACOS_SIGNING_MODE=unsigned')
+    expect(prepare).toContain('CU_HELPER_TIMESTAMP_MODE=none')
+    expect(workflow.indexOf(prepare)).toBeLessThan(workflow.indexOf('- name: Build sidecars'))
+    expect(extractStep(workflow, 'Build Electron app')).toContain('-c.mac.identity=- -c.mac.notarize=false -c.mac.timestamp=none')
+    const matrix = JSON.parse(workflow.match(/ALL='(\[.*\])'/)![1])
+    expect(matrix.find((row: MatrixRow) => row.label === 'macOS-x64').platform).toMatch(/-intel$/)
+  })
+
   test('development desktop artifacts exclude unpacked macOS app bundles and updater-only files', () => {
     const workflow = readFileSync('.github/workflows/build-desktop-dev.yml', 'utf8')
     const collectStep = workflow.match(
