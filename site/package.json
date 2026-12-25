@@ -20,7 +20,7 @@
     "dompurify": "^3.3.0",
     "gsap": "^3.15.0",
     "highlight.js": "^11.11.1",
-    "lucide-react": "^1.48.0",
+    "lucide-react": "^1.96.0",
     "marked": "^17.0.5",
     "mermaid": "^11.14.0",
     "oauth4webapi": "3.8.9",
