@@ -1,8 +1,8 @@
 {
   "expo": {
     "name": "EchoFlow AgentMates",
-    "slug": "agentmates",
-    "version": "0.1.5",
+    "slug": "echoflow-code",
+    "version": "0.1.6",
     "orientation": "portrait",
     "scheme": "codemobile",
     "userInterfaceStyle": "automatic",
