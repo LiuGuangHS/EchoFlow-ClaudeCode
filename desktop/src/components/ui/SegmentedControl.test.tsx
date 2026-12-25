@@ -11,6 +11,21 @@ const ITEMS = [
 ] as const
 
 describe('SegmentedControl', () => {
+  it('keeps one keyboard entry when the selected item becomes unavailable', () => {
+    const onChange = vi.fn()
+    const items = ITEMS.map(item => ({ ...item, disabled: item.value === 'active' }))
+    render(<SegmentedControl items={items} value="active" onChange={onChange} label="Filter" />)
+    const first = screen.getByRole('radio', { name: 'All' })
+    expect(first).toHaveAttribute('tabindex', '0')
+    first.focus()
+    fireEvent.keyDown(first, { key: 'End' })
+    const last = screen.getByRole('radio', { name: 'Done' })
+    expect(last).toHaveFocus()
+    expect(onChange).toHaveBeenCalledWith('done')
+    fireEvent.keyDown(last, { key: 'Home' })
+    expect(first).toHaveFocus()
+  })
+
   it('exposes a named radiogroup by default', () => {
     render(<SegmentedControl items={ITEMS} value="all" onChange={() => {}} label="Filter" />)
     expect(screen.getByRole('radiogroup', { name: 'Filter' })).toBeInTheDocument()

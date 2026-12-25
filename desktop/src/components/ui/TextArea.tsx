@@ -1,5 +1,6 @@
-import { forwardRef, useId, type ReactNode, type TextareaHTMLAttributes } from 'react'
+import { forwardRef, type ReactNode, type TextareaHTMLAttributes } from 'react'
 
+import { Field } from './Field'
 import { cx } from '@/lib/cx'
 import { FIELD_BASE_CLASSES, fieldStateClasses } from './Input'
 
@@ -30,39 +31,32 @@ export const TextArea = forwardRef<HTMLTextAreaElement, TextAreaProps>(function 
   className,
   containerClassName,
   id,
+  'aria-describedby': describedBy,
   disabled,
   ...props
 }, ref) {
-  const generatedId = useId()
-  const textareaId = id ?? generatedId
-  const hintId = `${textareaId}-hint`
-  const errorId = `${textareaId}-error`
-  const describedBy = error ? errorId : hint ? hintId : undefined
-
   return (
-    <div className={cx('flex flex-col gap-1', containerClassName)}>
-      {label && (
-        <label htmlFor={textareaId} className="text-sm font-medium text-[var(--color-text-primary)]">
-          {label}
-          {required && <span className="ml-0.5 text-[var(--color-error)]">*</span>}
-        </label>
+    <Field
+      id={id}
+      label={label}
+      className={containerClassName}
+      describedBy={describedBy}
+      hint={hint}
+      error={error}
+      required={required}
+    >
+      {(control) => (
+        <textarea
+          ref={ref}
+          {...control}
+          rows={rows}
+          disabled={disabled}
+          required={required}
+          aria-invalid={error ? true : undefined}
+          className={cx(FIELD_BASE_CLASSES, 'px-2.5 py-2 text-sm leading-6', fieldStateClasses(!!error), className)}
+          {...props}
+        />
       )}
-      <textarea
-        ref={ref}
-        id={textareaId}
-        rows={rows}
-        disabled={disabled}
-        required={required}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-        className={cx(FIELD_BASE_CLASSES, 'px-2.5 py-2 text-sm leading-6', fieldStateClasses(!!error), className)}
-        {...props}
-      />
-      {error
-        ? <p id={errorId} role="alert" className="text-xs text-[var(--color-error)]">{error}</p>
-        : hint
-          ? <p id={hintId} className="text-xs text-[var(--color-text-tertiary)]">{hint}</p>
-          : null}
-    </div>
+    </Field>
   )
 })

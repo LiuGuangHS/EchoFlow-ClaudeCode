@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react'
+import { type KeyboardEvent, type ReactNode } from 'react'
 
 import { cx } from '@/lib/cx'
 
@@ -76,33 +76,41 @@ export function SegmentedControl<T extends string>({
   layout = 'auto',
   className,
 }: SegmentedControlProps<T>) {
-  const containerRef = useRef<HTMLDivElement>(null)
+  const selectedItem = items.find(item => item.value === value && !item.disabled)
+  const tabStop = selectedItem ?? items.find(item => !item.disabled)
 
-  const focusSegment = (index: number) => {
-    const buttons = containerRef.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])')
-    if (!buttons?.length) return
-    const wrapped = (index + buttons.length) % buttons.length
-    buttons[wrapped]?.focus()
-    buttons[wrapped]?.click()
-  }
-
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
-    const buttons = Array.from(
-      containerRef.current?.querySelectorAll<HTMLButtonElement>('button:not([disabled])') ?? [],
-    )
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])'))
     const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
     if (current === -1) return
+    let next: number
+    switch (event.key) {
+      case 'ArrowRight':
+        next = (current + 1) % buttons.length
+        break
+      case 'ArrowLeft':
+        next = (current + buttons.length - 1) % buttons.length
+        break
+      case 'Home':
+        next = 0
+        break
+      case 'End':
+        next = buttons.length - 1
+        break
+      default:
+        return
+    }
     event.preventDefault()
-    focusSegment(current + (event.key === 'ArrowRight' ? 1 : -1))
+    buttons[next]?.focus()
+    buttons[next]?.click()
   }
 
   const isTabs = as === 'tablist'
   const isChip = appearance === 'chip'
+  const wrap = layout === 'auto' && !isChip && appearance !== 'underline'
 
   return (
     <div
-      ref={containerRef}
       role={as}
       aria-label={label}
       onKeyDown={handleKeyDown}
@@ -112,7 +120,8 @@ export function SegmentedControl<T extends string>({
           ? 'gap-1 border-b border-[var(--color-border)]'
           : !isChip && 'gap-0.5 rounded-[var(--radius-md)] bg-[var(--color-surface-container-high)] p-0.5',
         layout === 'fill' && 'flex w-full',
-        !isChip && SIZE_CLASSES[size],
+        wrap && 'max-w-full flex-wrap',
+        !isChip && !wrap && SIZE_CLASSES[size],
         className,
       )}
     >
@@ -126,7 +135,7 @@ export function SegmentedControl<T extends string>({
             aria-selected={isTabs ? selected : undefined}
             aria-checked={isTabs ? undefined : selected}
             // Roving tabindex: the group is one tab stop, arrows move within it.
-            tabIndex={selected ? 0 : -1}
+            tabIndex={item === tabStop ? 0 : -1}
             disabled={item.disabled}
             title={item.title}
             onClick={() => onChange(item.value)}
@@ -135,7 +144,9 @@ export function SegmentedControl<T extends string>({
               'transition-colors duration-150 cursor-pointer',
               'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]',
               'disabled:cursor-not-allowed disabled:opacity-50',
-              isChip ? CHIP_SIZE_CLASSES[size] : cx('h-full', SEGMENT_PADDING[size]),
+              isChip ? CHIP_SIZE_CLASSES[size] : SEGMENT_PADDING[size],
+              !isChip && !wrap && 'h-full',
+              wrap && (size === 'sm' ? 'h-6 text-xs' : 'h-7 text-sm'),
               layout === 'fill' && 'flex-1',
               isChip
                 ? cx(

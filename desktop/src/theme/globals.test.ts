@@ -218,10 +218,13 @@ describe('desktop theme tokens', () => {
     // cqw ties the figure to the settings pane the user actually has; the
     // clamp keeps it legible on a narrow pane and from outgrowing a wide one.
     expect(usageCss).toMatch(/\.token-hero-number \{[^}]*font-size: clamp\(\d+px, \d+cqw, \d+px\);/)
-    // Safari 15 drops a declaration whose value it cannot parse, so each cqw size is preceded by a
-    // plain one for it to fall back to; without that the numeral renders at body size.
-    expect(usageCss).toMatch(/\.token-hero-number \{[^}]*font-size: \d+px;[^}]*font-size: clamp\(\d+px, \d+cqw, \d+px\);/)
-    expect(usageCss).toMatch(/\.token-hero-unit \{[^}]*font-size: \d+px;[^}]*font-size: clamp\(\d+px, \d+cqw, \d+px\);/)
+    // Adjacent declarations collapse to the last value in production CSS.
+    const [fallback, responsive] = usageCss.split('@supports (font-size: 1cqw)')
+    expect(fallback).toMatch(/\.token-hero-number \{[^}]*font-size: 120px;/)
+    expect(fallback).toMatch(/\.token-hero-unit \{[^}]*font-size: 40px;/)
+    expect(fallback).not.toMatch(/\d+cqw/)
+    expect(responsive).toContain('font-size: clamp(88px, 18cqw, 168px)')
+    expect(responsive).toContain('font-size: clamp(32px, 6cqw, 56px)')
     // Geist ships only at 500: a heavier request would be synthesized.
     expect(usageCss).toContain("font-family: 'Geist'")
     expect(usageCss).toContain('font-synthesis: none;')

@@ -1,5 +1,6 @@
-import { useId, type ReactNode, type SelectHTMLAttributes } from 'react'
+import { type ReactNode, type SelectHTMLAttributes } from 'react'
 
+import { Field } from './Field'
 import { cx } from '@/lib/cx'
 import { FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES, fieldStateClasses, type FieldSize } from './Input'
 
@@ -46,44 +47,37 @@ export function SelectField<T extends string = string>({
   className,
   containerClassName,
   id,
+  'aria-describedby': describedBy,
   disabled,
   ...props
 }: SelectFieldProps<T>) {
-  const generatedId = useId()
-  const selectId = id ?? generatedId
-  const hintId = `${selectId}-hint`
-  const errorId = `${selectId}-error`
-  const describedBy = error ? errorId : hint ? hintId : undefined
-
   return (
-    <div className={cx('flex flex-col gap-1', containerClassName)}>
-      {!labelHidden && (
-        <label htmlFor={selectId} className="text-sm font-medium text-[var(--color-text-primary)]">
-          {label}
-        </label>
+    <Field
+      id={id}
+      label={labelHidden ? undefined : label}
+      className={containerClassName}
+      describedBy={describedBy}
+      hint={hint}
+      error={error}
+    >
+      {(control) => (
+        <select
+          {...control}
+          value={value}
+          disabled={disabled}
+          aria-label={labelHidden ? label : undefined}
+          aria-invalid={error ? true : undefined}
+          onChange={(event) => onChange(event.target.value as T)}
+          className={cx(FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES[size], fieldStateClasses(!!error), 'cursor-pointer', className)}
+          {...props}
+        >
+          {options.map((option) => (
+            <option key={option.value} value={option.value} disabled={option.disabled}>
+              {option.label}
+            </option>
+          ))}
+        </select>
       )}
-      <select
-        id={selectId}
-        value={value}
-        disabled={disabled}
-        aria-label={labelHidden ? label : undefined}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-        onChange={(event) => onChange(event.target.value as T)}
-        className={cx(FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES[size], fieldStateClasses(!!error), 'cursor-pointer', className)}
-        {...props}
-      >
-        {options.map((option) => (
-          <option key={option.value} value={option.value} disabled={option.disabled}>
-            {option.label}
-          </option>
-        ))}
-      </select>
-      {error
-        ? <p id={errorId} role="alert" className="text-xs text-[var(--color-error)]">{error}</p>
-        : hint
-          ? <p id={hintId} className="text-xs text-[var(--color-text-tertiary)]">{hint}</p>
-          : null}
-    </div>
+    </Field>
   )
 }

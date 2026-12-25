@@ -5,6 +5,12 @@ import { describe, expect, it, vi } from 'vitest'
 import { Checkbox } from './Checkbox'
 
 describe('Checkbox', () => {
+  it('uses the field-specific name when several options share a short label', () => {
+    render(<Checkbox label="1M" aria-label="Main model 1M" />)
+    expect(screen.getByRole('checkbox', { name: 'Main model 1M' })).toBeVisible()
+    expect(screen.getByText('1M')).toBeVisible()
+  })
+
   it('associates the label with the input', () => {
     render(<Checkbox label="Include archived" />)
     expect(screen.getByRole('checkbox', { name: 'Include archived' })).toBeInTheDocument()

@@ -1,8 +1,10 @@
 import { Search, X } from 'lucide-react'
-import { forwardRef, useId, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
+import { forwardRef, type InputHTMLAttributes, type KeyboardEvent, type ReactNode } from 'react'
 
+import { Field } from './Field'
 import { cx } from '@/lib/cx'
-import { FIELD_SIZE_CLASSES, type FieldSize } from './Input'
+import { IconButton } from './IconButton'
+import { FIELD_SIZE_CLASSES, fieldStateClasses, FIELD_SURFACE_CLASSES, type FieldSize } from './Input'
 
 export type SearchFieldProps =
   Omit<InputHTMLAttributes<HTMLInputElement>, 'size' | 'type' | 'value' | 'onChange'> & {
@@ -73,11 +75,9 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
   activeDescendantId,
   disabled,
   id,
+  'aria-describedby': describedBy,
   ...props
 }: SearchFieldProps, ref) {
-  const generatedId = useId()
-  const inputId = id ?? generatedId
-
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (onNavigate && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
       event.preventDefault()
@@ -87,67 +87,68 @@ export const SearchField = forwardRef<HTMLInputElement, SearchFieldProps>(functi
   }
 
   return (
-    <div className={cx('flex flex-col gap-1', containerClassName)}>
-      {showLabel && (
-        <label htmlFor={inputId} className="text-sm font-medium text-[var(--color-text-primary)]">
-          {label}
-        </label>
-      )}
-      <div className="relative">
-        <span
-          aria-hidden="true"
-          className={cx(
-            'pointer-events-none absolute top-1/2 -translate-y-1/2 text-[var(--color-text-tertiary)]',
-            ICON_INSET[size],
-          )}
-        >
-          {icon ?? <Search size={ICON_PX[size]} strokeWidth={2} />}
-        </span>
-        <input
-          ref={ref}
-          id={inputId}
-          type="search"
-          value={value}
-          disabled={disabled}
-          aria-label={showLabel ? undefined : label}
-          aria-controls={controlsId}
-          aria-activedescendant={activeDescendantId}
-          role={controlsId ? 'combobox' : undefined}
-          aria-expanded={controlsId ? true : undefined}
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={handleKeyDown}
-          className={cx(
-            'w-full border outline-none',
-            RADIUS[size],
-            'bg-[var(--color-surface)] text-[var(--color-text-primary)]',
-            'placeholder:text-[var(--color-text-tertiary)]',
-            'border-[var(--color-border)] transition-colors duration-150',
-            'focus:border-[var(--color-border-focus)] focus:shadow-[var(--shadow-focus-ring)]',
-            'disabled:cursor-not-allowed disabled:opacity-60',
-            // Chrome renders its own clear affordance for type=search; ours is
-            // a real button, so hide the native one rather than showing two.
-            '[&::-webkit-search-cancel-button]:appearance-none',
-            FIELD_SIZE_CLASSES[size],
-            TEXT_INSET[size],
-            clearable && value ? 'pr-8' : '',
-            className,
-          )}
-          {...props}
-        />
-        {clearable && value && (
-          <button
-            type="button"
-            onClick={() => {
-              onChange('')
-              onClear?.()
-            }}
-            aria-label={clearLabel}
-            className="absolute right-1.5 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded-full text-[var(--color-text-tertiary)] transition-colors hover:bg-[var(--color-surface-hover)] hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
+    <Field
+      id={id}
+      label={showLabel ? label : undefined}
+      className={containerClassName}
+      describedBy={describedBy}
+    >
+      {(control) => (
+        <div className="relative">
+          <span
+            aria-hidden="true"
+            className={cx(
+              'pointer-events-none absolute top-1/2 -translate-y-1/2 text-[var(--color-text-tertiary)]',
+              ICON_INSET[size],
+            )}
           >
-            <X size={12} strokeWidth={2.5} />
-          </button>
-        )}
-      </div>
-    </div>
+            {icon ?? <Search size={ICON_PX[size]} strokeWidth={1.75} />}
+          </span>
+          <input
+            ref={ref}
+            {...control}
+            type="search"
+            value={value}
+            disabled={disabled}
+            aria-label={showLabel ? undefined : label}
+            aria-controls={controlsId}
+            aria-activedescendant={activeDescendantId}
+            role={controlsId ? 'combobox' : undefined}
+            aria-expanded={controlsId ? true : undefined}
+            onChange={(event) => onChange(event.target.value)}
+            onKeyDown={handleKeyDown}
+            className={cx(
+              FIELD_SURFACE_CLASSES,
+              RADIUS[size],
+              fieldStateClasses(false),
+              // Chrome renders its own clear affordance for type=search; ours is
+              // a real button, so hide the native one rather than showing two.
+              '[&::-webkit-search-cancel-button]:appearance-none',
+              FIELD_SIZE_CLASSES[size],
+              TEXT_INSET[size],
+              clearable && value ? 'pr-8' : '',
+              className,
+            )}
+            {...props}
+          />
+          {clearable && value && (
+            <IconButton
+              size="2xs"
+              shape="circle"
+              tone="muted"
+              label={clearLabel}
+              showTooltip={false}
+              disabled={disabled}
+              icon={<X size={12} strokeWidth={1.75} />}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2"
+              onClick={() => {
+                onChange('')
+                onClear?.()
+              }}
+            />
+          )}
+        </div>
+      )}
+    </Field>
   )
 })

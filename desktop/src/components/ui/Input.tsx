@@ -1,5 +1,6 @@
-import { useId, type InputHTMLAttributes, type ReactNode } from 'react'
+import { type InputHTMLAttributes, type ReactNode } from 'react'
 
+import { Field } from './Field'
 import { cx } from '@/lib/cx'
 
 /** `xl` is the 44px page-level tier the handoff draws for market/list search bars. */
@@ -27,13 +28,15 @@ export const FIELD_SIZE_CLASSES: Record<FieldSize, string> = {
  * Base classes shared by every text-entry control, so a textarea and an input
  * sitting next to each other actually match.
  */
-export const FIELD_BASE_CLASSES = [
-  'w-full rounded-[var(--radius-md)] border outline-none',
+export const FIELD_SURFACE_CLASSES = [
+  'w-full border outline-none',
   'bg-[var(--color-surface)] text-[var(--color-text-primary)]',
   'placeholder:text-[var(--color-text-tertiary)]',
   'transition-colors duration-150',
   'disabled:cursor-not-allowed disabled:opacity-60 disabled:bg-[var(--color-surface-container)]',
 ].join(' ')
+
+export const FIELD_BASE_CLASSES = cx(FIELD_SURFACE_CLASSES, 'rounded-[var(--radius-md)]')
 
 export function fieldStateClasses(invalid: boolean): string {
   return invalid
@@ -62,37 +65,30 @@ export function Input({
   className,
   containerClassName,
   id,
+  'aria-describedby': describedBy,
   disabled,
   ...props
 }: InputProps) {
-  const generatedId = useId()
-  const inputId = id ?? generatedId
-  const hintId = `${inputId}-hint`
-  const errorId = `${inputId}-error`
-  const describedBy = error ? errorId : hint ? hintId : undefined
-
   return (
-    <div className={cx('flex flex-col gap-1', containerClassName)}>
-      {label && (
-        <label htmlFor={inputId} className="text-sm font-medium text-[var(--color-text-primary)]">
-          {label}
-          {required && <span className="ml-0.5 text-[var(--color-error)]">*</span>}
-        </label>
+    <Field
+      id={id}
+      label={label}
+      className={containerClassName}
+      describedBy={describedBy}
+      hint={hint}
+      error={error}
+      required={required}
+    >
+      {(control) => (
+        <input
+          {...control}
+          disabled={disabled}
+          required={required}
+          aria-invalid={error ? true : undefined}
+          className={cx(FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES[size], fieldStateClasses(!!error), className)}
+          {...props}
+        />
       )}
-      <input
-        id={inputId}
-        disabled={disabled}
-        required={required}
-        aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy}
-        className={cx(FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES[size], fieldStateClasses(!!error), className)}
-        {...props}
-      />
-      {error
-        ? <p id={errorId} role="alert" className="text-xs text-[var(--color-error)]">{error}</p>
-        : hint
-          ? <p id={hintId} className="text-xs text-[var(--color-text-tertiary)]">{hint}</p>
-          : null}
-    </div>
+    </Field>
   )
 }

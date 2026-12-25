@@ -2379,7 +2379,6 @@ body.sidebar-resizing * {
   /* Safari 15 WebViews (the Tauri build on macOS 12) have no container units and would drop the
      clamp(), leaving the numeral at body size; the plain value is what they get. */
   font-size: 120px;
-  font-size: clamp(88px, 18cqw, 168px);
   line-height: 0.82;
   letter-spacing: -0.06em;
   font-variant-numeric: tabular-nums;
@@ -2388,8 +2387,13 @@ body.sidebar-resizing * {
 .token-hero-unit {
   font-weight: 500;
   font-size: 40px;
-  font-size: clamp(32px, 6cqw, 56px);
   line-height: 1;
+}
+
+/* Keep fallback sizes in their own rule so CSS optimization retains them. */
+@supports (font-size: 1cqw) {
+  .token-hero-number { font-size: clamp(88px, 18cqw, 168px); }
+  .token-hero-unit { font-size: clamp(32px, 6cqw, 56px); }
 }
 
 .activity-heat-swatch {

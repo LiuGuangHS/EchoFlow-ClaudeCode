@@ -63,7 +63,7 @@ export function Checkbox({
         // wrapper also contains `description`, and an implicit label would fold
         // that into the accessible name.
         aria-label={labelHidden && typeof label === 'string' ? label : undefined}
-        aria-labelledby={labelHidden ? undefined : labelId}
+        aria-labelledby={labelHidden || props['aria-label'] ? undefined : labelId}
         aria-describedby={description ? descriptionId : undefined}
         className={cx(
           'mt-0.5 shrink-0 rounded-[var(--radius-sm)] border-[var(--color-border-strong)]',

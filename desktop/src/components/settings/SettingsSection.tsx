@@ -71,9 +71,9 @@ export type SettingsSectionProps = {
  */
 export function SettingsSection({ title, description, action, className, children }: SettingsSectionProps) {
   return (
-    <section className={cx('mt-7', className)}>
-      <div className="mb-2 flex items-end justify-between gap-3 px-0.5">
-        <div className="min-w-0">
+    <section className={cx('mt-7 min-w-0', className)}>
+      <div className="mb-2 flex flex-wrap items-end justify-between gap-x-3 gap-y-2 px-0.5">
+        <div className="min-w-0 flex-1 basis-48">
           <h3 className="text-[13px] font-semibold leading-5 text-[var(--color-text-secondary)]">{title}</h3>
           {description ? (
             <p className="mt-0.5 text-xs leading-[1.5] text-[var(--color-text-tertiary)]">{description}</p>
@@ -149,7 +149,7 @@ const ROW_LAYOUT = {
 const CONTROL_LAYOUT = {
   inline: 'shrink-0',
   stack: 'w-full',
-  responsive: 'w-full sm:w-auto sm:shrink-0',
+  responsive: 'w-full max-w-full sm:w-auto sm:shrink-0',
 } as const
 
 /**
