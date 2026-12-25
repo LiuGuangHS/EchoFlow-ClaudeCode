@@ -146,9 +146,11 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     render(<ProviderSettings />)
     const card = await screen.findByTestId('provider-main-channel')
     expect(card).toHaveTextContent(endpointTab('main'))
-    expect(card).not.toHaveTextContent('SiHub')
+    expect(card).not.toHaveTextContent(endpointTab('dedicated'))
     const search = screen.getByLabelText(L('settings.providers.search.label'))
     fireEvent.change(search, { target: { value: 'SiHub' } })
+    expect(screen.getByTestId('provider-main-channel')).toBeVisible()
+    fireEvent.change(search, { target: { value: endpointTab('dedicated') } })
     expect(screen.queryByTestId('provider-main-channel')).not.toBeInTheDocument()
     fireEvent.change(search, { target: { value: endpointTab('main') } })
     expect(screen.getByTestId('provider-main-channel')).toBeVisible()
@@ -199,7 +201,8 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     mainMenu()
     const scroller = screen.getByTestId('settings-page-frame').parentElement!
     scroller.scrollTop = 90
-    const signIn = screen.getByRole('button', { name: L('echoflowApiOfficialLogin.signIn') })
+    const signIn = screen.getByRole('button', { name: L('echoflowsihub.switchAccount') })
+    expect(screen.getByRole('button', { name: L('echoflowApiOfficialLogin.browserAuthSignIn') })).toBeVisible()
     fireEvent.click(signIn)
     const [, firstId] = hostMocks.openLogin.mock.calls[0]!
     const login = screen.getByRole('region', { name: L('echoflowApiOfficialLogin.signIn') })
@@ -223,7 +226,7 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     fireEvent.click(screen.getByRole('button', { name: L('settings.tab.providers') }))
     await screen.findByText(/main-user/)
     mainMenu()
-    fireEvent.click(screen.getByRole('button', { name: L('echoflowApiOfficialLogin.signIn') }))
+    fireEvent.click(screen.getByRole('button', { name: L('echoflowsihub.switchAccount') }))
     expect(hostMocks.openLogin).toHaveBeenCalledTimes(3)
     const [, thirdId] = hostMocks.openLogin.mock.calls[2]!
     unmount()
@@ -311,7 +314,7 @@ describe('ProviderSettings EchoFlow official account entry', () => {
     fireEvent.click(tokenButton)
 
     const dialog = within(await screen.findByRole('dialog'))
-    expect(dialog.getByDisplayValue('Main · Main key')).toBeInTheDocument()
+    expect(dialog.getByDisplayValue('EchoFlow SiHub Main · Main key')).toBeInTheDocument()
     expect(dialog.getByDisplayValue('https://api.echoflowai.cc')).toBeInTheDocument()
     expect(dialog.getByText('sk-main…1234')).toBeInTheDocument()
     expect(dialog.getByText(L('settings.providers.tokenKeyManaged'))).toBeInTheDocument()

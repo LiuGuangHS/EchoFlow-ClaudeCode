@@ -1,5 +1,6 @@
 import { H5Settings } from './settings/H5Settings'
 import { getDesktopHost } from '@/lib/desktopHost'
+import { useMobileShellLayout } from '@/components/mobile/mobileShellLayout'
 import { useEffect, useRef, useState } from 'react'
 import {
   BookOpen,
@@ -58,7 +59,8 @@ import { DataSettings } from './settings/DataSettings'
 import { TraceList } from './TraceList'
 
 export function Settings() {
-  return getDesktopHost().isDesktop ? <DesktopSettings /> : <H5Settings />
+  const shellLayout = useMobileShellLayout(getDesktopHost().isDesktop)
+  return shellLayout === 'desktop' ? <DesktopSettings /> : <H5Settings />
 }
 
 type SettingsNavEntry = { tab: SettingsTab; icon: LucideIcon; label: TranslationKey }

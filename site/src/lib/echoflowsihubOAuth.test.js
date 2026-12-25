@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { runInNewContext } from 'node:vm'
 import * as oauth from 'oauth4webapi'
 import { onRequest } from '../../cloud-functions/oauth/[action].js'
 import { middleware } from '../../middleware.js'
@@ -207,6 +208,38 @@ test('callback returns a nonce-protected auto-open page with an encoded manual d
   assert.doesNotMatch(JSON.stringify([...response.headers]), /fixture_only|fixture-code|<\/script>/)
 })
 
+test('browser callback is sent once to the local opener that confirms the login state', async () => {
+  const response = await callback('state=' + state + '&code=fixture-code')
+  const script = /<script nonce="[^"]+">([\s\S]+?)<\/script>/.exec(await response.text())[1]
+  const sent = []
+  const opener = { postMessage: (data, target) => sent.push({ ...data, target }) }
+  const listeners = new Set()
+  const window = {
+    opener,
+    addEventListener: (name, listener) => listeners.add(listener),
+    removeEventListener: (name, listener) => listeners.delete(listener),
+    close() {},
+  }
+  runInNewContext(script, { window, history: { replaceState() {} }, location: { pathname: '/oauth/callback' }, setTimeout() {} })
+  assert.deepEqual(sent, [{ source: 'echoflow-sihub-oauth-ready', target: '*' }])
+  const localOrigin = 'http://127.0.0.1:1420'
+  const confirm = (origin, value = state, source = opener) => {
+    for (const listener of listeners) listener({ origin, source, data: { source: 'echoflow-sihub-oauth-request', state: value } })
+  }
+  confirm('https://localhost.example.org')
+  confirm(localOrigin, 'stale')
+  confirm(localOrigin, state, {})
+  assert.equal(sent.length, 1)
+  confirm(localOrigin)
+  confirm(localOrigin)
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent[1], {
+    source: 'echoflow-sihub-oauth',
+    callback: origin + '/oauth/callback?code=fixture-code&state=' + state,
+    target: localOrigin,
+  })
+})
+
 test('callback denial forwards only access_denied and state', async () => {
   const description = 'sensitive-provider-description'
   const response = await callback('state=' + state + '&error=access_denied&error_description=' + description)
@@ -240,7 +273,10 @@ test('callback middleware responds at the edge without forwarding authorization 
   const response = await callback('state=' + state + '&code=fixture-code')
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'private, no-store')
-  assert.match(await response.text(), /echoflowcode:\/\/oauth\/callback\?code=fixture-code/)
+  const html = await response.text()
+  assert.match(html, /echoflowcode:\/\/oauth\/callback\?code=fixture-code/)
+  assert.match(html, /window\.opener\.postMessage/)
+  assert.match(html, /echoflow-sihub-oauth/)
   assert.equal((await callback('state=' + state + '&code=fixture-code', 'https://preview.example')).status, 400)
   assert.equal((await callback('state=' + state + '&code=fixture-code', origin, 'POST')).status, 400)
   assert.equal((await callback('code=' + 'x'.repeat(8192))).status, 400)

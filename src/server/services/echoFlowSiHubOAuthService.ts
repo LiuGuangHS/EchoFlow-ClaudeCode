@@ -227,7 +227,7 @@ export class EchoFlowSiHubOAuthService {
         ...client, response_type: 'code', redirect_uri: redirectUri, state,
         scope: ECHOFLOWSIHUB_OAUTH.scope, code_challenge_method: 'S256', code_challenge: codeChallenge,
       }).toString()
-      return { authorizeUrl: url.href, redirectUri, state }
+      return { authorizeUrl: url.href, redirectUri, state, expiresAt: session.expiresAt }
     } catch (error) {
       const cancelled = session.abort.signal.aborted
       await this.cancel(state)
