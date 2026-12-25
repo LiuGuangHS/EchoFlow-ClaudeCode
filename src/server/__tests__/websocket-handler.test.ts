@@ -2,8 +2,10 @@ import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test'
 import type { ServerWebSocket } from 'bun'
 import {
   __enqueueRuntimeTransitionForTests,
+  __flushAntigravityConfigForTests,
   __markPrewarmPendingForTests,
   __markActiveTurnForTests,
+  __settleActiveTurnForTests,
   __refreshDisconnectedTurnCleanupWatcherForTests,
   __registerPendingUserTurnForTests,
   __markPrewarmedForTests,
@@ -21,6 +23,7 @@ import {
   translateCliMessage,
   type WebSocketData,
 } from '../ws/handler.js'
+import type { RuntimeHost, RuntimeSession } from '../runtime/contract.js'
 import {
   __resetDisconnectGraceMsForTests,
   __setDisconnectGraceMsForTests,
@@ -101,6 +104,12 @@ function mockSavedDeepSeekProvider(): void {
 
 async function flushMicrotasks(count = 12): Promise<void> {
   for (let index = 0; index < count; index++) await Promise.resolve()
+}
+
+function deferred<T = void>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
 }
 
 describe('WebSocket Grok catalog runtime selection', () => {
@@ -6798,5 +6807,155 @@ describe('resumable streams over the real session handler', () => {
     expect(plain.sent.some(text => text.includes('"seq"'))).toBe(false)
     sockets.close(plain, 1006, '')
     expect(getActiveSessionIds()).not.toContain(sessionId)
+  })
+})
+
+describe('Antigravity deferred configuration lifecycle', () => {
+  function makeOwner(options: { fail?: boolean; nativeSessionId?: string } = {}) {
+    const configuration = {
+      revision: '1',
+      model: { current: 'small', options: [{ value: 'small', name: 'Small' }, { value: 'large', name: 'Large' }] },
+      permissionModes: ['default'] as const,
+    }
+    const owner = {
+      nativeSessionId: options.nativeSessionId ?? 'native-session',
+      accountFingerprint: 'a'.repeat(64),
+      modelId: 'small',
+      capabilities: { prompt: { image: { state: 'none' } } },
+      snapshot: { runId: 'run', seq: 1, configuration },
+    } as unknown as RuntimeSession & { modelId: string; snapshot: { configuration: typeof configuration } }
+    const setConfig = mock(async (key: string, value: string) => {
+      if (options.fail) throw new Error('configuration write failed')
+      if (key === 'model') {
+        owner.modelId = value
+        owner.snapshot.configuration.model!.current = value
+      }
+      owner.snapshot.configuration.revision = `${Number(owner.snapshot.configuration.revision) + 1}`
+    })
+    owner.setConfig = setConfig
+    return { owner, setConfig }
+  }
+
+  function makeHost(sessionId: string, owner: RuntimeSession) {
+    let current: RuntimeSession | undefined = owner
+    const host = {
+      hasSession: (id: string) => id === sessionId && current !== undefined,
+      getSession: (id: string) => {
+        if (id !== sessionId || !current) throw new Error('missing fixture session')
+        return current
+      },
+      pendingApprovals: () => [],
+    } as unknown as RuntimeHost
+    return {
+      host,
+      replace(next: RuntimeSession) { current = next },
+    }
+  }
+
+  function installSessionFixture(sessionId: string, nativeSessionId = 'native-session') {
+    const launchInfo = {
+      filePath: '/tmp/antigravity-deferred.jsonl', projectDir: '/tmp', workDir: '/tmp',
+      transcriptMessageCount: 1, customTitle: null,
+      executionBinding: {
+        schemaVersion: 1 as const, driverId: 'antigravity-acp' as const, engineId: 'antigravity' as const,
+        installationId: 'fixture-installation', nativeSessionId, cwd: '/tmp',
+        accountFingerprint: 'a'.repeat(64),
+      },
+    }
+    spyOn(sessionService, 'getSessionLaunchInfo').mockResolvedValue(launchInfo)
+    spyOn(sessionService, 'appendSessionMetadata').mockImplementation(async (_id, metadata) => {
+      Object.assign(launchInfo, metadata)
+    })
+    const ws = makeClientSocket(sessionId)
+    return { launchInfo, ws }
+  }
+
+  afterEach(() => {
+    __resetWebSocketHandlerStateForTests()
+    mock.restore()
+  })
+
+  it('re-resolves the current owner after a deferred flush waits behind another transition', async () => {
+    const sessionId = `agy-owner-replacement-${crypto.randomUUID()}`
+    const first = makeOwner()
+    const second = makeOwner()
+    const { host, replace } = makeHost(sessionId, first.owner)
+    const { ws } = installSessionFixture(sessionId)
+    Object.assign(ws.data, { localRuntimeControl: true, runtimeHost: host })
+
+    __markActiveTurnForTests(sessionId, host)
+    handleWebSocket.message(ws, JSON.stringify({
+      type: 'set_antigravity_config', key: 'model', value: 'large', revision: '1',
+    }))
+    await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
+
+    const barrier = deferred()
+    void __enqueueRuntimeTransitionForTests(sessionId, barrier.promise)
+    replace(second.owner)
+    __settleActiveTurnForTests(sessionId, { type: 'result' }, true)
+    barrier.resolve()
+    await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
+
+    expect(first.setConfig).not.toHaveBeenCalled()
+    expect(second.setConfig).toHaveBeenCalledWith('model', 'large')
+  })
+
+  it('keeps deferred configuration after a failed flush and retries on a later owner', async () => {
+    const sessionId = `agy-deferred-retry-${crypto.randomUUID()}`
+    const failed = makeOwner({ fail: true })
+    const recovered = makeOwner()
+    const { host, replace } = makeHost(sessionId, failed.owner)
+    const { ws } = installSessionFixture(sessionId)
+    Object.assign(ws.data, { localRuntimeControl: true, runtimeHost: host })
+
+    __markActiveTurnForTests(sessionId, host)
+    handleWebSocket.message(ws, JSON.stringify({
+      type: 'set_antigravity_config', key: 'model', value: 'large', revision: '1',
+    }))
+    await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
+    __settleActiveTurnForTests(sessionId, { type: 'result' }, true)
+    await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
+
+    expect(failed.setConfig).toHaveBeenCalledWith('model', 'large')
+    expect(recovered.setConfig).not.toHaveBeenCalled()
+
+    replace(recovered.owner)
+    __flushAntigravityConfigForTests(host, sessionId)
+    await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
+
+    expect(recovered.setConfig).toHaveBeenCalledWith('model', 'large')
+    expect(sessionService.appendSessionMetadata).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not let a stale flush from a deleted session affect a reused session ID', async () => {
+    const sessionId = `agy-session-reuse-${crypto.randomUUID()}`
+    const oldOwner = makeOwner()
+    const newOwner = makeOwner()
+    const { host, replace } = makeHost(sessionId, oldOwner.owner)
+    const { ws } = installSessionFixture(sessionId)
+    Object.assign(ws.data, { localRuntimeControl: true, runtimeHost: host })
+
+    __markActiveTurnForTests(sessionId, host)
+    handleWebSocket.message(ws, JSON.stringify({
+      type: 'set_antigravity_config', key: 'model', value: 'large', revision: '1',
+    }))
+    await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
+    const barrier = deferred()
+    void __enqueueRuntimeTransitionForTests(sessionId, barrier.promise)
+    __settleActiveTurnForTests(sessionId, { type: 'result' }, true)
+    closeSessionConnection(sessionId, 'session deleted')
+
+    replace(newOwner.owner)
+    __markActiveTurnForTests(sessionId, host)
+    handleWebSocket.message(ws, JSON.stringify({
+      type: 'set_antigravity_config', key: 'model', value: 'large', revision: '1',
+    }))
+    await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
+    __settleActiveTurnForTests(sessionId, { type: 'result' }, true)
+    await __enqueueRuntimeTransitionForTests(sessionId, Promise.resolve())
+    barrier.resolve()
+    await flushMicrotasks(30)
+
+    expect(newOwner.setConfig).toHaveBeenCalledTimes(1)
   })
 })

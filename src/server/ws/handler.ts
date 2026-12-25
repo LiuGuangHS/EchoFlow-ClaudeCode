@@ -132,6 +132,8 @@ import {
 
 import { resolveEchoFlowSiHubFormat } from '../../shared/modelApiFormats.js'
 
+import { readLegacyProductEnv } from '../../shared/brandCompatibility.js'
+
 import { diagnosticsService } from '../services/diagnosticsService.js'
 
 import {
@@ -1411,7 +1413,7 @@ export async function consumeEngineTurn(
   } finally {
     if (engineOutputs.get(sessionId) === entry) {
       engineOutputs.delete(sessionId)
-      if (!activeUserTurns.has(sessionId)) flushAntigravityConfig(host, sessionId, owner)
+      if (!activeUserTurns.has(sessionId)) flushAntigravityConfig(host, sessionId)
       if (visible && isCurrentRuntime(host, sessionId, owner) && !activeUserTurns.get(sessionId)?.messageSent) {
         sendToSession(sessionId, { type: 'status', state: 'idle' })
       }
@@ -1963,10 +1965,10 @@ async function getCliDeliveryLaunch(sessionId: string) {
 }
 
 export async function getCollaborationRuntime(sessionId: string): Promise<SessionRuntimeSelection> {
-  const saved = await getCliDeliveryLaunch(sessionId)
   strictCollaborationRuntimeSessions.add(sessionId)
   const live = conversationService.getSessionRuntimeSelection(sessionId)
   if (live) return resolveSessionRuntime({}, live)
+  const saved = await getCliDeliveryLaunch(sessionId)
   const selected = runtimeOverrides.get(sessionId)
   if (selected && !deferredRuntimeRestarts.has(sessionId)) return resolveSessionRuntime({}, {
     providerId: selected.providerId, modelId: selected.modelId,
@@ -2112,7 +2114,7 @@ function clearSessionTurnObserver(sessionId: string): void {
 function clearActiveUserTurn(sessionId: string, activeTurn: ActiveUserTurnState): void {
   if (activeUserTurns.release(sessionId, activeTurn)) {
     const host = activeTurn.runtimeHost
-    if (host?.hasSession(sessionId)) flushAntigravityConfig(host, sessionId, host.getSession(sessionId))
+    if (host?.hasSession(sessionId)) flushAntigravityConfig(host, sessionId)
     powerActivityClock.changed()
     refreshBackgroundTaskDisconnectCeiling(sessionId)
   }
@@ -2596,7 +2598,7 @@ async function syncCliRuntime(ws: SessionConnection): Promise<void> {
       const active = ws.data.runtimeHost?.hasSession(sessionId) ? ws.data.runtimeHost.getSession(sessionId) : undefined
       sendMessage(ws, {
         type: 'antigravity_session', state: active ? 'active' : 'resume', modelId: active?.modelId ?? binding.modelId,
-        ...(active && deferredAntigravity.has(active) && { configStatus: 'deferred' as const }),
+        ...(active && deferredAntigravity.has(sessionId) && { configStatus: 'deferred' as const }),
         ...(ws.data.localRuntimeControl && { workDir: binding.cwd }),
         image: active?.capabilities.prompt.image.state === 'native', snapshot: active?.snapshot,
       })
@@ -3191,7 +3193,7 @@ type AntigravityChange = Extract<ClientMessage, { type: 'set_antigravity_config'
 
 type AntigravityState = Extract<ServerMessage, { type: 'antigravity_session' }>
 
-const deferredAntigravity = new WeakMap<RuntimeSession, Map<AntigravityChange['key'], string>>()
+const deferredAntigravity = new Map<string, Map<AntigravityChange['key'], string>>()
 
 function activeAntigravity(owner: RuntimeSession, configStatus?: AntigravityState['configStatus']): AntigravityState {
   return {
@@ -3207,9 +3209,10 @@ function isCurrentRuntime(host: RuntimeHost, sessionId: string, owner: RuntimeSe
 async function applyAntigravityConfiguration(
   host: RuntimeHost, sessionId: string, owner: RuntimeSession,
   change?: { key: RuntimeConfigKey; value: string },
-) {
+  options?: { preserveDeferredOnFailure?: boolean },
+): Promise<'applied' | 'stale' | 'failed'> {
   const current = () => isCurrentRuntime(host, sessionId, owner)
-  if (!current()) return
+  if (!current()) return 'stale'
   let confirmed = !change
   try {
     if (change) {
@@ -3217,20 +3220,21 @@ async function applyAntigravityConfiguration(
       await owner.setConfig(change.key, change.value)
       confirmed = true
     }
-    if (!current()) return
+    if (!current()) return 'stale'
     await persistRuntimeConfiguration(sessionService, sessionId, owner, current)
-    if (!current()) return
+    if (!current()) return 'stale'
     const mode = owner.snapshot?.configuration?.permissionMode
-    sendToSession(sessionId, activeAntigravity(owner, change ? 'applied' : deferredAntigravity.has(owner) ? 'deferred' : undefined))
+    sendToSession(sessionId, activeAntigravity(owner, change ? 'applied' : deferredAntigravity.has(sessionId) ? 'deferred' : undefined))
     if (mode && (!change || change.key === 'permissionMode')) {
       sendToSession(sessionId, { type: 'permission_mode_changed', mode })
     }
+    return 'applied'
   } catch (error) {
-    if (!current()) return
+    if (!current()) return 'stale'
     if (confirmed || error instanceof RuntimeConfigurationUnknownError) {
       // A timed out RPC can still take effect. Discard the live handle so the
       // next explicit resume negotiates the last durable selection again.
-      deferredAntigravity.delete(owner)
+      if (!options?.preserveDeferredOnFailure) deferredAntigravity.delete(sessionId)
       await host.closeSession(sessionId, true).catch(() => {})
       if (!host.hasSession(sessionId)) {
         const info = await sessionService.getSessionLaunchInfo(sessionId).catch(() => null)
@@ -3238,11 +3242,12 @@ async function applyAntigravityConfiguration(
           type: 'antigravity_session', state: 'resume', configStatus: 'failed', modelId: info?.executionBinding?.modelId,
         })
       }
-      return
+      return 'failed'
     }
     sendToSession(sessionId, activeAntigravity(owner, 'failed'))
     const mode = owner.snapshot?.configuration?.permissionMode
     if (change?.key === 'permissionMode' && mode) sendToSession(sessionId, { type: 'permission_mode_changed', mode })
+    return 'failed'
   }
 }
 
@@ -3251,7 +3256,7 @@ export function observeRuntimeConfiguration(host: RuntimeHost, sessionId: string
   const owner = host.getSession(sessionId)
   if (!owner.snapshot?.configuration) return
   void migrationMaintenance.track(enqueueRuntimeTransition(sessionId,
-    () => applyAntigravityConfiguration(host, sessionId, owner)))
+    async () => { await applyAntigravityConfiguration(host, sessionId, owner) }))
 }
 
 function handleAntigravityConfig(ws: SessionConnection, change: AntigravityChange) {
@@ -3270,10 +3275,10 @@ function handleAntigravityConfig(ws: SessionConnection, change: AntigravityChang
       return
     }
     if (activeUserTurns.get(sessionId)?.runtimeHost === host || engineOutputs.get(sessionId)?.owner === owner) {
-      const pending = deferredAntigravity.get(owner) ?? new Map<AntigravityChange['key'], string>()
+      const pending = deferredAntigravity.get(sessionId) ?? new Map<AntigravityChange['key'], string>()
       if (key === 'model') pending.delete('effort')
       pending.set(key, value)
-      deferredAntigravity.set(owner, pending)
+      deferredAntigravity.set(sessionId, pending)
       sendToSession(sessionId, activeAntigravity(owner, 'deferred'))
       return
     }
@@ -3281,13 +3286,32 @@ function handleAntigravityConfig(ws: SessionConnection, change: AntigravityChang
   })
 }
 
-function flushAntigravityConfig(host: RuntimeHost, sessionId: string, owner: RuntimeSession) {
-  const changes = deferredAntigravity.get(owner)
+function flushAntigravityConfig(host: RuntimeHost, sessionId: string) {
+  const changes = deferredAntigravity.get(sessionId)
   if (!changes) return
-  deferredAntigravity.delete(owner)
   void migrationMaintenance.track(enqueueRuntimeTransition(sessionId, async () => {
-    for (const [key, value] of changes) {
-      await applyAntigravityConfiguration(host, sessionId, owner, { key, value })
+    while (deferredAntigravity.get(sessionId) === changes) {
+      if (activeUserTurns.has(sessionId) || !host.hasSession(sessionId)) return
+      const owner = host.getSession(sessionId)
+      let ownerChanged = false
+      for (const [key, value] of [...changes]) {
+        if (deferredAntigravity.get(sessionId) !== changes || activeUserTurns.has(sessionId)) return
+        if (changes.get(key) !== value) continue
+        const result = await applyAntigravityConfiguration(host, sessionId, owner, { key, value }, {
+          preserveDeferredOnFailure: true,
+        })
+        if (result === 'stale') {
+          ownerChanged = true
+          break
+        }
+        if (result === 'failed') return
+        if (changes.get(key) === value) changes.delete(key)
+      }
+      if (ownerChanged) continue
+      if (!changes.size && deferredAntigravity.get(sessionId) === changes) {
+        deferredAntigravity.delete(sessionId)
+        return
+      }
     }
   }))
 }
@@ -3306,6 +3330,7 @@ async function openAntigravitySession(ws: SessionConnection, { modelId, reposito
       if (binding?.driverId === 'antigravity-acp' && host.hasSession(sessionId)) {
         const active = host.getSession(sessionId)
         sendMessage(ws, { type: 'antigravity_session', state: 'active', modelId: active.modelId, workDir: binding.cwd, image: active.capabilities.prompt.image.state === 'native', snapshot: active.snapshot })
+        flushAntigravityConfig(host, sessionId)
         return
       }
       if (info?.cliRuntimeId) {
@@ -3344,6 +3369,7 @@ async function openAntigravitySession(ws: SessionConnection, { modelId, reposito
       for (const client of activeSessions.get(sessionId) ?? []) {
         sendMessage(client, { ...activeAntigravity(active), ...(client.data.localRuntimeControl && { workDir: cwd }) })
       }
+      flushAntigravityConfig(host, sessionId)
     } catch {
       rejectedCliRuntimeConfigs.set(sessionId, ANTIGRAVITY_OPEN_FAILED)
       sendToSession(sessionId, { type: 'antigravity_session', state: 'failed', repositoryLaunch: true })
@@ -4948,6 +4974,8 @@ function cleanupSessionRuntimeState(
     preserveRetryableStops: options?.preserveRetryableAgentStops,
   })
   cleanupStreamState(sessionId)
+  engineOutputs.delete(sessionId)
+  deferredAntigravity.delete(sessionId)
   sessionSlashCommands.delete(sessionId)
   sessionTitleState.delete(sessionId)
   runtimeOverrides.delete(sessionId)
@@ -4974,15 +5002,6 @@ function cleanupSessionRuntimeState(
   lastResolvedStartupWorkDirs.delete(sessionId)
   taskNotificationPersistence.delete(sessionId)
   clearPrewarmState(sessionId)
-}
-
-function getPrewarmIdleTimeoutMs(): number {
-  const raw = readLegacyProductEnv('PREWARM_IDLE_TIMEOUT_MS')
-  if (!raw) return DEFAULT_PREWARM_IDLE_TIMEOUT_MS
-  const parsed = Number.parseInt(raw, 10)
-  return Number.isFinite(parsed) && parsed >= 0
-    ? parsed
-    : DEFAULT_PREWARM_IDLE_TIMEOUT_MS
 }
 
 function clearPrewarmState(sessionId: string) {
@@ -7158,6 +7177,8 @@ export function __resetWebSocketHandlerStateForTests(): void {
   prewarmedSessions.clear()
   prewarmIdleTimers.clear()
   activeUserTurns.clear()
+  engineOutputs.clear()
+  deferredAntigravity.clear()
   executingInputUuids.clear()
   imReplyReceipts.clear()
   activeCliRuns.clear()
@@ -7197,9 +7218,9 @@ export function __markPrewarmPendingForTests(sessionId: string): void {
   prewarmPendingSessions.add(sessionId)
 }
 
-export function __markActiveTurnForTests(sessionId: string): void {
+export function __markActiveTurnForTests(sessionId: string, runtimeHost?: RuntimeHost): void {
   beginSessionChatActivity(sessionId)
-  activeUserTurns.set(sessionId, { messageSent: true })
+  activeUserTurns.set(sessionId, { messageSent: true, runtimeHost })
 }
 
 export function __registerPendingUserTurnForTests(sessionId: string): void {
@@ -7231,9 +7252,15 @@ export function __resolveRuntimeRestartWorkDirForTests(sessionId: string): Promi
   return resolveRuntimeRestartWorkDir(sessionId)
 }
 
-export function __settleActiveTurnForTests(sessionId: string, cliMsg: any): void {
+export function __settleActiveTurnForTests(sessionId: string, cliMsg: any, releaseRuntime = false): void {
   settleSessionChatActivity(sessionId, cliMsg)
-  activeUserTurns.delete(sessionId)
+  const activeTurn = activeUserTurns.get(sessionId)
+  if (releaseRuntime && activeTurn) clearActiveUserTurn(sessionId, activeTurn)
+  else activeUserTurns.delete(sessionId)
+}
+
+export function __flushAntigravityConfigForTests(host: RuntimeHost, sessionId: string): void {
+  flushAntigravityConfig(host, sessionId)
 }
 
 export function __refreshDisconnectedTurnCleanupWatcherForTests(sessionId: string): void {
