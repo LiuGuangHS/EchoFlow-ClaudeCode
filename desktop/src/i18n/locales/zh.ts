@@ -1379,6 +1379,7 @@ export const zh: Record<TranslationKey, string> = {
   'openProject.openProject': '打开项目',
   'openProject.openIn': '用 {target} 打开',
   'openProject.openFailed': '无法打开项目',
+  'openProject.retryTargets': '重新加载可用应用',
 
   // ─── Open With ─────────────────────────────────────
   'openWith.title': '打开方式',

@@ -8,6 +8,7 @@ vi.mock('../../i18n', () => ({
       'openProject.openIn': 'Open in {target}',
       'openProject.openProject': 'Open project',
       'openProject.openFailed': 'Could not open project',
+      'openProject.retryTargets': 'Retry loading apps',
     }[key] ?? key
 
     if (!params) return template
@@ -19,6 +20,8 @@ vi.mock('../../i18n', () => ({
 }))
 
 const storeMocks = vi.hoisted(() => ({
+  addToast: vi.fn(),
+  refreshTargets: vi.fn(),
   ensureTargets: vi.fn(),
   openTarget: vi.fn(),
   state: {
@@ -36,15 +39,21 @@ const storeMocks = vi.hoisted(() => ({
   },
 }))
 
+vi.mock('../../stores/uiStore', () => ({
+  useUIStore: { getState: () => ({ addToast: storeMocks.addToast }) },
+}))
+
 vi.mock('../../stores/openTargetStore', () => ({
   useOpenTargetStore: (
     selector: (state: typeof storeMocks.state & {
       ensureTargets: typeof storeMocks.ensureTargets
+      refreshTargets: typeof storeMocks.refreshTargets
       openTarget: typeof storeMocks.openTarget
     }) => unknown,
   ) => selector({
     ...storeMocks.state,
     ensureTargets: storeMocks.ensureTargets,
+    refreshTargets: storeMocks.refreshTargets,
     openTarget: storeMocks.openTarget,
   }),
 }))
@@ -63,6 +72,8 @@ function renderDropdown() {
 describe('OpenProjectMenu', () => {
   beforeEach(() => {
     storeMocks.ensureTargets.mockReset()
+    storeMocks.refreshTargets.mockReset()
+    storeMocks.addToast.mockReset()
     storeMocks.openTarget.mockReset()
     storeMocks.state = {
       targets: [],
@@ -149,6 +160,20 @@ describe('OpenProjectMenu', () => {
     expect(storeMocks.openTarget).not.toHaveBeenCalled()
   })
 
+  it('offers a manual retry only when discovery failed without targets', () => {
+    const { rerender } = render(<OpenProjectMenu path="/repo" />)
+    expect(screen.queryByRole('button')).not.toBeInTheDocument()
+    storeMocks.state.error = 'unavailable'
+    rerender(<OpenProjectMenu path="/repo" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry loading apps' }))
+    expect(storeMocks.refreshTargets).toHaveBeenCalledTimes(1)
+    expect(storeMocks.openTarget).not.toHaveBeenCalled()
+    storeMocks.state.error = null
+    storeMocks.state.targets = [{ id: 'finder', kind: 'file_manager', label: 'Finder', icon: 'finder', platform: 'darwin' }]
+    rerender(<OpenProjectMenu path="/repo" />)
+    expect(screen.getByRole('button', { name: 'Open in Finder' })).toBeVisible()
+  })
+
   it('allows retry after failure and opens the current project after a path change', async () => {
     storeMocks.openTarget.mockRejectedValueOnce(new Error('failed')).mockResolvedValue(undefined)
     const { trigger, rerender } = renderDropdown()
@@ -159,6 +184,7 @@ describe('OpenProjectMenu', () => {
     }
 
     await openFinder()
+    expect(storeMocks.addToast).toHaveBeenCalledWith({ type: 'error', message: 'Could not open project' })
     await openFinder()
     rerender(<OpenProjectMenu path="/other" />)
     await openFinder()

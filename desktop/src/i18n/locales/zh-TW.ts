@@ -1381,6 +1381,7 @@ export const zh: Record<TranslationKey, string> = {
   'openProject.openProject': '開啟專案',
   'openProject.openIn': '用 {target} 開啟',
   'openProject.openFailed': '無法開啟專案',
+  'openProject.retryTargets': '重新載入可用的應用程式',
 
   // ─── Open With ─────────────────────────────────────
   'openWith.title': '開啟方式',

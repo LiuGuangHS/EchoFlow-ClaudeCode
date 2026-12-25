@@ -1381,6 +1381,7 @@ export const jp: Record<TranslationKey, string> = {
   'openProject.openProject': 'プロジェクトを開く',
   'openProject.openIn': '{target} で開く',
   'openProject.openFailed': 'プロジェクトを開けませんでした',
+  'openProject.retryTargets': '利用可能なアプリを再読み込み',
 
   // ─── Open With ─────────────────────────────────────
   'openWith.title': '開く方法',

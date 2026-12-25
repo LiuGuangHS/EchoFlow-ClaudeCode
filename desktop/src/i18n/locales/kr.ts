@@ -1383,6 +1383,7 @@ export const kr: Record<TranslationKey, string> = {
   'openProject.openProject': '프로젝트 열기',
   'openProject.openIn': '{target}에서 열기',
   'openProject.openFailed': '프로젝트를 열 수 없습니다',
+  'openProject.retryTargets': '사용 가능한 앱 다시 불러오기',
 
   // ─── Open With ─────────────────────────────────────
   'openWith.title': '열기 방식',

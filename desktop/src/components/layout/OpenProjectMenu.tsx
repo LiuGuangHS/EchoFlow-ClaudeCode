@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, RefreshCw } from 'lucide-react'
+import { IconButton } from '@/components/ui/IconButton'
+import { useUIStore } from '../../stores/uiStore'
 import { useTranslation } from '../../i18n'
 import { useOpenTargetStore } from '../../stores/openTargetStore'
 import { useDismissable } from '@/hooks/useDismissable'
@@ -17,6 +19,8 @@ export function OpenProjectMenu({ path }: Props) {
   const targets = useOpenTargetStore((state) => state.targets)
   const primaryTargetId = useOpenTargetStore((state) => state.primaryTargetId)
   const ensureTargets = useOpenTargetStore((state) => state.ensureTargets)
+  const refreshTargets = useOpenTargetStore((state) => state.refreshTargets)
+  const loadFailed = useOpenTargetStore((state) => !state.loading && !!state.error && !state.targets.length)
   const openTarget = useOpenTargetStore((state) => state.openTarget)
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -70,11 +74,22 @@ export function OpenProjectMenu({ path }: Props) {
     try {
       await openTarget(targetId, path)
     } catch {
-      // Store state already records the failure; keep the control responsive.
+      useUIStore.getState().addToast({ type: 'error', message: t('openProject.openFailed') })
     }
   }
 
-  if (!path || !primaryTarget) return null
+  if (!path) return null
+  if (loadFailed) {
+    return (
+      <IconButton
+        label={t('openProject.retryTargets')}
+        icon={<RefreshCw size={14} />}
+        size="sm"
+        onClick={() => void refreshTargets()}
+      />
+    )
+  }
+  if (!primaryTarget) return null
 
   const buttonLabel = hasMenu
     ? t('openProject.openProject')
