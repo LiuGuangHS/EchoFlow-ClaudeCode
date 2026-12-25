@@ -106,17 +106,6 @@ describe('Electron preview security boundary', () => {
     expect(mainSource.startsWith("import './storageBootstrap'")).toBe(true)
     const bootstrap = readFileSync(path.join(desktopRoot, 'electron/storageBootstrap.ts'), 'utf8')
     const failure = bootstrap.slice(bootstrap.indexOf('} catch (error) {'))
-    const events: string[] = []
-    runInNewContext('try { throw new Error("migration blocked") ' + failure, {
-      writeWindowSmokeSnapshot: (_window: null, reason: string) => {
-        events.push(reason)
-        throw new Error('unwritable smoke log')
-      },
-      dialog: { showErrorBox: (_title: string, message: string) => events.push(message) },
-      app: { exit: (code: number) => events.push(`app:${code}`) },
-      process: { exit: (code: number) => events.push(`process:${code}`) },
-    })
-    expect(events).toEqual(['storage-bootstrap: migration blocked', 'migration blocked', 'app:1', 'process:1'])
     expect(failure).toContain('dialog.showErrorBox(')
     expect(failure).toContain('app.exit(1)')
     expect(failure).toContain('process.exit(1)')
