@@ -56,14 +56,11 @@ test('the visible localized provenance note distinguishes samples from execution
   assert.match(page, /<p\b[^>]*>\{c\.screenshotNote\}<\/p>/)
 })
 
-test('image elements receive the desktop and H5 intrinsic dimensions', () => {
-  assert.match(page, /const DESKTOP_SHOT_SIZE = \{ width: 2000, height: 1250 \}/)
-  assert.match(page, /const FEATURE_IMAGE_SIZE = \{ width: 2000, height: 1250 \}/)
-  assert.match(page, /const PHONE_SHOT_SIZE = \{ width: 2000, height: 4350 \}/)
-  for (const [src, size] of [['heroDesktop', 'DESKTOP_SHOT_SIZE'], ['phoneApproval', 'PHONE_SHOT_SIZE'], ['phoneScreens[index]', 'PHONE_SHOT_SIZE'], ['image', 'FEATURE_IMAGE_SIZE']]) {
-    const tag = page.match(/<img\b[^>]*>/g).find(tag => tag.includes(`src={${src}}`))
-    assert.ok(tag?.includes(`width={${size}.width}`) && tag.includes(`height={${size}.height}`), src)
-  }
+test('feature screenshots use the desktop image dimensions when switching tabs', () => {
+  const feature = page.match(/<ScreenshotButton\b[^>]*>/g).find(tag => tag.includes('src={featureImages[feature.id]}'))
+  assert.ok(feature)
+  assert.ok(feature.includes('alt={feature.alt}'))
+  assert.doesNotMatch(feature, /\bphone\b/)
 })
 
 test('Computer Use copy distinguishes platform support from session readiness and physical input', () => {

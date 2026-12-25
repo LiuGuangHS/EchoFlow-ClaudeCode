@@ -1,6 +1,7 @@
 import { useRef } from 'react'
 import { Popover } from '@base-ui/react/popover'
-import type { KeyboardEvent, ReactNode } from 'react'
+import { Tabs } from '@base-ui/react/tabs'
+import type { ReactNode } from 'react'
 import { ArrowUpRight, ChevronDown, Download } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { platforms, type Platform } from '@/components/download/PlatformSelector'
@@ -28,41 +29,21 @@ type TabsProps = {
 }
 
 export function ChoiceTabs({ id, label, options, selected, onSelect }: TabsProps) {
-  const buttons = useRef<(HTMLButtonElement | null)[]>([])
-
-  function onKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const count = options.length
-    const target: Record<string, number> = {
-      ArrowRight: (index + 1) % count,
-      ArrowLeft: (index + count - 1) % count,
-      Home: 0,
-      End: count - 1
-    }
-    const next = target[event.key]
-    if (next === undefined) return
-    event.preventDefault()
-    onSelect(next)
-    buttons.current[next]?.focus()
-  }
-
   return (
-    <div className="wander-tabs" role="tablist" aria-label={label}>
+    <Tabs.Root
+      value={selected}
+      onValueChange={value => {
+        if (typeof value === 'number') onSelect(value)
+      }}
+      render={<Tabs.List className="wander-tabs" aria-label={label} activateOnFocus loopFocus />}
+    >
+      {/* Each group updates one persistent panel in its parent. */}
       {options.map(({ label, icon: Symbol }, index) => (
-        <button
-          key={label}
-          ref={button => { buttons.current[index] = button }}
-          role="tab"
-          id={`${id}-${index}`}
-          aria-controls={`${id}-panel`}
-          aria-selected={index === selected}
-          tabIndex={index === selected ? 0 : -1}
-          onClick={() => onSelect(index)}
-          onKeyDown={event => onKeyDown(event, index)}
-        >
+        <Tabs.Tab key={label} value={index} id={`${id}-${index}`} aria-controls={`${id}-panel`}>
           <Symbol size={17} />{label}
-        </button>
+        </Tabs.Tab>
       ))}
-    </div>
+    </Tabs.Root>
   )
 }
 

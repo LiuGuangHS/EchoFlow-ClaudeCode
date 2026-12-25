@@ -3,6 +3,7 @@ import { Download, ExternalLink } from 'lucide-react'
 
 import SiteHeader from '../../components/SiteHeader'
 import { Brand } from '../../components/navigation/Brand'
+import { DownloadOptions } from '../../components/download/DownloadOptions'
 import { PlatformSelector, type Platform } from '../../components/download/PlatformSelector'
 import { Button, ButtonLink } from '../../components/ui/Button'
 import { setPageMeta } from '../../lib/meta'
@@ -158,18 +159,13 @@ export default function DownloadPage({ locale = 'en' }: { locale?: Locale }) {
 
               <div className="dl-field">
                 <span className="dl-field__label">{c.arch}</span>
-                <div className="dl-arches" role="group" aria-label={c.arch}>
-                  {PLATFORM_ARCHES[selection.platform].map((arch) => (
-                    <button
-                      key={arch}
-                      type="button"
-                      aria-pressed={selection.arch === arch}
-                      onClick={() => setSelection({ platform: selection.platform, arch })}
-                    >
-                      {ARCH_LABEL[arch]}
-                    </button>
-                  ))}
-                </div>
+                <DownloadOptions
+                  className="dl-arches"
+                  label={c.arch}
+                  options={PLATFORM_ARCHES[selection.platform].map(id => ({ id, label: ARCH_LABEL[id] }))}
+                  value={selection.arch}
+                  onChange={arch => setSelection({ platform: selection.platform, arch })}
+                />
                 {selection.platform === 'mac' && <p className="dl-field__hint">{c.macHint}</p>}
               </div>
 

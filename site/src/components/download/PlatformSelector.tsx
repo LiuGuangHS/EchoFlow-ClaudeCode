@@ -1,6 +1,7 @@
 import { Command, Laptop, Monitor } from 'lucide-react'
 
 import { platformLabel } from '../../lib/releaseDownload'
+import { DownloadOptions } from './DownloadOptions'
 import './platform-selector.css'
 
 export const platforms = [
@@ -11,24 +12,23 @@ export const platforms = [
 
 export type Platform = (typeof platforms)[number]['id']
 
+const platformOptions = platforms.map(({ id, icon: Icon }) => ({
+  id,
+  label: <><Icon size={17} aria-hidden="true" />{platformLabel(id)}</>
+}))
+
 export function PlatformSelector({ value, onChange, label }: {
   value: Platform
   onChange: (platform: Platform) => void
   label: string
 }) {
   return (
-    <div className="platform-selector" role="group" aria-label={label}>
-      {platforms.map(({ id, icon: Icon }) => (
-        <button
-          key={id}
-          type="button"
-          aria-pressed={value === id}
-          onClick={() => onChange(id)}
-        >
-          <Icon size={17} aria-hidden="true" />
-          {platformLabel(id)}
-        </button>
-      ))}
-    </div>
+    <DownloadOptions
+      className="platform-selector"
+      label={label}
+      options={platformOptions}
+      value={value}
+      onChange={onChange}
+    />
   )
 }

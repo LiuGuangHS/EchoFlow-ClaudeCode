@@ -68,6 +68,93 @@ test('the landing page renders independent task and feature tabs and localized d
   }
 })
 
+test('localized screenshot buttons preserve image dimensions, accessible names and zoom affordances', async t => {
+  const vite = await loadSite(t)
+  const { default: HomePage } = await vite.ssrLoadModule('/src/pages/home/HomePage.tsx')
+  for (const [locale, { hero, mobile }] of Object.entries(landingContent)) {
+    const html = renderToStaticMarkup(createElement(HomePage, { locale }))
+    const en = locale === 'en'
+    const expected = [
+      [hero.desktopAlt, en ? 'Enlarge the desktop view' : '放大查看桌面端'],
+      [hero.phoneAlt, en ? 'Enlarge the phone view' : '放大查看手机端'],
+      ...mobile.screens.map(({ alt, caption }) => [alt, en ? `Enlarge ${caption}` : `放大查看${caption}`])
+    ]
+    const shots = html.match(/<button [^>]*class="wander-shot[^"]*"[^>]*>.*?<\/button>/gs)
+    assert.equal(shots?.length, expected.length)
+    expected.forEach(([alt, label], index) => {
+      const shot = shots[index]
+      const phone = index > 0
+      assert.ok(shot.includes('type="button"'))
+      assert.ok(shot.includes(`aria-label="${label}"`))
+      assert.ok(shot.includes(`alt="${alt}"`))
+      assert.ok(shot.includes('loading="lazy"'))
+      assert.ok(shot.includes('width="2000"'))
+      assert.ok(shot.includes(`height="${phone ? 4350 : 1250}"`))
+      assert.equal(shot.includes('wander-phone'), phone)
+      assert.equal(shot.includes('<svg'), !phone)
+    })
+  }
+})
+
+function assertDownloadGroup(html, label, options, selected) {
+  const group = html.match(/<div [^>]*role="group"[^>]*>.*?<\/div>/gs)
+    ?.find(element => element.includes(`aria-label="${label}"`))
+  assert.ok(group, label)
+  const buttons = group.match(/<button [^>]*>.*?<\/button>/gs)
+  assert.equal(buttons?.length, options.length)
+  options.forEach((option, index) => {
+    const button = buttons[index]
+    assert.ok(button.includes('type="button"'))
+    assert.ok(button.includes(`aria-pressed="${option === selected}"`))
+    assert.ok(button.includes(`>${option}</button>`))
+    assert.ok(!button.includes('tabindex="-1"'))
+  })
+}
+
+test('download platform and architecture groups expose one selected button for each requested OS', async t => {
+  const vite = await loadSite(t)
+  const { default: DownloadPage } = await vite.ssrLoadModule('/src/pages/download/DownloadPage.tsx')
+  const location = Object.getOwnPropertyDescriptor(globalThis, 'location')
+  t.after(() => {
+    if (location) Object.defineProperty(globalThis, 'location', location)
+    else delete globalThis.location
+  })
+  for (const [id, name, arches] of [
+    ['win', 'Windows', ['x64', 'ARM64']],
+    ['mac', 'macOS', ['ARM64', 'x64']],
+    ['linux', 'Linux', ['x86_64', 'ARM64']]
+  ]) {
+    Object.defineProperty(globalThis, 'location', { configurable: true, value: { search: `?platform=${id}` } })
+    for (const locale of ['zh', 'en']) {
+      const html = renderToStaticMarkup(createElement(DownloadPage, { locale }))
+      assertDownloadGroup(html, locale === 'en' ? 'Operating system' : '操作系统', ['macOS', 'Windows', 'Linux'], name)
+      assertDownloadGroup(html, locale === 'en' ? 'Architecture' : '处理器架构', arches, arches[0])
+    }
+  }
+})
+
+test('choice tabs follow controlled selection and point to their shared panel', async t => {
+  const vite = await loadSite(t)
+  const { ChoiceTabs } = await vite.ssrLoadModule('/src/pages/home/LandingControls.tsx')
+  const options = landingContent.en.taskSuggestions.map(({ label }) => ({ label, icon: () => null }))
+
+  for (const selected of [0, options.length - 1]) {
+    const html = renderToStaticMarkup(createElement(ChoiceTabs, {
+      id: 'task', label: 'Example tasks', options, selected, onSelect: () => {}
+    }))
+    assert.match(html, /^<div [^>]*role="tablist"[^>]*>/)
+    assert.ok(html.includes('aria-label="Example tasks"'))
+    const tabs = html.match(/<button [^>]*>/g)
+    assert.equal(tabs?.length, options.length)
+    tabs.forEach((tab, index) => {
+      assert.ok(tab.includes('role="tab"'))
+      assert.ok(tab.includes(`id="task-${index}"`))
+      assert.ok(tab.includes('aria-controls="task-panel"'))
+      assert.ok(tab.includes(`aria-selected="${index === selected}"`))
+    })
+  }
+})
+
 test('home, docs and download navigation share localized routes under a site prefix', async t => {
   const vite = await loadSite(t)
   const { default: HomePage } = await vite.ssrLoadModule('/src/pages/home/HomePage.tsx')

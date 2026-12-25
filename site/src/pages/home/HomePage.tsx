@@ -1,5 +1,4 @@
 import { useEffect, useState } from 'react'
-import type { MouseEventHandler } from 'react'
 import {
   ArrowUpRight, BookOpen, ChevronRight, Download, Layers, MessageCircleQuestion,
   MonitorSmartphone, MousePointer2, PanelsTopLeft, Pause, Play, Plus, Send, ShieldCheck,
@@ -55,14 +54,36 @@ const featureImages: Record<FeatureId, string> = {
 }
 const phoneScreens = [phoneHome, phoneApproval, phoneReply]
 const DESKTOP_SHOT_SIZE = { width: 2000, height: 1250 }
-const FEATURE_IMAGE_SIZE = { width: 2000, height: 1250 }
 const PHONE_SHOT_SIZE = { width: 2000, height: 4350 }
 const abilityIcons = [ShieldCheck, MessageCircleQuestion, Send]
 
 type LocaleProps = { locale: LandingLocale }
 type EnlargedImage = { src: string; alt: string; opener: HTMLElement }
 type GalleryProps = LocaleProps & {
-  enlarge: (src: string, alt: string) => MouseEventHandler<HTMLButtonElement>
+  enlarge: (image: EnlargedImage) => void
+}
+
+type ScreenshotButtonProps = {
+  src: string
+  alt: string
+  label: string
+  phone?: boolean
+  enlarge: GalleryProps['enlarge']
+}
+
+function ScreenshotButton({ src, alt, label, phone, enlarge }: ScreenshotButtonProps) {
+  const size = phone ? PHONE_SHOT_SIZE : DESKTOP_SHOT_SIZE
+  return (
+    <button
+      type="button"
+      className={phone ? 'wander-shot wander-phone' : 'wander-shot'}
+      aria-label={label}
+      onClick={event => enlarge({ src, alt, opener: event.currentTarget })}
+    >
+      <img key={src} src={src} alt={alt} width={size.width} height={size.height} loading="lazy" />
+      {!phone && <ZoomIn size={20} />}
+    </button>
+  )
 }
 
 function Hero({ locale, platform }: LocaleProps & { platform: Platform | null }) {
@@ -106,7 +127,6 @@ function Discover({ locale, enlarge }: GalleryProps) {
   const [active, setActive] = useState(0)
   const feature = active === 0 ? null : c.features[active - 1]
   const item = feature ?? c.overview
-  const image = feature ? featureImages[feature.id] : heroDesktop
   const options = [
     { label: c.overview.tab, icon: MonitorSmartphone },
     ...c.features.map(entry => ({ label: entry.tab, icon: featureIcons[entry.id] }))
@@ -129,31 +149,27 @@ function Discover({ locale, enlarge }: GalleryProps) {
         </div>
         <figure>
           {feature ? (
-            <button
-              className="wander-shot"
-              onClick={enlarge(image, feature.alt)}
-              aria-label={en ? 'Enlarge this image' : '放大查看这张图'}
-            >
-              <img key={image} src={image} alt={feature.alt} width={FEATURE_IMAGE_SIZE.width} height={FEATURE_IMAGE_SIZE.height} loading="lazy" />
-              <ZoomIn size={20} />
-            </button>
+            <ScreenshotButton
+              src={featureImages[feature.id]}
+              alt={feature.alt}
+              label={en ? 'Enlarge this image' : '放大查看这张图'}
+              enlarge={enlarge}
+            />
           ) : (
             <div className="wander-overview">
-              <button
-                className="wander-shot"
-                onClick={enlarge(heroDesktop, c.hero.desktopAlt)}
-                aria-label={en ? 'Enlarge the desktop view' : '放大查看桌面端'}
-              >
-                <img src={heroDesktop} alt={c.hero.desktopAlt} width={DESKTOP_SHOT_SIZE.width} height={DESKTOP_SHOT_SIZE.height} loading="lazy" />
-                <ZoomIn size={20} />
-              </button>
-              <button
-                className="wander-shot wander-phone"
-                onClick={enlarge(phoneApproval, c.hero.phoneAlt)}
-                aria-label={en ? 'Enlarge the phone view' : '放大查看手机端'}
-              >
-                <img src={phoneApproval} alt={c.hero.phoneAlt} width={PHONE_SHOT_SIZE.width} height={PHONE_SHOT_SIZE.height} loading="lazy" />
-              </button>
+              <ScreenshotButton
+                src={heroDesktop}
+                alt={c.hero.desktopAlt}
+                label={en ? 'Enlarge the desktop view' : '放大查看桌面端'}
+                enlarge={enlarge}
+              />
+              <ScreenshotButton
+                phone
+                src={phoneApproval}
+                alt={c.hero.phoneAlt}
+                label={en ? 'Enlarge the phone view' : '放大查看手机端'}
+                enlarge={enlarge}
+              />
             </div>
           )}
           <figcaption><p>{c.screenshotNote}</p></figcaption>
@@ -198,13 +214,13 @@ function Mobile({ locale, enlarge }: GalleryProps) {
         <div className="wander-mobile__screens">
           {mobile.screens.map((screen, index) => (
             <figure key={screen.caption}>
-              <button
-                className="wander-shot wander-phone"
-                onClick={enlarge(phoneScreens[index], screen.alt)}
-                aria-label={en ? `Enlarge ${screen.caption}` : `放大查看${screen.caption}`}
-              >
-                <img src={phoneScreens[index]} alt={screen.alt} width={PHONE_SHOT_SIZE.width} height={PHONE_SHOT_SIZE.height} loading="lazy" />
-              </button>
+              <ScreenshotButton
+                phone
+                src={phoneScreens[index]}
+                alt={screen.alt}
+                label={en ? `Enlarge ${screen.caption}` : `放大查看${screen.caption}`}
+                enlarge={enlarge}
+              />
               <figcaption>{screen.caption}</figcaption>
             </figure>
           ))}
@@ -310,9 +326,6 @@ function Closing({ locale, platform, onPlatformChange }: LocaleProps & {
 export default function HomePage({ locale = 'en' }: { locale?: LandingLocale }) {
   const [image, setImage] = useState<EnlargedImage | null>(null)
   const [platform, setPlatform] = useState<Platform | null>(() => normalizeDownloadPlatform(currentDesktopPlatform()))
-  const enlarge: GalleryProps['enlarge'] = (src, alt) => event => {
-    setImage({ src, alt, opener: event.currentTarget })
-  }
 
   useEffect(() => {
     const en = locale === 'en'
@@ -333,8 +346,8 @@ export default function HomePage({ locale = 'en' }: { locale?: LandingLocale }) 
       <SiteHeader key={locale} locale={locale} homePage platform={platform} />
       <main id="main" tabIndex={-1}>
         <Hero locale={locale} platform={platform} />
-        <Discover locale={locale} enlarge={enlarge} />
-        <Mobile locale={locale} enlarge={enlarge} />
+        <Discover locale={locale} enlarge={setImage} />
+        <Mobile locale={locale} enlarge={setImage} />
         <Journey locale={locale} />
         <Faq locale={locale} />
       </main>
