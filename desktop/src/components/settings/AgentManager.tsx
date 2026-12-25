@@ -127,6 +127,20 @@ const TOOL_METADATA: Record<string, { category: ToolCategory; description: Trans
   StructuredOutput: { category: 'workflow', description: 'settings.agents.form.toolDescription.StructuredOutput' },
 }
 
+function agentDisplayName(agent: AgentDefinition, t: ReturnType<typeof useTranslation>) {
+  return agent.source === 'built-in' && agent.agentType === 'claude-code-guide'
+    ? t('settings.agents.guideName')
+    : agent.agentType
+}
+
+function agentDescription(agent: AgentDefinition, t: ReturnType<typeof useTranslation>) {
+  if (agent.source === 'built-in') {
+    if (agent.agentType === 'claude-code-guide') return t('settings.agents.guideDescription')
+    if (agent.agentType === 'statusline-setup') return t('settings.agents.statusLineDescription')
+  }
+  return agent.description || t('settings.agents.noDescription')
+}
+
 function getAgentProjectPath(agent?: AgentDefinition): string | undefined {
   if (agent?.source !== 'projectSettings' || !agent.baseDir) return undefined
   const normalized = agent.baseDir.replace(/\\/g, '/').replace(/\/+$/, '')
@@ -306,7 +320,7 @@ export function AgentManager() {
                             </span>
                             <span className="block min-w-0 flex-1">
                               <span className="flex flex-wrap items-center gap-1.5">
-                                <span className="break-all font-mono text-[13px] font-medium text-[var(--color-text-primary)]">{agent.agentType}</span>
+                                <span className="break-all font-mono text-[13px] font-medium text-[var(--color-text-primary)]">{agentDisplayName(agent, t)}</span>
                                 {agent.modelDisplay && <MetaPill mono>{agent.modelDisplay}</MetaPill>}
                                 {agent.provider && <MetaPill>{agent.providerName ?? agent.provider}</MetaPill>}
                                 {agent.effort !== undefined && <MetaPill>{agent.effort}</MetaPill>}
@@ -318,7 +332,7 @@ export function AgentManager() {
                                 )}
                               </span>
                               <span className="mt-1 block break-words text-xs leading-[1.5] text-[var(--color-text-secondary)] [&_.prose]:text-xs [&_.prose]:leading-[1.5] [&_.prose]:text-[var(--color-text-secondary)]">
-                                <MarkdownRenderer content={agent.description || t('settings.agents.noDescription')} />
+                                <MarkdownRenderer content={agentDescription(agent, t)} />
                               </span>
                               <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--color-text-tertiary)]">
                                 <span>{agent.tools === undefined
@@ -439,7 +453,7 @@ function AgentDetailView({
             style={{ backgroundColor: getAgentDotColor(agent.color) }}
           />
           <h2 className="min-w-0 break-all text-[22px] font-semibold leading-tight tracking-[-0.015em] text-[var(--color-text-primary)]">
-            {agent.agentType}
+            {agentDisplayName(agent, t)}
           </h2>
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
@@ -452,7 +466,7 @@ function AgentDetailView({
           )}
         </div>
         <div className="mt-2 text-[13px] leading-5 text-[var(--color-text-tertiary)] [&_.prose]:text-[13px] [&_.prose]:leading-5 [&_.prose]:text-[var(--color-text-tertiary)]">
-          <MarkdownRenderer content={agent.description || t('settings.agents.noDescription')} />
+          <MarkdownRenderer content={agentDescription(agent, t)} />
         </div>
       </header>
 
@@ -1128,7 +1142,7 @@ function BuiltInAgentOverrideModal({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center gap-2">
           <span className="break-all font-mono text-[13px] font-medium text-[var(--color-text-primary)]">
-            {agent.agentType}
+            {agentDisplayName(agent, t)}
           </span>
           <MetaPill>{t('settings.agents.source.built-in')}</MetaPill>
           {agent.override && <MetaPill>{t('settings.agents.overrideBadge')}</MetaPill>}
@@ -1249,7 +1263,7 @@ function AgentRowActions({
           size="sm"
           tone="muted"
           icon={<Bolt size={14} strokeWidth={1.75} />}
-          label={t('settings.agents.rowOverride', { name: agent.agentType })}
+          label={t('settings.agents.rowOverride', { name: agentDisplayName(agent, t) })}
           onClick={onOverride}
         />
       )}

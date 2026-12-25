@@ -150,7 +150,7 @@ export const FALLBACK_SLASH_COMMANDS: SlashCommandOption[] = [
   { name: 'goal', description: 'Set a completion goal', argumentHint: '[<condition> | clear]' },
   { name: 'review', description: 'Review code changes' },
   { name: 'btw', description: 'Ask a side question without interrupting this task', argumentHint: '[question]' },
-  { name: 'init', description: 'Initialize project CLAUDE.md' },
+  { name: 'init', description: 'Initialize project instructions' },
   { name: 'config', description: 'Open configuration' },
   { name: 'model', description: 'Switch AI model' },
 ]

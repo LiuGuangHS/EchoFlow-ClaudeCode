@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { MouseEventHandler } from 'react'
 import {
   ArrowUpRight, BookOpen, ChevronRight, Download, Layers, MessageCircleQuestion,
@@ -25,7 +25,6 @@ import AmbientScene from './AmbientScene'
 import poster from './assets/wandor-poster.webp'
 import landscape from './assets/quiet-landscape.webp'
 import stillLife from './assets/quiet-moments.webp'
-import filmPoster from './assets/film-poster.webp'
 import heroDesktop from './assets/real/hero-desktop.webp'
 import phoneHome from './assets/real/phone-home.webp'
 import phoneApproval from './assets/real/phone-approval.webp'
@@ -38,8 +37,6 @@ import skillsShot from './assets/real/skills.webp'
 import './home.css'
 
 const VIDEO = 'https://pollen-batch-41236914.figma.site/_components/v2/f0ee2dae7671c170c34f12e31c4cb41418976c98/769c564298c132f7919405cd9f17c1b1231f341d.769c5642.mp4'
-// The film is hosted on the CDN; versioned keys keep cached copies from going stale.
-const FILM = 'https://cdn.zizhi1.com/cc-haha/site/cchaha-film-1080p-v2.mp4'
 const featureIcons: Record<FeatureId, LucideIcon> = {
   teams: UsersRound,
   'computer-use': MousePointer2,
@@ -223,30 +220,6 @@ function Mobile({ locale, enlarge }: GalleryProps) {
       </div>
     </section>
   )
-}
-
-function Film({ locale }: { locale: LandingLocale }) {
-  const en = locale === 'en'
-  // The video element is only created after a click, so visitors who never play it download nothing.
-  const [started, setStarted] = useState(false)
-  const videoRef = useRef<HTMLVideoElement>(null)
-  useEffect(() => { if (started) videoRef.current?.focus() }, [started])
-  const posterAlt = en ? 'Frame from the EchoFlow AgentMates film: an Agent Team with every task finished' : 'EchoFlow AgentMates 宣传片画面：Agent Teams 四项任务全部完成'
-  return <section className="wander-film wander-section" id="film" aria-labelledby="film-title">
-    <div className="wander-film__teaser" data-playing={started}>
-      <div className="wander-film__media">
-        {started
-          ? <video ref={videoRef} src={FILM} poster={filmPoster} controls autoPlay playsInline preload="metadata" aria-label={en ? 'EchoFlow AgentMates film' : 'EchoFlow AgentMates 宣传片'} />
-          : <button className="wander-film__start" onClick={() => setStarted(true)} aria-label={en ? 'Play the 62-second film' : '播放 62 秒宣传片'}><img src={filmPoster} alt={posterAlt} width={1600} height={900} loading="lazy" /><span className="wander-film__play"><Play size={18} /></span></button>}
-      </div>
-      <div className="wander-film__copy">
-        <span className="wander-eyebrow">EchoFlow AgentMates / {en ? 'THE FILM · 1:02' : '62 秒短片'}</span>
-        <h2 id="film-title">{en ? 'Want to see it move?' : '想看它动起来？'}</h2>
-        <p>{en ? 'A team splits the work, you mark up the page, it works on its own cursor, and every session keeps moving.' : '组队分工、边看边批注、用自己的光标操作应用，多个会话同时推进。'}</p>
-        <p className="wander-film__note">{en ? 'No narration; music and sound effects only. Demo data; on-screen times are staged.' : '无旁白，有配乐。片中为演示数据，画面中的时间为演示设定。'}</p>
-      </div>
-    </div>
-  </section>
 }
 
 function Journey({ locale }: LocaleProps) {

@@ -3070,7 +3070,7 @@ describe('ActiveSession header', () => {
     const control = screen.getByRole('button', { name: 'CLI runtime' })
     expect(control).toHaveTextContent(/^CLI runtime$/)
     fireEvent.click(control)
-    const installed = screen.getByRole('option', { name: 'Claude Code on this computer' })
+    const installed = screen.getByRole('option', { name: 'External Agent on this computer' })
     expect(installed).toHaveAttribute('aria-selected', 'false')
     fireEvent.click(installed)
     expect(send).toHaveBeenCalledWith(sessionId, { type: 'set_cli_runtime', cliRuntimeId: 'installed' })
@@ -3085,7 +3085,7 @@ describe('ActiveSession header', () => {
       type: 'cli_runtime_applied', cliRuntimeId: 'installed',
     }))
     expect(control).toBeEnabled()
-    expect(control).toHaveTextContent('Claude Code on this computer')
+    expect(control).toHaveTextContent('External Agent on this computer')
   })
 
   it('keeps a long title on one truncated line and hovers the full text', () => {

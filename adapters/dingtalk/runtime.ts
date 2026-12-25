@@ -1,6 +1,6 @@
 import { adapterMigrationLifecycle, registerAdapterShutdown } from '../common/migration-lifecycle.js'
 /**
- * DingTalk Adapter for Claude Code Desktop.
+ * DingTalk Adapter for EchoFlow AgentMates Desktop.
  *
  * Uses DingTalk Stream to receive bot messages without a public webhook.
  * The desktop Settings page stores clientId/clientSecret via QR registration.
@@ -179,7 +179,7 @@ async function sendText(chatId: string, text: string, options: { requireDelivery
   for (const chunk of splitMessage(text, 3500)) {
     const { response, data } = await postDingTalk(sessionWebhook, {
       msgtype: 'markdown',
-      markdown: { title: 'Claude Code', text: chunk },
+      markdown: { title: 'EchoFlow AgentMates', text: chunk },
     }, token)
     if (!response.ok || data?.errcode) {
       const message = `[DingTalk] sendText failed: ${response.status} ${data?.errcode ?? ''}`
@@ -570,7 +570,7 @@ async function handleRobotMessage(data: DingTalkRobotMessage): Promise<void> {
       chatId,
       success
         ? '✅ 配对成功！现在可以开始聊天了。\n\n发送消息即可与 Claude 对话。发送 /help 查看可用命令。'
-        : '🔒 未授权。请先在 Claude Code 桌面端完成钉钉扫码绑定，再生成 IM 配对码后发送给我。',
+        : '🔒 未授权。请先在 EchoFlow AgentMates 桌面端完成钉钉扫码绑定，再生成 IM 配对码后发送给我。',
     )
     return
   }

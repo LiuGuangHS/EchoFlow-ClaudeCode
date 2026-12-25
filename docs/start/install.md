@@ -1,7 +1,7 @@
 ---
 title: 下载与安装
 nav_title: 下载与安装
-description: 下载 EchoFlow AgentMates 桌面端：macOS、Windows、Linux 安装包，无需另装 Node.js 或 Claude Code，以及系统拦截安装时的处理办法。
+description: 下载 EchoFlow AgentMates 桌面端：macOS、Windows、Linux 安装包，无需另装 Node.js 或外部编程 Agent CLI，以及系统拦截安装时的处理办法。
 order: 1
 ---
 
@@ -38,20 +38,7 @@ order: 1
 
 「已损坏」提示可能与下载不完整、签名验证或系统安全检查有关，不能仅凭提示判断安装包安全。先核对下载来源、对应发布说明中的签名状态和校验信息，必要时重新下载。历史发布、开发构建与当前发布流程的签名要求可能不同，本页不承诺所有正式包都已签名、公证，也不承诺已签名的应用绝不会被系统拦截。只有明确确认来源可信、且发布说明要求处理未签名构建时，才考虑下方操作；来源或完整性不明时不要绕过系统检查。
 
-**办法一：用构建附带的脚本**
-
-未签名的开发构建会附带 `install-macos-unsigned.sh`。把它和 DMG 放在**同一个文件夹**（比如「下载」），然后在终端里跑：
-
-```bash
-cd ~/Downloads
-bash install-macos-unsigned.sh
-```
-
-脚本会自动挑对架构的 DMG、挂载、把应用装进 `/Applications`、清掉隔离标记再打开。已有的旧版本会先移到废纸篓，不会直接覆盖。
-
-**办法二：手动清隔离标记**
-
-已经把应用拖进「应用程序」了，就直接执行：
+正式 Release 提供对应架构的 DMG 和 ZIP。把应用拖进「应用程序」后，如果系统仍拦截启动，可以对已核对来源和校验信息的应用手动清除隔离标记：
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/EchoFlow AgentMates.app"

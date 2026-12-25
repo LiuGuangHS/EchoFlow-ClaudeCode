@@ -481,7 +481,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "echoflow-code"
+name = "agentmates"
 version = "0.3.2"
 dependencies = [
  "anyhow",
