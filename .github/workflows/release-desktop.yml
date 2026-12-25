@@ -1490,13 +1490,13 @@ jobs:
           prerelease: false
           fail_on_unmatched_files: true
           files: |
-            artifacts/release-assets/**/*.dmg
-            artifacts/release-assets/**/*.zip
-            artifacts/release-assets/**/*.exe
-            artifacts/release-assets/**/*.AppImage
-            artifacts/release-assets/**/*.deb
-            artifacts/release-assets/**/*.rpm
-            artifacts/release-assets/**/*.blockmap
+            artifacts/release-assets/*.dmg
+            artifacts/release-assets/*.zip
+            artifacts/release-assets/*.exe
+            artifacts/release-assets/*.AppImage
+            artifacts/release-assets/*.deb
+            artifacts/release-assets/*.rpm
+            artifacts/release-assets/*.blockmap
             artifacts/update-metadata-standard/*.yml
 
       - name: Upload official draft checksum receipt

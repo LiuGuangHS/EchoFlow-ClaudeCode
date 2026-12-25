@@ -1095,16 +1095,14 @@ fi
     expect(publishJob).toContain('bun run scripts/release-update-metadata.ts --metadata-dir artifacts/update-metadata --out-dir artifacts/update-metadata-standard --assets-dir artifacts/release-assets --version "$APP_VERSION"')
     expect(publishJob).toContain('Validate standard update metadata set')
     expect(publishJob).toContain('softprops/action-gh-release@v2')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.dmg')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.zip')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.exe')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.AppImage')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.deb')
-    expect(publishJob).toContain('artifacts/release-assets/**/*.rpm')
+    for (const extension of ['dmg', 'zip', 'exe', 'AppImage', 'deb', 'rpm']) {
+      expect(publishJob).toContain(`artifacts/release-assets/*.${extension}`)
+      expect(publishJob).not.toContain(`artifacts/release-assets/**/*.${extension}`)
+    }
     expect(publishJob).toContain('artifacts/update-metadata-standard/*.yml')
     // Differential update blockmaps are release assets; the unsigned installer helper is not.
-    expect(publishJob).toContain('artifacts/release-assets/**/*.blockmap')
     expect(publishJob).toContain('artifacts/release-assets/*.blockmap')
+    expect(publishJob).not.toContain('artifacts/release-assets/**/*.blockmap')
     expect(publishJob).not.toContain('install-macos-unsigned.sh')
     expect(publishJob).toContain('draft: true')
     expect(publishJob).not.toContain('gh release edit')
