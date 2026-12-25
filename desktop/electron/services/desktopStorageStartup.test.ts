@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpath
 import os from 'node:os'
 import path from 'node:path'
 import { buildEchoFlowOwnershipMarker, resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
+import { PRODUCT_IDENTITY } from '../../../src/utils/productIdentity.generated'
 import { acquireStorageWriter, completeStorageMigration, executeStorageMigration, readStorageLocation, readStorageMigrationStatus, selectStartupStorage, storageLocationFile, type StorageMigrationHooks } from '../../../src/services/storageMigration'
 import { desktopStorageIdentity, desktopStorageRelaunchArgs, discoverDesktopStorage, initializeDesktopStorage, type DesktopStorageLaunch } from './desktopStorageStartup'
 import { desktopMoveRelaunchArgs } from './desktopStorageMove'
@@ -46,6 +47,34 @@ function fixture() {
 }
 
 describe('desktop cold storage discovery', () => {
+  it('admits the original v0.7.7 Local profile twice without a Windows migration or a competing root', async () => {
+    const { app, env, home, put } = fixture()
+    const root = path.join(env.LOCALAPPDATA!, PRODUCT_IDENTITY.storageName)
+    const unknown = { nested: [false, 0, null, '中文'] }
+    const sentinel = 'echoflow-code/previous-version.json'
+    put(root, 'app.json', JSON.stringify({ owner: PRODUCT_IDENTITY.storageName, appId: 'com.echoflow.code.desktop', schemaVersion: 1, unknown }))
+    put(root, sentinel, 'unchanged')
+    const assertQuiescent = vi.fn(async () => { throw new Error('must not start a migration') })
+    const validate = vi.fn(async () => { throw new Error('must not require a migration validation') })
+    const previousLocalAppData = process.env.LOCALAPPDATA
+    process.env.LOCALAPPDATA = env.LOCALAPPDATA!
+    try {
+      for (let launchNumber = 0; launchNumber < 2; launchNumber++) {
+        const launch = discoverDesktopStorage(app, env, 'win32', home)
+        expect(launch.binding.root).toBe(root)
+        expect(launch.sources).toEqual([])
+        const lease = await initializeDesktopStorage(launch, { platform: 'win32', assertQuiescent }, validate)
+        await lease.release()
+        expect(JSON.parse(readFileSync(path.join(root, 'app.json'), 'utf8'))).toEqual({ ...buildEchoFlowOwnershipMarker(), unknown })
+        expect(readFileSync(path.join(root, sentinel), 'utf8')).toBe('unchanged')
+        expect(existsSync(path.join(env.LOCALAPPDATA!, PRODUCT_IDENTITY.name))).toBe(false)
+      }
+    } finally {
+      if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = previousLocalAppData
+    }
+  })
+
   it.each(['echoflow-move-source', 'echoflow-move-request', 'echoflow-move-proof', 'user-data-dir'])('rejects a cold request missing %s instead of opening a default profile', missing => {
     const f = fixture()
     Object.assign(f.switches, { 'echoflow-move-source': path.join(f.home, 'source'), 'echoflow-move-request': '11111111-1111-4111-8111-111111111111', 'echoflow-move-proof': 'a'.repeat(64) + ':1:2', 'user-data-dir': path.join(f.home, 'target') })
