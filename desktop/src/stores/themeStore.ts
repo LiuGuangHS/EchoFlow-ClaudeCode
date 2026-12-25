@@ -32,6 +32,7 @@ type ThemeState = {
   targetId?: string
   editRevision?: number
   history: ThemeManifest[]
+  future: ThemeManifest[]
   preview: boolean
   saving: boolean
   loading: boolean
@@ -44,6 +45,7 @@ type ThemeState = {
   patch: (patch: Partial<ThemeManifest>) => void
   prompt: (text: string) => boolean
   undo: () => void
+  redo: () => void
   cancel: () => void
   leaveSettings: () => void
   setPreview: (enabled: boolean) => void
@@ -54,7 +56,7 @@ type ThemeState = {
 }
 
 const closedEditor = {
-  draft: null, targetId: undefined, editRevision: undefined, history: [], preview: false,
+  draft: null, targetId: undefined, editRevision: undefined, history: [], future: [], preview: false,
 }
 const disconnected = {
   ...closedEditor, hostId: null, connectionId: null, snapshot: null,
@@ -106,7 +108,7 @@ export function createThemeStore() {
     function replace(draft: ThemeManifest) {
       const { draft: previous, history } = get()
       if (!previous) return
-      set({ draft, history: [...history.slice(-31), previous], error: draftFailure(draft) })
+      set({ draft, history: [...history.slice(-31), previous], future: [], error: draftFailure(draft) })
     }
 
     async function update(mutation: ThemeMutation) {
@@ -227,10 +229,16 @@ export function createThemeStore() {
         }
       },
       undo() {
-        const { history } = get()
-        const draft = history[history.length - 1]
-        if (!draft) return get().cancel()
-        set({ draft, history: history.slice(0, -1), error: draftFailure(draft) })
+        const { draft: current, history, future } = get()
+        const previous = history[history.length - 1]
+        if (!previous || !current) return
+        set({ draft: previous, history: history.slice(0, -1), future: [...future.slice(-31), current], error: draftFailure(previous) })
+      },
+      redo() {
+        const { draft, history, future } = get()
+        const next = future[future.length - 1]
+        if (!next || !draft) return
+        set({ draft: next, history: [...history.slice(-31), draft], future: future.slice(0, -1), error: draftFailure(next) })
       },
       cancel() {
         ++fileNumber
