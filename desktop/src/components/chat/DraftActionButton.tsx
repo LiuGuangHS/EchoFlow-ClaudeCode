@@ -1,4 +1,4 @@
-import { Undo2, WandSparkles, X } from 'lucide-react'
+import { PenLine, Undo2, X } from 'lucide-react'
 import { IconButton } from '@/components/ui/IconButton'
 import { useTranslation } from '@/i18n'
 import type { useComposerDraftActions } from './useComposerDraftActions'
@@ -11,7 +11,7 @@ type Props = {
 export function DraftActionButton({ actions, mobile }: Props) {
   const t = useTranslation()
   const { busy, canUndo, cancel, restore, optimize } = actions
-  const Icon = busy ? X : canUndo ? Undo2 : WandSparkles
+  const Icon = busy ? X : canUndo ? Undo2 : PenLine
   return <IconButton
     size={mobile ? '2xl' : 'md'}
     label={t(busy ? 'common.cancel' : canUndo ? 'common.undo' : 'chat.promptOptimize.action')}

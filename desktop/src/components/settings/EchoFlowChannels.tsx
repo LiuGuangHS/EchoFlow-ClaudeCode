@@ -15,6 +15,7 @@ import { SelectField } from '@/components/ui/SelectField'
 import { useTranslation, type TranslationKey } from '@/i18n'
 import { getDesktopHost } from '@/lib/desktopHost'
 import { publicAssetPath } from '@/lib/publicAsset'
+import { PRODUCT_CLI_COMMAND } from '@/lib/productIdentity.generated'
 import { useProviderStore } from '@/stores/providerStore'
 import type { ApiFormat, SavedProvider } from '@/types/provider'
 
@@ -244,7 +245,7 @@ function CredentialDialog({ edit, dedicated, busy, createToken, close, changed }
   changed: (key?: EchoFlowTokenOption) => void
 }) {
   const t = useTranslation()
-  const [alias, setAlias] = useState(edit.action === 'rename' ? edit.token.name : dedicated ? '' : 'echoflow-code')
+  const [alias, setAlias] = useState(edit.action === 'rename' ? edit.token.name : dedicated ? '' : PRODUCT_CLI_COMMAND)
   const [secret, setSecret] = useState('')
   const [pending, setPending] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -515,7 +516,7 @@ export function EchoFlowChannels({
     <section aria-labelledby={title} className="flex min-w-0 flex-col gap-3 p-4">
       <div className="flex flex-wrap items-center gap-2">
         <img aria-hidden="true" alt="" draggable={false} src={logoSrc}
-          className="h-7 w-7 flex-shrink-0 rounded-md object-contain" />
+          className="h-7 w-7 flex-shrink-0 rounded-[var(--radius-md)] object-contain" />
         <div className="min-w-0 flex-[1_1_170px]">
           <div className="flex flex-wrap items-center gap-2">
             <h3 id={title} className="text-sm font-semibold">{name}</h3>

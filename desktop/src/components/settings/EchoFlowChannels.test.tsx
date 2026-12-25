@@ -379,7 +379,7 @@ describe('EchoFlowChannels', () => {
     expect(createToken).not.toHaveBeenCalled()
     fireEvent.click(dialog().getByRole('button', { name: create }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(createToken).toHaveBeenCalledExactlyOnceWith('echoflow-code')
+    expect(createToken).toHaveBeenCalledExactlyOnceWith('agentmates')
     expect(screen.getByRole('button', { name: l('echoflowsihub.tokens') })).toHaveAttribute('aria-expanded', 'true')
   })
 

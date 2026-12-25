@@ -27,6 +27,7 @@ const TAILWIND_BUILTIN = new Set([
 
 /** Set on an element at runtime rather than declared in the stylesheet. */
 const RUNTIME_INJECTED = new Set([
+  '--app-zoom',
   '--workspace-diff-gutter-width',
   '--trace-tree-width',
   '--touch-h5-viewport-height',

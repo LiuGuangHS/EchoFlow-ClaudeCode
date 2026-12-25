@@ -1,5 +1,5 @@
 import { useEffect, useId, useState } from 'react'
-import { Check, Sparkles } from 'lucide-react'
+import { Check, Palette } from 'lucide-react'
 import { resolveThemeColors, themePalettes, type SavedTheme, type ThemeManifest } from '@/api/themes'
 import {
   SettingsBlock, SettingsGroup, SettingsPageHeader, SettingsRow, SettingsSection, SettingsSwitchRow,
@@ -200,7 +200,7 @@ function ThemeLibrary() {
             }
           }}
         >
-          <Sparkles size={14} aria-hidden="true" />
+          <Palette size={14} aria-hidden="true" />
           {t(themeKey('studio'))}
         </Button>
         <FilePicker disabled={!snapshot || saving} />
