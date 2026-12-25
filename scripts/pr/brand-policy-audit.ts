@@ -118,12 +118,6 @@ const EXACT_SNIPPET_ALLOWLIST: SnippetAllowance[] = [
     reason: 'Documents the exact hosted Qiniu CDN object prefix for the film.',
   },
   {
-    path: 'desktop/src-tauri/tauri.conf.json',
-    rule: 'legacy-display-name',
-    match: 'EchoFlow-ClaudeCode',
-    reason: 'Tauri updater keeps legacy repo releases endpoint as a fallback for pre-rename clients.',
-  },
-  {
     path: 'docs/start/privacy.md',
     rule: 'retired-cc-haha',
     match: '`Claude Code Haha`',
@@ -159,10 +153,6 @@ const EXACT_SNIPPET_ALLOWLIST: SnippetAllowance[] = [
     match: "name: 'EchoFlow Code'",
     reason: 'Frozen pre-rename connector fixture verifies unknown/legacy fields survive round-trip.',
   },
-  ...['docs/cli/env.md', 'docs/en/cli/env.md'].flatMap(file => [
-    { path: file, rule: 'retired-cc-haha' as const, match: 'CC_HAHA_TRACE_DIR', reason: 'Documents legacy env alias still accepted by readLegacyProductEnv.' },
-    ...(file.startsWith('docs/en/') ? [{ path: file, rule: 'retired-cc-haha' as const, match: '`cc-haha` paths', reason: 'Documents that legacy directory is a migration input only.' }] : [{ path: file, rule: 'retired-cc-haha' as const, match: '`cc-haha` 路径', reason: 'Documents that legacy directory is a migration input only.' }]),
-  ]),
   ...['docs/desktop/settings.md', 'docs/en/desktop/settings.md'].flatMap(file => [
     { path: file, rule: 'retired-cc-haha' as const, match: 'CC_HAHA_TRACE_DIR', reason: 'Documents legacy env alias still accepted by readLegacyProductEnv.' },
     { path: file, rule: 'retired-cc-haha' as const, match: '`cc-haha/traces`', reason: 'Documents the pre-v0.8 trace directory for upgrade guidance.' },
@@ -178,13 +168,17 @@ const TEST_ALLOWLISTS: Record<BrandRuleId, Readonly<Record<string, string>>> = {
 const EXCLUDED_DIRS = new Set([
   '.git',
   '.claude',
+  '.edgeone',
+  '.expo',
   'node_modules',
   'artifacts',
+  'build-artifacts',
   'coverage',
   'dist',
   'target',
   'release-notes',
   '.agents',
+  '.worktrees',
 ])
 
 const EXCLUDED_PREFIXES = [
@@ -211,7 +205,7 @@ const TEXT_EXTENSIONS = new Set([
   '.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs', '.json', '.jsonc', '.md', '.mdx',
   '.yml', '.yaml', '.html', '.css', '.nsh', '.ps1', '.psm1', '.rs', '.toml', '.sh',
   '.bash', '.py', '.swift', '.kt', '.kts', '.java', '.xml', '.plist', '.conf', '.txt',
-  '.svg', '.entitlements', '.cfg', '.ini',
+  '.svg', '.entitlements', '.cfg', '.ini', '.m', '.mm', '.h',
 ])
 
 export type BrandInputFile = { path: string; content: string }

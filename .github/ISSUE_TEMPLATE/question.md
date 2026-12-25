@@ -11,7 +11,7 @@ assignees: ''
 ## 提交前确认
 <!-- 请确认以下事项 -->
 
-- [ ] 我已经阅读了[故障排查](https://code.echoflow.cn/start/troubleshooting)和[连接模型服务](https://code.echoflow.cn/start/models)（如使用 Provider）
+- [ ] 我已经阅读了[故障排查](https://agentmates.echoflow.cn/start/troubleshooting)和[连接模型服务](https://agentmates.echoflow.cn/start/models)（如使用 Provider）
 - [ ] 我已经搜索过[现有 issues](https://github.com/LiuGuangHS/EchoFlow-AgentMates/issues)，确认没有重复问题
 - [ ] 我已经隐藏截图和日志中的 API Key、Token、Cookie 等敏感信息
 

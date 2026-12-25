@@ -1,7 +1,7 @@
 blank_issues_enabled: false
 contact_links:
   - name: 使用文档 / Documentation
-    url: https://code.echoflow.cn
+    url: https://agentmates.echoflow.cn
     about: 先查看安装、模型配置、第一条会话和故障排查。
   - name: 讨论与交流 / Discussions
     url: https://github.com/LiuGuangHS/EchoFlow-AgentMates/discussions

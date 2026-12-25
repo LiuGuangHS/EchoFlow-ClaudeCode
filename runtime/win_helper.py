@@ -90,7 +90,7 @@ if hasattr(sys.stderr, "reconfigure"):
 pyautogui.FAILSAFE = False
 pyautogui.PAUSE = 0
 
-DESKTOP_HOST_BUNDLE_ID = "com.echoflow.code.desktop"
+DESKTOP_HOST_BUNDLE_ID = "com.echoflow.agentmates.desktop"
 
 # ---------------------------------------------------------------------------
 # Key mapping — Windows uses 'win' instead of 'command'

@@ -11,7 +11,7 @@
   "scripts": {
     "agentmates": "bun --no-env-file run ./bin/agentmates",
     "echoflow-code": "bun --no-env-file run ./bin/echoflow-code",
-    "start": "bun --no-env-file run ./bin/echoflow-code",
+    "start": "bun --no-env-file run ./bin/agentmates",
     "check:harness": "npm --prefix harness ci && npm --prefix harness test",
     "audit:harness": "node scripts/harness-audit.js repo --format json --fail-on-required",
     "check:release-surface": "bun run scripts/pr/release-surface-audit.ts",
