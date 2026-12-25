@@ -1,8 +1,8 @@
 # EchoFlow AgentMates
 
-> EchoFlow AgentMates is a local-first desktop client for Claude Code on macOS, Windows and Linux. It provides visible Agent Teams collaboration, Dynamic Workflow orchestration, diff review, Computer Use and phone or messaging approval.
+> EchoFlow AgentMates is a local-first coding-agent workspace for macOS, Windows and Linux. It provides visible Agent Teams collaboration, Dynamic Workflow orchestration, diff review, Computer Use and phone or messaging approval.
 
-EchoFlow AgentMates 是 Claude Code 的本地优先桌面客户端：多 Agent 协作可视化、逐文件 Diff 审阅、动态工作流、Computer Use，以及手机和 IM 审批。
+EchoFlow AgentMates 是本地优先的编程 Agent 桌面工作台：多 Agent 协作可视化、逐文件 Diff 审阅、动态工作流、Computer Use，以及手机和 IM 审批。
 
 ## Product facts and boundaries
 

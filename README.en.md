@@ -2,7 +2,7 @@
 
 [English introduction](README.md) · [简体中文](README.zh-CN.md)
 
-EchoFlow AgentMates is a **local-first desktop workspace for Claude Code and model providers** on macOS, Windows, and Linux. Run coding sessions, inspect every diff, coordinate Agent Teams and Dynamic Workflows, and keep control of every tool call and model connection.
+EchoFlow AgentMates is a **local-first desktop workspace for coding agents and model providers** on macOS, Windows, and Linux. Run coding sessions, inspect every diff, coordinate Agent Teams and Dynamic Workflows, and keep control of every tool call and model connection.
 
 [Download desktop app](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest) · [Start in five minutes](docs/en/start/first-session.md) · [Documentation](https://agentmates.echoflow.cn) · [Feedback and discussions](https://github.com/LiuGuangHS/EchoFlow-AgentMates/discussions)
 

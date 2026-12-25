@@ -50,7 +50,7 @@ General covers four areas: appearance and replies, how the agent works, notifica
 | Auto-dream | Off by default. After enough sessions have accumulated, it can organize auto-memory in the background, using additional model calls and tokens. |
 | Agent Trace | On by default. New sessions write raw request, response, and status events to a local traces directory. To investigate a failure, open an assistant line in the session's **Trajectory** and switch to its **Raw request** tab; turning it off stops new records, while old ones remain readable. |
 
-In versions that use one data root, Agent Trace writes JSONL files to `<data-root>/echoflow-code/traces` by default, with auxiliary indexes in `<data-root>/echoflow-code/db`. `ECHOFLOW_TRACE_DIR` (legacy `CC_HAHA_TRACE_DIR` also accepted) can select an absolute directory inside the data root. An external path identifies legacy data; after migration, Trace uses the destination inside the root. An external path that has not been migrated produces an error instead of silently switching to an empty directory. Older releases such as v0.7.7 default to `cc-haha/traces` inside the config directory and allow the variable to write directly to a directory outside it.
+In versions that use one data root, Agent Trace writes JSONL files to `<data-root>/echoflow-code/traces` by default, with auxiliary indexes in `<data-root>/echoflow-code/db`. `ECHOFLOW_TRACE_DIR` remains compatible with the legacy environment alias and can select an absolute directory inside the data root. An external path identifies legacy data; after migration, Trace uses the destination inside the root. An external path that has not been migrated produces an error instead of silently switching to an empty directory. Older releases default to a legacy traces directory inside the config directory and allow the variable to write directly to a directory outside it.
 
 ### Network, web search, and notifications
 
@@ -171,7 +171,7 @@ Lists model API call traces across sessions: call counts, failures, timing break
 
 ## Token usage
 
-![Settings → Token usage: the default EchoFlow profile and example records with zero token usage](../../images/app/en/settings-usage.webp)
+![Settings → Token usage: the default EchoFlow AgentMates profile before any usage is recorded](../../images/app/en/settings-usage.webp)
 
 The screenshot uses example conversation records with zero token usage; no online model was run.
 

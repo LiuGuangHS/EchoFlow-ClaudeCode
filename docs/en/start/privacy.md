@@ -32,7 +32,7 @@ The project maintainers do not sell user data or place advertising based on pers
 
 ## Removing data
 
-Uninstalling the application does not mean all local data has been removed. Before cleanup, confirm the active configuration directory, run mode, and ownership of the data, and back up the sessions and configuration you need to keep. Other tools may share `~/.claude`; do not delete the whole directory as if it belonged exclusively to EchoFlow AgentMates. Older versions may use compatibility names such as `Claude Code Haha`; inspect their contents and remove only data confirmed to belong to this application. To remove data already sent to a third-party service, follow that provider's process.
+Uninstalling the application does not mean all local data has been removed. Before cleanup, confirm the active configuration directory, run mode, and ownership of the data, and back up the sessions and configuration you need to keep. Other tools may share `~/.claude`; do not delete the whole directory as if it belonged exclusively to EchoFlow AgentMates. Older versions may use a legacy product name or another compatibility label; inspect their contents and remove only data confirmed to belong to this application. To remove data already sent to a third-party service, follow that provider's process.
 
 ## Contact
 
