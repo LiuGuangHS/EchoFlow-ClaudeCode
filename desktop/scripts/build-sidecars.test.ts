@@ -634,7 +634,7 @@ describe.skipIf(!compiledSidecarSmokeEnabled)('compiled sidecar CLI mode', () =>
       for (const flag of ['--version', '-v', '-V']) {
         const explicit = await run(builtExecutable, ['cli', '--app-root', repoRoot, flag], { cwd: fixture, env, timeout: 10_000 })
         const alias = await run(installed, [flag], { cwd: fixture, env, timeout: 10_000 })
-        expect(explicit.stdout.trim()).toMatch(/^\d+\.\d+\.\d+[^\s]* \(Claude Code\)$/)
+        expect(explicit.stdout.trim()).toMatch(/^\d+\.\d+\.\d+[^\s]* \(EchoFlow AgentMates\)$/)
         expect(alias).toEqual(explicit)
         expect(explicit.stderr).toBe('')
         expect((await readdir(home, { recursive: true })).sort()).toEqual(before)
