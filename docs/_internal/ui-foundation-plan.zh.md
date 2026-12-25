@@ -1,13 +1,36 @@
 ---
 title: EchoFlow UI 基础整理计划
 nav_title: UI 基础整理
-description: 桌面、站点、移动端和 CLI 的组件调用、排版与状态映射、依赖来源及首批迁移建议。
+description: 桌面、站点、移动端和 CLI 的组件调用、排版与状态映射、依赖来源及分批治理结果。
 order: 14
 ---
 
 # EchoFlow UI 基础整理计划
 
-本次盘点以 `20ffe2eb` 的已提交源码为准。先按用户动作找到现有组件，再核对尺寸、状态、焦点和业务约束。[依赖升级优先级](#依赖升级优先级)列出版本差距与验证顺序。[升级结果](#已验证的升级)记录桌面构建及两端图标的验证范围。首个完成验证的组件为「打开项目」菜单。
+初始盘点以 `20ffe2eb` 的已提交源码为准。先按用户动作找到现有组件，再核对尺寸、状态、焦点和业务约束。[依赖升级优先级](#依赖升级优先级)列出版本差距与验证顺序。[升级结果](#已验证的升级)记录桌面构建及两端图标的验证范围。本轮代码从 `3270581b` 分批迁移至 `ba5ffa73`。
+
+## 四端治理结果
+
+下表按相同目录、相同标签对照迁移前后两版。计数来自 JSX 和 TSX 的直接调用，排除测试、dev、设计系统、桌面与站点的基础 UI、移动 kit。移动字阶统计同一对象内同时出现的数值字号和行高。下文组件与调用方表保留初始盘点口径。
+
+| 范围 | 迁移前 → 迁移后 | 统一入口 |
+| --- | --- | --- |
+| 桌面 components、pages、features | 原生 button 230 → 167，input 31 → 17，textarea 9 → 4 | Button、IconButton、[Field](../../desktop/src/components/ui/Field.tsx)、Checkbox。输入框、文本域、搜索框和选择框共用标签、提示与错误关联 |
+| 桌面设置 | Input 103 → 110，TextArea 5 → 10，Checkbox 25 → 28（桌面上述三个目录合计） | 设置分区统一换行，聊天与终端共用 [FontSizeRow](../../desktop/src/pages/settings/FontSizeRow.tsx)。网络和运行方式移除旧复选标记 |
+| 移动端 | 固定字号与行高组合 241 → 21，Group 41 → 53，Pressable 143 → 115，TextInput 15 → 5 | kit 和 palette 统一分组、字号、输入和操作。Group 透传无障碍属性，运行方式仍为单选组 |
+| 站点 | 基础 UI 外原生 button 8 → 2 | 首页标签使用 Base UI Tabs；截图与下载复用共享控件。中英文正文与断点由 Wandor 维护 |
+| CLI components | StatusIcon 2 → 9，Divider 20 → 23，DialogShortcutHints 0 → 8 | 用终端组件统一 MCP 状态、团队分隔线与键盘提示 |
+
+桌面 [usePickerPopover](../../desktop/src/components/controls/usePickerPopover.ts) 负责目录、模型和推理强度浮层的测量与关闭。聊天工具详情统一展开和复制操作，文件菜单按 Esc 后归还焦点。工作区共用菜单项、文件刷新状态和可换行的批量操作栏。轨迹和请求详情共用 [RawRequestDetail](../../desktop/src/components/trace/detail/RawRequestDetail.tsx)、消息块及分区，分别保留连续滚动和局部滚动。
+
+保留专用交互时先核对焦点、键盘与手势。桌面文件选择、滑杆、组合框、整行选择、图表和窗口控制依赖具体宿主。站点首页保留媒体和页面专用触发器。移动端保留长按、拖动、消息编辑、时刻输入和独立弹层等行为。新增普通操作优先复用上表入口，评审时检查可访问名称、禁用与失败反馈、长文本和窄屏。
+
+### 验收记录
+
+- 桌面 lint、类型和生产构建通过。Chromium 对两版的聊天外观、自动化设置分别运行六主题、五语言、390 与 1366px 共 120 组。检查主区域横向滚动和分段控件右边界，越界从 6 组降至 0 组。窄屏字体选择改为两列。
+- 桌面 renderer 共 639 个文件，10,506 项通过，84 项失败，另有 1 条未处理异常。用相同依赖在基线重跑相关文件，84 个失败路径与用例名逐条相同，H5 设置的 AbortSignal 异常也可复现。
+- 移动端类型、1,554 项测试与离线 Expo Web 导出通过。Chromium 使用模拟接口检查 320 和 390px 设置页。站点类型、177 项测试、文档检查与构建通过，中英文文档在 1366、900、620、390px 的抽样排版一致。首页实测键盘切换、放大后 Esc 返回及下载选择，下载清单使用模拟数据。
+- CLI 用 Ink 屏幕缓冲区检查窄终端、中文宽度和 NO_COLOR。原生 Electron、外部应用启动、iOS、Android 和 Safari 15 WebView 尚缺实机证据。
 
 ## 去哪里找现有实现
 
@@ -34,15 +57,15 @@ order: 14
 
 CLI 的 Dialog 有 66 个直接导入文件，Byline 和 KeyboardShortcutHint 各 56 个，Pane 16 个，Tabs 11 个，Divider 10 个，LoadingState 6 个，StatusIcon 和 FuzzyPicker 各 3 个。通过 `src/ink.ts` 重新导出的 Box、Text 由 ThemeProvider 提供主题。
 
-### 从调用方判断改动范围
+### 初始调用方与迁移路径
 
 | 调用方 | 已有实现 | 适合复用的部分 |
 | --- | --- | --- |
 | [桌面设置](../../desktop/src/components/settings/SettingsSection.tsx) | SettingsPageHeader 26/22、SettingsSection 70/33、SettingsSwitchRow 31/16 | 先按页头、分区、分组、行核对层级。局部对齐问题先在调用页复现，再决定是否改共享行 |
 | [桌面标签栏](../../desktop/src/components/layout/TabBar.tsx) | 第 782、785 行分别渲染 OpenProjectMenu，共 1 个调用文件 | 菜单定位已复用现有 hook。两个渲染分支只对应一个业务调用方 |
-| [站点首页](../../site/src/pages/home/LandingControls.tsx) | ChoiceTabs 管理方向键、Home、End、tabIndex 和焦点 | 评估已安装的 Base UI Tabs 时，逐项对照选中状态、焦点顺序及 tab 和面板的关联 |
+| [站点首页](../../site/src/pages/home/LandingControls.tsx) | ChoiceTabs 已使用 Base UI Tabs | 回归时逐项对照选中状态、焦点顺序及 tab 和面板的关联 |
 | [移动设置](../../mobile/src/app/settings.tsx) | 7 处 Group、10 处 ListRow | 可对照已有分组、分隔线、行尾操作和字体缩放效果 |
-| [移动运行方式](../../mobile/src/ui/compose/RunToggles.tsx) | 第 66 行 View 重复 Group 的卡片底色、16 圆角和裁剪 | 可单独复用 Group，检查开关、禁用说明与确认面板 |
+| [移动运行方式](../../mobile/src/ui/compose/RunToggles.tsx) | 已复用 Group 的卡片底色、圆角和裁剪 | 检查开关、禁用说明与确认面板 |
 
 ## 排版、间距和状态
 
@@ -72,7 +95,7 @@ CLI 的 Dialog 有 66 个直接导入文件，Byline 和 KeyboardShortcutHint �
 
 桌面语义底色 `--color-<tone>-container` 配 `--color-on-<tone>-container`，站点提示底色与文字分别查 `-soft` 和 `-ink`。桌面多个执行信号并存时，等待或权限优先于错误、运行和完成。移动端由 StatusGlyph 区分停止、离线、空闲等状态，CLI 以 [StatusIcon](../../src/components/design-system/StatusIcon.tsx) 的图形和颜色为准。
 
-## 手写实现如何处理
+## 初始手写实现与例外
 
 桌面 `components` 内有 202 处原生 button，其中基础 UI 外有 195 处，分布在 95 个文件。外部有 28 处明确指定了 menuitem、option、tab 等角色，1 处动态指定角色，166 处未显式指定。先核对用户动作和键盘行为，再从普通操作中挑选 Button 或 IconButton 的迁移对象。
 
@@ -82,7 +105,7 @@ CLI 的 Dialog 有 66 个直接导入文件，Byline 和 KeyboardShortcutHint �
 | ---: | --- | --- |
 | 4 | Modal、MobileBottomSheet、Dropdown、Tooltip | 基础组件自身的挂载实现 |
 | 4 | OpenWithMenu、ArchivedSessionsPanel、WorkspaceAddMenu、SettingsHelp | 已复用定位与关闭 hook，可对照各自的锚点和焦点约定 |
-| 1 | OpenProjectMenu | 单独核对手写定位 |
+| 1 | OpenProjectMenu | 已复用定位与菜单键盘逻辑 |
 | 4 | DirectoryPicker、RepositoryLaunchControls、ModelSelector、ReasoningEffortPopover | 分别涉及目录、启动方式、模型选择和滑块交互，逐项核对 |
 | 4 | ContextUsageIndicator、ConversationNavigator、GlobalSearchModal、FindInPageModal | 保留详情弹窗、预览与搜索各自的焦点行为 |
 | 2 | MessageList、FloatingSelectionMenu | 依赖文字选区、指针位置和拖动区域 |
@@ -94,7 +117,7 @@ CLI 的 Dialog 有 66 个直接导入文件，Byline 和 KeyboardShortcutHint �
 
 - **站点**有 10 处原生 button，共享 UI 外 8 处、4 个文件。[DocEnhancements](../../site/src/docs/DocEnhancements.tsx) 的 portal 用于文档内容挂载。
 - **移动端**有 102 个文件直接导入 kit。1,395 处内联样式中，kit 外有 1,281 处、104 个文件。kit 外的 Pressable 为 143/61、TextInput 为 15/11、Modal 为 4/4。
-- **移动分组**有 6 处与 Group 相同的三项样式。RunToggles 1 处和 [TeamPlanSheet](../../mobile/src/ui/team/TeamPlanSheet.tsx) 的 4 处可逐个评估。[RunSheet](../../mobile/src/ui/compose/RunSheet.tsx) 第 295 行还承担 `radiogroup` 和可访问名称，现有 Group 只接收 children 和 style，该处需保留分组语义。
+- **移动分组**有 6 处与 Group 相同的三项样式。RunToggles 1 处和 [TeamPlanSheet](../../mobile/src/ui/team/TeamPlanSheet.tsx) 的 4 处可逐个评估。[RunSheet](../../mobile/src/ui/compose/RunSheet.tsx) 第 295 行还承担 `radiogroup` 和可访问名称，迁移后由 Group 透传分组语义。
 
 ## 依赖升级优先级
 
@@ -109,7 +132,7 @@ CLI 的 Dialog 有 66 个直接导入文件，Byline 和 KeyboardShortcutHint �
 | 桌面排版 | `@tailwindcss/typography` | 0.5.19 | 0.5.20 | 已对比发布包，补丁只调整兼容声明，随常规维护处理 |
 | 桌面样式构建 | `tailwindcss`、`@tailwindcss/vite` | 均为 4.2.2 | 均为 4.3.5 | 已同步升至 4.3.5 |
 | 站点样式构建 | `tailwindcss` | 3.4.17 | 4.3.5 | 跨主版本，先复核 PostCSS、关闭 Preflight 的配置和首页实际使用范围 |
-| 站点交互 | `@base-ui/react`、`@floating-ui/react-dom` | 1.10.0、2.1.10 | 1.10.0、2.1.10 | 已对齐。前者精确固定，后者为[间接依赖](../../site/package-lock.json)。ChoiceTabs 可先验证现有 Tabs 能力 |
+| 站点交互 | `@base-ui/react`、`@floating-ui/react-dom` | 1.10.0、2.1.10 | 1.10.0、2.1.10 | 已对齐。前者精确固定，后者为[间接依赖](../../site/package-lock.json)。ChoiceTabs 已接入现有 Tabs |
 | 桌面与站点图标 | `lucide-react` | 桌面 0.469.0、站点 1.48.0 | 1.96.0 | 两端均已升至 1.96.0，分别在 React 18 和 19 下验收 |
 | 站点动画 | `gsap` | 3.15.0 | 3.15.1 | 先查 AnimatedContent 的生产可达性。当前首页使用 AmbientScene，单独导入未证明线上使用 |
 | 桌面状态 | `zustand` | 5.0.12 | 5.1.1 | 涉及 store 订阅和重渲染，独立于控件排版 |
@@ -134,7 +157,7 @@ CLI 的 Dialog 有 66 个直接导入文件，Byline 和 KeyboardShortcutHint �
 2. **站点图标**。Lucide React 从 1.48.0 升至 1.96.0。新版 npm ci、生产构建、类型与文档检查、174 项测试通过。站点 49 个图标在 16px、描边 1.75 下有 5 个像素结果变化，分别为 Send、MonitorSmartphone、MousePointer2、Smartphone、MessageCircleQuestion。首页、英文文档、搜索、下载页的桌面浅色与窄屏深色共 8 组对照中，可见图标的位置、尺寸和所属按钮或链接的 aria-label 一致。浏览器使用本地静态构建、模拟下载清单和减少动效模式，搜索可由 Ctrl+K 打开、Esc 关闭。
 3. **桌面图标**。Lucide React 从 0.469.0 升至 1.96.0。两版均使用桌面 React 18.3.1 渲染，234 个图标在 16px、描边 1.75 下有 92 个栅格结果变化。六主题、1366px 与 390px 共 48 组 Chromium 画廊对照中，图标按钮和表单的字形有变化，缩放工具栏与弹窗内下拉列表截图一致。所测控件位置、尺寸及 1,056 处按钮名称与状态一致。新版默认隐藏装饰性 SVG，轨迹表错误图标传入的 aria-label 仍可用。两版各通过 53 个文件的 1,021 项定向测试。升级后冻结安装、桌面 lint、类型检查和 Vite 生产构建通过。
 
-**独立复核项**。新旧两版生产 CSS 都只保留了用量页 `.token-hero-number`、`.token-hero-unit` 的 cqw 表达式。源码中 120px 和 40px 的 Safari 15 回退声明均在构建时被移除。后续按生产产物补回归，实际影响待 Safari 15 WebView 验证。
+**用量字号回退**。升级前后均复现构建丢失回退声明。已用 `@supports` 隔离容器单位，复核生产 CSS 中 `.token-hero-number` 和 `.token-hero-unit` 同时保有 120px、40px 回退与对应 cqw 表达式。
 
 ## 桌面「打开项目」菜单验收
 
