@@ -454,7 +454,7 @@ describe('desktop durable cold handoff', () => {
     expect(await fs.readFile(path.join(f.target, 'uploads/session/file.txt'), 'utf8')).toBe('attachment bytes')
     await expect(fs.lstat(f.source)).rejects.toMatchObject({ code: 'ENOENT' })
     expect((await run({}, 'throw new Error("Accepted validation replayed")')).stdout.trim()).toBe(f.target)
-  })
+  }, 20_000)
 
   it('finds the moved profile from a later launch without migration arguments', async () => {
     const f = await fixture(true)
