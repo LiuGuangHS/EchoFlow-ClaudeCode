@@ -20,7 +20,7 @@ const [previous, expected] = process.argv.slice(2)
 assert.match(expected, /^[a-f0-9]{64}$/)
 assert.equal(await sha256File(previous), upgradePackages('linux', 'x64').sha256)
 const home = mkdtempSync(join(process.env.HOME, 'post-release-'))
-const feed = PRODUCT_IDENTITY.repoUrl + '/releases/download/v0.8.0/'
+const feed = PRODUCT_IDENTITY.docsUrl + '/update/'
 const oldLog = join(home, 'previous.jsonl')
 const nextLog = join(home, 'current.jsonl')
 const env = buildSandboxLaneEnv(home, {
@@ -136,7 +136,14 @@ await waitFor('AppImage replacement', async () => {
   assert.notEqual(child.exitCode ?? child.signalCode, null)
   assert.equal(await sha256File(image), expected)
 })
-const updated = await waitFor('0.8.0 visible window and health', () => checkReady(nextLog, state))
+console.log('Installed AppImage SHA-256 verified', expected)
+const updated = await waitFor('0.8.0 visible window and health', () => checkReady(nextLog, state)).catch(error => {
+  const snapshots = readFileSync(nextLog, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  for (const snapshot of snapshots) {
+    console.error('Window state', String(snapshot.reason).replaceAll(home, '[fixture]').slice(0, 500), snapshot.visible)
+  }
+  throw error
+})
 assert.equal(json('app.json').appId, PRODUCT_IDENTITY.appId)
 verify('0.8.0')
 console.log('AppImage updated via the 0.7.7 updater, verified new window, HTML and server', updated, expected)
