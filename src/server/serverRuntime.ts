@@ -3,6 +3,7 @@ import { configureSessionCollaborationHost, getSessionCollaborationService } fro
 import { authenticateCollaborationCaller, collaborationToolAction } from './sessionCollaborationAuth.js'
 import { handleSessionCollaborationApi } from './api/sessionCollaboration.js'
 import { handleScheduledTaskToolsApi } from './api/scheduledTaskTools.js'
+import { handleHealthCheck, handleMobileTestResult } from './api/status.js'
 /**
  * EchoFlow AgentMates Desktop App — HTTP + WebSocket Server
  *
@@ -76,6 +77,7 @@ import {
 import { H5AccessService } from './services/h5AccessService.js'
 import { refreshDisconnectGraceMs } from './ws/disconnectGraceConfig.js'
 import {
+  createMobileTestAccess,
   hasConfiguredLocalAccessToken,
   hasConfiguredPetAccessToken,
   isLocalAccessAuthorized,
@@ -276,6 +278,7 @@ function originFromUrl(value: string | null): string | null {
 }
 
 export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOptions['drivers']) {
+  const mobile = createMobileTestAccess(host)
   // Everything before this point is module loading. When a host reports that
   // the sidecar "never started listening", this line splits that time from
   // the work below that still runs before Bun.serve binds (#1746).
@@ -422,8 +425,8 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
       if (!isRevokedH5Socket(ws) && ws.data.channel !== 'p2p') sessionSockets.drain(ws)
     },
   }
-  publicAccessServers.add(publicAccess)
-  if (!migrationMaintenance.isActive) getMobilePushService().start(
+  if (!mobile) publicAccessServers.add(publicAccess)
+  if (!mobile && !migrationMaintenance.isActive) getMobilePushService().start(
     id => [...publicAccessServers].some(remote => remote.isDeviceActive(id)),
     id => [...publicAccessServers].some(remote => remote.isDevicePaired(id)),
   )
@@ -442,7 +445,14 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
       idleTimeout: HTTP_CONNECTION_IDLE_TIMEOUT_SECONDS,
 
       async fetch(req, server) {
-        const pathname = new URL(req.url).pathname
+        const url = new URL(req.url)
+        const { pathname } = url
+        // Gate even the routes normally handled before authentication, including
+        // migration control, public access, health probes and collaboration.
+        if (mobile) {
+          const rejection = mobile.reject(req, url, server.requestIP(req)?.address, serverPort)
+          if (rejection) return rejection
+        }
         if (isMigrationRuntimePath(pathname)) {
           return handleMigrationRuntimeRequest(req, server.requestIP(req)?.address ?? null, {
             preview: migrationRuntimePreview,
@@ -466,7 +476,8 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
         if (migrationMaintenance.isActive && pathname !== '/health' &&
           (migrationMaintenance.isValidation || !pathname.startsWith('/sdk/'))) return migrationUnavailableResponse()
         return migrationMaintenance.track((async () => {
-        const url = new URL(req.url)
+        if (mobile && pathname === '/api/status') return handleHealthCheck(mobile.instanceId)
+        if (mobile && pathname === '/api/mobile-test/result') return handleMobileTestResult()
         if (url.pathname === '/api/public-access/p2p/endpoint') {
           // The desktop's own WebRTC endpoint (a hidden Electron window): loopback
           // and its own per-launch token only. The public gateway never serves it.
@@ -509,13 +520,13 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
         }
         const origin = req.headers.get('Origin')
         const clientAddress = server.requestIP(req)?.address ?? null
-        const localTokenOverride = url.searchParams.get('localToken') ?? url.searchParams.get('token')
+        const localTokenOverride = mobile ? null : url.searchParams.get('localToken') ?? url.searchParams.get('token')
         // Browser WebSockets cannot set Authorization headers. Keep the pet
         // query-token exception scoped to /ws; REST pet access remains bearer-only.
         const petTokenOverride = url.pathname.startsWith('/ws/')
           ? url.searchParams.get('token')
           : null
-        const petAccessAuthorized = isPetAccessAuthorized(req, petTokenOverride)
+        const petAccessAuthorized = !mobile && isPetAccessAuthorized(req, petTokenOverride)
         if (petAccessAuthorized && !isPetHttpRequestAllowed(req, url)) {
           return Response.json(
             {
@@ -559,7 +570,7 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
           ),
         }
         const h5AuthorizationIdentity = h5Revocations.identity
-        const h5Settings = await h5AccessService.getSettings()
+        const h5Settings = mobile ? { enabled: false, publicBaseUrl: null } : await h5AccessService.getSettings()
         const h5PublicOrigin = originFromUrl(h5Settings.publicBaseUrl)
         const cors = await resolveCors(origin, url.origin, {
           h5Enabled: h5Settings.enabled,
@@ -625,7 +636,7 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
           if (!sessionId || !/^[0-9a-zA-Z_-]{1,64}$/.test(sessionId)) {
             return new Response('Invalid session ID', { status: 400 })
           }
-          const powerActivityLeaseAuthorized = !petAccessAuthorized && isLocalAccessAuthorized(req, localTokenOverride)
+          const powerActivityLeaseAuthorized = !mobile && !petAccessAuthorized && isLocalAccessAuthorized(req, localTokenOverride)
           const replyOwner = powerActivityLeaseAuthorized ? req.headers.get('x-echoflow-reply-owner') : null
           const upgraded = server.upgrade(req, {
             data: {
@@ -651,6 +662,9 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
 
         // Internal SDK WebSocket used by the spawned Claude CLI.
         if (url.pathname.startsWith('/sdk/')) {
+          if (mobile && !h5RequestContext.internalSdkAuthorized) {
+            return Response.json({ error: 'Unauthorized' }, { status: 401 })
+          }
           if (classifyH5Request(req, url, h5RequestContext) !== 'internal-sdk') {
             return h5AccessControlRejectedResponse()
           }
@@ -660,7 +674,7 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
           }
 
           if (forceAuth) {
-            const authError = await requireAuth(req, url.searchParams.get('token'))
+            const authError = mobile ? await requireAuth(req) : await requireAuth(req, sdkToken)
             if (authError) {
               return withCors(authError, cors)
             }
@@ -789,7 +803,7 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
               localTrustedRequest: requestKind === 'local-trusted',
               retireSession,
             }
-            if (!petAccessAuthorized && isLocalAccessAuthorized(req, localTokenOverride)) {
+            if (!mobile && !petAccessAuthorized && isLocalAccessAuthorized(req, localTokenOverride)) {
               context.localRuntime = { host: runtimeHost, browsers: browserSessions, tools: localTools }
               context.remoteHostApi = remoteHostApi
               context.promptAssist = { host: runtimeHost, signal: browserSessions.signal }
@@ -875,11 +889,13 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
 
       websocket: mainSockets,
     })
-    const disposeCollaboration = configureSessionCollaborationHost(localConnectHost, server.port)
-    const disposeScheduledTaskHost = configureScheduledTaskHost(localConnectHost, server.port)
+    const disposeCollaboration = mobile ? undefined : configureSessionCollaborationHost(localConnectHost, server.port)
+    const disposeScheduledTaskHost = mobile ? undefined : configureScheduledTaskHost(localConnectHost, server.port)
     browserSessions.protectPort(server.port)
-    const browserChannel = startBrowserHostChannel()
-    browserSessions.signal.addEventListener('abort', browserChannel.dispose, { once: true })
+    if (!mobile) {
+      const browserChannel = startBrowserHostChannel()
+      browserSessions.signal.addEventListener('abort', browserChannel.dispose, { once: true })
+    }
     runtimeHost = createRuntimeHost({
       async onSessionReleased(id, session) {
         const side = getSideChat(id)
@@ -916,19 +932,21 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
         if (event.kind === 'approval.requested') scheduleDisconnectedRuntimeApprovalCleanup(event.sessionId, runtimeHost)
       },
     })
-    runtimeHost.registerDriver(createAntigravityDriver({ acpFlag: () => antigravityInstallation(runtimeHost).acpFlag }))
-    runtimeControls.set(runtimeHost, listenAntigravityRuntime(runtimeHost, id => {
-      if (!runtimeHost.hasSession(id) && !isSideChatId(id)) {
-        sendToSession(id, { type: 'antigravity_session', state: 'resume' })
-      }
-    }))
+    if (!mobile) {
+      runtimeHost.registerDriver(createAntigravityDriver({ acpFlag: () => antigravityInstallation(runtimeHost).acpFlag }))
+      runtimeControls.set(runtimeHost, listenAntigravityRuntime(runtimeHost, id => {
+        if (!runtimeHost.hasSession(id) && !isSideChatId(id)) {
+          sendToSession(id, { type: 'antigravity_session', state: 'resume' })
+        }
+      }))
+    }
     const stop = server.stop.bind(server)
     server.stop = async (closeActiveConnections?: boolean) => {
       const closing = closeRuntimeHost(runtimeHost)
       disposeH5Connections()
       apiPerformanceMonitor.stop()
-      disposeCollaboration()
-      disposeScheduledTaskHost()
+      disposeCollaboration?.()
+      disposeScheduledTaskHost?.()
       publicAccess.disable()
       broker.closeAll()
       publicAccessServers.delete(publicAccess)
@@ -936,7 +954,7 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
     }
     serverPort = server.port
     ProviderService.setServerPort(serverPort)
-    apiPerformanceMonitor.start()
+    if (!mobile) apiPerformanceMonitor.start()
     runtimeHosts.set(runtimeHost, { browsers: browserSessions, tools: localTools })
   } catch (error) {
     void localTools.close()
@@ -953,15 +971,15 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
   // Bun.serve is already accepting requests. Both projections remain
   // background work; session-list metadata gets priority on a cold start so
   // full-text backfill cannot make the sidebar slower on low-memory machines.
-  if (!migrationMaintenance.isActive) beginBackgroundIndexStartup()
+  if (!mobile && !migrationMaintenance.isActive) beginBackgroundIndexStartup()
 
   // Start watching ~/.claude/teams/ for real-time WebSocket push
-  if (!migrationMaintenance.isActive) teamWatcher.start()
+  if (!mobile && !migrationMaintenance.isActive) teamWatcher.start()
 
   // Start the cron scheduler to execute scheduled tasks
-  if (!migrationMaintenance.isActive) cronScheduler.start()
+  if (!mobile && !migrationMaintenance.isActive) cronScheduler.start()
 
-  if (!migrationMaintenance.isActive) void ensureDesktopCliLauncherInstalled().catch((error) => {
+  if (!mobile && !migrationMaintenance.isActive) void ensureDesktopCliLauncherInstalled().catch((error) => {
     console.error(
         '[desktop-cli-launcher] failed to install bundled launcher:',
         error instanceof Error ? error.message : error,

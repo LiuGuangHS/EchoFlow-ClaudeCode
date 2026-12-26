@@ -6,6 +6,25 @@ const workflowDir = '.github/workflows'
 const files = readdirSync(workflowDir).filter(name => name.endsWith('.yml') || name.endsWith('.yaml'))
 
 describe('workflow YAML', () => {
+  test('Android development builds verify a standalone APK before exposing it as a run artifact', () => {
+    const source = readFileSync(`${workflowDir}/build-mobile-dev.yml`, 'utf8')
+    const workflow = parse(source)
+    expect(workflow.on).toEqual({
+      workflow_dispatch: null,
+      push: { branches: ['feat/mobile-local-runtime'] },
+    })
+    expect(workflow.permissions).toEqual({ contents: 'read' })
+    expect(source).not.toMatch(/secrets\.|EXPO_TOKEN|eas-cli|gh release/)
+    const steps: { uses?: string; run?: string; with?: Record<string, unknown> }[] = workflow.jobs.android.steps
+    const upload = steps.findIndex(step => step.uses?.startsWith('actions/upload-artifact@'))
+    const build = steps.findIndex(step => step.run?.includes(':app:assembleRelease'))
+    const verify = steps.findIndex(step => step.run?.includes('apksigner'))
+    expect(build).toBeGreaterThan(steps.findIndex(step => step.run?.includes('expo prebuild')))
+    expect(verify).toBeGreaterThan(build)
+    expect(upload).toBeGreaterThan(verify)
+    expect(steps[upload].with).toMatchObject({ path: 'artifacts/mobile-dev', 'if-no-files-found': 'error' })
+  })
+
   test('excludes private docs from deployment and patch notes from native builds', () => {
     const deploy = parse(readFileSync('.github/workflows/deploy-docs.yml', 'utf8'))
     const native = parse(readFileSync('.github/workflows/native-computer-use.yml', 'utf8'))

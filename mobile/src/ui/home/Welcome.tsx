@@ -1,25 +1,34 @@
-import { Fragment } from 'react'
-import { ScrollView, View } from 'react-native'
+import { Fragment, useCallback, useState } from 'react'
+import { Platform, ScrollView, View } from 'react-native'
 import Svg, { Path, Rect } from 'react-native-svg'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { Text } from '../Text'
 import { Button, InlineError, useColors } from '../kit'
 import { Logo } from '../Logo'
 import { PRODUCT_NAME } from '../../config/productIdentity.generated'
+import { localRuntime } from '../../../modules/echoflow-local-runtime'
+import { LocalRuntimeTest } from './LocalRuntimeTest'
 
-/** 第一次打开（还没有电脑）：品牌、一张示意图、三步说明和两个入口。 */
+/** 第一次打开（还没有电脑）：品牌、连接说明和可用入口。 */
 export function Welcome({
   error,
+  allowLocalTest,
   onScan,
   onManual,
 }: {
   /** 读取本地存储失败等需要告诉用户的错误。 */
   error?: string
+  allowLocalTest?: boolean
   onScan(): void
   onManual(): void
 }) {
   const colors = useColors()
   const insets = useSafeAreaInsets()
+  const [testing, setTesting] = useState(false)
+  const endTest = useCallback(() => setTesting(false), [])
+  const runtime = allowLocalTest && Platform.OS === 'android' && localRuntime?.available === true ? localRuntime : null
+  if (runtime && testing) return <LocalRuntimeTest runtime={runtime} onEnd={endTest} />
+
   return (
     <ScrollView
       contentContainerStyle={{
@@ -97,6 +106,9 @@ export function Welcome({
 
       <View style={{ flex: 1, minHeight: 24 }} />
       <Button title="扫码连接" icon="scan" size="lg" onPress={onScan} />
+      {runtime ? (
+        <Button title="运行本机测试" variant="secondary" onPress={() => setTesting(true)} style={{ marginTop: 8 }} />
+      ) : null}
       <Button title="手动输入地址" variant="plain" onPress={onManual} style={{ marginTop: 8 }} />
     </ScrollView>
   )

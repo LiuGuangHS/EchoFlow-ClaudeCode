@@ -1,6 +1,18 @@
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { LEGACY_SIDECAR_PREFIX } from '../shared/brandCompatibility.js'
+import { isInBundledMode } from './bundledMode.js'
+import { validateUuid } from './uuid.js'
+
+export function isMobileTestSidecar(): boolean {
+  // A standalone build without embedded assets still runs from Bun's virtual filesystem.
+  return path.basename(process.execPath) === 'libagentmates-sidecar.so' &&
+    (isInBundledMode() || import.meta.url.startsWith('file:///$bunfs/'))
+}
+
+export function mobileTestInstanceId(): string | null {
+  return isMobileTestSidecar() ? validateUuid(process.env.ECHOFLOW_MOBILE_TEST_INSTANCE) : null
+}
 
 export type ClaudeCliLauncher = {
   command: string
@@ -12,6 +24,8 @@ export function resolveBundledCliPathFromExecPath(
   execPath: string = process.execPath,
 ): string | null {
   const execName = path.basename(execPath)
+
+  if (execPath === process.execPath && mobileTestInstanceId()) return execPath
 
   if ((execName.startsWith('agentmates-sidecar') || execName.startsWith(LEGACY_SIDECAR_PREFIX))) {
     return execPath
@@ -32,6 +46,10 @@ export function resolveClaudeCliLauncher(options?: {
   cliPath?: string | null
   execPath?: string
 }): ClaudeCliLauncher | null {
+  if (mobileTestInstanceId()) {
+    return { command: process.execPath, kind: 'sidecar', requiresAppRoot: true }
+  }
+
   const command =
     options?.cliPath || resolveBundledCliPathFromExecPath(options?.execPath)
 

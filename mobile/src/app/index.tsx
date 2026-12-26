@@ -46,7 +46,7 @@ const offlineRecent = 5
 export default function Home() {
   const colors = useColors()
   const insets = useSafeAreaInsets()
-  const { ready, error: storageError } = useApp()
+  const { ready, registry, error: storageError } = useApp()
   const { host, client, error: credentialError, credentialIssue } = useConnection()
   const { snapshot: latest, loading, fresh, error, failure, refresh } = useDashboard()
   const snapshot = latest?.hostId === host?.id ? latest : null
@@ -136,6 +136,7 @@ export default function Home() {
       <ScreenView>
         <Welcome
           error={storageError}
+          allowLocalTest={!isH5 && registry.hosts.length === 0}
           onScan={() => router.push('/connect')}
           onManual={() => router.push({ pathname: '/connect', params: { mode: 'manual' } })}
         />

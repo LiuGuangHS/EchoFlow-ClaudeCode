@@ -6,12 +6,14 @@ import { getPollIntervalConfig } from '../bridge/pollConfig.js'
 import { registerCleanup } from '../utils/cleanupRegistry.js'
 import { setCommandLifecycleListener } from '../utils/commandLifecycle.js'
 import { isDebugMode, logForDebugging } from '../utils/debug.js'
+import { mobileTestInstanceId } from '../utils/desktopBundledCli.js'
 import { logForDiagnosticsNoPII } from '../utils/diagLogs.js'
 import { isEnvTruthy } from '../utils/envUtils.js'
 import { errorMessage } from '../utils/errors.js'
 import { gracefulShutdown } from '../utils/gracefulShutdown.js'
 import { logError } from '../utils/log.js'
 import { writeToStdout } from '../utils/process.js'
+import { getWebSocketProxyUrl } from '../utils/proxy.js'
 import { getSessionIngressAuthToken } from '../utils/sessionIngressAuth.js'
 import {
   setSessionMetadataChangedListener,
@@ -28,6 +30,30 @@ import { SSETransport } from './transports/SSETransport.js'
 import type { Transport } from './transports/Transport.js'
 import { getTransportForUrl } from './transports/transportUtils.js'
 import { isPermanentCloseCode } from './transports/WebSocketTransport.js'
+
+function mobileSdkCredential(streamUrl: string): string | undefined {
+  if (!mobileTestInstanceId()) return undefined
+
+  // Compare the original argument, before URL normalization can hide aliases,
+  // dot segments or extra credentials. Only the server's WS transport is local.
+  const port = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})$/.exec(process.env.ECHOFLOW_DESKTOP_SERVER_URL ?? '')?.[1]
+  const id = process.env.ECHOFLOW_SESSION_ID
+  const token = process.env.ECHOFLOW_SESSION_COLLABORATION_TOKEN
+  const credential = process.env.ECHOFLOW_LOCAL_ACCESS_TOKEN
+  if (
+    !port || Number(port) > 65535 ||
+    !id || !/^[\w-]{1,64}$/.test(id) ||
+    !token || !/^[\w-]+$/.test(token) ||
+    !credential || /[\s,]/.test(credential) ||
+    streamUrl !== `ws://127.0.0.1:${port}/sdk/${id}?token=${token}` ||
+    getWebSocketProxyUrl(streamUrl) ||
+    isEnvTruthy(process.env.CLAUDE_CODE_USE_CCR_V2) ||
+    isEnvTruthy(process.env.CLAUDE_CODE_POST_FOR_SESSION_INGRESS_V2)
+  ) {
+    throw new Error('Invalid mobile SDK connection')
+  }
+  return credential
+}
 
 /**
  * Bidirectional streaming for SDK mode with session tracking
@@ -47,6 +73,7 @@ export class RemoteIO extends StructuredIO {
     initialPrompt?: AsyncIterable<string>,
     replayUserMessages?: boolean,
   ) {
+    const mobileCredential = mobileSdkCredential(streamUrl)
     const inputStream = new PassThrough({ encoding: 'utf8' })
     super(inputStream, replayUserMessages)
     this.inputStream = inputStream
@@ -54,7 +81,7 @@ export class RemoteIO extends StructuredIO {
 
     // Prepare headers with session token if available
     const headers: Record<string, string> = {}
-    const sessionToken = getSessionIngressAuthToken()
+    const sessionToken = mobileCredential ?? getSessionIngressAuthToken()
     if (sessionToken) {
       headers['Authorization'] = `Bearer ${sessionToken}`
     } else {
@@ -74,7 +101,7 @@ export class RemoteIO extends StructuredIO {
     // the transport can pick it up on reconnection.
     const refreshHeaders = (): Record<string, string> => {
       const h: Record<string, string> = {}
-      const freshToken = getSessionIngressAuthToken()
+      const freshToken = mobileCredential ?? getSessionIngressAuthToken()
       if (freshToken) {
         h['Authorization'] = `Bearer ${freshToken}`
       }

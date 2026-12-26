@@ -1,6 +1,8 @@
 import { timingSafeEqual } from 'node:crypto'
 import { isLoopbackHost } from './h5AccessPolicy.js'
 import { currentEnvName, readEnvWithLegacy } from '../shared/brandCompatibility.js'
+import { isMobileTestSidecar, mobileTestInstanceId } from '../utils/desktopBundledCli.js'
+import { validateUuid } from '../utils/uuid.js'
 
 export const LOCAL_ACCESS_TOKEN_ENV = currentEnvName('LOCAL_ACCESS_TOKEN')
 export const PET_ACCESS_TOKEN_ENV = currentEnvName('PET_ACCESS_TOKEN')
@@ -52,6 +54,57 @@ export function isLocalAccessAuthorized(
 
   const candidate = tokenOverride ?? bearerToken(request)
   return candidate ? tokensEqual(candidate, expected) : false
+}
+
+function isMobileTestRoute(method: string, path: string): boolean {
+  if (method === 'POST') {
+    return path === '/api/providers' || path === '/api/sessions' ||
+      /^\/proxy\/(?:providers\/[\w~-]+\/)?v1\/messages$/.test(path)
+  }
+  if (method !== 'GET') return false
+  // Only generated session IDs can reach history. Named collection routes
+  // such as recent-projects take precedence over :id/messages in the router.
+  return path === '/api/status' || path === '/api/mobile-test/result' ||
+    path === '/api/sessions' || /^\/(?:ws|sdk)\/[\w-]{1,64}$/.test(path) ||
+    Boolean(validateUuid(/^\/api\/sessions\/([^/]+)\/messages$/.exec(path)?.[1]))
+}
+
+export function createMobileTestAccess(host: string) {
+  if (!isMobileTestSidecar()) return null
+  const instanceId = mobileTestInstanceId()
+  if (!instanceId) throw new Error('Invalid ECHOFLOW_MOBILE_TEST_INSTANCE')
+  if (host !== '127.0.0.1') throw new Error('Mobile test server requires 127.0.0.1')
+  if (process.env.SERVER_AUTH_REQUIRED !== '1') throw new Error('Mobile test server requires SERVER_AUTH_REQUIRED=1')
+  const credential = process.env[LOCAL_ACCESS_TOKEN_ENV]
+  if (!credential || /[\s,]/.test(credential)) throw new Error('Invalid ECHOFLOW_LOCAL_ACCESS_TOKEN')
+
+  return {
+    instanceId,
+    reject(req: Request, url: URL, address: string | undefined, port: number): Response | null {
+      const origin = req.headers.get('Origin')
+      if (
+        address !== host || url.origin !== `http://${host}:${port}` || (origin && origin !== url.origin) ||
+        ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'via']
+          .some(name => req.headers.has(name))
+      ) {
+        return Response.json({ error: 'Forbidden' }, { status: 403 })
+      }
+      if (!isMobileTestRoute(req.method, url.pathname)) {
+        return Response.json({ error: 'Not Found' }, { status: 404 })
+      }
+      // Force-auth also accepts model and H5 keys. This listener accepts only
+      // the launcher's bearer. The SDK query token independently proves ownership.
+      const sdk = url.pathname.startsWith('/sdk/')
+      if (
+        process.env[LOCAL_ACCESS_TOKEN_ENV] !== credential ||
+        !/^Bearer [^\s,]+$/.test(req.headers.get('Authorization') ?? '') ||
+        !isLocalAccessAuthorized(req) ||
+        url.searchParams.has('localToken') ||
+        (sdk ? url.searchParams.size !== 1 || !url.searchParams.has('token') : url.searchParams.has('token'))
+      ) return Response.json({ error: 'Unauthorized' }, { status: 401 })
+      return null
+    },
+  }
 }
 
 /**
