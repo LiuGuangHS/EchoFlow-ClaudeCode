@@ -158,6 +158,33 @@ describe('scheduled task persistence', () => {
     expect((await ensurePersistentStorageUpgraded()).failures).toHaveLength(1)
     expect(await fs.readFile(file, 'utf8')).toBe('{unfinished')
   })
+
+  test('future or malformed task schema is never rewritten or consumed', async () => {
+    const file = path.join(directory, 'scheduled_tasks.json')
+    const original = JSON.stringify({
+      schemaVersion: 2,
+      futureRoot: { keep: true },
+      tasks: [{ id: 'future', prompt: 'preserve me' }],
+    })
+    await fs.writeFile(file, original)
+    resetPersistentStorageMigrationsForTests()
+
+    expect((await ensurePersistentStorageUpgraded()).failures).toEqual([
+      expect.stringContaining('scheduled_tasks.json: Unsupported scheduled task storage version'),
+    ])
+    expect(await fs.readFile(file, 'utf8')).toBe(original)
+    await expect(service.listTasks()).rejects.toThrow('Unsupported scheduled task storage version')
+    expect(await fs.readFile(file, 'utf8')).toBe(original)
+
+    const malformed = JSON.stringify({ schemaVersion: -1, tasks: [] })
+    await fs.writeFile(file, malformed)
+    resetPersistentStorageMigrationsForTests()
+    expect((await ensurePersistentStorageUpgraded()).failures).toEqual([
+      expect.stringContaining('scheduled_tasks.json: Unsupported scheduled task storage version'),
+    ])
+    expect(await fs.readFile(file, 'utf8')).toBe(malformed)
+    await expect(service.listTasks()).rejects.toThrow('Unsupported scheduled task storage version')
+  })
 })
 
 describe('schedule instants', () => {

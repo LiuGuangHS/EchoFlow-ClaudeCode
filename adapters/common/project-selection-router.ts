@@ -1,4 +1,4 @@
-import type { AdapterHttpClient, ProjectMatch, ProjectScope, RecentProject } from './http-client.js'
+import { isPathLikeQuery, type AdapterHttpClient, type ProjectMatch, type ProjectScope, type RecentProject } from './http-client.js'
 
 type ProjectClient = Pick<AdapterHttpClient, 'listRecentProjects' | 'matchProject'> &
   Partial<Pick<AdapterHttpClient, 'listRecentProjectsWithScope' | 'matchProjectWithScope'>>
@@ -14,7 +14,10 @@ export function matchScopedProject(client: ProjectClient, query: string): Promis
 
 const SCOPE_HELP = '请在 EchoFlow 设置 → IM 中检查允许访问的项目目录（allowedProjectRoots）。'
 
-export function scopeNotice({ projects, filteredCount }: ProjectScope): string {
+export function scopeNotice({ projects, filteredCount, issue }: ProjectScope): string {
+  if (issue === 'no_allowed_roots') {
+    return `当前未配置可访问的项目目录。${SCOPE_HELP}`
+  }
   if (!filteredCount) return ''
   return projects.length
     ? `另有 ${filteredCount} 个项目在当前 IM 访问范围外，已隐藏。${SCOPE_HELP}`
@@ -23,9 +26,13 @@ export function scopeNotice({ projects, filteredCount }: ProjectScope): string {
 
 export function projectMatchNotice(match: ProjectMatch, history = false): string {
   const command = history ? '/sessions projects' : '/projects'
+  if (match.issue === 'no_allowed_roots') return `当前未配置可访问的项目目录。${SCOPE_HELP}`
   if (match.issue === 'outside') return `该目录在当前 IM 访问范围外。${SCOPE_HELP}`
   if (match.issue === 'all_filtered') return scopeNotice({ projects: [], filteredCount: match.filteredCount ?? 1 })
   if (match.issue === 'invalid_index') return `编号无效，请使用当前列表中的编号，或发送 ${command} 刷新列表。`
+  if (match.issue === 'path_not_found') return `找不到这个项目目录，请发送已存在的目录路径，或发送 ${command} 查看可选项目。`
+  if (match.issue === 'not_directory') return `指定路径不是项目目录，请发送目录路径，或发送 ${command} 查看可选项目。`
+  if (match.issue === 'invalid_path') return `项目路径格式无效，请发送绝对路径，或发送 ${command} 查看可选项目。`
   const hint = match.filteredCount ? `部分项目在当前 IM 访问范围外。${SCOPE_HELP}` : ''
   return `未找到项目。发送 ${command} 查看可选项目。${hint}`
 }
@@ -33,7 +40,11 @@ export function projectMatchNotice(match: ProjectMatch, history = false): string
 export function formatProjectPicker(scope: ProjectScope, defaultWorkDir: string): string {
   const hint = scopeNotice(scope)
   if (!scope.projects.length) {
-    return hint || `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`
+    if (hint) return hint
+    const defaultHint = defaultWorkDir
+      ? '发送 /new 使用已配置的默认工作目录'
+      : '请先在 EchoFlow 设置 → IM 中配置默认工作目录'
+    return `没有找到可访问的项目。${defaultHint}，也可以发送 /new <项目绝对路径> 指定项目。`
   }
   const lines = scope.projects.slice(0, 10).map((project, index) =>
     `${index + 1}. ${project.projectName}${project.branch ? ` (${project.branch})` : ''}\n   ${project.realPath}`,
@@ -121,6 +132,30 @@ const NON_PROJECT_COMMANDS = new Set([
   '项目列表',
 ])
 
+const NON_PROJECT_COMMAND_NAMES = new Set([
+  'allow',
+  'allow-always',
+  'always',
+  'cancel',
+  'channel',
+  'clear',
+  'compact',
+  'delivery',
+  'deny',
+  'help',
+  'model',
+  'projects',
+  'provider',
+  'retry',
+  'send',
+  'sessions',
+  'skills',
+  'start',
+  'status',
+  'stop',
+  'voice',
+])
+
 export class ProjectSelectionRouter {
   private readonly pendingChats = new Set<string>()
 
@@ -142,7 +177,7 @@ export class ProjectSelectionRouter {
       return { kind: 'new', query: query || undefined }
     }
 
-    if (this.pendingChats.has(chatId) && trimmed && !NON_PROJECT_COMMANDS.has(trimmed)) {
+    if (this.pendingChats.has(chatId) && trimmed && !isNonProjectInput(trimmed)) {
       return { kind: 'picker_reply', query: trimmed }
     }
 
@@ -185,7 +220,7 @@ export class ProjectSelectionController {
       if (!picker) await this.deps.prepareNewSession(chatId)
       const match = picker
         ? await picker.match(chatId, route.query)
-        : await this.deps.httpClient.matchProject(route.query)
+        : await matchScopedProject(this.deps.httpClient, route.query)
       const { project, ambiguous } = match
       if (project) {
         if (picker) await this.deps.prepareNewSession(chatId)
@@ -194,7 +229,9 @@ export class ProjectSelectionController {
         return created ? { kind: 'created', project } : { kind: 'creation_failed' }
       }
       if (ambiguous) return { kind: 'ambiguous', projects: ambiguous }
-      if (picker) return { kind: 'notice', message: projectMatchNotice(match) }
+      if (picker || (match.issue && match.issue !== 'missing')) {
+        return { kind: 'notice', message: projectMatchNotice(match) }
+      }
       return { kind: 'not_found', query: route.query }
     } catch (err) {
       return { kind: 'error', message: err instanceof Error ? err.message : String(err) }
@@ -222,8 +259,14 @@ export function formatProjectSelectionOutcome(outcome: ProjectSelectionOutcome):
     case 'ambiguous':
       return formatAmbiguousProjectSelection(outcome.projects)
     case 'not_found':
-      return `未找到匹配 "${outcome.query}" 的项目。发送 /projects 查看完整列表。`
+      return `未找到匹配 ${isPathLikeQuery(outcome.query) ? '该路径' : `"${outcome.query}"`} 的项目。发送 /projects 查看完整列表。`
     case 'error':
       return `❌ ${outcome.message}`
   }
+}
+
+function isNonProjectInput(value: string): boolean {
+  if (NON_PROJECT_COMMANDS.has(value)) return true
+  const command = /^\/([a-z][a-z0-9_-]*)(?:\s|$)/i.exec(value)
+  return Boolean(command && NON_PROJECT_COMMAND_NAMES.has(command[1]!.toLowerCase()))
 }

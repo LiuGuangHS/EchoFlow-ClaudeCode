@@ -7,7 +7,9 @@ import { extractDingTalkText, type DingTalkRobotMessage } from '../../dingtalk/h
 import { extractInboundPayload } from '../../feishu/extract-payload.js'
 import { AdapterHttpClient, type RecentProject } from '../http-client.js'
 import {
+  formatProjectPicker,
   formatProjectSelectionOutcome,
+  projectMatchNotice,
   ProjectSelectionController,
   ProjectSelectionRouter,
 } from '../project-selection-router.js'
@@ -91,6 +93,33 @@ describe('IM project selection flow', () => {
 
     router.clear('chat-1')
     expect(router.route('chat-1', '1')).toBeNull()
+  })
+
+  it('does not consume pending slash commands but still accepts absolute paths', () => {
+    const router = new ProjectSelectionRouter()
+    router.markPickerShown('chat-1')
+
+    for (const command of ['/sessions projects', '/send report', '/voice', '/delivery 12', '/retry 12', '/help now']) {
+      expect(router.route('chat-1', command)).toBeNull()
+    }
+    expect(router.route('chat-1', '/tmp/project')).toEqual({
+      kind: 'picker_reply',
+      query: '/tmp/project',
+    })
+  })
+
+  it('formats scope failures without echoing a private path', () => {
+    const privatePath = '/private/secret-project'
+    expect(projectMatchNotice({ issue: 'path_not_found' })).not.toContain(privatePath)
+    expect(projectMatchNotice({ issue: 'not_directory' })).toContain('不是项目目录')
+    expect(projectMatchNotice({ issue: 'invalid_path' })).toContain('路径格式无效')
+    expect(projectMatchNotice({ issue: 'no_allowed_roots' })).toContain('未配置可访问的项目目录')
+    expect(projectMatchNotice({ issue: 'outside' })).not.toContain(privatePath)
+    expect(formatProjectSelectionOutcome({ kind: 'not_found', query: privatePath })).not.toContain(privatePath)
+
+    const picker = formatProjectPicker({ projects: [], filteredCount: 0 }, privatePath)
+    expect(picker).not.toContain(privatePath)
+    expect(picker).toContain('默认工作目录')
   })
 
   it('drives picker state through listing and clears it after the selected project is created', async () => {
@@ -276,8 +305,13 @@ describe('IM project selection flow', () => {
             chatId,
             transport.extractText(`/new ${query}`),
           )
-          expect(outcome).toEqual({ kind: 'not_found', query })
-          expect(formatProjectSelectionOutcome(outcome!)).toContain(`未找到匹配 "${query}"`)
+          if (query === canonicalOutsideRoot) {
+            expect(outcome).toMatchObject({ kind: 'notice' })
+            expect(formatProjectSelectionOutcome(outcome!)).not.toContain(query)
+          } else {
+            expect(outcome).toEqual({ kind: 'not_found', query })
+            expect(formatProjectSelectionOutcome(outcome!)).toContain(`未找到匹配 "${query}"`)
+          }
         }
       }
 

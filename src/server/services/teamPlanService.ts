@@ -1,13 +1,13 @@
 import { sessionService } from './sessionService.js'
 import { z } from 'zod/v4'
 import { teamPlanRuntimeSchema, type TeamPlanAction, type TeamPlanIdentity, type TeamPlanRecord } from '../../shared/teamPlan.js'
-import { approveTeamPlan, findTeamPlanForSession, mutateTeamPlan, readTeamPlan, replaceTeamPlan, TeamPlanError } from '../../utils/swarm/teamPlanStore.js'
+import { approveTeamPlan, findTeamPlanForSession, mutateTeamPlan, mutateTeamPlanWithReceipt, readTeamPlan, replaceTeamPlan, TeamPlanError } from '../../utils/swarm/teamPlanStore.js'
 import { resolvePresetProviderRuntime } from '../../utils/swarm/teamPlanPresetRuntime.js'
 
 const identitySchema = z.object({
   sessionId: z.string().min(1), planId: z.string().min(1), incarnationId: z.string().min(1), expectedRevision: z.number().int().positive(),
 })
-export const teamPlanActionSchema = identitySchema.extend({ requestId: z.string().min(1), feedback: z.string().optional() })
+export const teamPlanActionSchema = identitySchema.extend({ requestId: z.string().trim().min(1).max(256), feedback: z.string().optional() })
 export const teamRuntimeActionSchema = identitySchema.extend({
   requestId: z.string().trim().min(1).max(256),
   controlRevision: z.number().int().nonnegative(),
@@ -128,13 +128,16 @@ export class TeamPlanService {
     return runtime.controlTeamRuntime(teamName, kind, action)
   }
   async approve(teamName: string, action: TeamPlanAction, options: { startLeader?: (sessionId: string) => Promise<void> } = {}): Promise<TeamPlanRecord> {
+    const parsedAction = teamPlanActionSchema.safeParse(action)
+    if (!parsedAction.success) throw new TeamPlanError('Invalid team plan action', 400)
+    const normalizedAction = parsedAction.data
     const current = await readTeamPlan(teamName)
     if (!current) throw new TeamPlanError('Plan not found', 404)
     if ((await sessionService.getSessionLaunchInfo(current.sessionId))?.agentProfile === 'lean') throw new TeamPlanError('Agent teams are unavailable in lean sessions', 400)
     // Idempotent replay still goes through store identity/incarnation checks.
     let validated = current
-    if (current.approvedSnapshot?.requestId !== action.requestId) {
-      if (current.planId !== action.planId || current.sessionId !== action.sessionId || current.incarnationId !== action.incarnationId || current.revision !== action.expectedRevision) throw new TeamPlanError('Plan changed; refresh before continuing')
+    if (current.approvedSnapshot?.requestId !== normalizedAction.requestId) {
+      if (current.planId !== normalizedAction.planId || current.sessionId !== normalizedAction.sessionId || current.incarnationId !== normalizedAction.incarnationId || current.revision !== normalizedAction.expectedRevision) throw new TeamPlanError('Plan changed; refresh before continuing')
       try { validated = await this.runtime.validate(current) }
       catch (error) { throw new TeamPlanError(error instanceof Error ? error.message : 'Team configuration is unavailable', 400) }
       // The launch needs a connected lead. After an app restart the lead's
@@ -149,7 +152,7 @@ export class TeamPlanService {
     // launch; a plan read in between must not take it for an orphaned launch.
     this.approving.add(current.planId)
     try {
-      const result = await approveTeamPlan(teamName, action, action.requestId, validated)
+      const result = await approveTeamPlan(teamName, normalizedAction, normalizedAction.requestId, validated)
       if (result.committed) this.start(result.plan)
       return result.plan
     } finally {
@@ -163,19 +166,22 @@ export class TeamPlanService {
    * would still read as a team in progress.
    */
   async action(teamName: string, kind: 'return' | 'cancel' | 'retry' | 'end', action: TeamPlanAction): Promise<TeamPlanRecord> {
+    const request = { requestId: action.requestId, operation: kind, feedback: action.feedback }
     if (kind === 'retry') {
-      const plan = await mutateTeamPlan(teamName, action, current => {
+      const result = await mutateTeamPlanWithReceipt(teamName, action, current => {
         if (current.state !== 'launch_failed') throw new TeamPlanError('Only failed launches can retry')
         return { ...current, state: 'review_pending', approvedSnapshot: undefined, launch: undefined }
-      })
-      return plan
+      }, request)
+      return result.plan
     }
-    const plan = await mutateTeamPlan(teamName, action, current => {
+    const result = await mutateTeamPlanWithReceipt(teamName, action, current => {
       if (kind === 'return' && current.state !== 'draft' && current.state !== 'review_pending') throw new TeamPlanError('Only a pending plan can return to planning')
       if (kind === 'cancel' && current.state === 'running') throw new TeamPlanError('Use the running team stop control')
       if (kind === 'end' && current.state !== 'interrupted') throw new TeamPlanError('Only an interrupted team can be ended')
       return { ...current, state: kind === 'return' ? 'draft' : 'cancelled', feedback: action.feedback }
-    })
+    }, request)
+    if (!result.committed) return result.plan
+    const plan = result.plan
     let notice: TeamPlanLeaderNotice = kind === 'return' ? 'returned' : 'cancelled'
     if (kind === 'cancel') {
       await this.runtime.stop(plan.planId)

@@ -767,7 +767,7 @@ async function deliverToWorker(launch: TeamLaunch, worker: WorkerRuntime, messag
 }
 
 async function deliverToWorkerOnce(launch: TeamLaunch, worker: WorkerRuntime, messages: TeammateMessage[]): Promise<boolean> {
-  if (launch.pausedAt || worker.frozen) return false
+  if (launch.stopped || launch.pausedAt || worker.frozen) return false
   // A new instruction starts a fresh retry budget: the lead or the user has
   // looked at the failure and decided the member should go on.
   worker.autoContinueAttempts = 0

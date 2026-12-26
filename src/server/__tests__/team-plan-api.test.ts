@@ -59,6 +59,9 @@ test('HTTP plan review edits only allocation, handles stale clients and resumes 
     expect(returned.status).toBe(200)
     const { plan: changed } = await returned.json()
     expect(changed.state).toBe('draft')
+    const returnedReplay = await request('POST', '/api/teams/review/plan/return', { ...identity(saved), requestId: 'return', feedback: 'Revise proposal' })
+    expect(returnedReplay.status).toBe(200)
+    expect((await returnedReplay.json()).plan.revision).toBe(changed.revision)
     const pending = await submitTeamPlan('review', identity(changed))
     const approveBody = { ...identity(pending), requestId: 'approve' }
     expect((await request('POST', '/api/teams/review/plan/approve', approveBody)).status).toBe(200)

@@ -71,12 +71,24 @@ export type SkillSummary = {
   pluginName?: string
 }
 
-export type ProjectScope = { projects: RecentProject[]; filteredCount: number }
+export type ProjectScope = {
+  projects: RecentProject[]
+  filteredCount: number
+  issue?: 'no_allowed_roots'
+}
 export type ProjectMatch = {
   project?: RecentProject
   ambiguous?: RecentProject[]
   filteredCount?: number
-  issue?: 'outside' | 'invalid_index' | 'all_filtered' | 'missing'
+  issue?:
+    | 'outside'
+    | 'invalid_index'
+    | 'all_filtered'
+    | 'missing'
+    | 'path_not_found'
+    | 'not_directory'
+    | 'invalid_path'
+    | 'no_allowed_roots'
 }
 
 export class AdapterHttpClient {
@@ -213,12 +225,13 @@ export class AdapterHttpClient {
       if (!res.ok) {
         throw new Error(`Failed to list projects: ${res.statusText}`)
       }
-      const data = (await res.json()) as { projects: RecentProject[] }
+      const data = (await res.json()) as { projects?: RecentProject[] }
       const projects: RecentProject[] = []
       let filteredCount = 0
-      for (const project of data.projects) {
+      if (!this.allowedProjectRoots.length) return { projects, filteredCount, issue: 'no_allowed_roots' }
+      for (const project of Array.isArray(data.projects) ? data.projects : []) {
         const candidate = project.realPath || project.projectPath
-        const realPath = candidate && resolveExistingProjectPath(candidate)
+        const realPath = typeof candidate === 'string' ? resolveExistingProjectPath(candidate) : null
         if (!realPath) continue
         if (isPathWithinAllowedRoots(realPath, this.allowedProjectRoots)) {
           projects.push({ ...project, realPath })
@@ -245,9 +258,12 @@ export class AdapterHttpClient {
   async matchProjectWithScope(query: string): Promise<ProjectMatch> {
     query = query.trim()
     if (!query) return { issue: 'missing' }
-    const resolvedDirectPath = resolveExistingProjectPath(query)
-    if (resolvedDirectPath) {
-      const directPath = this.resolveAllowedProjectPath(resolvedDirectPath)
+    const pathResult = inspectProjectPath(query)
+    if (pathResult.realPath || pathResult.issue) {
+      if (!this.allowedProjectRoots.length) return { issue: 'no_allowed_roots' }
+      if (pathResult.issue) return { issue: pathResult.issue }
+
+      const directPath = this.resolveAllowedProjectPath(pathResult.realPath)
       if (!directPath) return { issue: 'outside' }
 
       return {
@@ -264,8 +280,12 @@ export class AdapterHttpClient {
       }
     }
 
-    if (path.isAbsolute(query) || query === '~' || query.startsWith('~/')) return { issue: 'missing' }
-    const { projects, filteredCount } = await this.listRecentProjectsWithScope()
+    const pathLike = isPathLikeQuery(query)
+    if (pathLike) return { issue: 'invalid_path' }
+
+    const scope = await this.listRecentProjectsWithScope()
+    if (scope.issue) return { issue: scope.issue }
+    const { projects, filteredCount } = scope
     if (!projects.length && filteredCount) return { issue: 'all_filtered', filteredCount }
 
     if (/^[+-]?\d+$/.test(query)) {
@@ -514,9 +534,14 @@ function isPathWithinAllowedRoots(target: string, roots: string[]): boolean {
   return false
 }
 
-function resolveExistingProjectPath(query: string): string | null {
+type ProjectPathResult = {
+  realPath?: string
+  issue?: 'path_not_found' | 'not_directory' | 'invalid_path'
+}
+
+function inspectProjectPath(query: string): ProjectPathResult {
   const trimmed = query.trim()
-  if (!trimmed) return null
+  if (!trimmed) return {}
 
   const expanded = trimmed === '~'
     ? os.homedir()
@@ -524,12 +549,34 @@ function resolveExistingProjectPath(query: string): string | null {
       ? path.join(os.homedir(), trimmed.slice(2))
       : trimmed
 
-  if (!path.isAbsolute(expanded)) return null
+  if (!path.isAbsolute(expanded) && !isWindowsAbsolutePath(expanded)) {
+    return isPathLikeQuery(trimmed) ? { issue: 'invalid_path' } : {}
+  }
 
   try {
     const realPath = fs.realpathSync(expanded)
-    return fs.statSync(realPath).isDirectory() ? realPath : null
+    if (!fs.statSync(realPath).isDirectory()) return { issue: 'not_directory' }
+    return { realPath }
   } catch {
-    return null
+    return { issue: 'path_not_found' }
   }
+}
+
+function resolveExistingProjectPath(query: string): string | null {
+  return inspectProjectPath(query).realPath ?? null
+}
+
+function isWindowsAbsolutePath(value: string): boolean {
+  return /^[A-Za-z]:[\\/]/.test(value) || value.startsWith('\\\\')
+}
+
+export function isPathLikeQuery(value: string): boolean {
+  return path.isAbsolute(value) ||
+    value === '~' ||
+    value.startsWith('~/') ||
+    value.startsWith('./') ||
+    value.startsWith('../') ||
+    value.includes('/') ||
+    value.includes('\\') ||
+    isWindowsAbsolutePath(value)
 }

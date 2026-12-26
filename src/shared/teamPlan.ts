@@ -54,6 +54,14 @@ export const teamPlanTaskSchema = z.object({
   ownerId: z.string().optional(),
   dependencies: z.array(z.string()),
 }).passthrough()
+export const teamPlanRequestSchema = z.object({
+  requestId: z.string().trim().min(1).max(256),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  operation: z.enum(['approve', 'return', 'cancel', 'retry', 'end']),
+  revision: z.number().int().positive(),
+  state: z.enum(['draft', 'review_pending', 'launching', 'running', 'launch_failed', 'cancelled', 'interrupted']),
+  committedAt: z.number().finite(),
+}).passthrough()
 export const teamPlanRecordSchema = z.object({
   schemaVersion: z.literal(1),
   planId: z.string().min(1),
@@ -84,11 +92,13 @@ export const teamPlanRecordSchema = z.object({
     error: z.string().optional(),
     memberIds: z.record(z.string(), z.string()).optional(),
   }).passthrough().optional(),
+  requestHistory: z.array(teamPlanRequestSchema).optional(),
 }).passthrough()
 export type TeamPlanAgentSnapshot = z.infer<typeof teamPlanAgentSnapshotSchema>
 export type TeamPlanRuntime = z.infer<typeof teamPlanRuntimeSchema>
 export type TeamPlanMember = z.infer<typeof teamPlanMemberSchema>
 export type TeamPlanTask = z.infer<typeof teamPlanTaskSchema>
+export type TeamPlanRequest = z.infer<typeof teamPlanRequestSchema>
 export type TeamPlanRecord = z.infer<typeof teamPlanRecordSchema>
 export type TeamPlanIdentity = Pick<TeamPlanRecord, 'planId' | 'sessionId' | 'incarnationId'> & { expectedRevision: number }
 export type TeamPlanPatch = Partial<Pick<TeamPlanRecord, 'members' | 'tasks' | 'leaderRuntime' | 'feedback' | 'agentCatalog'>>

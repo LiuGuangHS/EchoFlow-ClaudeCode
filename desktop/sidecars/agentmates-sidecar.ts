@@ -238,7 +238,12 @@ async function runAdapters(rawArgs: string[]): Promise<void> {
     if (readLegacyProductEnv('MIGRATION_CONTROL') === '1') {
       // No platform module was imported, so this process owns no adapter writes.
       // Publish that fact before exit: the host may already be requesting drain.
-      process.stdout.write(JSON.stringify({ type: 'migration_adapter_inactive' }) + '\n', () => process.exit(0))
+      await new Promise<void>((resolve, reject) => {
+        process.stdout.write(JSON.stringify({ type: 'migration_adapter_inactive' }) + '\n', error => {
+          if (error) reject(error)
+          else resolve()
+        })
+      })
       return
     }
     console.error(

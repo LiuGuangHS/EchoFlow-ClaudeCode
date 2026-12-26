@@ -2,7 +2,13 @@
 export function migrateScheduledTasks(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid scheduled task storage')
   const document = value as Record<string, unknown>
-  if (typeof document.schemaVersion === 'number' && document.schemaVersion > 1) throw new Error('Unsupported scheduled task storage version')
+  const schemaVersion = document.schemaVersion
+  if (
+    schemaVersion !== undefined &&
+    (typeof schemaVersion !== 'number' || !Number.isSafeInteger(schemaVersion) || schemaVersion < 0 || schemaVersion > 1)
+  ) {
+    throw new Error('Unsupported scheduled task storage version')
+  }
   if (!Array.isArray(document.tasks)) throw new Error('Invalid scheduled task list')
   return {
     ...document,

@@ -184,6 +184,40 @@ test('a streamed text reply is delivered as one AI card to the sender and finali
   expect(runtime.getRuntimeState(chatId).state).toBe('idle')
 })
 
+test('an empty project picker uses the shared safe fallback without echoing the default path', async () => {
+  await openChat()
+  override = call => call.path === '/api/sessions/recent-projects'
+    ? Response.json({ projects: [] })
+    : undefined
+
+  await runtime.handleRobotMessage(dmMessage('/projects') as any)
+
+  const [text] = webhookTexts()
+  expect(text).toContain('没有找到可访问的项目')
+  expect(text).toContain('已配置的默认工作目录')
+  expect(text).toContain('/new <项目绝对路径>')
+  expect(text).not.toContain(root)
+})
+
+test('an inaccessible-only project list uses the shared scope notice without echoing its path', async () => {
+  await openChat()
+  const outside = await mkdtemp(join(tmpdir(), 'dingtalk-project-scope-'))
+  try {
+    override = call => call.path === '/api/sessions/recent-projects'
+      ? Response.json({ projects: [{ projectName: 'private', realPath: outside }] })
+      : undefined
+
+    await runtime.handleRobotMessage(dmMessage('/projects') as any)
+
+    const [text] = webhookTexts()
+    expect(text).toContain('最近项目全部在当前 IM 访问范围外')
+    expect(text).toContain('allowedProjectRoots')
+    expect(text).not.toContain(outside)
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+  }
+})
+
 test('a long reply streams a growing cursor frame, reuses the same card, then finalizes it with the full text', async () => {
   await openChat()
   const first = 'a'.repeat(250)
