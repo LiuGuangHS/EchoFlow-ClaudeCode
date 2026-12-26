@@ -49,16 +49,20 @@ jobs:
           bun-version: 1.4.3
       - name: Install the release CLI
         run: bun add --ignore-scripts --exact eas-cli@25.3.0
-      - name: Verify free Android build capacity
+      - name: Check Android delivery eligibility
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EXPO_OWNER: ${{ vars.EXPO_OWNER }}
           EXPO_NO_TELEMETRY: '1'
         run: |
           set -euo pipefail
-          bunx --no-install eas account:usage "$EXPO_OWNER" --non-interactive --json |
-            jq -e '{plan: .account.plan, android: .builds.android.plan, total: .builds.plan} |
-              ., ((.plan | ascii_downcase) == "free" and .android.used < .android.limit and .total.used < .total.limit)'
+          # Account information stays in the pipe. Only the exit status leaves this step.
+          exec >/dev/null 2>&1
+          ./node_modules/.bin/eas account:usage "$EXPO_OWNER" --non-interactive --json |
+            jq -e 'def available: (.used | type) == "number" and (.limit | type) == "number"
+              and .used >= 0 and .limit > .used;
+              (.account.plan | ascii_downcase) == "free" and
+              (.builds.android.plan | available) and (.builds.plan | available)'
 
   plan:
     if: github.ref == 'refs/heads/main'
