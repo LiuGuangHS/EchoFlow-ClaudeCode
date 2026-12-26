@@ -52,6 +52,35 @@ describe('Input', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Out of range')
   })
 
+  it('keeps focus and external guidance when an action field swaps its hint for an error', () => {
+    const field = (error?: string) => (
+      <>
+        <p id="scope">Per request</p>
+        <Input
+          label="Timeout"
+          type="number"
+          unit="sec"
+          actions={<button type="button">Increase</button>}
+          aria-describedby="scope"
+          hint="Minimum 30 seconds"
+          error={error}
+        />
+      </>
+    )
+    const { rerender } = render(field())
+    const input = screen.getByRole('spinbutton', { name: 'Timeout' })
+    expect(input).toHaveAccessibleDescription('Per request Minimum 30 seconds')
+    expect(screen.getByText('sec')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Increase' })).toBeEnabled()
+
+    input.focus()
+    rerender(field('Too short'))
+    expect(input).toHaveFocus()
+    expect(input).toHaveAccessibleDescription('Per request Too short')
+    expect(screen.getByRole('alert')).toHaveTextContent('Too short')
+    expect(screen.queryByText('Minimum 30 seconds')).not.toBeInTheDocument()
+  })
+
   it('carries a disabled style, which none of the 76 native inputs had', () => {
     render(<Input label="Port" disabled />)
     const input = screen.getByLabelText('Port')

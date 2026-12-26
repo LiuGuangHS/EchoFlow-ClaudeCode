@@ -206,7 +206,7 @@ export function NetworkSettings() {
           )}
 
           <div className="mt-4">
-            <div className="mb-2 flex items-center justify-between gap-3">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
               <label htmlFor="network-timeout-seconds" className="text-sm font-medium text-[var(--color-text-primary)]">
                 {t('settings.general.networkTimeout')}
               </label>
@@ -214,58 +214,56 @@ export function NetworkSettings() {
                 {t('settings.general.networkTimeoutValue', { seconds: String(timeoutSeconds) })}
               </span>
             </div>
-            <div className="flex items-start gap-2">
-              <Button
-                type="button"
-                size="lg"
-                variant="secondary"
-                className="w-10 shrink-0 px-0!"
-                aria-label={t('settings.general.networkTimeoutDecrease')}
-                onClick={() => setNetworkTimeoutSeconds((parsedNetworkTimeoutSeconds ?? timeoutSeconds) - NETWORK_TIMEOUT_STEP_SECONDS)}
-              >
-                -30
-              </Button>
-              <div className="relative min-w-0 flex-1">
-                <Input
-                  id="network-timeout-seconds"
-                  type="number"
-                  min={NETWORK_TIMEOUT_MIN_SECONDS}
-                  max={NETWORK_TIMEOUT_MAX_SECONDS}
-                  step={1}
-                  inputMode="numeric"
-                  value={networkTimeoutInput}
-                  error={networkTimeoutError ?? undefined}
-                  hint={t('settings.general.networkTimeoutHint')}
-                  onChange={(event) => {
-                    const nextValue = event.currentTarget.value
-                    if (!/^\d*$/.test(nextValue)) return
-                    setNetworkTimeoutInput(nextValue)
-                    const seconds = Number(nextValue)
-                    if (nextValue.length > 0 && seconds >= NETWORK_TIMEOUT_MIN_SECONDS && seconds <= NETWORK_TIMEOUT_MAX_SECONDS) {
-                      setNetworkDraft((current) => ({
-                        ...current,
-                        aiRequestTimeoutMs: seconds * 1000,
-                      }))
-                    }
-                    setNetworkSaveError(null)
-                  }}
-                  className="pr-12"
-                />
-                <span className="pointer-events-none absolute right-3 top-5 -translate-y-1/2 text-xs text-[var(--color-text-tertiary)]">
-                  {t('settings.general.networkTimeoutUnit')}
-                </span>
-              </div>
-              <Button
-                type="button"
-                size="lg"
-                variant="secondary"
-                className="w-10 shrink-0 px-0!"
-                aria-label={t('settings.general.networkTimeoutIncrease')}
-                onClick={() => setNetworkTimeoutSeconds((parsedNetworkTimeoutSeconds ?? timeoutSeconds) + NETWORK_TIMEOUT_STEP_SECONDS)}
-              >
-                +30
-              </Button>
-            </div>
+            <Input
+              id="network-timeout-seconds"
+              hint={t('settings.general.networkTimeoutHint')}
+              error={networkTimeoutError ?? undefined}
+              type="number"
+              min={NETWORK_TIMEOUT_MIN_SECONDS}
+              max={NETWORK_TIMEOUT_MAX_SECONDS}
+              step={1}
+              inputMode="numeric"
+              value={networkTimeoutInput}
+              onChange={(event) => {
+                const nextValue = event.currentTarget.value
+                if (!/^\d*$/.test(nextValue)) return
+                setNetworkTimeoutInput(nextValue)
+                const seconds = Number(nextValue)
+                if (nextValue.length > 0 && seconds >= NETWORK_TIMEOUT_MIN_SECONDS && seconds <= NETWORK_TIMEOUT_MAX_SECONDS) {
+                  setNetworkDraft((current) => ({
+                    ...current,
+                    aiRequestTimeoutMs: seconds * 1000,
+                  }))
+                }
+                setNetworkSaveError(null)
+              }}
+              className="min-w-0 tabular-nums"
+              unit={t('settings.general.networkTimeoutUnit')}
+              actions={(
+                <>
+                  <Button
+                    type="button"
+                    size="lg"
+                    variant="secondary"
+                    className="w-10 shrink-0 px-0!"
+                    aria-label={t('settings.general.networkTimeoutDecrease')}
+                    onClick={() => setNetworkTimeoutSeconds((parsedNetworkTimeoutSeconds ?? timeoutSeconds) - NETWORK_TIMEOUT_STEP_SECONDS)}
+                  >
+                    -30
+                  </Button>
+                  <Button
+                    type="button"
+                    size="lg"
+                    variant="secondary"
+                    className="w-10 shrink-0 px-0!"
+                    aria-label={t('settings.general.networkTimeoutIncrease')}
+                    onClick={() => setNetworkTimeoutSeconds((parsedNetworkTimeoutSeconds ?? timeoutSeconds) + NETWORK_TIMEOUT_STEP_SECONDS)}
+                  >
+                    +30
+                  </Button>
+                </>
+              )}
+            />
           </div>
 
           <div className="mt-4 flex items-center justify-between gap-3">

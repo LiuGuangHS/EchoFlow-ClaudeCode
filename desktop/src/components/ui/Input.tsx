@@ -14,6 +14,9 @@ export type InputProps = Omit<InputHTMLAttributes<HTMLInputElement>, 'size'> & {
   error?: string
   required?: boolean
   size?: FieldSize
+  /** Keep the unit beside the input while actions wrap above the feedback. */
+  unit?: string
+  actions?: ReactNode
   containerClassName?: string
 }
 
@@ -64,6 +67,8 @@ export function Input({
   size = 'lg',
   className,
   containerClassName,
+  unit,
+  actions,
   id,
   'aria-describedby': describedBy,
   disabled,
@@ -79,16 +84,28 @@ export function Input({
       error={error}
       required={required}
     >
-      {(control) => (
-        <input
-          {...control}
-          disabled={disabled}
-          required={required}
-          aria-invalid={error ? true : undefined}
-          className={cx(FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES[size], fieldStateClasses(!!error), className)}
-          {...props}
-        />
-      )}
+      {(control) => {
+        const input = (
+          <input
+            {...control}
+            disabled={disabled}
+            required={required}
+            aria-invalid={error ? true : undefined}
+            className={cx(FIELD_BASE_CLASSES, FIELD_SIZE_CLASSES[size], fieldStateClasses(!!error), className)}
+            {...props}
+          />
+        )
+        if (!unit && !actions) return input
+        return (
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            <div className="flex min-w-0 grow basis-36 items-center gap-1.5">
+              {input}
+              {unit && <span className="shrink-0 text-xs text-[var(--color-text-tertiary)]">{unit}</span>}
+            </div>
+            {actions && <div className="flex gap-2">{actions}</div>}
+          </div>
+        )
+      }}
     </Field>
   )
 }

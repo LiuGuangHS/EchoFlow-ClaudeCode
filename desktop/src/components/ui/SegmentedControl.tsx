@@ -80,6 +80,7 @@ export function SegmentedControl<T extends string>({
   const tabStop = selectedItem ?? items.find(item => !item.disabled)
 
   const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return
     const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not([disabled])'))
     const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
     if (current === -1) return

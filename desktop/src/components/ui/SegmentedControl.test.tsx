@@ -11,6 +11,38 @@ const ITEMS = [
 ] as const
 
 describe('SegmentedControl', () => {
+  describe.each(['radiogroup', 'tablist'] as const)('%s keyboard navigation', (as) => {
+    const role = as === 'tablist' ? 'tab' : 'radio'
+
+    it('leaves modified navigation to the host without changing focus or selection', () => {
+      const onChange = vi.fn()
+      render(<SegmentedControl as={as} items={ITEMS} value="active" onChange={onChange} label="Filter" />)
+      const active = screen.getByRole(role, { name: 'Active' })
+      active.focus()
+      for (const modifier of ['ctrlKey', 'metaKey', 'altKey']) {
+        for (const key of ['Home', 'End', 'ArrowLeft', 'ArrowRight']) {
+          expect(fireEvent.keyDown(active, { key, [modifier]: true })).toBe(true)
+          expect(active).toHaveFocus()
+        }
+      }
+      expect(onChange).not.toHaveBeenCalled()
+    })
+
+    it('handles unmodified navigation and skips disabled segments', () => {
+      const onChange = vi.fn()
+      const items = ITEMS.map(item => ({ ...item, disabled: item.value === 'active' }))
+      render(<SegmentedControl as={as} items={items} value="all" onChange={onChange} label="Filter" />)
+      const first = screen.getByRole(role, { name: 'All' })
+      const last = screen.getByRole(role, { name: 'Done' })
+      first.focus()
+      for (const key of ['End', 'Home', 'ArrowRight', 'ArrowLeft']) {
+        expect(fireEvent.keyDown(document.activeElement!, { key })).toBe(false)
+        expect(key === 'End' || key === 'ArrowRight' ? last : first).toHaveFocus()
+      }
+      expect(onChange.mock.calls).toEqual([['done'], ['all'], ['done'], ['all']])
+    })
+  })
+
   it('keeps one keyboard entry when the selected item becomes unavailable', () => {
     const onChange = vi.fn()
     const items = ITEMS.map(item => ({ ...item, disabled: item.value === 'active' }))
