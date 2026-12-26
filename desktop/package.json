@@ -2,7 +2,7 @@
   "name": "@echoflow/agentmates-desktop",
   "productName": "EchoFlow AgentMates",
   "private": true,
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Desktop agent workbench for EchoFlow AgentMates.",
   "homepage": "https://github.com/LiuGuangHS/EchoFlow-AgentMates",
   "author": {
