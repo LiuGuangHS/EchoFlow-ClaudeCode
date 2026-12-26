@@ -177,11 +177,9 @@ export function GeneralSettings() {
    */
   const [retentionPendingDays, setRetentionPendingDays] = useState<number | null>(null)
   const [isUiZoomDragging, setIsUiZoomDragging] = useState(false)
-  const [effortOpen, setEffortOpen] = useState(false)
   const isUiZoomDraggingRef = useRef(false)
   /** Guards against a slow dry-run response overwriting a newer one. */
   const retentionPreviewRequestId = useRef(0)
-  const effortButtonRef = useRef<HTMLButtonElement>(null)
   const addToast = useUIStore((s) => s.addToast)
   const openTargets = useOpenTargetStore((s) => s.targets)
   const ensureOpenTargets = useOpenTargetStore((s) => s.ensureTargets)
@@ -962,34 +960,27 @@ export function GeneralSettings() {
               ? t('settings.general.effortModelHint', { model: currentModel.name || currentModel.id })
               : t('settings.general.effortNoModelHint')}
           >
-            <Button
-              ref={effortButtonRef}
-              variant="secondary"
-              size="base"
-              disabled={!selectedEffort}
-              aria-label={selectedEffort
-                ? t('settings.general.effortSelectLabel', { level: effortLabels[selectedEffort] })
-                : t('settings.general.effortUnavailable')}
-              aria-expanded={selectedEffort ? effortOpen : undefined}
-              onClick={() => setEffortOpen((open) => !open)}
-              icon={<Brain size={14} strokeWidth={1.75} aria-hidden="true" />}
-              iconPosition="start"
+            <ReasoningEffortPopover
+              options={effortOptions}
+              value={selectedEffort ?? null}
+              labels={effortLabels}
+              ariaLabel={t('settings.general.effortDefaultLabel')}
+              onChange={(level) => void setEffort(level)}
             >
-              {selectedEffort ? effortLabels[selectedEffort] : t('settings.general.effortUnavailable')}
-              <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />
-            </Button>
-            {selectedEffort && (
-              <ReasoningEffortPopover
-                open={effortOpen}
-                anchorRef={effortButtonRef}
-                options={effortOptions}
-                value={selectedEffort}
-                labels={effortLabels}
-                ariaLabel={t('settings.general.effortDefaultLabel')}
-                onChange={(level) => void setEffort(level)}
-                onClose={() => setEffortOpen(false)}
-              />
-            )}
+              <Button
+                variant="secondary"
+                size="base"
+                disabled={!selectedEffort}
+                aria-label={selectedEffort
+                  ? t('settings.general.effortSelectLabel', { level: effortLabels[selectedEffort] })
+                  : t('settings.general.effortUnavailable')}
+                icon={<Brain size={14} strokeWidth={1.75} aria-hidden="true" />}
+                iconPosition="start"
+              >
+                {selectedEffort ? effortLabels[selectedEffort] : t('settings.general.effortUnavailable')}
+                <ChevronDown size={14} strokeWidth={1.75} aria-hidden="true" className="text-[var(--color-text-tertiary)]" />
+              </Button>
+            </ReasoningEffortPopover>
           </SettingsRow>
           <SettingsSwitchRow
             title={t('settings.general.thinkingEnabled')}

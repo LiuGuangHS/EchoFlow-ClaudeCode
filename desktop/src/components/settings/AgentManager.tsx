@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
   ArrowLeft,
   Bot,
@@ -1448,8 +1448,6 @@ function AgentEffortField({
 }) {
   const t = useTranslation()
   const providers = useProviderStore((state) => state.providers)
-  const anchorRef = useRef<HTMLButtonElement>(null)
-  const [open, setOpen] = useState(false)
   const provider = runtime.providerId
     ? providers.find((entry) => entry.id === runtime.providerId)
     : undefined
@@ -1472,14 +1470,11 @@ function AgentEffortField({
   const triggerLabel = value === inheritValue ? inheritLabel : levelLabel(value)
 
   return (
-    <>
+    <ReasoningEffortPopover options={options} value={value} labels={labels} ariaLabel={label} onChange={onChange}>
       <button
-        ref={anchorRef}
         type="button"
         aria-label={`${label}: ${triggerLabel}`}
-        aria-expanded={open}
         disabled={disabled}
-        onClick={() => setOpen((current) => !current)}
         className={cx(
           FIELD_BASE_CLASSES,
           fieldStateClasses(false),
@@ -1490,17 +1485,7 @@ function AgentEffortField({
         <span className="min-w-0 flex-1 truncate">{triggerLabel}</span>
         <ChevronDown aria-hidden="true" size={16} strokeWidth={2} className="shrink-0 text-[var(--color-text-tertiary)]" />
       </button>
-      <ReasoningEffortPopover
-        open={open}
-        anchorRef={anchorRef}
-        options={options}
-        value={value}
-        labels={labels}
-        ariaLabel={label}
-        onChange={onChange}
-        onClose={() => setOpen(false)}
-      />
-    </>
+    </ReasoningEffortPopover>
   )
 }
 

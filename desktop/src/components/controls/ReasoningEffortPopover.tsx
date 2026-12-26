@@ -1,16 +1,17 @@
-import { useLayoutEffect, useRef } from 'react'
-import { createPortal } from 'react-dom'
+import { useRef, type ReactElement } from 'react'
+import { Popover } from '@base-ui/react/popover'
+import { Slider } from '@base-ui/react/slider'
 
 import { supportsClaudeFast, supportsClaudeXHigh, type FastModeStatus } from '../../../../src/shared/runtimeModes'
-import { usePickerPopover } from './usePickerPopover'
 import { useTranslation } from '../../i18n'
 import type { ReasoningEffortLevel } from '../../types/settings'
 import { COMPOSER_MENU_SECTION, COMPOSER_POPOVER } from '@/components/chat/composerMenuStyles'
 import { Switch } from '@/components/ui/Switch'
 
 type Props<T extends string> = {
-  open: boolean
-  anchorRef: React.RefObject<HTMLElement>
+  children: ReactElement<{ disabled?: boolean }>
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   /** Effort levels, optionally led by a non-level stop such as "inherit". */
   options: T[]
   /** `null` when nothing is chosen yet: no stop is highlighted. */
@@ -23,13 +24,13 @@ type Props<T extends string> = {
   fastMode?: boolean
   fastModeStatus?: FastModeStatus
   onFastModeChange?: (enabled: boolean) => void
-  onClose: () => void
   ariaLabel?: string
 }
 
 export function ReasoningEffortPopover<T extends string = ReasoningEffortLevel>({
   open,
-  anchorRef,
+  children,
+  onOpenChange,
   options,
   value,
   labels,
@@ -40,174 +41,151 @@ export function ReasoningEffortPopover<T extends string = ReasoningEffortLevel>(
   fastMode = false,
   fastModeStatus,
   onFastModeChange,
-  onClose,
   ariaLabel,
 }: Props<T>) {
   const t = useTranslation()
-  // The default used to be a hardcoded Chinese literal, so a caller that left
-  // `ariaLabel` off announced the slider in Chinese under every locale.
   const label = ariaLabel ?? t('model.effort')
-  const popoverRef = useRef<HTMLDivElement>(null)
-  const sliderRef = useRef<HTMLDivElement>(null)
-  const draggingRef = useRef(false)
+  const containerRef = useRef<HTMLElement | null>(null)
+  const sliderRef = useRef<HTMLInputElement | null>(null)
+  const lastChange = useRef<T | null>(null)
   const selectedIndex = value === null ? -1 : options.indexOf(value)
-  const maxIndex = Math.max(0, options.length - 1)
-  const { position } = usePickerPopover({
-    open: open && options.length > 0,
-    triggerRef: anchorRef,
-    panelRef: popoverRef,
-    onClose,
-    align: 'end',
-    width: 320,
-    margin: 16,
-    gap: 8,
-    preferredHeight: 180,
-    preferAbove: true,
-    capture: false,
-  })
+  const maxIndex = options.length - 1
 
-  const visible = open && !!position && options.length > 0
-  useLayoutEffect(() => {
-    if (visible) sliderRef.current?.focus({ preventScroll: true })
-    else draggingRef.current = false
-  }, [visible])
+  if (!options.length) return children
 
-  if (!visible) return null
-
-  const selectFromClientX = (clientX: number) => {
-    const rect = sliderRef.current?.getBoundingClientRect()
-    if (!rect || rect.width === 0) return
-    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width))
-    const nextIndex = Math.round(ratio * maxIndex)
-    const nextValue = options[nextIndex]
-    if (nextValue && nextValue !== value) onChange(nextValue)
-  }
-
-  const moveBy = (offset: number) => {
-    const nextIndex = Math.min(maxIndex, Math.max(0, selectedIndex + offset))
-    const nextValue = options[nextIndex]
-    if (nextValue && nextValue !== value) onChange(nextValue)
-  }
-
-  return createPortal(
-    <div
-      ref={popoverRef}
-      data-testid="reasoning-effort-popover"
-      className={`fixed z-[var(--z-popover)] ${COMPOSER_POPOVER}`}
-      style={{ ...position, overflowY: 'auto' }}
-    >
-      <div data-testid="reasoning-effort-header" className={COMPOSER_MENU_SECTION}>
-        <span data-testid="reasoning-effort-context-label">{label}</span>
-      </div>
-
-      {/* A five-way segmented control that keeps the slider semantics: one
-          tab stop, arrow keys step, Home/End jump, and a press or drag picks
-          the nearest segment. The segments are its visual, so they are not
-          separate controls. */}
-      <div
-        ref={sliderRef}
-        role="slider"
-        tabIndex={0}
-        aria-label={label}
-        aria-valuemin={0}
-        aria-valuemax={maxIndex}
-        aria-valuenow={selectedIndex >= 0 ? selectedIndex : undefined}
-        aria-valuetext={value === null ? undefined : labels[value]}
-        className="mx-1 mb-1 mt-0.5 grid h-[30px] touch-none cursor-pointer gap-0.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-container)] p-0.5 outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
-        style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
-        onClick={(event) => selectFromClientX(event.clientX)}
-        onPointerDown={(event) => {
-          draggingRef.current = true
-          event.currentTarget.setPointerCapture?.(event.pointerId)
-          selectFromClientX(event.clientX)
+  return (
+    // In 1.10, trap-focus dismisses on outside press. Without a Close part
+    // Base UI keeps the non-modal Tab guards and does not trap focus.
+    <Popover.Root open={open} onOpenChange={onOpenChange} modal="trap-focus">
+      <Popover.Trigger
+        render={children}
+        disabled={children.props.disabled}
+        ref={(trigger: HTMLElement | null) => {
+          // Modal's Tab trap only recognizes descendants of the dialog.
+          containerRef.current = trigger?.closest<HTMLElement>('[aria-modal="true"]') ?? document.body
         }}
-        onPointerMove={(event) => {
-          if (draggingRef.current) selectFromClientX(event.clientX)
-        }}
-        onPointerUp={(event) => {
-          if (!draggingRef.current) return
-          draggingRef.current = false
-          selectFromClientX(event.clientX)
-          event.currentTarget.releasePointerCapture?.(event.pointerId)
-        }}
-        onPointerCancel={() => {
-          draggingRef.current = false
-        }}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
-            event.preventDefault()
-            moveBy(-1)
-          } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
-            event.preventDefault()
-            moveBy(1)
-          } else if (event.key === 'Home') {
-            event.preventDefault()
-            const firstValue = options[0]
-            if (firstValue && firstValue !== value) onChange(firstValue)
-          } else if (event.key === 'End') {
-            event.preventDefault()
-            const lastValue = options[maxIndex]
-            if (lastValue && lastValue !== value) onChange(lastValue)
-          }
-        }}
-      >
-        {options.map((option, index) => {
-          const selected = index === selectedIndex
-          return (
-            <span
-              key={option}
-              data-testid="reasoning-effort-stop"
-              data-selected={selected || undefined}
-              title={labels[option]}
-              // The lifted segment of `SegmentedControl`: the selected step sits
-              // on the popover's own white with the segment shadow; the rest are
-              // tertiary type on the sunken track.
-              className={`flex min-w-0 items-center justify-center truncate rounded-[var(--radius-xs)] px-1 text-xs transition-colors ${
-                selected
-                  ? 'bg-[var(--color-surface-container-lowest)] font-medium text-[var(--color-text-primary)] shadow-[var(--shadow-segment)]'
-                  : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]'
-              }`}
-            >
-              {labels[option]}
-            </span>
-          )
-        })}
-      </div>
-      {onFastModeChange && (
-        <div className="mt-1 border-t border-[var(--color-border)] px-2 py-2">
-          <Switch
-            size="sm"
-            checked={fastMode}
-            onChange={onFastModeChange}
-            label={claudeModel ? 'Claude Fast' : t('model.openAIFastMode')}
-            disabled={!!claudeModel && !supportsClaudeFast(claudeModel)}
-            description={claudeModel
-              ? t(supportsClaudeFast(claudeModel) ? 'model.claudeFastDescription' : 'model.claudeFastUnavailable')
-              : t('model.openAIFastModeDescription')}
-          />
-          {fastMode && (
-            <div role="status" className="mt-1 text-xs text-[var(--color-text-secondary)]">
-              {fastModeStatus === 'cooldown' ? t('model.fastCooldown')
-                : fastModeStatus === 'unavailable' ? t('model.fastUnavailable')
-                : !fastModeStatus || fastModeStatus === 'unconfirmed' ? t('model.fastUnconfirmed')
-                : t('model.fastTier', { tier: fastModeStatus })}
+      />
+      <Popover.Portal container={containerRef}>
+        <Popover.Positioner
+          positionMethod="fixed"
+          side="top"
+          align="end"
+          sideOffset={8}
+          collisionPadding={16}
+          className="z-[var(--z-popover)]"
+        >
+          <Popover.Popup
+            initialFocus={sliderRef}
+            data-testid="reasoning-effort-popover"
+            className={COMPOSER_POPOVER}
+            style={{ width: 320, maxWidth: 'var(--available-width)', maxHeight: 'var(--available-height)', overflowY: 'auto' }}
+          >
+            <div data-testid="reasoning-effort-header" className={COMPOSER_MENU_SECTION}>
+              <Popover.Title render={<span />} data-testid="reasoning-effort-context-label">{label}</Popover.Title>
             </div>
-          )}
-        </div>
-      )}
-      {claudeModel && onUltracodeChange && (
-        <div className="border-t border-[var(--color-border)] px-2 py-2">
-          <Switch
-            size="sm"
-            label="Ultracode"
-            checked={ultracode}
-            disabled={!supportsClaudeXHigh(claudeModel)}
-            description={t(supportsClaudeXHigh(claudeModel) ? 'model.ultracodeDescription' : 'model.ultracodeUnavailable')}
-            onChange={onUltracodeChange}
-          />
-        </div>
-      )}
-    </div>,
-    document.body,
+            <Slider.Root
+              value={selectedIndex}
+              max={Math.max(1, maxIndex)}
+              thumbAlignment="edge-client-only"
+              largeStep={1}
+              onValueChange={(index, details) => {
+                // Base UI clamps an unset value to zero before stepping. The first
+                // step from Default should select the first supported level.
+                const fromDefault = selectedIndex < 0
+                  && details.reason === 'keyboard'
+                  && details.event.key !== 'End'
+                const next = options[fromDefault || maxIndex === 0 ? 0 : index]
+                // A single touch move can report the same stop twice before React
+                // renders the controlled value. Deduplicate only within this gesture.
+                if (next === undefined || next === value) return
+                if (details.reason === 'drag' && next === lastChange.current) return
+                lastChange.current = next
+                onChange(next)
+              }}
+              onValueCommitted={() => { lastChange.current = null }}
+            >
+              <Slider.Control
+                data-testid="reasoning-effort-track"
+                className="relative mx-1 mb-1 mt-0.5 grid h-[30px] touch-none cursor-pointer gap-0.5 rounded-[var(--radius-sm)] bg-[var(--color-surface-container)] p-0.5 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--color-border-focus)] forced-colors:has-[:focus-visible]:outline"
+                style={{ gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }}
+              >
+                {options.map((option, index) => {
+                  const selected = index === selectedIndex
+                  return (
+                    <span
+                      key={option}
+                      data-testid="reasoning-effort-stop"
+                      data-selected={selected || undefined}
+                      title={labels[option]}
+                      // The lifted segment of `SegmentedControl`: the selected step sits
+                      // on the popover's own white with the segment shadow; the rest are
+                      // tertiary type on the sunken track.
+                      className={`flex min-w-0 items-center justify-center truncate rounded-[var(--radius-xs)] px-1 text-xs transition-colors ${
+                        selected
+                          ? 'bg-[var(--color-surface-container-lowest)] font-medium text-[var(--color-text-primary)] shadow-[var(--shadow-segment)] forced-colors:underline forced-colors:underline-offset-4'
+                          : 'text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)]'
+                      }`}
+                    >
+                      {labels[option]}
+                    </span>
+                  )
+                })}
+                {/* Inset by half a segment. The unpainted thumb must accept
+                    initial focus even before the positioner has measured it. */}
+                <Slider.Thumb
+                  className="pointer-events-none h-full"
+                  style={{ width: `${100 / Math.max(2, options.length)}%`, visibility: 'visible' }}
+                  aria-label={label}
+                  aria-valuetext={value === null ? t('model.effortUnset') : labels[value]}
+                  inputRef={(input) => {
+                    sliderRef.current = input
+                    if (!input) return
+                    // The native range clamps Default to 0. Expose only actual model stops.
+                    input.setAttribute('aria-valuemin', '0')
+                    input.setAttribute('aria-valuemax', String(maxIndex))
+                    if (selectedIndex < 0) input.removeAttribute('aria-valuenow')
+                    else input.setAttribute('aria-valuenow', String(selectedIndex))
+                  }}
+                />
+              </Slider.Control>
+            </Slider.Root>
+            {onFastModeChange && (
+              <div className="mt-1 border-t border-[var(--color-border)] px-2 py-2">
+                <Switch
+                  size="sm"
+                  checked={fastMode}
+                  onChange={onFastModeChange}
+                  label={claudeModel ? 'Claude Fast' : t('model.openAIFastMode')}
+                  disabled={!!claudeModel && !supportsClaudeFast(claudeModel)}
+                  description={claudeModel
+                    ? t(supportsClaudeFast(claudeModel) ? 'model.claudeFastDescription' : 'model.claudeFastUnavailable')
+                    : t('model.openAIFastModeDescription')}
+                />
+                {fastMode && (
+                  <div role="status" className="mt-1 text-xs text-[var(--color-text-secondary)]">
+                    {fastModeStatus === 'cooldown' ? t('model.fastCooldown')
+                      : fastModeStatus === 'unavailable' ? t('model.fastUnavailable')
+                      : !fastModeStatus || fastModeStatus === 'unconfirmed' ? t('model.fastUnconfirmed')
+                      : t('model.fastTier', { tier: fastModeStatus })}
+                  </div>
+                )}
+              </div>
+            )}
+            {claudeModel && onUltracodeChange && (
+              <div className="border-t border-[var(--color-border)] px-2 py-2">
+                <Switch
+                  size="sm"
+                  label="Ultracode"
+                  checked={ultracode}
+                  disabled={!supportsClaudeXHigh(claudeModel)}
+                  description={t(supportsClaudeXHigh(claudeModel) ? 'model.ultracodeDescription' : 'model.ultracodeUnavailable')}
+                  onChange={onUltracodeChange}
+                />
+              </div>
+            )}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }

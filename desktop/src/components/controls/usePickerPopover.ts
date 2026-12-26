@@ -6,7 +6,6 @@ import { resolveVerticalPlacement } from '@/lib/verticalPlacement'
 type PickerOptions = {
   open: boolean
   sheet?: boolean
-  capture?: boolean
   triggerRef: RefObject<HTMLElement>
   anchorRef?: RefObject<HTMLElement>
   panelRef: RefObject<HTMLElement>
@@ -17,7 +16,6 @@ type PickerOptions = {
   margin: number
   preferredHeight: number
   maxHeight?: number
-  preferAbove?: boolean
 }
 
 // Picker contents change height after opening (filtering, async results, folder
@@ -25,7 +23,6 @@ type PickerOptions = {
 export function usePickerPopover({
   open,
   sheet = false,
-  capture = true,
   triggerRef,
   anchorRef = triggerRef,
   panelRef,
@@ -36,7 +33,6 @@ export function usePickerPopover({
   margin,
   preferredHeight,
   maxHeight = Infinity,
-  preferAbove = false,
 }: PickerOptions) {
   const [position, setPosition] = useState<CSSProperties | null>(null)
 
@@ -49,7 +45,6 @@ export function usePickerPopover({
     const measure = (event?: Event) => {
       if (event?.target instanceof Node && panelRef.current?.contains(event.target)) return
       const viewportHeight = window.innerHeight
-      // A slider can outlive its trigger while the model row is replaced.
       const rect = anchorRef.current?.getBoundingClientRect() ?? {
         top: viewportHeight / 2,
         bottom: viewportHeight / 2,
@@ -58,10 +53,7 @@ export function usePickerPopover({
       }
       const panelWidth = Math.min(width, Math.max(0, window.innerWidth - margin * 2))
       const left = align === 'start' ? rect.left : rect.right - panelWidth
-      const roomAbove = rect.top - gap - margin
-      const placement = preferAbove && roomAbove >= preferredHeight
-        ? { direction: 'up', edge: rect.top - gap, maxHeight: Math.floor(roomAbove) }
-        : resolveVerticalPlacement(rect, { viewportHeight, preferredHeight, gap, margin })
+      const placement = resolveVerticalPlacement(rect, { viewportHeight, preferredHeight, gap, margin })
 
       setPosition({
         width: panelWidth,
@@ -80,7 +72,7 @@ export function usePickerPopover({
       window.removeEventListener('resize', measure)
       window.removeEventListener('scroll', measure, true)
     }
-  }, [open, sheet, anchorRef, panelRef, align, width, gap, margin, preferredHeight, maxHeight, preferAbove])
+  }, [open, sheet, anchorRef, panelRef, align, width, gap, margin, preferredHeight, maxHeight])
 
   const closePicker = () => {
     onClose()
@@ -91,7 +83,6 @@ export function usePickerPopover({
   useDismissable({
     open,
     refs: [panelRef],
-    capture,
     triggerRef: anchorRef,
     stopEscapePropagation: true,
     onDismiss: (reason) => {

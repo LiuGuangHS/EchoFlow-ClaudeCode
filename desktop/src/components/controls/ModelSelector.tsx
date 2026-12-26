@@ -394,7 +394,6 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
   const [oauthStatusCheckSettled, setOauthStatusCheckSettled] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   const modelButtonRef = useRef<HTMLButtonElement>(null)
-  const effortButtonRef = useRef<HTMLButtonElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const mountedRef = useRef(true)
   const requestedProvidersRef = useRef(false)
@@ -1176,56 +1175,50 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
         </button>
 
         {showEffortPill && selectedRuntimeEffort && (
-          <button
-            ref={effortButtonRef}
-            type="button"
-            disabled={disabled || lockedProviderId !== undefined}
-            aria-label={`${t('model.effort')}: ${runtimeEffortLabel}${fastEnabled ? ` · ${fastLabel}` : ''}`}
-            aria-expanded={effortOpen}
-            onClick={() => {
-              if (disabled) return
-              setOpen(false)
-              setEffortOpen(!effortOpen)
+          <ReasoningEffortPopover
+            open={effortOpen}
+            onOpenChange={(nextOpen) => {
+              if (nextOpen) setOpen(false)
+              setEffortOpen(nextOpen)
             }}
-            // The effort rides on the model name as a small sunken pill; the
-            // chevron moves here so the pair reads "model · effort ⌄".
-            className={`flex shrink-0 items-center gap-1 pl-0.5 text-[var(--color-text-tertiary)] outline-none transition-colors hover:text-[var(--color-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:cursor-not-allowed ${
-              appearance === 'field'
-                ? 'rounded-r-[var(--radius-md)] pr-2.5 focus-visible:rounded-[var(--radius-md)]'
-                : 'rounded-r-[var(--radius-sm)] pr-1.5 focus-visible:rounded-[var(--radius-sm)]'
-            }`}
+            options={runtimeEffortOptions.map((option) => option.value)}
+            value={ultracode ? 'xhigh' : runtimeEffortUnset ? null : selectedRuntimeEffort}
+            labels={effortLabels}
+            ariaLabel={t('model.effort')}
+            onChange={handleRuntimeEffortSelect}
+            fastMode={fastEnabled}
+            fastModeStatus={fastModeStatus}
+            onFastModeChange={showOpenAIFastMode || showClaudeModes ? handleFastModeChange : undefined}
+            {...(showClaudeModes && activeRuntimeSelection ? {
+              claudeModel: activeRuntimeSelection.modelId,
+              ultracode,
+              onUltracodeChange: (enabled: boolean) => handleRuntimeSelect({ ...activeRuntimeSelection, ultracode: enabled }),
+            } : {})}
           >
-            <span className="inline-flex h-[18px] items-center rounded-full bg-[var(--color-surface-container)] px-1.5 text-[11px]">
-              {runtimeEffortLabel}
-            </span>
-            {fastEnabled && (
-              <span className="text-[11px] text-[var(--color-text-secondary)]">{fastLabel}</span>
-            )}
-            <ChevronDown aria-hidden="true" size={12} strokeWidth={2} className="flex-shrink-0" />
-          </button>
+            <button
+              type="button"
+              disabled={disabled || lockedProviderId !== undefined}
+              aria-label={`${t('model.effort')}: ${runtimeEffortLabel}${fastEnabled ? ` · ${fastLabel}` : ''}`}
+              // The effort rides on the model name as a small sunken pill; the
+              // chevron moves here so the pair reads "model · effort ⌄".
+              className={`flex shrink-0 items-center gap-1 pl-0.5 text-[var(--color-text-tertiary)] outline-none transition-colors hover:text-[var(--color-text-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] disabled:cursor-not-allowed ${
+                appearance === 'field'
+                  ? 'rounded-r-[var(--radius-md)] pr-2.5 focus-visible:rounded-[var(--radius-md)]'
+                  : 'rounded-r-[var(--radius-sm)] pr-1.5 focus-visible:rounded-[var(--radius-sm)]'
+              }`}
+            >
+              <span className="inline-flex h-[18px] items-center rounded-full bg-[var(--color-surface-container)] px-1.5 text-[11px]">
+                {runtimeEffortLabel}
+              </span>
+              {fastEnabled && (
+                <span className="text-[11px] text-[var(--color-text-secondary)]">{fastLabel}</span>
+              )}
+              <ChevronDown aria-hidden="true" size={12} strokeWidth={2} className="flex-shrink-0" />
+            </button>
+          </ReasoningEffortPopover>
         )}
       </div>
       {dropdown}
-      {canEditRuntimeEffort && selectedRuntimeEffort && (
-        <ReasoningEffortPopover
-          open={effortOpen}
-          anchorRef={effortButtonRef}
-          options={runtimeEffortOptions.map((option) => option.value)}
-          value={ultracode ? 'xhigh' : runtimeEffortUnset ? null : selectedRuntimeEffort}
-          labels={effortLabels}
-          ariaLabel={t('model.effort')}
-          onChange={handleRuntimeEffortSelect}
-          fastMode={fastEnabled}
-          fastModeStatus={fastModeStatus}
-          onFastModeChange={showOpenAIFastMode || showClaudeModes ? handleFastModeChange : undefined}
-          {...(showClaudeModes && activeRuntimeSelection ? {
-            claudeModel: activeRuntimeSelection.modelId,
-            ultracode,
-            onUltracodeChange: (enabled: boolean) => handleRuntimeSelect({ ...activeRuntimeSelection, ultracode: enabled }),
-          } : {})}
-          onClose={() => setEffortOpen(false)}
-        />
-      )}
     </div>
   )
 })
