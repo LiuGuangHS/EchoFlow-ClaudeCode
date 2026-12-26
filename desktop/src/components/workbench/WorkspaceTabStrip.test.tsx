@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { act, createEvent, fireEvent, render, screen, within, type RenderOptions } from '@testing-library/react'
+import { act, createEvent, fireEvent, render, screen, waitFor, within, type RenderOptions } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { WorkspaceTabStrip } from './WorkspaceTabStrip'
 import type { WorkspaceTab } from '../../lib/workspace/types'
@@ -79,7 +79,7 @@ function renderStrip(
     onMoveDock: vi.fn(),
     onReopenClosed: vi.fn(),
     canReopenClosed: false,
-    onAdd: vi.fn(),
+    addMenu: { open: false, onOpenChange: vi.fn(), onSelect: vi.fn() },
     ...overrides,
   }
   const view = render(<WorkspaceTabStrip {...props} />, options)
@@ -308,34 +308,37 @@ describe('WorkspaceTabStrip', () => {
     expect(screen.queryByText('Move to bottom panel')).toBeNull()
   })
 
-  it.each(['side', 'bottom'] as const)('passes the %s plus button so the picker can return focus', (dock) => {
-    const { props } = renderStrip({ dock })
+  it.each(['side', 'bottom'] as const)('links the %s plus button to its open menu and restores focus', async (dock) => {
+    const { props, rerender } = renderStrip({ dock })
     const trigger = screen.getByTestId(`workspace-add-tab-${dock}`)
-    fireEvent.click(trigger)
-    expect(props.onAdd).toHaveBeenCalledTimes(1)
-    expect(props.onAdd).toHaveBeenCalledWith(trigger)
-  })
-
-  it('exposes the plus menu expanded state and only controls a mounted menu', () => {
-    const { props, rerender } = renderStrip({ addMenuId: 'resource-menu', addMenuOpen: false })
-    const trigger = screen.getByTestId('workspace-add-tab-side')
     expect(trigger).toHaveAttribute('aria-haspopup', 'menu')
     expect(trigger).toHaveAttribute('aria-expanded', 'false')
     expect(trigger).not.toHaveAttribute('aria-controls')
     expect(trigger).toHaveAttribute('aria-pressed', 'false')
-    rerender(<WorkspaceTabStrip {...props} addMenuOpen />)
+    fireEvent.click(trigger)
+    expect(props.addMenu.onOpenChange).toHaveBeenCalledExactlyOnceWith(true)
+    rerender(<WorkspaceTabStrip {...props} addMenu={{ ...props.addMenu, open: true }} />)
+    const menu = screen.getByRole('menu')
     expect(trigger).toHaveAttribute('aria-expanded', 'true')
-    expect(trigger).toHaveAttribute('aria-controls', 'resource-menu')
+    expect(trigger).toHaveAttribute('aria-controls', menu.id)
     expect(trigger).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => expect(within(menu).getAllByRole('menuitem')[0]).toHaveFocus())
+    fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+    expect(props.addMenu.onOpenChange).toHaveBeenLastCalledWith(false)
+    rerender(<WorkspaceTabStrip {...props} />)
+    await waitFor(() => expect(trigger).toHaveFocus())
+    expect(trigger).not.toHaveAttribute('aria-controls')
   })
 
-  it.each([['ArrowDown', 'first'], ['ArrowUp', 'last']] as const)('opens plus menu with %s at the %s enabled item', (key, initialFocus) => {
-    const { props } = renderStrip()
+  it.each([['ArrowDown', 'side-chat'], ['ArrowUp', 'file']] as const)('opens plus menu with %s at %s', async (key, kind) => {
+    const { props, rerender } = renderStrip()
     const trigger = screen.getByTestId('workspace-add-tab-side')
     const event = createEvent.keyDown(trigger, { key })
     fireEvent(trigger, event)
     expect(event.defaultPrevented).toBe(true)
-    expect(props.onAdd).toHaveBeenCalledExactlyOnceWith(trigger, initialFocus)
+    expect(props.addMenu.onOpenChange).toHaveBeenCalledExactlyOnceWith(true)
+    rerender(<WorkspaceTabStrip {...props} addMenu={{ ...props.addMenu, open: true }} />)
+    await waitFor(() => expect(screen.getByTestId(`workspace-menu-${kind}`)).toHaveFocus())
   })
 
   it('reorders on drag and suppresses the click that ends the drag', () => {

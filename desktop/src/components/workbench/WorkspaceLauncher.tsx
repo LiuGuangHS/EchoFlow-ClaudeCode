@@ -1,3 +1,4 @@
+import { Menu } from '@base-ui/react/menu'
 import { MessageCircle, FolderClosed, Globe, SquareTerminal, SquareSplitVertical } from 'lucide-react'
 import { useTranslation } from '../../i18n'
 import {
@@ -73,37 +74,50 @@ export function WorkspaceLauncher({
           const disabledReason = kind === 'review' ? reviewUnavailableReason ?? null : null
           // The hint advertises the app command; a pointer choice uses this dock.
           const hint = shortcut ? formatWorkspaceShortcut(shortcut, platform) : null
+          const action = (
+            <button
+              type="button"
+              role={menu ? 'menuitem' : undefined}
+              aria-label={menu ? t(labelKey) : undefined}
+              data-testid={`${menu ? 'workspace-menu' : 'workspace-launcher'}-${kind}`}
+              disabled={disabledReason !== null}
+              title={disabledReason ?? undefined}
+              onClick={disabledReason === null ? () => onSelect(kind) : undefined}
+              className={`group flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2 text-left text-[13px] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent ${menu || compact ? 'h-8' : 'h-9'}`}
+            >
+              <Icon
+                size={16}
+                strokeWidth={1.75}
+                aria-hidden="true"
+                className="shrink-0 text-[var(--color-text-tertiary)] group-hover:text-[var(--color-text-secondary)]"
+              />
+              <span className="min-w-0 flex-1 truncate text-[var(--color-text-primary)]">
+                {t(labelKey)}
+              </span>
+              {disabledReason ? (
+                <span className="max-w-[60%] shrink-0 truncate text-[12px] text-[var(--color-text-tertiary)]">
+                  {disabledReason}
+                </span>
+              ) : hint ? (
+                <kbd className="inline-flex h-[18px] shrink-0 items-center rounded-[var(--radius-xs)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] px-1 font-mono text-[11px] leading-none text-[var(--color-text-tertiary)]">
+                  {hint}
+                </kbd>
+              ) : null}
+            </button>
+          )
           return (
             <li key={kind} role={menu ? 'presentation' : undefined}>
-              <button
-                type="button"
-                role={menu ? 'menuitem' : undefined}
-                aria-label={menu ? t(labelKey) : undefined}
-                data-testid={`${menu ? 'workspace-menu' : 'workspace-launcher'}-${kind}`}
-                disabled={disabledReason !== null}
-                title={disabledReason ?? undefined}
-                onClick={() => onSelect(kind)}
-                className={`group flex w-full items-center gap-2.5 rounded-[var(--radius-sm)] px-2 text-left text-[13px] transition-colors hover:bg-[var(--color-surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--color-border-focus)] disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent ${menu || compact ? 'h-8' : 'h-9'}`}
-              >
-                <Icon
-                  size={16}
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                  className="shrink-0 text-[var(--color-text-tertiary)] group-hover:text-[var(--color-text-secondary)]"
-                />
-                <span className="min-w-0 flex-1 truncate text-[var(--color-text-primary)]">
-                  {t(labelKey)}
-                </span>
-                {disabledReason ? (
-                  <span className="max-w-[60%] shrink-0 truncate text-[12px] text-[var(--color-text-tertiary)]">
-                    {disabledReason}
-                  </span>
-                ) : hint ? (
-                  <kbd className="inline-flex h-[18px] shrink-0 items-center rounded-[var(--radius-xs)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] px-1 font-mono text-[11px] leading-none text-[var(--color-text-tertiary)]">
-                    {hint}
-                  </kbd>
-                ) : null}
-              </button>
+              {/* Base UI includes disabled items in arrow navigation. Register only available actions. */}
+              {menu && disabledReason === null
+                ? (
+                  <Menu.Item
+                    nativeButton
+                    label={t(labelKey)}
+                    render={action}
+                    className="data-[highlighted]:bg-[var(--color-surface-hover)] forced-colors:data-[highlighted]:underline"
+                  />
+                )
+                : action}
             </li>
           )
         })}

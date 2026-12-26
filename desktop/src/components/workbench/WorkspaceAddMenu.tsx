@@ -1,65 +1,92 @@
-import { useCallback, useEffect, useRef, type RefObject } from 'react'
-import { createPortal } from 'react-dom'
-import { useAnchoredPosition } from '@/hooks/useAnchoredPosition'
-import { useDismissable } from '@/hooks/useDismissable'
+import { Menu } from '@base-ui/react/menu'
+import { Plus } from 'lucide-react'
+import { useEffect, useRef } from 'react'
+import { IconButton } from '@/components/ui/IconButton'
 import { useTranslation } from '@/i18n'
-import type { WorkspaceDock, WorkspaceTabKind } from '@/lib/workspace/types'
-import { useMenuKeyboard } from './menuKeyboard'
-import { WorkspaceLauncher } from './WorkspaceLauncher'
+import type { WorkspaceDock } from '@/lib/workspace/types'
+import { WorkspaceLauncher, type WorkspaceLauncherProps } from './WorkspaceLauncher'
 
-export type WorkspaceAddMenuProps = {
-  id: string
-  anchorRef: RefObject<HTMLButtonElement>
+export type WorkspaceAddMenuProps = Omit<WorkspaceLauncherProps, 'variant' | 'dock'> & {
   dock: WorkspaceDock
-  initialFocus?: 'first' | 'last'
-  reviewUnavailableReason?: string | null
-  sideChatAvailable?: boolean
-  onSelect: (kind: WorkspaceTabKind) => void
-  onClose: () => void
+  open: boolean
+  onOpenChange: (open: boolean) => void
 }
 
 /** The empty dock owns a launcher; the + button owns a menu over its current content. */
-export function WorkspaceAddMenu({
-  id, anchorRef, dock, initialFocus, reviewUnavailableReason, sideChatAvailable, onSelect, onClose,
-}: WorkspaceAddMenuProps) {
+export function WorkspaceAddMenu({ open, onOpenChange, ...launcher }: WorkspaceAddMenuProps) {
   const t = useTranslation()
+  const label = t('workspace.tabAdd')
   const menuRef = useRef<HTMLDivElement>(null)
-  const position = useAnchoredPosition({
-    open: true, anchorRef, floatingRef: menuRef,
-    placement: 'bottom-start', offset: 1, viewportMargin: 6, clampHeight: true,
-  })
-  const dismiss = useCallback((reason: string) => {
-    if (reason === 'escape') anchorRef.current?.focus({ preventScroll: true })
-    onClose()
-  }, [anchorRef, onClose])
-  useDismissable({
-    open: true, refs: [menuRef], triggerRef: anchorRef, onDismiss: dismiss,
-    stopEscapePropagation: true, closeOnViewportChange: true,
-  })
-  const onKeyDown = useMenuKeyboard({
-    // Hidden elements cannot take focus in Chromium. Wait for the measured
-    // position to be committed instead of focusing the invisible first frame.
-    open: position.ready, menuRef, triggerRef: anchorRef, onClose, initialFocus, loop: false,
-  })
-  useEffect(() => {
-    window.addEventListener('blur', onClose)
-    return () => window.removeEventListener('blur', onClose)
-  }, [onClose])
+  const returnToTrigger = useRef(false)
 
-  return createPortal(
-    <div
-      ref={menuRef}
-      id={id}
-      role="menu"
-      aria-label={t('workspace.tabAdd')}
-      data-testid="workspace-add-menu"
-      data-placement={position.placement}
-      onKeyDown={onKeyDown}
-      style={position.style}
-      className="z-[var(--z-dropdown)] w-[260px] max-w-[calc(100vw-12px)] overflow-y-auto rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1 shadow-[var(--shadow-dropdown)]"
+  useEffect(() => {
+    if (!open) return
+    const close = () => {
+      returnToTrigger.current = !!menuRef.current?.contains(document.activeElement)
+      onOpenChange(false)
+    }
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return
+      close()
+    }
+    window.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', close)
+    window.addEventListener('blur', close)
+    return () => {
+      window.removeEventListener('scroll', onScroll, true)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('blur', close)
+    }
+  }, [open, onOpenChange])
+
+  return (
+    <Menu.Root
+      open={open}
+      onOpenChange={(nextOpen, { reason }) => {
+        // Escape and a second press can precede the first focus frame. A resource
+        // selection or an outside press already has its own focus destination.
+        returnToTrigger.current = !nextOpen && (reason === 'escape-key' || reason === 'trigger-press')
+        onOpenChange(nextOpen)
+      }}
+      modal={false}
+      loopFocus={false}
     >
-      <WorkspaceLauncher variant="menu" dock={dock} onSelect={onSelect} reviewUnavailableReason={reviewUnavailableReason} sideChatAvailable={sideChatAvailable} />
-    </div>,
-    document.body,
+      <Menu.Trigger render={
+        <IconButton
+          icon={<Plus size={16} strokeWidth={1.75} />}
+          label={label}
+          size="sm"
+          tone="muted"
+          data-testid={`workspace-add-tab-${launcher.dock}`}
+          pressed={open}
+        />
+      } />
+      <Menu.Portal>
+        <Menu.Positioner
+          positionMethod="fixed"
+          align="start"
+          sideOffset={1}
+          collisionPadding={6}
+          collisionAvoidance={{ side: 'flip', align: 'shift', fallbackAxisSide: 'none' }}
+          className="z-[var(--z-dropdown)]"
+        >
+          <Menu.Popup
+            ref={menuRef}
+            finalFocus={() => returnToTrigger.current}
+            aria-label={label}
+            data-testid="workspace-add-menu"
+            onFocus={(event) => {
+              // Pointer opens can focus the popup itself. Keyboard opens already target an item.
+              if (event.target === event.currentTarget) {
+                event.currentTarget.querySelector<HTMLElement>('[role="menuitem"]:enabled')?.focus({ preventScroll: true })
+              }
+            }}
+            className="w-[260px] max-w-[calc(100vw-12px)] max-h-[var(--available-height)] overflow-y-auto overscroll-contain rounded-[var(--radius-lg)] border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] p-1 shadow-[var(--shadow-dropdown)]"
+          >
+            <WorkspaceLauncher variant="menu" {...launcher} />
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   )
 }

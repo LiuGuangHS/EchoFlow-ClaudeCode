@@ -188,7 +188,7 @@ describe('WorkspaceSurface', () => {
     const add = screen.getByTestId(`workspace-add-tab-${dock}`)
     fireEvent.click(add)
     const menu = screen.getByRole('menu', { name: 'Open in workspace' })
-    expect(menu).toHaveStyle({ position: 'fixed' })
+    expect(menu.parentElement).toHaveStyle({ position: 'fixed' })
     expect(within(menu).getAllByRole('menuitem')).toHaveLength(dock === 'side' ? 5 : 4)
     expect(screen.getByTestId(`workspace-terminal-${id}`)).toBe(content)
     expect(content).toBeVisible()
@@ -212,7 +212,7 @@ describe('WorkspaceSurface', () => {
     expect(useWorkspaceStore.getState().getTabs(SESSION, 'side')).toHaveLength(1)
   })
 
-  it('closes the menu on a second plus click without changing the active resource', () => {
+  it('closes the menu on a second plus click without changing the active resource', async () => {
     renderSurface()
     act(() => { fireEvent.click(screen.getByTestId('workspace-launcher-terminal')) })
     act(() => { fireEvent.click(screen.getByTestId('workspace-add-tab-side')) })
@@ -224,7 +224,19 @@ describe('WorkspaceSurface', () => {
     expect(screen.queryByTestId('workspace-add-menu')).toBeNull()
     expect(screen.getByTestId('workspace-terminal-host-1')).toBeInTheDocument()
     expect(useWorkspaceStore.getState().getTabs(SESSION, 'side')).toHaveLength(1)
-    expect(screen.getByTestId('workspace-add-tab-side')).toHaveFocus()
+    await waitFor(() => expect(screen.getByTestId('workspace-add-tab-side')).toHaveFocus())
+  })
+
+  it('drops the open menu when the last tab closes and the empty launcher takes over', () => {
+    const id = useWorkspaceStore.getState().openTarget(SESSION, { kind: 'terminal', cwd: '/repo' })!
+    renderSurface()
+    fireEvent.click(screen.getByTestId('workspace-add-tab-side'))
+    expect(screen.getByRole('menu')).toBeInTheDocument()
+    act(() => useWorkspaceStore.getState().closeTab(SESSION, id))
+    expect(screen.queryByRole('menu')).toBeNull()
+    fireEvent.click(screen.getByTestId('workspace-launcher-terminal'))
+    expect(screen.getByTestId('workspace-add-tab-side')).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('menu')).toBeNull()
   })
 
   it('cancels the picker when an existing tab is chosen instead', () => {
@@ -406,7 +418,7 @@ describe('WorkspaceSurface', () => {
     expect(mocks.releaseWorkspaceBrowserTab).not.toHaveBeenCalled()
   })
 
-  it('cancels a bottom picker without adding a resource and keeps both active tabs', () => {
+  it('cancels a bottom picker without adding a resource and keeps both active tabs', async () => {
     const sideId = useWorkspaceStore.getState().openTarget(SESSION, { kind: 'terminal', cwd: '/repo', dock: 'side' })!
     const bottomId = useWorkspaceStore.getState().openTarget(SESSION, { kind: 'terminal', cwd: '/repo', dock: 'bottom' })!
     render(<><WorkspaceSurface sessionId={SESSION} dock="side" cwd="/repo" /><WorkspaceSurface sessionId={SESSION} dock="bottom" cwd="/repo" /></>)
@@ -416,7 +428,7 @@ describe('WorkspaceSurface', () => {
     fireEvent.keyDown(screen.getByTestId('workspace-add-menu'), { key: 'Escape' })
 
     expect(screen.queryByTestId('workspace-add-menu')).toBeNull()
-    expect(bottom.getByTestId('workspace-add-tab-bottom')).toHaveFocus()
+    await waitFor(() => expect(bottom.getByTestId('workspace-add-tab-bottom')).toHaveFocus())
     expect(useWorkspaceStore.getState().getSession(SESSION)).toMatchObject({ activeSideTabId: sideId, activeBottomTabId: bottomId })
     expect(screen.getByTestId(`workspace-terminal-${sideId}`)).toBeInTheDocument()
     expect(screen.getByTestId(`workspace-terminal-${bottomId}`)).toBeInTheDocument()
@@ -495,7 +507,7 @@ describe('WorkspaceSurface', () => {
     fireEvent.click(within(header).getByTestId('workspace-add-tab-side'))
     expect(screen.getByRole('menu')).toBeInTheDocument()
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-    expect(screen.getByTestId('workspace-add-tab-side')).toHaveFocus()
+    await waitFor(() => expect(screen.getByTestId('workspace-add-tab-side')).toHaveFocus())
     act(() => useWorkspaceStore.getState().closeTab(SESSION, sideId))
     expect(within(header).queryByRole('tablist')).toBeNull()
     expect(screen.getByTestId('workspace-launcher')).toBeInTheDocument()

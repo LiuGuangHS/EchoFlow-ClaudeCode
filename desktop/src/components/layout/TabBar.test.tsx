@@ -1834,6 +1834,19 @@ describe('TabBar', () => {
     }
   })
 
+  it('assigns titlebar clicks to the visible workspace menu, excluding its portal and scrolling rows', async () => {
+    const { resolveAppRegion } = await import('../../test/appRegion')
+    const { WorkspaceAddMenu } = await import('../workbench/WorkspaceAddMenu')
+    render(<WorkspaceAddMenu dock="side" open onOpenChange={vi.fn()} onSelect={vi.fn()} />)
+    const menu = await screen.findByRole('menu')
+    const portal = menu.closest('[data-base-ui-portal]')!
+    expect(resolveAppRegion(menu)).toBe('no-drag')
+    expect(resolveAppRegion(portal)).toBe('none')
+    for (const item of within(menu).getAllByRole('menuitem')) {
+      expect(resolveAppRegion(item)).toBe('none')
+    }
+  })
+
   it('keeps the desktop tab strip at a roomier titlebar height', async () => {
     const { TabBar } = await import('./TabBar')
     const { useTabStore } = await import('../../stores/tabStore')

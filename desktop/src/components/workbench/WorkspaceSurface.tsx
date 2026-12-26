@@ -1,7 +1,7 @@
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
 import { SideChatSurface } from '@/components/sideChat/SideChatSurface'
 import { openSideChat } from '@/lib/workspace/openSideChat'
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useWorkspaceHeaderTarget } from '../layout/WorkspaceHeaderContext'
 import { useShallow } from 'zustand/react/shallow'
@@ -17,7 +17,6 @@ import { forgetLostWorkspaceBrowserGuest } from '../../lib/workspace/browserGues
 import type { WorkspaceCloseScope, WorkspaceDock, WorkspaceTabKind } from '../../lib/workspace/types'
 import { WorkspaceTabStrip } from './WorkspaceTabStrip'
 import { WorkspaceLauncher } from './WorkspaceLauncher'
-import { WorkspaceAddMenu } from './WorkspaceAddMenu'
 import { WorkspaceBrowserTab } from './WorkspaceBrowserTab'
 import { WorkspaceTerminalTab } from './WorkspaceTerminalTab'
 import { useWorkspaceFileWatch } from '@/lib/workspace/useWorkspaceFileWatch'
@@ -61,10 +60,6 @@ export function WorkspaceSurface({
   const headerTarget = useWorkspaceHeaderTarget(surfaceRef, sessionId, dock === 'side' && visible)
   const [menuOpen, setMenuOpen] = useState(false)
   const [pendingClose, setPendingClose] = useState<{ sessionId: string; tabId: string; scope: WorkspaceCloseScope } | null>(null)
-  const menuId = useId()
-  const initialMenuFocus = useRef<'first' | 'last'>('first')
-  const pendingMenuSelection = useRef<WorkspaceTabKind | null>(null)
-  const menuTriggerRef = useRef<HTMLButtonElement | null>(null)
   const watchError = useWorkspaceFileWatch(sessionId, dock === 'side' && visible)
   const contentRef = useRef<HTMLDivElement>(null)
 
@@ -86,18 +81,15 @@ export function WorkspaceSurface({
     (state) => state.statusBySession[sessionId]?.branch ?? null,
   )
 
+  const hasTabs = tabs.length > 0
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? null
 
   useEffect(() => {
-    // A chooser belongs to the dock and task where it was opened. A reused
-    // surface must show the next task's content, not the previous task's menu.
+    // The chooser belongs to this task's visible strip, which disappears
+    // when the last tab closes even if the surface itself stays mounted.
     setMenuOpen(false)
     setPendingClose(null)
-    menuTriggerRef.current = null
-    pendingMenuSelection.current = null
-  }, [dock, sessionId, visible])
-
-  const closeMenu = useCallback(() => setMenuOpen(false), [])
+  }, [dock, hasTabs, sessionId, visible])
 
   /*
     This surface can only ever honour a request to focus its *content*. The two
@@ -117,7 +109,6 @@ export function WorkspaceSurface({
   }, [dock, focus, sessionId])
 
   const handleLauncherSelect = useCallback((kind: WorkspaceTabKind) => {
-    setMenuOpen(false)
     // A + action adds a resource; even an uncommitted browser page belongs
     // to its existing tab and must not be consumed as a blank placeholder.
     switch (kind) {
@@ -148,20 +139,6 @@ export function WorkspaceSurface({
     }
   }, [cwd, dock, sessionId])
 
-  // Let the menu finish its own focus cleanup before opening/focusing a resource.
-  // Otherwise its close autofocus can pull focus out of a new address bar or tree.
-  useEffect(() => {
-    if (menuOpen || !visible) return
-    const kind = pendingMenuSelection.current
-    pendingMenuSelection.current = null
-    if (kind) handleLauncherSelect(kind)
-  }, [handleLauncherSelect, menuOpen, visible])
-
-  const selectFromMenu = useCallback((kind: WorkspaceTabKind) => {
-    pendingMenuSelection.current = kind
-    setMenuOpen(false)
-  }, [])
-
   useEffect(() => {
     if (!visible || dock !== 'side') return
     const request = (event: Event) => {
@@ -186,7 +163,7 @@ export function WorkspaceSurface({
     useWorkspaceStore.getState().closeTabs(sessionId, tabId, scope)
   }
 
-  const tabStrip = tabs.length > 0 ? (
+  const tabStrip = hasTabs ? (
       <WorkspaceTabStrip
         dock={dock}
         placement={headerTarget ? 'window' : 'dock'}
@@ -205,12 +182,12 @@ export function WorkspaceSurface({
         onMoveDock={(tabId, nextDock) =>
           useWorkspaceStore.getState().moveTabToDock(sessionId, tabId, nextDock)}
         onReopenClosed={() => useWorkspaceStore.getState().reopenClosedTab(sessionId)}
-        addMenuId={menuId}
-        addMenuOpen={menuOpen}
-        onAdd={(trigger, initialFocus = 'first') => {
-          menuTriggerRef.current = trigger
-          initialMenuFocus.current = initialFocus
-          setMenuOpen((open) => !open)
+        addMenu={{
+          open: menuOpen && visible,
+          onOpenChange: setMenuOpen,
+          reviewUnavailableReason,
+          sideChatAvailable,
+          onSelect: handleLauncherSelect,
         }}
       />
   ) : null
@@ -235,7 +212,7 @@ export function WorkspaceSurface({
         {...(activeTabId ? { 'aria-labelledby': `workspace-tab-${dock}-${activeTabId}` } : {})}
         className="flex min-h-0 flex-1 flex-col outline-none"
       >
-        {tabs.length === 0 ? (
+        {!hasTabs ? (
           <WorkspaceLauncher
             onSelect={handleLauncherSelect}
             dock={dock}
@@ -266,18 +243,6 @@ export function WorkspaceSurface({
           if (pendingClose) useWorkspaceStore.getState().closeTabs(pendingClose.sessionId, pendingClose.tabId, pendingClose.scope)
           setPendingClose(null)
         }} />
-      {menuOpen && visible ? (
-        <WorkspaceAddMenu
-          id={menuId}
-          anchorRef={menuTriggerRef}
-          dock={dock}
-          initialFocus={initialMenuFocus.current}
-          reviewUnavailableReason={reviewUnavailableReason}
-          sideChatAvailable={sideChatAvailable}
-          onSelect={selectFromMenu}
-          onClose={closeMenu}
-        />
-      ) : null}
     </div>
   )
 }

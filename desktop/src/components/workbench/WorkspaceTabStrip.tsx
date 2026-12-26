@@ -1,6 +1,6 @@
 import { WorkspaceMenuItem } from '@/components/workbench/WorkspaceMenuItem'
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { MessageCircle, FolderClosed, Globe, Ellipsis, Plus, SquareTerminal, SquareSplitVertical, X } from 'lucide-react'
+import { MessageCircle, FolderClosed, Globe, Ellipsis, SquareTerminal, SquareSplitVertical, X } from 'lucide-react'
 import { IconButton } from '@/components/ui/IconButton'
 import { tabChipClass, tabChipLabelClass } from '@/components/ui/tabChip'
 import { useDismissable } from '@/hooks/useDismissable'
@@ -9,6 +9,7 @@ import { getTerminalRuntime, subscribeTerminalRuntime } from '@/lib/terminalRunt
 import { useTranslation } from '../../i18n'
 import { workspaceTabTitle } from '../../stores/workspaceStore'
 import { useMenuKeyboard } from './menuKeyboard'
+import { WorkspaceAddMenu, type WorkspaceAddMenuProps } from './WorkspaceAddMenu'
 import { WorkspaceFileIcon } from './WorkspaceFileIcon'
 import type { WorkspaceDock, WorkspaceTab } from '../../lib/workspace/types'
 
@@ -36,9 +37,7 @@ export type WorkspaceTabStripProps = {
   onMoveDock?: (tabId: string, dock: WorkspaceDock) => void
   onReopenClosed: () => void
   canReopenClosed: boolean
-  addMenuId?: string
-  addMenuOpen?: boolean
-  onAdd: (trigger: HTMLButtonElement, initialFocus?: 'first' | 'last') => void
+  addMenu: Omit<WorkspaceAddMenuProps, 'dock'>
 }
 
 export function WorkspaceTabStrip({
@@ -54,9 +53,7 @@ export function WorkspaceTabStrip({
   onMoveDock,
   onReopenClosed,
   canReopenClosed,
-  addMenuId,
-  addMenuOpen = false,
-  onAdd,
+  addMenu,
 }: WorkspaceTabStripProps) {
   const t = useTranslation()
   const [, refreshTerminalState] = useState(0)
@@ -353,24 +350,7 @@ export function WorkspaceTabStrip({
         </div>
 
         <span className="tab-bar-interactive flex shrink-0 items-center">
-          <IconButton
-            icon={<Plus size={16} strokeWidth={1.75} />}
-            label={t('workspace.tabAdd')}
-            size="sm"
-            tone="muted"
-            data-testid={`workspace-add-tab-${dock}`}
-            aria-haspopup="menu"
-            aria-expanded={addMenuOpen}
-            aria-controls={addMenuOpen ? addMenuId : undefined}
-            pressed={addMenuOpen}
-            onClick={(event) => onAdd(event.currentTarget)}
-            onKeyDown={(event) => {
-              if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
-              event.preventDefault()
-              event.stopPropagation()
-              onAdd(event.currentTarget, event.key === 'ArrowDown' ? 'first' : 'last')
-            }}
-          />
+          <WorkspaceAddMenu dock={dock} {...addMenu} />
         </span>
       </div>
 
