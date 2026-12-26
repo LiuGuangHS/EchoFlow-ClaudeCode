@@ -355,9 +355,13 @@ test('cancelling the one-shot official process releases its private directory an
   const fixture = join(home, 'waiting.ts')
   const marker = join(home, 'started.json')
   await writeFile(fixture, [
+    "import { rename } from 'node:fs/promises'",
     "const request = await Bun.stdin.text()",
     "const disabled = process.env.CLAUDE_CODE_DISABLE_ATTACHMENTS",
-    "await Bun.write(process.env.MARKER!, JSON.stringify({ cwd: process.cwd(), args: process.argv, request, disabled }))",
+    // The parent treats existence as readiness, so publish only the complete JSON.
+    "const marker = process.env.MARKER!",
+    "await Bun.write(marker + '.tmp', JSON.stringify({ cwd: process.cwd(), args: process.argv, request, disabled }))",
+    "await rename(marker + '.tmp', marker)",
     "setInterval(() => {}, 1000)",
   ].join('\n'))
   const prepare = spyOn(conversationService, 'preparePromptOptimizeCli').mockResolvedValue({
