@@ -13,13 +13,13 @@ It's an app on your computer. You hand it a project folder, describe what you wa
 
 The real desktop app is displaying a preloaded example conversation: projects and history on the left, the conversation in the middle. The example illustrates the interface, not a live model run. During an actual task, file changes can be reviewed line by line in the conversation and workspace.
 
-## How this relates to the Claude Code CLI
+## How this relates to external CLI runtimes
 
-Claude Code is Anthropic's command-line coding agent. The engine inside EchoFlow AgentMates is a CLI built from repaired Claude Code sources (it's called `agentmates` in this repo), and the desktop app is the graphical shell wrapped around it.
+EchoFlow AgentMates ships its own `agentmates` CLI runtime, with the desktop app providing the graphical workspace around it. Model providers, execution runtimes, and compatibility settings stay separate; old CLI names and data paths are used only for migration and compatibility.
 
 Two practical consequences:
 
-- **You don't install Claude Code first.** The CLI engine ships inside the installer. No Node.js, no npm, no global commands.
+- **You don't install an external CLI first.** The CLI runtime ships inside the installer. No Node.js, no npm, no global commands.
 - **Nothing is missing.** Permission prompts, subagents, Skills, MCP, memory — it's the same machinery, just shown as an interface instead of scrolling terminal output.
 
 If you'd rather stay in the terminal, the CLI is still there: see [Command line](../cli/index.md).

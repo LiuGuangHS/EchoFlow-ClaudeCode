@@ -21,7 +21,7 @@
 
 </div>
 
-EchoFlow AgentMates 是一个**本地优先的 Claude Code 与模型服务商桌面工作台**：运行编程会话、逐项审阅 Diff、编排 Agent Teams 与 Dynamic Workflow，并掌控每一次工具调用和模型连接。
+EchoFlow AgentMates 是一个**本地优先的编程 Agent 与模型服务商桌面工作台**：运行编程会话、逐项审阅 Diff、编排 Agent Teams 与 Dynamic Workflow，并掌控每一次工具调用和模型连接。
 
 <p align="center">
   <a href="https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest"><strong>下载桌面端</strong></a> · <a href="docs/start/first-session.md"><strong>5 分钟跑通</strong></a> · <a href="https://agentmates.echoflow.cn">查看文档</a> · <a href="https://github.com/LiuGuangHS/EchoFlow-AgentMates/discussions">反馈与讨论</a>

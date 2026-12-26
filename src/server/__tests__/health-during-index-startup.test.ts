@@ -127,7 +127,7 @@ test('logs module load time before it binds, so a silent pre-bind phase is attri
     const lines = logSpy.mock.calls.map(call => String(call[0]))
     const loaded = lines.findIndex(line =>
       /^\[Server\] modules loaded \d+ ms after process start; binding 127\.0\.0\.1:0$/.test(line))
-    const running = lines.findIndex(line => line.startsWith('[Server] Claude Code API server running'))
+    const running = lines.findIndex(line => line.startsWith('[Server] EchoFlow AgentMates API server running'))
     expect(loaded).toBeGreaterThanOrEqual(0)
     expect(running).toBeGreaterThan(loaded)
   } finally {

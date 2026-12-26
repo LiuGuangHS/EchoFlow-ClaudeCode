@@ -151,7 +151,7 @@ describe('ActivitySettings', () => {
     expect(sources.getByRole('radio', { name: 'All' })).toHaveAttribute('aria-checked', 'true')
     let late!: (value: typeof activityResponse) => void
     getStatsMock.mockImplementationOnce(() => new Promise(resolve => { late = resolve }))
-    fireEvent.click(sources.getByRole('radio', { name: 'Claude' }))
+    fireEvent.click(sources.getByRole('radio', { name: 'AgentMates' }))
     expect(getStatsMock).toHaveBeenLastCalledWith('all', 'claude')
     getStatsMock.mockResolvedValueOnce({
       ...activityResponse, source: 'antigravity',

@@ -1130,10 +1130,10 @@ const connectToServerMemoized = memoize(
 
       const client = new Client(
         {
-          name: 'claude-code',
-          title: 'Claude Code',
+          name: 'agentmates',
+          title: 'EchoFlow AgentMates',
           version: MACRO.VERSION ?? 'unknown',
-          description: "Anthropic's agentic coding tool",
+          description: 'EchoFlow AgentMates coding workspace',
           websiteUrl: PRODUCT_URL,
         },
         {
@@ -3722,10 +3722,10 @@ export async function setupSdkMcpClients(
 
       const client = new Client(
         {
-          name: 'claude-code',
-          title: 'Claude Code',
+          name: 'agentmates',
+          title: 'EchoFlow AgentMates',
           version: MACRO.VERSION ?? 'unknown',
-          description: "Anthropic's agentic coding tool",
+          description: 'EchoFlow AgentMates coding workspace',
           websiteUrl: PRODUCT_URL,
         },
         {

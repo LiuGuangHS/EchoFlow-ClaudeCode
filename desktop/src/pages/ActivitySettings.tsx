@@ -9,6 +9,7 @@ import { SegmentedControl } from '@/components/ui/SegmentedControl'
 import { EmptyState } from '@/components/ui/EmptyState'
 import { type Locale, useTranslation } from '../i18n'
 import { useSettingsStore } from '../stores/settingsStore'
+import { PRODUCT_SHORT_NAME } from '../lib/productIdentity.generated'
 import { ModelDetails } from '../features/tokenUsage/ModelDetails'
 import { ProfileEditModal } from '../features/tokenUsage/ProfileEditModal'
 import { ShareImageDialog } from '../features/tokenUsage/ShareImageDialog'
@@ -227,7 +228,7 @@ function ActivityReport({ browserMode }: { browserMode: boolean }) {
           onChange={setSource}
           items={[
             { value: 'all', label: t('trace.filter.all') },
-            { value: 'claude', label: 'Claude' },
+            { value: 'claude', label: PRODUCT_SHORT_NAME },
             { value: 'antigravity', label: 'Antigravity' },
           ]}
         />

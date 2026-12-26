@@ -108,7 +108,7 @@ How the Magpie address is resolved:
 
 ## Configuration field reference
 
-![Add Model dialog: preset, base URL, auth variable, empty API key, and model mapping](../../images/app/en/settings-provider-add.webp)
+![Add Model dialog: DeepSeek preset, base URL, empty API key, and model mapping](../../images/app/en/settings-provider-add.webp)
 
 **Configuration name** (required) — how this configuration appears in the list. A preset fills it in; rename it to something you'll recognize, like "DeepSeek — work account".
 
@@ -119,7 +119,7 @@ How the Magpie address is resolved:
 **Model Mapping** — five slots, each taking a **model ID**, not a product name:
 
 - **Main Model** (required) — the model used for conversation. It must support tool calling.
-- **Fable Model** — leave blank to let Claude Code choose; it does not follow the main model.
+- **Fable Model** — leave blank to let the AgentMates runtime choose; it does not follow the main model.
 - **Haiku Model** — leave blank to follow the main model. This slot handles lightweight work like title generation and file summaries; mapping it to a cheap small model saves real money.
 - **Sonnet Model / Opus Model** — leave blank to follow the main model. Fill these in only when you actually want tiering.
 

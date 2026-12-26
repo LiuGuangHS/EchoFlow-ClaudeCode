@@ -1,5 +1,5 @@
 /**
- * Slack app manifest for Claude Code Desktop.
+ * Slack app manifest for EchoFlow AgentMates Desktop.
  *
  * Slack has no scan-to-create flow, so its closest equivalent is a manifest:
  * the user opens Slack's "create an app" page with the whole configuration
@@ -32,7 +32,7 @@ export function buildSlackAppManifest(appName = 'EchoFlow AgentMates'): SlackMan
   return {
     display_information: {
       name: appName,
-      description: 'Drive a local Claude Code session from Slack direct messages.',
+      description: 'Drive a local EchoFlow AgentMates session from Slack direct messages.',
       background_color: '#1a1a1a',
     },
     features: {

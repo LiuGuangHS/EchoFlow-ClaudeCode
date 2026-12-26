@@ -121,7 +121,7 @@ export async function ensureAuthorizedTelegramPrivateChat(
 ): Promise<boolean> {
   if (!ctx.from || ctx.chat?.type !== 'private') return false
   if (isAllowedUser(ctx.from.id)) return true
-  await ctx.reply('🔒 未授权。请在 Claude Code 桌面端生成配对码后发送给我。')
+  await ctx.reply('🔒 未授权。请在 EchoFlow AgentMates 桌面端生成配对码后发送给我。')
   return false
 }
 
@@ -757,7 +757,7 @@ export function createTelegramCommandController(deps: TelegramCommandControllerD
 
 export function buildTelegramHelpText(): string {
   return [
-    '👋 Claude Code Bot 已就绪。',
+    '👋 EchoFlow AgentMates Bot 已就绪。',
     '',
     formatImHelp(),
     '',

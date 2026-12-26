@@ -72,9 +72,9 @@ describe('public content rules', () => {
   })
 
   test('accepts real build artifact names and compatibility notes', () => {
-    const compatNote = '装完就能用，无需另装 Node.js 或 Claude Code——CLI 内核已经打进安装包里了。'
+    const compatNote = '装完就能用，无需另装 Node.js 或外部编程 Agent CLI——AgentMates runtime 已经打进安装包里了。'
     expect(rules(identity('docs/start/install.md', compatNote)).errors).toEqual([])
-    expect(rules(identity('site/src/pages/home/HomePage.tsx', "const FILM = 'https://cdn.zizhi1.com/cc-haha/site/film.mp4'")).errors).toEqual([])
+    expect(rules(identity('site/src/pages/home/HomePage.tsx', "const FILM = 'https://cdn.zizhi1.com/cc-haha/site/film.mp4'")).errors.some(error => error.includes('legacy-product-identity'))).toBe(true)
     withSyntheticExemption({
       path: 'docs/start/install.md',
       rule: 'legacy-product-identity',
@@ -130,13 +130,18 @@ describe('public content rules', () => {
   test('exemptions mask only approved snippets and retain original diagnostics', () => {
     const attribution = 'cdn.zizhi1.com/cc-haha/site/'
     const text = `  ${attribution} and https://github.com/anthropics/claude-code  `
-    const result = rules(identity('site/src/pages/home/HomePage.tsx', `Clean line\n${text}`))
-    expect(result.findings).toEqual([{
-      path: 'site/src/pages/home/HomePage.tsx', line: 2, rule: 'upstream-distribution-url', text: text.trim(),
-    }])
-    expect(result.errors).toEqual([`site/src/pages/home/HomePage.tsx:2: upstream-distribution-url: ${text.trim()}`])
-    expect(rules(identity('site/src/pages/home/HomePage.tsx', `${attribution} cc-haha`)).findings)
-      .toEqual([{ path: 'site/src/pages/home/HomePage.tsx', line: 1, rule: 'legacy-product-identity', text: `${attribution} cc-haha` }])
+    withSyntheticExemption({
+      path: 'site/src/pages/home/HomePage.tsx', rule: 'legacy-product-identity', match: attribution,
+      reason: 'synthetic legacy media fixture for narrow exemption coverage',
+    }, () => {
+      const result = rules(identity('site/src/pages/home/HomePage.tsx', `Clean line\n${text}`))
+      expect(result.findings).toEqual([{
+        path: 'site/src/pages/home/HomePage.tsx', line: 2, rule: 'upstream-distribution-url', text: text.trim(),
+      }])
+      expect(result.errors).toEqual([`site/src/pages/home/HomePage.tsx:2: upstream-distribution-url: ${text.trim()}`])
+      expect(rules(identity('site/src/pages/home/HomePage.tsx', `${attribution} cc-haha`)).findings)
+        .toEqual([{ path: 'site/src/pages/home/HomePage.tsx', line: 1, rule: 'legacy-product-identity', text: `${attribution} cc-haha` }])
+    })
   })
 
   test('all occurrences of multiple approved snippets on one line are masked', () => {
@@ -146,7 +151,12 @@ describe('public content rules', () => {
       '## Claude Code runtime (derived source)',
     ].join(' and '))).errors).toEqual([])
     const hostedSnippet = 'cdn.zizhi1.com/cc-haha/site/'
-    expect(rules(identity('site/src/pages/home/HomePage.tsx', `const urls = ['${hostedSnippet}a.mp4', '${hostedSnippet}b.mp4']`)).errors).toEqual([])
+    withSyntheticExemption({
+      path: 'site/src/pages/home/HomePage.tsx', rule: 'legacy-product-identity', match: hostedSnippet,
+      reason: 'synthetic legacy media fixture for multiple occurrence coverage',
+    }, () => {
+      expect(rules(identity('site/src/pages/home/HomePage.tsx', `const urls = ['${hostedSnippet}a.mp4', '${hostedSnippet}b.mp4']`)).errors).toEqual([])
+    })
   })
 
   test('an approved link exemption never extends to a different upstream URL on the same line', () => {
@@ -579,13 +589,8 @@ describe('content audit registry', () => {
     )
   })
 
-  test('confirmed media findings name the asset and the visible legacy mark', () => {
-    expect(CONFIRMED_MEDIA_FINDINGS.length).toBeGreaterThan(0)
-    for (const finding of CONFIRMED_MEDIA_FINDINGS) {
-      expect(finding).toContain('site/src/pages/home/assets/')
-      expect(finding).toContain('cc-haha')
-      expect(finding).toContain(' — ')
-    }
+  test('confirmed media findings stay empty after the reviewed screenshot refresh', () => {
+    expect(CONFIRMED_MEDIA_FINDINGS).toEqual([])
   })
 
   test('remaining legacy self-names are reported as gaps, not silently ignored', () => {

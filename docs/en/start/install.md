@@ -1,7 +1,7 @@
 ---
 title: Download and install
 nav_title: Install
-description: Download the EchoFlow AgentMates desktop app for macOS, Windows and Linux. No separate Node.js or Claude Code install needed, plus what to do when the OS blocks the installer.
+description: Download the EchoFlow AgentMates desktop app for macOS, Windows and Linux. No separate Node.js or external coding-agent CLI install needed, plus what to do when the OS blocks the installer.
 order: 1
 ---
 
@@ -38,20 +38,7 @@ Files ending in `-update.zip` and the `latest*.yml` files are used by the app's 
 
 A "damaged" warning can result from an incomplete download, signature verification, or a system security check; the message alone does not establish that a package is safe. First verify the download source, signing status, and integrity information in the corresponding release notes, and download the package again if needed. Historical releases, development builds, and current release requirements can differ. This page does not promise that every official package is signed and notarized, or that signed software can never be blocked. Consider the operations below only for a trusted unsigned build whose release notes explicitly call for them; do not bypass system checks when the source or integrity is uncertain.
 
-**Option 1: the script that ships with the build**
-
-Unsigned development builds include `install-macos-unsigned.sh`. Put it in **the same folder as the DMG** (Downloads, for example), then run:
-
-```bash
-cd ~/Downloads
-bash install-macos-unsigned.sh
-```
-
-The script picks the DMG matching your architecture, mounts it, installs the app into `/Applications`, strips the quarantine attribute, and launches it. Any existing install is moved to the Trash first rather than overwritten in place.
-
-**Option 2: clear the quarantine flag yourself**
-
-If the app is already in Applications:
+The official Release provides a DMG and ZIP for each supported architecture. After copying the app into Applications, clear the quarantine attribute manually if macOS still blocks launch:
 
 ```bash
 xattr -dr com.apple.quarantine "/Applications/EchoFlow AgentMates.app"

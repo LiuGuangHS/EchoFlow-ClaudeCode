@@ -4,7 +4,7 @@
  * Converts a raw Feishu `im.message.receive_v1` event payload (the JSON
  * string inside `message.content` plus its `message_type`) into a
  * structured `InboundPayload` containing:
- *   - plain text (for direct forwarding to Claude)
+ *   - plain text (for direct forwarding to AgentMates)
  *   - a list of `PendingDownload` refs describing any attachments we
  *     need to fetch via FeishuMediaService.downloadResource()
  *

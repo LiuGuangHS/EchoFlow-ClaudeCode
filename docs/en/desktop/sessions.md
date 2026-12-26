@@ -1,13 +1,13 @@
 ---
 title: Sessions, permissions, and review
 nav_title: Sessions
-description: The EchoFlow AgentMates session screen: a session from first question to reviewed diff, the five permission modes, what to press when Claude asks, and how to undo a turn.
+description: The EchoFlow AgentMates session screen: a session from first question to reviewed diff, the five permission modes, what to press when AgentMates asks, and how to undo a turn.
 order: 1
 ---
 
 # Sessions, permissions, and review
 
-A session is one complete collaboration: you describe what you want, Claude reads files, runs commands, and edits code, and every step stays in the conversation where you can go back and check it. This page explains what each part of the session screen does.
+A session is one complete collaboration: you describe what you want, AgentMates reads files, runs commands, and edits code, and every step stays in the conversation where you can go back and check it. This page explains what each part of the session screen does.
 
 ## Starting a session
 
@@ -25,23 +25,23 @@ The small line under the session title is metadata: project path, branch, model.
 
 ![An example conversation in the welcome project, with project history](../../images/app/en/session-main.webp)
 
-Claude doesn't just reply with a paragraph. Several kinds of card appear along the way:
+AgentMates doesn't just reply with a paragraph. Several kinds of card appear along the way:
 
 - **Tool cards** — reading files, searching, running commands. Consecutive operations of the same kind collapse into one line, like "Read 6 files" or "edited 3 files"; expand it to see the details. Skim them normally, open them when something goes wrong.
 - **Thinking blocks** — the reasoning before it acts, labelled **Thinking** while it runs and **Thought** once done. Collapsed by default.
 - **File edits** — shown as an inline diff right in the conversation, so you don't have to look anywhere else.
-- **Claude needs your input** — when it's genuinely unsure it asks, with buttons for the likely answers plus a free-text box.
-- **Images** — a local image a reply references with Markdown image syntax is shown right in the conversation, and it doesn't have to be inside the project: an absolute path, one starting with `~/`, a Windows `C:\...` path or a `file:///...` URL all work (for images under your home directory or the temporary directories). Pictures Claude looked at with a tool such as Read also appear as thumbnails under that tool call, without expanding it. Click any of them to zoom and drag; in the desktop app the viewer has **Open in system app** at the bottom right, which opens the original file. When you use the app from a browser (H5), pictures referenced by path don't load yet; the thumbnails of pictures Claude read with a tool are not affected.
+- **AgentMates needs your input** — when it's genuinely unsure it asks, with buttons for the likely answers plus a free-text box.
+- **Images** — a local image a reply references with Markdown image syntax is shown right in the conversation, and it doesn't have to be inside the project: an absolute path, one starting with `~/`, a Windows `C:\...` path or a `file:///...` URL all work (for images under your home directory or the temporary directories). Pictures AgentMates looked at with a tool such as Read also appear as thumbnails under that tool call, without expanding it. Click any of them to zoom and drag; in the desktop app the viewer has **Open in system app** at the bottom right, which opens the original file. When you use the app from a browser (H5), pictures referenced by path don't load yet; the thumbnails of pictures AgentMates read with a tool are not affected.
 
 In a long conversation, `⌘F` opens find-in-page and jumps between matches in the current session. `⌘K` is global search across every session you've ever had.
 
 ## The permission prompt: which button?
 
-In the default permission mode, Claude stops and asks before editing a file or running a risky command. The dialog previews the change, then offers three buttons:
+In the default permission mode, AgentMates stops and asks before editing a file or running a risky command. The dialog previews the change, then offers three buttons:
 
 - **Allow** — just this once. The same operation will ask again next time.
 - **Allow for session** — stop asking for this kind of operation in this session. It resets when the session closes.
-- **Deny** — don't run it. Claude gets the refusal and tries another approach.
+- **Deny** — don't run it. AgentMates gets the refusal and tries another approach.
 
 When in doubt, pick **Allow** — being asked a few extra times costs nothing. If you can't tell what it's about to do, click **Show full input** to see the raw arguments.
 
@@ -54,12 +54,12 @@ The permission button in the composer toolbar sets the overall strictness:
 | Mode | What it does |
 |---|---|
 | Ask permissions | Confirm file edits and higher-risk commands when CLI asks |
-| Auto accept edits | Claude writes to disk without asking |
-| Auto mode | Claude reviews tool calls and runs actions it considers safe |
+| Auto accept edits | AgentMates writes to disk without asking |
+| Auto mode | AgentMates reviews tool calls and runs actions it considers safe |
 | Plan mode | Architecture and reasoning only, no files |
 | Bypass permissions | Full tool access for shell and file system |
 
-**Auto mode** and **Bypass permissions** each require a one-time confirmation. In Plan mode Claude produces a plan without touching files; when it's done you get a "Ready to code?" prompt where you can approve the plan or send it back for changes.
+**Auto mode** and **Bypass permissions** each require a one-time confirmation. In Plan mode AgentMates produces a plan without touching files; when it's done you get a "Ready to code?" prompt where you can approve the plan or send it back for changes.
 
 The permission mode is locked while a turn is running and unlocks when the turn finishes.
 
@@ -78,7 +78,7 @@ Both ask for confirmation first, where you choose between rolling back **code an
 
 For a text-only turn, or a failed turn that made no file changes, no empty file card is shown. A lightweight **Roll back conversation** action appears below the response instead. It rewinds the session to before that turn, refills the original prompt, and leaves files on disk untouched.
 
-Checkpoints capture the files Claude changed through its editing tools. **Files written by shell commands are not checkpointed** — `npm install`, `rm`, or a command redirecting into a file cannot be undone. On such a turn the card and the confirmation name the tools that went unrecorded; undo still works, but it only restores the files it lists. Use git for anything you need a guaranteed way back from.
+Checkpoints capture the files AgentMates changed through its editing tools. **Files written by shell commands are not checkpointed** — `npm install`, `rm`, or a command redirecting into a file cannot be undone. On such a turn the card and the confirmation name the tools that went unrecorded; undo still works, but it only restores the files it lists. Use git for anything you need a guaranteed way back from.
 
 When a turn's file checkpoint is itself incomplete (a damaged session log, an unsafe path), the code cannot be restored and the confirmation offers only **Roll back conversation only** — the conversation can always be rewound.
 
@@ -86,7 +86,7 @@ When a turn's file checkpoint is itself incomplete (a damaged session log, an un
 
 To reword a prompt and run it again (a truncated reply, a request that missed a constraint), hover one of your own messages and click the pencil, **Edit and resend**. The message turns into an editor in place. Its attachments and references stay as chips you can remove. Enter sends (following your send-key setting) and Esc cancels. Cancelling leaves the session untouched.
 
-The messages you can edit are the same turns you can roll back: completed turns, including failed or interrupted ones. Editing is not offered while Claude is running, while background tasks run, in subagent or team-member sessions, or in a side chat.
+The messages you can edit are the same turns you can roll back: completed turns, including failed or interrupted ones. Editing is not offered while AgentMates is running, while background tasks run, in subagent or team-member sessions, or in a side chat.
 
 Sending rewinds the session to before that message and then sends the edited text, using exactly the rollback described above:
 
@@ -102,9 +102,9 @@ Editing a message from before a context compaction rewinds past the compaction, 
 
 The first button on the right of the tab bar opens the Activity panel, which lists everything running in parallel for this session:
 
-- **Tasks** — the to-do list Claude maintains for itself, with "Task progress 3/7" at the top.
+- **Tasks** — the to-do list AgentMates maintains for itself, with "Task progress 3/7" at the top.
 - **SubAgents** — the agents it delegated to. Open one to read its full transcript.
-- **Background tasks** — commands and workflows running in the background; each can be stopped individually. When one finishes, Claude is notified and carries on, and its reply appears in the conversation as usual.
+- **Background tasks** — commands and workflows running in the background; each can be stopped individually. When one finishes, AgentMates is notified and carries on, and its reply appears in the conversation as usual.
 - **Team** — when an Agent Team is in play, one row per member, and you can message a member directly.
 
 Tool activity from background subagents bubbles up here too, so you don't have to wait for one to finish to see what it's doing.
@@ -142,9 +142,9 @@ Enter sends and Shift+Enter inserts a newline by default; **Settings → General
 
 ## Referencing sessions and delegating work
 
-Type `@`, select a past session, and explain what to reuse: for example, “Use the conclusions from @Login design to add a sign-out flow.” A reference does not copy the full history or generate a summary. Claude reads a page of the referenced conversation when needed and can request more pages. Click a reference in a message to open its source. Referencing a session does not message it or restart its work.
+Type `@`, select a past session, and explain what to reuse: for example, “Use the conclusions from @Login design to add a sign-out flow.” A reference does not copy the full history or generate a summary. AgentMates reads a page of the referenced conversation when needed and can request more pages. Click a reference in a message to open its source. Referencing a session does not message it or restart its work.
 
-To work in parallel, ask: “Create two independent sessions: one to review the API and one to review the tests. Share findings and report back here.” Claude can use these tools:
+To work in parallel, ask: “Create two independent sessions: one to review the API and one to review the tests. Share findings and report back here.” AgentMates can use these tools:
 
 | Tool | Purpose |
 |---|---|
@@ -170,7 +170,7 @@ New workers in Git projects use separate worktrees. Outside Git, they use the sp
 
 **Stop group** cancels unconsumed messages and queued assignments, stops the whole group, and prevents completion reports from waking it automatically. To continue a member, open its session and send a new user message; this does not resume the entire group. The ordinary Stop button stops only the current session. Each session still applies its own permissions, and a peer message cannot grant approval on your behalf.
 
-Collaboration is limited to local sessions managed by this desktop app. It does not connect to Claude Code or Codex sessions on other machines.
+Collaboration is limited to local sessions managed by this desktop app. It does not connect to AgentMates or Codex sessions on other machines.
 
 ## Forking a conversation
 
