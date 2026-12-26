@@ -137,6 +137,18 @@ await evaluate('window.testUpdate.download()')
 await evaluate('window.desktopHost.updates.prepareInstall()')
 await evaluate('window.testUpdate.install()')
 console.log('App update downloaded and staged for relaunch')
+// Keep only the isolated account's process relationships and Chromium roles.
+const roles = new Map<number, string>()
+function captureRoles() {
+  const listing = execFileSync('/bin/ps', ['-ww', '-u', String(process.getuid!()), '-o', 'pid=,ppid=,comm=,args='], { encoding: 'utf8' })
+  for (const line of listing.split('\n')) {
+    const found = line.match(/^\s*(\d+)\s+(\d+)\s+(\S+)\s+(.*)$/)
+    if (!found || found[3] === 'ps') continue
+    const role = found[4].match(/--type=([a-z-]+)/)?.[1] ?? 'main'
+    roles.set(Number(found[1]), [found[2], found[3], role].join(' '))
+  }
+}
+const trace = setInterval(captureRoles, 100)
 socket.send(JSON.stringify({ id: ++sequence, method: 'Runtime.evaluate', params: { expression: 'window.desktopHost.updates.relaunch()' } }))
 await waitFor('AppImage replacement', async () => {
   assert.notEqual(child.exitCode ?? child.signalCode, null)
@@ -150,7 +162,10 @@ async function startup(log: string) {
     if (blocked) return { failure: String(blocked.reason).replaceAll(home, '[fixture]') }
     return { port: await checkReady(log, state) }
   })
-  if (result.failure) throw new Error(result.failure)
+  if (result.failure) {
+    console.log('Fixture PID, parent, command and role', [...roles])
+    throw new Error(result.failure)
+  }
   assert(result.port)
   return result.port
 }
@@ -169,8 +184,8 @@ try {
   }, 30000)
   assert.equal(await sha256File(image), expected)
   const manual = join(home, 'reopen.jsonl')
-  console.log('Reopening the installed AppImage after natural process exit')
-  spawn(image, ['--password-store=basic', '--remote-debugging-port=0'], {
+  console.log('Reopening the installed AppImage with the isolated Linux package-smoke flags after natural process exit')
+  spawn(image, ['--no-sandbox', '--password-store=basic', '--remote-debugging-port=0'], {
     cwd: home, env: { ...env, ECHOFLOW_ELECTRON_WINDOW_SMOKE_LOG: manual }, detached: true, stdio: 'ignore',
   })
   updated = await startup(manual)
@@ -178,6 +193,7 @@ try {
   assert.equal(await evaluate('window.desktopHost.app.getVersion()'), '0.8.0')
   console.log('Reopened desktop version verified: 0.8.0')
 }
+clearInterval(trace)
 assert.equal(json('app.json').appId, PRODUCT_IDENTITY.appId)
 verify('0.8.0')
 console.log('AppImage updated via the 0.7.7 updater, verified new window, HTML and server', updated, expected)
