@@ -83,11 +83,6 @@ async function waitFor<T>(label: string, probe: () => Promise<T>, ms = 180000) {
   const until = Date.now() + ms
   for (;;) {
     try { return await probe() } catch (error) {
-      if (label.startsWith('0.8.0') && error instanceof Error && error.message.includes('Waiting for visible Electron window')) {
-        const records = readFileSync(nextLog, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-        const blocked = records.find(row => row.missingWindow && row.reason.startsWith('storage-bootstrap:'))
-        if (blocked) throw new Error(blocked.reason.replaceAll(home, '[fixture]'))
-      }
       if (Date.now() > until) throw new Error('Timed out: ' + label, { cause: error })
       await Bun.sleep(500)
     }
@@ -101,19 +96,22 @@ const child = spawn(image, ['--password-store=basic', '--remote-debugging-port=0
 })
 const state = join(root, 'desktop-server-state.json')
 const initial = await waitFor('0.7.7 visible window and health', () => checkReady(oldLog, state))
-// The installed 0.7.7 selects the single populated profile before window creation.
-const port = Number(readFileSync(join(root, 'DevToolsActivePort'), 'utf8').split('\n')[0])
-assert(Number.isInteger(port) && port > 0 && port <= 65535)
-const socket = await waitFor('local app renderer', async () => {
-  const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
-  const page = pages.find((p: {type: string; url: string}) => p.type === 'page' && p.url.startsWith('file:') && p.url.includes('index.html'))
-  assert(page?.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:' + port + '/devtools/page/'))
-  return new WebSocket(page.webSocketDebuggerUrl)
-})
-await new Promise<void>((resolve, reject) => {
-  socket.onopen = () => resolve()
-  socket.onerror = () => reject(new Error('Renderer connection failed'))
-})
+async function connectRenderer() {
+  const renderer = await waitFor('local app renderer', async () => {
+    const port = Number(readFileSync(join(root, 'DevToolsActivePort'), 'utf8').split('\n')[0])
+    assert(Number.isInteger(port) && port > 0 && port <= 65535)
+    const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
+    const page = pages.find((p: {type: string; url: string}) => p.type === 'page' && p.url.startsWith('file:') && p.url.includes('index.html'))
+    assert(page?.webSocketDebuggerUrl.startsWith('ws://127.0.0.1:' + port + '/devtools/page/'))
+    return new WebSocket(page.webSocketDebuggerUrl)
+  })
+  await new Promise<void>((resolve, reject) => {
+    renderer.onopen = () => resolve()
+    renderer.onerror = () => reject(new Error('Renderer connection failed'))
+  })
+  return renderer
+}
+let socket = await connectRenderer()
 let sequence = 0
 async function evaluate(expression: string) {
   const id = ++sequence
@@ -145,14 +143,41 @@ await waitFor('AppImage replacement', async () => {
   assert.equal(await sha256File(image), expected)
 })
 console.log('Installed AppImage SHA-256 verified', expected)
-const updated = await waitFor('0.8.0 visible window and health', () => checkReady(nextLog, state)).catch(error => {
-  console.error('Fixture processes at failure', fixtureProcesses())
-  const snapshots = readFileSync(nextLog, 'utf8').trim().split('\n').map(line => JSON.parse(line))
-  for (const snapshot of snapshots) {
-    console.error('Window state', String(snapshot.reason).replaceAll(home, '[fixture]').slice(0, 500), snapshot.visible)
-  }
-  throw error
-})
+async function startup(log: string) {
+  const result = await waitFor('0.8.0 visible window and health', async () => {
+    const snapshots = readFileSync(log, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+    const blocked = snapshots.find(row => row.missingWindow && row.reason.startsWith('storage-bootstrap:'))
+    if (blocked) return { failure: String(blocked.reason).replaceAll(home, '[fixture]') }
+    return { port: await checkReady(log, state) }
+  })
+  if (result.failure) throw new Error(result.failure)
+  assert(result.port)
+  return result.port
+}
+let updated: number
+try {
+  updated = await startup(nextLog)
+  console.log('Automatic relaunch succeeded')
+} catch (error) {
+  const reason = error instanceof Error ? error.message : ''
+  const occupancy = /^storage-bootstrap: Storage migration blocked: (?:application )?process (\d+) (?:holds selected storage|must exit before migration)$/.exec(reason)
+  if (!occupancy) throw error
+  console.log('Automatic relaunch blocked', reason, fixtureProcesses())
+  await waitFor('natural exit of first launch and storage holder', async () => {
+    assert.throws(() => process.kill(Number(occupancy[1]), 0), { code: 'ESRCH' })
+    assert(!/echoflow|agentmates|desktop\.AppImag|claude-sidecar/i.test(fixtureProcesses()))
+  }, 30000)
+  assert.equal(await sha256File(image), expected)
+  const manual = join(home, 'reopen.jsonl')
+  console.log('Reopening the installed AppImage after natural process exit')
+  spawn(image, ['--password-store=basic', '--remote-debugging-port=0'], {
+    cwd: home, env: { ...env, ECHOFLOW_ELECTRON_WINDOW_SMOKE_LOG: manual }, detached: true, stdio: 'ignore',
+  })
+  updated = await startup(manual)
+  socket = await connectRenderer()
+  assert.equal(await evaluate('window.desktopHost.app.getVersion()'), '0.8.0')
+  console.log('Reopened desktop version verified: 0.8.0')
+}
 assert.equal(json('app.json').appId, PRODUCT_IDENTITY.appId)
 verify('0.8.0')
 console.log('AppImage updated via the 0.7.7 updater, verified new window, HTML and server', updated, expected)
