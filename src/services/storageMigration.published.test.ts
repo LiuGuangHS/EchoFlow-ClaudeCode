@@ -78,6 +78,49 @@ test.each(['absent', 'present'])('0.7.7 nested indexes prove the published subtr
   expect(await fs.readFile(join(f.shared, 'settings.json'), 'utf8')).toBe(settings)
 })
 
+async function checkpointedPair(file: string) {
+  const db = new Database(file)
+  let wal: Buffer
+  let shm: Buffer
+  try {
+    db.exec('PRAGMA journal_mode=WAL; PRAGMA wal_checkpoint(TRUNCATE)')
+    wal = await fs.readFile(file + '-wal')
+    shm = await fs.readFile(file + '-shm')
+  } finally { db.close() }
+  expect(wal.length).toBe(0)
+  expect(shm.length).toBe(32768)
+  await fs.writeFile(file + '-wal', wal)
+  await fs.writeFile(file + '-shm', shm)
+}
+
+test('macOS 0.7.7 checkpointed sidecars survive ownership preview, migration and cleanup', async () => {
+  const f = await fixture()
+  await checkpointedPair(f.index)
+  await checkpointedPair(f.search)
+  const names = await fs.readdir(join(f.directory, 'db'))
+  const originals = await Promise.all(names.map(name => fs.readFile(join(f.directory, 'db', name))))
+  expect((await prepareStorageMigration(f)).files).toBe(7)
+  const result = await executeStorageMigration(f)
+  expect(result.state, result.issues.join('\n')).toBe('validation-required')
+  expect((await completeStorageMigration(f.binding, result.id!, hooks)).state).toBe('ready')
+  for (const [i, name] of names.entries()) {
+    expect(await fs.readFile(join(f.binding.internalDir, 'db', name))).toEqual(originals[i])
+  }
+  expect(await fs.readdir(f.shared)).toEqual(['settings.json'])
+})
+
+test.each(['missing-wal', 'missing-shm', 'nonempty-wal', 'short-shm', 'journal'])('rejects %s in the unmarked 0.7.7 layout', async kind => {
+  const f = await fixture()
+  await checkpointedPair(f.search)
+  if (kind === 'missing-wal') await fs.unlink(f.search + '-wal')
+  if (kind === 'missing-shm') await fs.unlink(f.search + '-shm')
+  if (kind === 'nonempty-wal') await fs.writeFile(f.search + '-wal', 'pending')
+  if (kind === 'short-shm') await fs.truncate(f.search + '-shm', 42)
+  if (kind === 'journal') await fs.writeFile(f.search + '-journal', '')
+  await expect(prepareStorageMigration(f)).rejects.toThrow('Unproven legacy product subtree')
+  expect(await fs.exists(f.binding.root)).toBe(false)
+})
+
 test.skipIf(process.platform !== 'linux')('0.7.7 Linux splits Chromium and product data between the two XDG directories', async () => {
   const oldConfig = process.env.XDG_CONFIG_HOME
   const oldData = process.env.XDG_DATA_HOME

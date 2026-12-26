@@ -1623,7 +1623,23 @@ async function recoverIndexInspection(binding: StorageBinding): Promise<void> {
   await syncDirectory(binding.root)
 }
 
-type PublishedIndex = { name: 'index-v1.sqlite' | 'search-index-v1.sqlite'; identity: FileIdentity }
+type PublishedIndex = {
+  name: 'index-v1.sqlite' | 'search-index-v1.sqlite'
+  identity: FileIdentity
+  checkpoint?: { wal: FileIdentity; shm: FileIdentity }
+}
+
+function publishedIndex(files: { relative: string; identity: FileIdentity }[], name: PublishedIndex['name']): PublishedIndex {
+  const base = path.join('db', name)
+  const identity = files.find(file => file.relative === base)?.identity
+  if (!identity) throw new Error('Unproven legacy product subtree: missing 0.7.7 database')
+  const wal = files.find(file => file.relative === base + '-wal')?.identity
+  const shm = files.find(file => file.relative === base + '-shm')?.identity
+  if (!wal && !shm) return { name, identity }
+  // macOS 0.7.7 leaves one shared-memory page and a truncated WAL on clean exit.
+  if (wal?.size !== 0 || shm?.size !== 32768) throw new Error('Unproven legacy product subtree: unexpected SQLite sidecars')
+  return { name, identity, checkpoint: { wal, shm } }
+}
 
 async function assertLegacyIndex(directory: string, binding: StorageBinding, published?: PublishedIndex): Promise<void> {
   // Preview never claims R. Its only writes are a process-owned, recoverable private
@@ -1649,20 +1665,26 @@ async function assertLegacyIndex(directory: string, binding: StorageBinding, pub
     })
     const databasePath = path.join(directory, published?.name ?? 'index-v1.sqlite')
     const receipts: { file: string; identity: FileIdentity | null }[] = []
-    for (const suffix of ['', '-wal', '-journal']) {
+    const expected = published && new Map([
+      ['', published.identity], ['-wal', published.checkpoint?.wal], ['-shm', published.checkpoint?.shm],
+    ])
+    for (const suffix of sqliteSuffixes) {
+      if (!published && suffix === '-shm') continue
       const file = databasePath + suffix
       const identity = await present(file) ? await regularIdentity(file) : null
+      if (expected) {
+        const frozen = expected.get(suffix)
+        if (identity ? !frozen || !sameFile(identity, frozen) : frozen) throw new Error('Legacy database changed during ownership inspection')
+      }
       receipts.push({ file, identity })
-      if (identity) {
+      // SQLite rebuilds its own SHM for the private inspection copy.
+      if (identity && suffix !== '-shm') {
         const copy = path.join(temporary, 'index-v1.sqlite' + suffix)
         await fs.copyFile(file, copy, constants.COPYFILE_EXCL)
         if (await hashFile(copy) !== identity.digest) throw new Error('Legacy database changed during ownership inspection')
       }
     }
     if (!receipts[0]!.identity) throw new Error('Unproven legacy product database')
-    if (published && (!sameFile(receipts[0]!.identity, published.identity) || receipts.slice(1).some(item => item.identity))) {
-      throw new Error('Legacy database changed during ownership inspection')
-    }
     const database = new DatabaseSync(path.join(temporary, 'index-v1.sqlite'), { readOnly: true })
     const reference = new DatabaseSync(':memory:')
     try {
@@ -1900,10 +1922,11 @@ async function collectSource(source: StorageMigrationSource, binding: StorageBin
     }
   } else await walk(source.directory)
   if (published) {
-    const index = files.find(file => file.relative === path.join('db', 'index-v1.sqlite'))
-    const search = files.find(file => file.relative === path.join('db', 'search-index-v1.sqlite'))
+    const index = publishedIndex(files, 'index-v1.sqlite')
+    const search = publishedIndex(files, 'search-index-v1.sqlite')
     const devices = files.find(file => file.relative === 'public-access-devices.json')
-    if (snapshot.directories.length !== 2 || files.length !== (devices ? 4 : 3) || !index || !search ||
+    const sidecars = (index.checkpoint ? 2 : 0) + (search.checkpoint ? 2 : 0)
+    if (snapshot.directories.length !== 2 || files.length !== (devices ? 4 : 3) + sidecars ||
         !files.some(file => file.relative === path.join('diagnostics', 'electron-host.log'))) {
       throw new Error('Unproven legacy product subtree: unexpected 0.7.7 layout')
     }
@@ -1914,8 +1937,8 @@ async function collectSource(source: StorageMigrationSource, binding: StorageBin
       if (saved?.version !== 1 || !Array.isArray(saved.devices)) throw new Error('Unsupported legacy remote device store')
     }
     const db = path.join(source.directory, 'db')
-    await assertLegacyIndex(db, binding, { name: 'index-v1.sqlite', identity: index.identity })
-    await assertLegacyIndex(db, binding, { name: 'search-index-v1.sqlite', identity: search.identity })
+    await assertLegacyIndex(db, binding, index)
+    await assertLegacyIndex(db, binding, search)
   }
   if (source.controls) {
     for (const [name, expected] of Object.entries(source.controls)) {

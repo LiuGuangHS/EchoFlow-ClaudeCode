@@ -149,12 +149,22 @@ async function hasPrivateRoots(roots: readonly string[], uid: number): Promise<b
   return privateRoots
 }
 
-async function inspectLinux(roots: readonly string[], owned: Set<number>, transport: MigrationInventoryTransport): Promise<void> {
+// Linux Chromium can rewrite argv as a single, NUL-padded process title.
+// Require an exact launch shape in either encoding, including argv[0].
+function isZygoteCommand(command: string, executable: string): boolean {
+  if (!command.endsWith('\0') || !command.startsWith(executable)) return false
+  const suffix = command.slice(executable.length).replace(/\0+$/, '')
+  return /^([ \0])--type=zygote(?:\1--no-zygote-sandbox)?(?:\1--no-sandbox)?$/.test(suffix)
+}
+
+async function inspectLinux(roots: readonly string[], owned: Set<number>, transport: MigrationInventoryTransport, desktopBootstrap: boolean): Promise<void> {
   if (transport.uid === undefined) throw blocked('current OS user identity unavailable')
   const proc = transport.procDirectory ?? '/proc'
   let processes: string[]
   try { processes = (await readdir(proc)).filter(name => /^\d+$/.test(name)) } catch { throw blocked('/proc process enumeration unavailable') }
   if (!processes.length) throw blocked('/proc did not enumerate processes')
+  const hostLink = join(proc, String(process.pid), 'exe')
+  const desktopExe = desktopBootstrap ? await readlink(hostLink).catch(() => { throw blocked('desktop executable unreadable') }) : undefined
   const privateRoots = await hasPrivateRoots(roots, transport.uid)
   for (const name of processes) {
     const pid = Number(name)
@@ -170,7 +180,19 @@ async function inspectLinux(roots: readonly string[], owned: Set<number>, transp
       const cmd = await readFile(join(directory, 'cmdline'), 'utf8')
       const parent = /^PPid:\s+(\d+)/m.exec(status)
       if (!parent) throw blocked(`process ${pid} parent identity unreadable`)
-      if (owned.has(Number(parent[1])) || applicationOwner(cmd) || commandUsesRoot(roots, cmd)) throw blocked(`application process ${pid} must exit before migration`)
+      const parentPid = Number(parent[1])
+      let zygote = false
+      if (desktopExe && parentPid === process.pid && ownUser && isZygoteCommand(cmd, desktopExe)) {
+        const uids = /^Uid:[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)[ \t]+(\d+)$/m.exec(status)
+        const childLink = join(directory, 'exe')
+        const host = await stat(hostLink, { bigint: true })
+        const child = await stat(childLink, { bigint: true })
+        zygote = !!uids && uids.slice(1).every(id => Number(id) === transport.uid) &&
+          await readlink(childLink) === desktopExe && host.dev === child.dev && host.ino === child.ino
+      }
+      // A verified zygote is still inventoried below, never added to owned PIDs.
+      if (commandUsesRoot(roots, cmd) || (!zygote && (owned.has(parentPid) || applicationOwner(cmd) ||
+          (desktopExe && isZygoteCommand(cmd, desktopExe))))) throw blocked(`application process ${pid} must exit before migration`)
       if (!ownUser && privateRoots) continue
       const references = [await readlink(join(directory, 'cwd')), await readlink(join(directory, 'exe'))]
       for (const descriptor of await readdir(join(directory, 'fd'))) {
@@ -183,7 +205,9 @@ async function inspectLinux(roots: readonly string[], owned: Set<number>, transp
         const mapped = /^\S+\s+\S+\s+\S+\s+\S+\s+\d+\s+(\/.*)$/.exec(line)
         if (mapped) references.push(mapped[1]!.replace(/\\([0-7]{3})/g, (_match, octal: string) => String.fromCharCode(parseInt(octal, 8))))
       }
-      if (applicationOwner(references[1]!) || references.some(file => matchesRoot(roots, file))) throw blocked(`process ${pid} holds selected storage`)
+      const executable = references[1]!
+      const unexpectedOwner = zygote ? executable !== desktopExe : applicationOwner(executable) || executable === desktopExe
+      if (unexpectedOwner || references.some(file => matchesRoot(roots, file))) throw blocked(`process ${pid} holds selected storage`)
     } catch (error) {
       // A vanished fd is normal; a vanished process is the only reason to skip
       // an incomplete process inspection. Permission failures are not absence.
@@ -255,13 +279,14 @@ export async function assertMigrationQuiescent(
   roots: readonly string[],
   ownedPids: readonly number[],
   transport: MigrationInventoryTransport = systemTransport,
+  context?: 'desktop-bootstrap',
 ): Promise<void> {
   if (!roots.length || roots.some(root => !path.isAbsolute(root) || root.includes('\0'))) throw blocked('explicit absolute data roots are required')
   if (!ownedPids.length || ownedPids.some(pid => !validPid(pid)) || !ownedPids.includes(process.pid)) throw blocked('explicit drained owner PIDs must include the calling host')
   const selected = [...new Set(await Promise.all(roots.map(root => canonicalPath(root))))]
   const owned = new Set(ownedPids)
   await assertRegistrations(selected, owned)
-  if (transport.platform === 'linux') await inspectLinux(selected, owned, transport)
+  if (transport.platform === 'linux') await inspectLinux(selected, owned, transport, context === 'desktop-bootstrap')
   else if (transport.platform === 'darwin') await inspectDarwin(selected, owned, transport)
   else if (transport.platform === 'win32') await inspectWindows(selected, owned, transport)
   else throw blocked('OS process/open-file inspection is unsupported')
