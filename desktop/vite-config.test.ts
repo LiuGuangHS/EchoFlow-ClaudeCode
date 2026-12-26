@@ -20,6 +20,13 @@ describe('desktop build compatibility', () => {
     expect(config).toContain("target: ['es2021', 'safari15']")
   })
 
+  it('preserves store initialization order across split production chunks', async () => {
+    const { default: config } = await import('./vite.config')
+
+    // tabStore can execute before the entry chunk initializes Zustand's create.
+    expect(config.build?.rollupOptions?.output).toMatchObject({ strictExecutionOrder: true })
+  })
+
   it('ships the data pdf.js reads at run time, without which a Chinese PDF is drawn as blanks', async () => {
     // Not a text search: what matters is that the plugin is in the config that is actually used.
     const { default: config } = await import('./vite.config')
