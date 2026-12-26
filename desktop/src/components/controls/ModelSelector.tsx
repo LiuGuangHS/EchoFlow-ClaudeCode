@@ -463,6 +463,7 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
       runtimeChoices !== undefined ||
       !isRuntimeScoped ||
       providersLoading ||
+      requestedProvidersRef.current ||
       providerRetryTimerRef.current !== null ||
       providerRetryAttemptRef.current > PROVIDER_RETRY_DELAYS_MS.length
     ) return
@@ -475,6 +476,8 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
         threw = true
       })
     void trackedRequest.then(() => {
+      // The store clears isLoading before this callback can schedule backoff.
+      requestedProvidersRef.current = false
       if (!mountedRef.current) return
       const latest = useProviderStore.getState()
       if (latest.hasLoadedProviders) {
@@ -487,9 +490,9 @@ export const ModelSelector = forwardRef<ModelSelectorHandle, Props>(function Mod
 
       const delayMs = PROVIDER_RETRY_DELAYS_MS[providerRetryAttemptRef.current]
       providerRetryAttemptRef.current += 1
+      setProviderLoadError(true)
       if (delayMs === undefined) return
 
-      setProviderLoadError(true)
       setProviderRetryScheduled(true)
       providerRetryTimerRef.current = setTimeout(() => {
         providerRetryTimerRef.current = null
