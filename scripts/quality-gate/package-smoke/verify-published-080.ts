@@ -191,7 +191,7 @@ try {
   console.log('Reopening the installed AppImage with the isolated Linux package-smoke flags after natural process exit')
   spawn(image, ['--no-sandbox', ...args], {
     cwd: home, env: { ...env, ECHOFLOW_ELECTRON_WINDOW_SMOKE_LOG: manual }, detached: true, stdio: 'ignore',
-  })
+  }).unref() // The workflow tears down the private desktop account when the checks finish.
   updated = await startup(manual)
   socket = await connectRenderer()
   assert.equal(await evaluate('window.desktopHost.app.getVersion()'), '0.8.0')
