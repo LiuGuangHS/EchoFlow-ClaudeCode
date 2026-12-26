@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { MarkdownRenderer } from '../markdown/MarkdownRenderer'
 import { OpenWithMenu } from '@/components/composite/OpenWithMenu'
@@ -62,6 +62,9 @@ export const AssistantMessage = memo(function AssistantMessage({
   const workDir = useWorkspaceContentStore((s) => (sessionId ? s.statusBySession[sessionId]?.workDir : undefined))
 
   const [openWith, setOpenWith] = useState<{ items: OpenWithItem[]; anchor: DOMRect; link: HTMLAnchorElement } | null>(null)
+  const pendingMenu = useRef<AbortController | null>(null)
+  useEffect(() => () => pendingMenu.current?.abort(), [sessionId, workDir])
+
   const [viewer, setViewer] = useState<{ images: Array<{ src: string; name: string; path?: string }>; index: number } | null>(null)
 
   const handleLinkClick = useCallback(
@@ -98,15 +101,34 @@ export const AssistantMessage = memo(function AssistantMessage({
 
       event.preventDefault()
       const anchor = link.getBoundingClientRect()
+
+      // The menu takes focus on mount. Watch only while targets load, including
+      // interactions in other messages and keystrokes with no change of focus.
+      pendingMenu.current?.abort()
+      const request = new window.AbortController()
+      pendingMenu.current = request
+      const cancel = () => request.abort()
+      for (const type of ['pointerdown', 'contextmenu', 'keydown', 'input', 'focusin']) {
+        window.addEventListener(type, cancel, { capture: true, signal: request.signal })
+      }
+      window.addEventListener('blur', cancel, { signal: request.signal })
+
       void (async () => {
-        const items = await buildOpenWithMenuItemsForHref(resolveAssistantFileHref(href, content), {
-          sessionId,
-          workDir,
-          // Cast t: useTranslation takes TranslationKey, the builder takes string.
-          // Every key it looks up is a valid TranslationKey, so this is safe.
-          t: (key, vars) => t(key as TranslationKey, vars),
-        })
-        if (items.length > 0 && link.isConnected) setOpenWith({ items, anchor, link })
+        try {
+          const items = await buildOpenWithMenuItemsForHref(resolveAssistantFileHref(href, content), {
+            sessionId,
+            workDir,
+            // Cast t: useTranslation takes TranslationKey, the builder takes string.
+            // Every key it looks up is a valid TranslationKey, so this is safe.
+            t: (key, vars) => t(key as TranslationKey, vars),
+          })
+          if (!request.signal.aborted && items.length > 0 && link.isConnected) {
+            setOpenWith({ items, anchor, link })
+          }
+        } finally {
+          request.abort()
+          if (pendingMenu.current === request) pendingMenu.current = null
+        }
       })()
     },
     [content, sessionId, t, workDir],
