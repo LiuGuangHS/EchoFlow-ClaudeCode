@@ -1,6 +1,8 @@
 import { Database } from 'bun:sqlite'
 import fs from 'node:fs/promises'
 import { join } from 'node:path'
+import { LEGACY_INTERNAL_DIRNAMES } from '../../../src/shared/brandCompatibility'
+import { PRODUCT_IDENTITY } from '../../../src/utils/productIdentity.generated'
 import { migrateLocalIndexDatabase } from '../../../src/server/services/localIndex/migrations'
 import { migrateScheduledRunIndexDatabase } from '../../../src/server/services/localIndex/scheduledRunMigrations'
 
@@ -46,8 +48,8 @@ PRAGMA user_version=9;`)
 
 export async function seedWindowsSplitProfile(home: string, local: string, historical = true) {
   const shared = join(home, '.claude')
-  const old = join(shared, 'cc-haha')
-  const sibling = join(shared, 'echoflow-code')
+  const old = join(shared, LEGACY_INTERNAL_DIRNAMES[0])
+  const sibling = join(shared, PRODUCT_IDENTITY.configDir)
   const provider = (id: string) => JSON.stringify({
     schemaVersion: 10, providers: [{ id, presetId: 'custom', name: id, apiKey: 'fake', baseUrl: 'http://127.0.0.1',
       models: { main: id, haiku: id, sonnet: id, opus: id }, extension: 42 }], activeId: id,
@@ -92,5 +94,5 @@ if (import.meta.main) {
   if (process.env.CI !== 'true' || !root || !/agentmates-installer-smoke-[a-f0-9]{32}[\\/]previous-version$/i.test(root)) {
     throw new Error('Expected the disposable Windows installer fixture')
   }
-  await seedWindowsSplitProfile(join(root, 'Home'), join(root, 'Local', 'EchoFlow Code', 'echoflow-code'))
+  await seedWindowsSplitProfile(join(root, 'Home'), join(root, 'Local', PRODUCT_IDENTITY.storageName, PRODUCT_IDENTITY.configDir))
 }
