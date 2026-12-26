@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { execFile, spawnSync } from 'node:child_process'
 import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createSandboxedTestEnvironment } from './test-environment'
+import { removeWindowsInstallerFixture } from './windows-installer-fixture'
 import { renderInstallProcessHelperNsh } from '../../desktop/scripts/generate-install-process-helper-nsh'
 
 // The process probes include installer.nsh but never invoke storage recovery.
@@ -51,6 +52,17 @@ describe('Windows installer storage recovery wiring', () => {
 })
 
 describe('Windows installer process matching', () => {
+  test('retries temporary Windows locks but propagates permanent fixture cleanup failures', () => {
+    let attempts = 0
+    removeWindowsInstallerFixture('fixture', () => {
+      if (++attempts === 1) throw Object.assign(new Error('image still mapped'), { code: 'EPERM' })
+    })
+    expect(attempts).toBe(2)
+    const failure = Object.assign(new Error('directory still locked'), { code: 'ENOTEMPTY' })
+    expect(() => removeWindowsInstallerFixture('fixture', () => { throw failure }, 0)).toThrow(failure)
+    expect(() => removeWindowsInstallerFixture('fixture', () => { throw new Error('unexpected') })).toThrow('unexpected')
+  })
+
   test.skipIf(process.platform !== 'win32')('handles blocked helper writes and old-uninstaller results in native NSIS', () => {
     const compiler = process.env.CC_HAHA_TEST_MAKENSIS ?? path.join(
       process.env.LOCALAPPDATA ?? '', 'electron-builder', 'Cache', 'nsis',
@@ -115,7 +127,10 @@ ${writeHook}
   FileOpen $journalHandle "${journal}" w
   FileWrite $journalHandle "blocked=$agentMatesProcessHelperWriteBlocked; powershell=$IsPowerShellAvailable$\n"
   FileClose $journalHandle
-  ${fixture.target === 'normal' ? `CopyFiles /SILENT "$PLUGINSDIR\\check-install-processes.ps1" "${extracted}"` : ''}
+  ${fixture.target === 'normal' ? `System::Call 'kernel32::CopyFileW(w "$PLUGINSDIR\\check-install-processes.ps1", w "${extracted}", i 1) i.r0'
+  StrCmp $0 1 +3
+    SetErrorLevel 97
+    Quit` : ''}
   StrCpy $R0 ${fixture.result}
   ${fixture.result === 22 ? 'SetErrors' : 'ClearErrors'}
   !insertmacro AgentMatesHandleOldUninstallerResult
@@ -144,7 +159,7 @@ SectionEnd
         }
       }
     } finally {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      removeWindowsInstallerFixture(root)
     }
   }, 90_000)
 
@@ -258,7 +273,7 @@ SectionEnd
         expect(readFileSync(journal, 'utf8'), fixture.name).toContain(fixture.expected)
       }
     } finally {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      removeWindowsInstallerFixture(root)
     }
   }, 190_000)
 
@@ -282,7 +297,7 @@ SectionEnd
     expect(installerHook).toContain(
       'nsExec::Exec /TIMEOUT=30000 \'"$CmdPath" /D /C tasklist /FO CSV /NH > "$PLUGINSDIR\\agentmates-processes.csv"\'',
     )
-    expect(installerHook).toContain('nsExec::Exec /TIMEOUT=30000 \'"$SYSDIR\\findstr.exe" /I /L')
+    expect(installerHook).toContain('nsExec::Exec /TIMEOUT=30000 \'"$CmdPath" /D /S /C ""$SYSDIR\\findstr.exe" /I /L')
     expect(installerHook).toContain('tasklist process enumeration failed')
     expect(installerHook).toContain('fallback process filtering failed')
     expect(installerHook).toMatch(
@@ -298,13 +313,25 @@ SectionEnd
       /tasklist \/FO CSV \/NH > [^\n]*\n\s*Pop \$\{_RETURN\}\n\s*\$\{If\} \$\{_RETURN\} != 0\n/,
     )
     expect(installerHook).toMatch(
-      /findstr\.exe[^\n]*\n\s*Pop \$\{_RETURN\}\n\s*\$\{If\} \$\{_RETURN\} == 0\n[^\n]*\n\s*\$\{ElseIf\} \$\{_RETURN\} == 1\n/,
+      /findstr\.exe[^\n]*\n\s*Pop \$\{_RETURN\}\n\s*\$\{If\} \$\{_RETURN\} == 0\n[\s\S]*?Call AgentMatesCheckTerminalMatches[\s\S]*?\$\{ElseIf\} \$\{_RETURN\} == 1\n/,
     )
     expect(installerHook).toContain('possibly in another user\'s session')
     expect(installerHook).toContain('agentmates-sidecar-x86_64-pc-windows-msvc.exe')
     expect(installerHook).toContain('agentmates-sidecar-aarch64-pc-windows-msvc.exe')
     expect(installerHook).toContain('${ECHOFLOW_LEGACY_SIDECAR_FINDSTR_ARGS}')
     expect(installerHook).toContain('/C:"OpenConsole.exe"')
+    expect(installerHook).toContain('Call un.AgentMatesCheckTerminalMatches')
+    expect(installerHook).toContain('kernel32::QueryFullProcessImageNameW')
+    expect(installerHook).toContain('kernel32::PackageFamilyNameFromFullName')
+    expect(installerHook).toContain('Microsoft.WindowsTerminal_8wekyb3d8bbwe')
+    expect(installerHook).toContain('kernel32::CloseHandle(p r4)')
+    expect(installerHook).toContain('GetFullPathName /SHORT $R0 "$INSTDIR"')
+    const smoke = readFileSync('desktop/scripts/windows-installer-smoke.ps1', 'utf8')
+    expect(smoke).toContain("Join-Path $PSScriptRoot '..\\..\\node_modules'")
+    expect(smoke).toContain('if ($PreviousInstaller -and -not (Test-Path -LiteralPath $rootDependencies -PathType Container))')
+    expect(smoke).toContain("Clear-InstallerFallbackProcesses -Context 'Before no-CLR external bundled-helper process reinstall'")
+    expect(smoke).toContain("if ($bundledHelperProcess.HasExited)")
+    expect(smoke).toContain("throw 'Default profile upgrade left an obsolete file")
     expect(installerHook).toContain('/C:"winpty-agent.exe"')
     expect(installerHook).toContain('/C:"rg.exe"')
     expect(installerHook).toContain('bundled terminal/search helper')

@@ -1,3 +1,4 @@
+import { lstatSync, readFileSync, realpathSync } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -28,12 +29,38 @@ export type EchoFlowOwnershipMarker = {
 
 export const LEGACY_OWNERSHIP_NAMES: readonly string[] = [PRODUCT_IDENTITY.storageName, ...PRODUCT_IDENTITY.legacyDesktopNames]
 
-export function isEchoFlowOwnershipMarker(value: unknown): value is EchoFlowOwnershipMarker {
+type PreviousWindowsMarker = { owner: string; appId: 'com.echoflow.code.desktop'; schemaVersion: 1 }
+
+function isPreviousWindowsMarker(value: unknown): value is PreviousWindowsMarker {
+  return isRecord(value) && value.owner === PRODUCT_IDENTITY.storageName && value.appId === 'com.echoflow.code.desktop' && value.schemaVersion === 1
+}
+
+export function isEchoFlowOwnershipMarker(value: unknown, directory?: string): value is EchoFlowOwnershipMarker | PreviousWindowsMarker {
+  if (directory && isPreviousWindowsMarker(value) && process.env.LOCALAPPDATA) {
+    const previous = path.join(process.env.LOCALAPPDATA, PRODUCT_IDENTITY.storageName)
+    return !!lstatSync(previous, { throwIfNoEntry: false })?.isDirectory()
+      && realpathSync.native(previous) === realpathSync.native(directory)
+  }
   return isRecord(value)
     && typeof value.owner === 'string'
     && (value.owner === PRODUCT_NAME || LEGACY_OWNERSHIP_NAMES.includes(value.owner))
     && value.appId === PRODUCT_APP_ID
     && value.schemaVersion === 1
+}
+
+function windowsDefaultRoot(local: string): string {
+  const current = path.join(local, ECHOFLOW_APP_NAME)
+  const previous = path.join(local, PRODUCT_IDENTITY.storageName)
+  if (lstatSync(current, { throwIfNoEntry: false })) return current
+  const directory = lstatSync(previous, { throwIfNoEntry: false })
+  if (!directory) return current
+  if (!directory.isDirectory()) throw new Error('Linked or invalid previous Windows profile')
+  const marker = getEchoFlowMarkerPath(previous)
+  const file = lstatSync(marker, { throwIfNoEntry: false })
+  if (!file) return current
+  if (!file.isFile() || file.nlink !== 1) throw new Error('Linked or invalid previous Windows marker')
+  const value: unknown = JSON.parse(readFileSync(marker, 'utf8'))
+  return isPreviousWindowsMarker(value) || isEchoFlowOwnershipMarker(value) ? previous : current
 }
 
 export function getDefaultEchoFlowConfigDir(options: ResolveOptions = {}): string {
@@ -42,7 +69,7 @@ export function getDefaultEchoFlowConfigDir(options: ResolveOptions = {}): strin
   const homeDir = options.homeDir ?? os.homedir()
 
   if (platform === 'win32') {
-    return path.join(env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'), ECHOFLOW_APP_NAME)
+    return windowsDefaultRoot(env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'))
   }
 
   if (platform === 'darwin') {
@@ -62,7 +89,7 @@ export type StorageBinding = Readonly<{
 
 let boundRoot: StorageBinding | undefined
 
-/** Pure resolution. All launch controls must describe the same complete root. */
+/** All launch controls must describe the same complete root. */
 export function resolveStorageBinding(options: ResolveOptions & { roots?: readonly string[] } = {}): StorageBinding {
   const env = options.env ?? process.env
   const candidates = [env[ECHOFLOW_DATA_ENV], ...(options.roots ?? [])].filter((value): value is string => !!value)
@@ -117,7 +144,7 @@ export async function ensureEchoFlowConfigRoot(configDir = getEchoFlowConfigDir(
   try {
     const raw = await fs.readFile(markerPath, 'utf-8')
     const parsed = JSON.parse(raw) as unknown
-    if (!isEchoFlowOwnershipMarker(parsed)) {
+    if (!isEchoFlowOwnershipMarker(parsed, configDir)) {
       throw new Error('Storage ownership marker is foreign, invalid, or from a future version')
     }
     const existing = parsed

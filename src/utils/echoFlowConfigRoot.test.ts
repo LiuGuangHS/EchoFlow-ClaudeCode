@@ -1,9 +1,59 @@
 import { describe, expect, test } from 'bun:test'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PRODUCT_IDENTITY } from './productIdentity.generated'
-import { buildEchoFlowOwnershipMarker, getDefaultEchoFlowConfigDir, getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot'
+import { buildEchoFlowOwnershipMarker, ensureEchoFlowConfigRoot, getDefaultEchoFlowConfigDir, getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot'
 
 describe('central product storage identity', () => {
+  test('selects only the verified v0.7.7 Windows Local root without writing during discovery', async () => {
+    const homeDir = mkdtempSync(path.join(tmpdir(), 'windows-previous-root-'))
+    const env = { LOCALAPPDATA: path.join(homeDir, 'Local') }
+    const resolveRoot = () => getEchoFlowConfigDir({ platform: 'win32', env, homeDir })
+    const current = path.join(env.LOCALAPPDATA, PRODUCT_IDENTITY.name)
+    const previous = path.join(env.LOCALAPPDATA, PRODUCT_IDENTITY.storageName)
+    const marker = path.join(previous, 'app.json')
+    const historical = { owner: PRODUCT_IDENTITY.storageName, appId: 'com.echoflow.code.desktop', schemaVersion: 1 }
+    const saved = process.env.LOCALAPPDATA
+    process.env.LOCALAPPDATA = env.LOCALAPPDATA
+    try {
+      mkdirSync(previous, { recursive: true })
+      expect(resolveRoot()).toBe(current)
+      for (const record of [historical, buildEchoFlowOwnershipMarker()]) {
+        const bytes = JSON.stringify(record)
+        writeFileSync(marker, bytes)
+        expect(resolveRoot()).toBe(previous)
+        expect(readFileSync(marker, 'utf8')).toBe(bytes)
+      }
+      for (const record of [{ ...historical, schemaVersion: 2 }, { ...historical, owner: PRODUCT_IDENTITY.name }, { ...historical, appId: 'other' }]) {
+        writeFileSync(marker, JSON.stringify(record))
+        expect(resolveRoot()).toBe(current)
+        await expect(ensureEchoFlowConfigRoot(previous)).rejects.toThrow('foreign')
+      }
+      writeFileSync(marker, JSON.stringify({ ...historical, unknown: { retain: true } }))
+      await ensureEchoFlowConfigRoot(previous)
+      expect(JSON.parse(readFileSync(marker, 'utf8'))).toEqual({ ...buildEchoFlowOwnershipMarker(), unknown: { retain: true } })
+      linkSync(marker, path.join(homeDir, 'linked-marker'))
+      expect(resolveRoot).toThrow(/Linked/)
+      unlinkSync(marker)
+      unlinkSync(path.join(homeDir, 'linked-marker'))
+      rmSync(previous, { recursive: true })
+      symlinkSync(homeDir, previous, process.platform === 'win32' ? 'junction' : 'dir')
+      expect(resolveRoot).toThrow(/Linked/)
+      unlinkSync(previous)
+      mkdirSync(previous)
+      writeFileSync(marker, JSON.stringify(historical))
+      mkdirSync(current)
+      writeFileSync(path.join(current, 'app.json'), JSON.stringify(historical))
+      expect(resolveRoot()).toBe(current)
+      await expect(ensureEchoFlowConfigRoot(current)).rejects.toThrow('foreign')
+    } finally {
+      if (saved === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = saved
+      rmSync(homeDir, { recursive: true, force: true })
+    }
+  })
+
   test('derives default platform roots without changing external overrides', () => {
     const homeDir = path.resolve('fixture-home')
     const env = { LOCALAPPDATA: path.join(homeDir, 'Local'), XDG_DATA_HOME: path.join(homeDir, 'data') }

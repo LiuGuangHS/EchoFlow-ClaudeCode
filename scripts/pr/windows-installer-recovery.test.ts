@@ -8,6 +8,7 @@ import { parse } from 'yaml'
 import { discoverDesktopStorage, initializeDesktopStorage } from '../../desktop/electron/services/desktopStorageStartup'
 import { assertWindowsMigrationInventory } from '../../src/server/migrationInventoryWindows'
 import { buildEchoFlowOwnershipMarker } from '../../src/utils/echoFlowConfigRoot'
+import { removeWindowsInstallerFixture } from './windows-installer-fixture'
 import { createSandboxedTestEnvironment } from './test-environment'
 
 describe('Windows installer recovery prerequisites', () => {
@@ -80,6 +81,23 @@ describe('Windows installer recovery prerequisites', () => {
     expect(settle).not.toContain('Stop-Process')
   })
 
+  test('checks the actual v0.7.7 uninstaller, original profile and both candidate starts', () => {
+    const smoke = readFileSync('desktop/scripts/windows-installer-smoke.ps1', 'utf8')
+    const upgrade = smoke.match(/function Invoke-PreviousVersionUpgrade \{[\s\S]*?^\}/m)?.[0] ?? ''
+    expect(upgrade).toContain('Join-Path $localAppData $productIdentity.storageName')
+    expect(upgrade).toContain('Join-Path $previousInstallDir "$($productIdentity.storageName).exe"')
+    expect(upgrade).toContain('Join-Path $previousInstallDir "Uninstall $($productIdentity.storageName).exe"')
+    expect(upgrade).toContain('Assert-WindowsInstallerBinary -Path $previousExe -Arch $Arch')
+    expect(upgrade).toContain("appId = 'com.echoflow.code.desktop'")
+    expect(upgrade).toContain('-ExpectedOldUninstaller $previousUninstaller')
+    expect(upgrade).toMatch(/Test-Path -LiteralPath \$previousExe[\s\S]*Assert-InstalledPayload/)
+    expect(upgrade).toMatch(/'startup', 'relaunch'[\s\S]*-ConfigDir \$profileDir[\s\S]*Assert-PreviousVersionProfile -Stage \$launch/)
+    expect(upgrade).toMatch(/finally \{[\s\S]*-Stage 'Remove upgraded fixture'[\s\S]*Assert-PreviousVersionProfile -Stage 'uninstall'/)
+    expect(smoke).toContain('Get-FileHash -LiteralPath $child.ExecutablePath')
+    expect(smoke).toContain('missing old uninstaller exit evidence')
+    expect(smoke).toContain('$old.ExitCode -ne 0')
+  })
+
   test('rejects an incompatible embedded bridge and concurrent recovery before any old uninstall', () => {
     const hook = readFileSync('desktop/build/installer.nsh', 'utf8')
     const helper = readFileSync('desktop/build/recover-legacy-install-data.ps1', 'utf8')
@@ -99,12 +117,13 @@ describe('Windows installer recovery prerequisites', () => {
     const fastPath = hook.match(/Function AgentMatesCanSkipLegacyRecovery\r?\n([\s\S]*?)FunctionEnd/)?.[1] ?? ''
     expect(hook).toContain('!include "${BUILD_RESOURCES_DIR}\\product-identity.generated.nsh"')
     for (const root of ['$R1', '$R2']) {
-      for (const name of ['ECHOFLOW_PRODUCT_SLUG', 'ECHOFLOW_LEGACY_SLUG_PROFILE_NAME', 'ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME']) {
+      for (const name of ['ECHOFLOW_PRODUCT_SLUG', 'ECHOFLOW_STORAGE_NAME', 'ECHOFLOW_LEGACY_SLUG_PROFILE_NAME', 'ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME']) {
         expect(fastPath).toContain(`Push "${root}\\\${${name}}"\n  Push ""\n  Call AgentMatesIsAbsentOrEmptyDirectory\n  Pop $R3\n  StrCmp $R3 "1" 0 agentmates_skip_recovery_done`)
       }
     }
     expect(hook).toContain('-DesktopPackageName "${ECHOFLOW_PRODUCT_SLUG}" -LegacyDesktopPackageName "${ECHOFLOW_LEGACY_DESKTOP_PACKAGE_NAME}"')
-    expect(helper).toContain('-ProfileNames @($DesktopPackageName, $LegacyDesktopPackageName)')
+    const identity = JSON.parse(readFileSync('brand/product.json', 'utf8'))
+    expect(helper).toContain(`-ProfileNames @($DesktopPackageName, $LegacyDesktopPackageName, '${identity.storageName}', '${identity.configDir}')`)
     expect(helper).toContain('package profile candidate was not handed to the bridge')
     expect(helper).toContain('package profile journal was bypassed')
   })
@@ -514,7 +533,7 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
     const root = mkdtempSync(path.join(tmpdir(), 'echoflow-nsis-recovery-'))
     const defaultMode = '{\n  "mode": "default",\n  "portable_dir": null\n}'
     const identity = JSON.parse(readFileSync('brand/product.json', 'utf8'))
-    const aliasScenarios = [identity.slug, 'echoflow-code', ...identity.legacyDesktopPackageNames].flatMap(name =>
+    const aliasScenarios = [identity.slug, identity.storageName, 'echoflow-code', ...identity.legacyDesktopPackageNames].flatMap(name =>
       ['empty', 'default', 'portable', 'journal', 'file', 'junction'].map(state => `alias-${name}-${state}`))
     const scenarios = [
       'default', 'empty-other', 'absent-mode', 'implicit-default', 'implicit-default-empty-other',
@@ -601,7 +620,7 @@ $cleanupProbes | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $
             writeFileSync(path.join(install, 'CLAUDE_CONFIG_DIR', 'settings.json'), 'must survive')
           }
           if (scenario.startsWith('alias-')) {
-            const name = [identity.slug, 'echoflow-code', ...identity.legacyDesktopPackageNames].find(name => scenario.startsWith(`alias-${name}-`))!
+            const name = [identity.slug, identity.storageName, 'echoflow-code', ...identity.legacyDesktopPackageNames].find(name => scenario.startsWith(`alias-${name}-`))!
             const state = scenario.slice(`alias-${name}-`.length)
             const alias = path.join(fixture, kind, name)
             if (state === 'file') writeFileSync(alias, 'not a directory')
@@ -684,7 +703,7 @@ SectionEnd
       expect(run.status).toBe(0)
       expect(readFileSync(trace, 'utf8').trim().split(/\r?\n/)).toEqual(expected)
     } finally {
-      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      removeWindowsInstallerFixture(root)
     }
   }, 90_000)
 

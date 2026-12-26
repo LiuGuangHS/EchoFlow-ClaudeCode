@@ -147,7 +147,8 @@ Write-SmokeDiagnostic "Selected $($installers[0].Name) SHA-256 $installerHash"
 if (-not $signed) { Write-SmokeDiagnostic 'Unsigned mode: SmartScreen may prompt. Interactive confirmation remains unexercised.' }
 
 # A downloaded candidate can run on a clean runner without a build cache.
-if ($PreviousInstaller) {
+$rootDependencies = Join-Path $PSScriptRoot '..\..\node_modules'
+if ($PreviousInstaller -and -not (Test-Path -LiteralPath $rootDependencies -PathType Container)) {
   $results['native-helper-regressions'].reason = 'Use the native fixture results from the build of this candidate.'
 } else {
   $activeCheck = 'native-helper-regressions'
@@ -223,8 +224,14 @@ function Invoke-CheckedProcess {
     [Parameter(Mandatory = $true)][string]$Stage,
     [Parameter(Mandatory = $true)][string[]]$Arguments,
     [int]$TimeoutSeconds = 180,
-    [switch]$ObserveOldUninstaller
+    [switch]$ObserveOldUninstaller,
+    [string]$ExpectedOldUninstaller = ''
   )
+
+  if ($ExpectedOldUninstaller) {
+    $expectedHash = (Get-FileHash -LiteralPath $ExpectedOldUninstaller -Algorithm SHA256).Hash
+    $expectedDir = [IO.Path]::GetDirectoryName($ExpectedOldUninstaller)
+  }
 
   Write-SmokeDiagnostic ("$Stage starting...")
   $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -PassThru
@@ -239,6 +246,14 @@ function Invoke-CheckedProcess {
         if ($child) {
           $old = [Diagnostics.Process]::GetProcessById($child.ProcessId)
           $null = $old.Handle
+          if ($ExpectedOldUninstaller) {
+            if (-not $child.CommandLine.EndsWith("_?=$expectedDir", [StringComparison]::OrdinalIgnoreCase) -or
+                $child.CommandLine -notmatch '(?:^|\s)--updated\s' -or
+                (Get-FileHash -LiteralPath $child.ExecutablePath -Algorithm SHA256).Hash -ne $expectedHash) {
+              throw "$Stage observed an unexpected old uninstaller or installation directory"
+            }
+            Write-SmokeDiagnostic "$Stage verified old uninstaller PID $($old.Id), target $expectedDir, SHA-256 $expectedHash"
+          }
           break
         }
       }
@@ -275,16 +290,14 @@ function Test-IsProcessElevated {
   }
 }
 
-# The exact image names installer.nsh falls back to when PowerShell is
-# unavailable (see FindInstallProcess's findstr list). Without a CLR the
-# installer cannot resolve paths, so it matches on these names alone and any
-# process carrying one -- whoever started it -- reads as "the app is still
-# running". Keep this in sync with installer.nsh.
 $installerFallbackImageNames = @(
   'EchoFlow AgentMates.exe',
   'agentmates-sidecar-x86_64-pc-windows-msvc.exe',
   'agentmates-sidecar-aarch64-pc-windows-msvc.exe',
   'agentmates-sidecar.exe',
+  'claude-sidecar-x86_64-pc-windows-msvc.exe',
+  'claude-sidecar-aarch64-pc-windows-msvc.exe',
+  'claude-sidecar.exe',
   'OpenConsole.exe',
   'winpty-agent.exe',
   'rg.exe'
@@ -296,6 +309,13 @@ function Get-InstallerFallbackProcesses {
   foreach ($imageName in $installerFallbackImageNames) {
     $processName = [IO.Path]::GetFileNameWithoutExtension($imageName)
     foreach ($process in @(Get-Process -Name $processName -ErrorAction SilentlyContinue)) {
+      if ($imageName -eq 'OpenConsole.exe') {
+        $windowsApps = [regex]::Escape((Join-Path $env:ProgramFiles 'WindowsApps'))
+        if ($process.Path -match "^$windowsApps\\Microsoft\.WindowsTerminal_\d+\.\d+\.\d+\.\d+_(x64|arm64|x86)__8wekyb3d8bbwe\\OpenConsole\.exe$") {
+          $process.Dispose()
+          continue
+        }
+      }
       $running += $process
     }
   }
@@ -409,10 +429,10 @@ function Invoke-InstalledApplicationSmoke {
     [Parameter(Mandatory = $true)][string]$FilePath,
     [Parameter(Mandatory = $true)][string]$InstallDirectory,
     [Parameter(Mandatory = $true)][string]$IsolatedUserProfile,
+    [string]$ConfigDir = (Join-Path $localAppData $productIdentity.name),
     [int]$TimeoutSeconds = 60
   )
 
-  $configDir = Join-Path $localAppData $productIdentity.name
   $serverStateFile = Join-Path $configDir 'desktop-server-state.json'
   $windowLog = Join-Path $testRoot 'electron-window-smoke.jsonl'
   $hostDiagnostics = Join-Path (Join-Path $configDir $productIdentity.configDir) 'diagnostics\electron-host.log'
@@ -666,45 +686,80 @@ function Invoke-LegacyRecoveryDiagnostic {
   Remove-Item -LiteralPath $source
 }
 
+function Assert-PreviousVersionProfile {
+  param([string]$Stage, [switch]$Original)
+
+  $saved = Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
+  $identity = if ($Original) { $previousIdentity } else { $productIdentity }
+  if ($saved.owner -cne $identity.name -or $saved.appId -cne $identity.appId -or
+      ($saved.schemaVersion -isnot [int] -and $saved.schemaVersion -isnot [long]) -or
+      $saved.schemaVersion -ne 1 -or $saved.previousVersion -cne '0.7.7' -or
+      ($saved.unknown | ConvertTo-Json -Depth 8 -Compress) -cne $unknownJson -or
+      (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -ne $before -or
+      (Test-Path -LiteralPath (Join-Path $localAppData $productIdentity.name))) {
+    throw "Direct v0.7.7 upgrade lost or split the original profile on $Stage"
+  }
+  Write-SmokeDiagnostic "Verified v0.7.7 profile on $Stage (owner $($saved.owner), unknown fields and sentinel SHA-256 $before)"
+}
+
 function Invoke-PreviousVersionUpgrade {
-  # Use the byte-pinned original package, including unsigned v0.7.7. Keep
-  # this profile separate from the fresh-install and refusal fixtures.
   $previousRoot = Join-Path $testRoot 'previous-version'
   $localAppData = Join-Path $previousRoot 'Local'
   $userProfile = Join-Path $previousRoot 'Home'
   $appData = Join-Path $previousRoot 'Roaming'
-  $profileDir = Join-Path $localAppData $productIdentity.name
-  New-Item -ItemType Directory -Path $profileDir, $appData, $userProfile -Force | Out-Null
+  $previousIdentity = @{ name = $productIdentity.storageName; appId = 'com.echoflow.code.desktop' }
+  $previousInstallDir = Join-Path $testRoot '旧'
+  $previousExe = Join-Path $previousInstallDir "$($productIdentity.storageName).exe"
+  $previousUninstaller = Join-Path $previousInstallDir "Uninstall $($productIdentity.storageName).exe"
+  $installDir = Join-Path $testRoot "升级\$($productIdentity.name)"
+  $appExe = Join-Path $installDir "$($productIdentity.name).exe"
+  $uninstaller = Join-Path $installDir "Uninstall $($productIdentity.name).exe"
+  $profileDir = Join-Path $localAppData $productIdentity.storageName
+  $internalDir = Join-Path $profileDir $productIdentity.configDir
+  New-Item -ItemType Directory -Path $internalDir, $appData, $userProfile -Force | Out-Null
   $env:APPDATA = $appData
   $env:LOCALAPPDATA = $localAppData
   $env:USERPROFILE = $userProfile
   $env:HOME = $userProfile
-  Write-SmokeDiagnostic "Selected v0.7.7 $Arch SHA-256 $PreviousInstallerSha256"
-  Invoke-CheckedProcess -FilePath $PreviousInstaller -Stage 'Original v0.7.7 install' -Arguments @('/S', '/currentuser', "/D=$installDir")
-  Assert-WindowsInstallerBinary -Path $appExe -Arch $Arch
-  $updater = Join-Path $installDir 'resources\app-update.yml'
-  if ((Get-Item -LiteralPath $appExe).VersionInfo.ProductVersion -notin @('0.7.7', '0.7.7.0') -or (Get-Item -LiteralPath $updater).Length -eq 0) {
-    throw 'Original installation version or updater configuration mismatch'
-  }
-  $sentinel = Join-Path $profileDir 'previous-version.json'
-  $marker = Join-Path $profileDir 'app.json'
-  [IO.File]::WriteAllText($marker, (@{ owner = $productIdentity.name; appId = $productIdentity.appId; schemaVersion = 1; previousVersion = '0.7.7' } | ConvertTo-Json -Compress))
-  [IO.File]::WriteAllText($sentinel, '{"version":"0.7.7","unknown":{"retain":true}}')
-  $before = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
-  Invoke-CheckedProcess -FilePath $installer -Stage 'Direct v0.7.7 upgrade' -ObserveOldUninstaller -Arguments @('--updated', '/S', '/currentuser', "/D=$installDir")
-  Assert-InstalledPayload
-  foreach ($launch in @('startup', 'relaunch')) {
-    Invoke-InstalledApplicationSmoke -FilePath $appExe -InstallDirectory $installDir -IsolatedUserProfile $userProfile
-    if ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -ne $before -or
-        (Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json).previousVersion -cne '0.7.7') {
-      throw "Direct v0.7.7 upgrade changed the profile fixture on $launch"
+  try {
+    Write-SmokeDiagnostic "Selected v0.7.7 $Arch SHA-256 $PreviousInstallerSha256"
+    Invoke-CheckedProcess -FilePath $PreviousInstaller -Stage 'Original v0.7.7 install' -Arguments @('/S', '/currentuser', "/D=$previousInstallDir")
+    Assert-WindowsInstallerBinary -Path $previousExe -Arch $Arch
+    $updater = Join-Path $previousInstallDir 'resources\app-update.yml'
+    if ((Get-Item -LiteralPath $previousExe).VersionInfo.ProductVersion -notin @('0.7.7', '0.7.7.0') -or
+        (Get-Item -LiteralPath $updater).Length -eq 0 -or (Get-Item -LiteralPath $previousUninstaller).Length -eq 0) {
+      throw 'Original installation version, uninstaller or updater configuration mismatch'
+    }
+    $sentinel = Join-Path $internalDir 'previous-version.json'
+    $marker = Join-Path $profileDir 'app.json'
+    $unknown = [ordered]@{ nested = [ordered]@{ retain = $true; values = @(0, $false, '中文', $null) } }
+    $unknownJson = $unknown | ConvertTo-Json -Depth 8 -Compress
+    $original = @{ owner = $previousIdentity.name; appId = $previousIdentity.appId; schemaVersion = 1; previousVersion = '0.7.7'; unknown = $unknown }
+    [IO.File]::WriteAllText($marker, ($original | ConvertTo-Json -Depth 8 -Compress))
+    [IO.File]::WriteAllText($sentinel, '{"version":"0.7.7","unknown":{"retain":true}}')
+    $before = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+    Invoke-CheckedProcess -FilePath $installer -Stage 'Direct v0.7.7 upgrade' -ObserveOldUninstaller -ExpectedOldUninstaller $previousUninstaller -Arguments @('--updated', '/S', '/currentuser', "/D=$installDir")
+    if ((Test-Path -LiteralPath $previousExe) -or (Test-Path -LiteralPath $previousUninstaller)) {
+      throw 'Direct upgrade left the original v0.7.7 installation in place'
+    }
+    Assert-PreviousVersionProfile -Stage 'upgrade' -Original
+    Assert-InstalledPayload
+    foreach ($launch in @('startup', 'relaunch')) {
+      Invoke-InstalledApplicationSmoke -FilePath $appExe -InstallDirectory $installDir -IsolatedUserProfile $userProfile -ConfigDir $profileDir
+      Assert-PreviousVersionProfile -Stage $launch
+    }
+  } finally {
+    if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+      Invoke-CheckedProcess -FilePath $uninstaller -Stage 'Remove upgraded fixture' -Arguments @('/S', '/KEEP_APP_DATA', '/currentuser', "_?=$installDir") -TimeoutSeconds 120
+    } elseif (Test-Path -LiteralPath $previousUninstaller -PathType Leaf) {
+      Invoke-CheckedProcess -FilePath $previousUninstaller -Stage 'Remove original fixture' -Arguments @('/S', '/KEEP_APP_DATA', '/currentuser', "_?=$previousInstallDir") -TimeoutSeconds 120
     }
   }
-  Invoke-CheckedProcess -FilePath $uninstaller -Stage 'Remove upgraded fixture' -Arguments @('/S', '/KEEP_APP_DATA', '/currentuser', "_?=$installDir") -TimeoutSeconds 120
-  Move-Item -LiteralPath $installDir -Destination (Join-Path $previousRoot 'uninstalled')
+  if (Test-Path -LiteralPath $appExe) { throw 'Uninstall left the upgraded executable in place' }
+  Assert-PreviousVersionProfile -Stage 'uninstall'
   $results['previous-version-upgrade'] = [ordered]@{
-    status = 'passed'; reason = 'v0.7.7 direct NSIS upgrade and two candidate launches with an isolated profile fixture.'
-    evidence = "Source SHA-256 $PreviousInstallerSha256. Setup and old uninstaller exited 0. See launch logs and diagnostics.log."
+    status = 'passed'; reason = 'v0.7.7 direct NSIS upgrade, two candidate launches and uninstall with the original Local profile fixture.'
+    evidence = "Source SHA-256 $PreviousInstallerSha256. Verified original uninstaller and setup exited 0, marker and sentinel retained. See launch logs and diagnostics.log."
   }
 }
 
@@ -712,6 +767,16 @@ function Invoke-LegacyStartupRefusal {
   # Watch only the error dialog owned by this launch. No desktop session may
   # open on an unowned root or with an unqualified native inventory.
   Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+  Add-Type -Name StorageDialog -Namespace InstallerSmoke -MemberDefinition @'
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool PostMessageW(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+
+    public static bool Confirm(IntPtr window) {
+      const uint TDM_CLICK_BUTTON = 0x0400 + 102;
+      const int IDOK = 1;
+      return PostMessageW(window, TDM_CLICK_BUTTON, new IntPtr(IDOK), IntPtr.Zero);
+    }
+'@
   $marker = Join-Path $legacyPortable 'app.json'
   foreach ($ownership in @('unmarked', 'owned')) {
     if ($ownership -eq 'owned') {
@@ -721,19 +786,27 @@ function Invoke-LegacyStartupRefusal {
     foreach ($attempt in 1, 2) {
       $application = Start-Process -FilePath $appExe -PassThru
       try {
+        $null = $application.Handle
         $deadline = [DateTime]::UtcNow.AddSeconds(60)
+        $owner = [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty, $application.Id)
+        $dialogHandle = [IntPtr]::Zero
+        $message = ''
         do {
           if ($application.WaitForExit(250)) { throw 'Legacy launch exited without the expected storage diagnostic' }
-          $application.Refresh()
-        } until ($application.MainWindowTitle -like '*Data directory unavailable*' -or [DateTime]::UtcNow -ge $deadline)
-        if ($application.MainWindowTitle -notlike '*Data directory unavailable*') { throw 'Expected storage refusal dialog is missing' }
-        $dialog = [Windows.Automation.AutomationElement]::FromHandle($application.MainWindowHandle)
-        $controls = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
-        $message = @($controls | ForEach-Object { $_.Current.Name }) -join ' '
-        if ($dialog.Current.ProcessId -ne $application.Id -or -not $message.Contains($reason)) {
-          throw "Legacy launch did not report the expected $ownership refusal"
+          $windows = [Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children, $owner)
+          foreach ($dialog in $windows) {
+            $controls = $dialog.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+            $message = $dialog.Current.Name + ' ' + (@($controls | ForEach-Object { $_.Current.Name }) -join ' ')
+            if (-not $message.Contains('Data directory unavailable') -or -not $message.Contains($reason)) { continue }
+            $dialogHandle = [IntPtr]$dialog.Current.NativeWindowHandle
+            break
+          }
+        } until ($dialogHandle -ne [IntPtr]::Zero -or [DateTime]::UtcNow -ge $deadline)
+        if ($dialogHandle -eq [IntPtr]::Zero) {
+          throw "Expected $ownership storage refusal dialog is missing. Observed: $($message.Substring(0, [Math]::Min($message.Length, 400)))"
         }
-        if (-not $application.CloseMainWindow() -or -not $application.WaitForExit(10000) -or $application.ExitCode -ne 1) {
+        if (-not [InstallerSmoke.StorageDialog]::Confirm($dialogHandle) -or
+            -not $application.WaitForExit(10000) -or $application.ExitCode -ne 1) {
           throw 'Legacy storage refusal did not exit cleanly with code 1'
         }
       } finally {
@@ -905,7 +978,15 @@ try {
   $freshStorage = Join-Path $localAppData $productIdentity.name
   $freshSentinel = Join-Path $freshStorage 'fresh-profile-sentinel.txt'
   [IO.File]::WriteAllText($freshSentinel, 'fresh-profile-must-survive')
+  $obsoleteFile = Join-Path $installDir 'resources\obsolete-smoke-file.txt'
+  [IO.File]::WriteAllText($obsoleteFile, 'remove-on-upgrade')
+  $deepestFile = Get-ChildItem -LiteralPath $installDir -File -Recurse -Force |
+    Sort-Object { $_.FullName.Length } -Descending | Select-Object -First 1
+  Write-SmokeDiagnostic "Longest installed path ($($deepestFile.FullName.Length) characters): $($deepestFile.FullName)"
   Invoke-CheckedProcess -FilePath $installer -Stage 'Default profile upgrade' -ObserveOldUninstaller -Arguments @('--updated', '/S', '/currentuser', "/D=$installDir")
+  if (Test-Path -LiteralPath $obsoleteFile) {
+    throw 'Default profile upgrade left an obsolete file in the installation directory.'
+  }
   Assert-InstalledPayload
   Invoke-InstalledApplicationSmoke `
     -FilePath $appExe `
@@ -985,6 +1066,7 @@ try {
   $siblingProcess.Dispose()
   $siblingProcess = $null
 
+  Clear-InstallerFallbackProcesses -Context 'Before no-CLR external bundled-helper process reinstall'
   $bundledHelperProbe = Join-Path $siblingDir 'OpenConsole.exe'
   Copy-Item -LiteralPath $processProbeSource -Destination $bundledHelperProbe
   $bundledHelperProcess = Start-Process -FilePath $bundledHelperProbe -ArgumentList @('-t', '127.0.0.1') -PassThru
