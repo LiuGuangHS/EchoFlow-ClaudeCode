@@ -174,9 +174,6 @@ function reportFixture(home: string) {
         if (file.includes('Cache/')) continue
         const entry = statSync(join(dir, file))
         if (entry.isFile()) console.log('[fixture browser]', name, file, entry.size)
-        if (file === 'Network Persistent State' || file === 'Preferences') {
-          console.log('[fixture Chromium]', file, JSON.stringify(JSON.parse(readFileSync(join(dir, file), 'utf8'))))
-        }
       }
     }
   }
