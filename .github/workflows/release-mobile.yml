@@ -34,7 +34,34 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  android-quota:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/fix/diagnose-unix-080' && inputs.dry_run && inputs.platform == 'android' && inputs.release_tag == 'v0.8.0'
+    permissions: {}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - name: Install the release CLI
+        run: bun add --ignore-scripts --exact eas-cli@25.3.0
+      - name: Verify free Android build capacity
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_OWNER: ${{ vars.EXPO_OWNER }}
+          EXPO_NO_TELEMETRY: '1'
+        run: |
+          set -euo pipefail
+          bunx --no-install eas account:usage "$EXPO_OWNER" --non-interactive --json |
+            jq -e '{plan: .account.plan, android: .builds.android.plan, total: .builds.plan} |
+              ., ((.plan | ascii_downcase) == "free" and .android.used < .android.limit and .total.used < .total.limit)'
+
   plan:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       platforms: ${{ steps.inputs.outputs.platforms }}
