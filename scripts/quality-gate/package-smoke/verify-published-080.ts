@@ -101,8 +101,8 @@ const child = spawn(image, ['--password-store=basic', '--remote-debugging-port=0
 })
 const state = join(root, 'desktop-server-state.json')
 const initial = await waitFor('0.7.7 visible window and health', () => checkReady(oldLog, state))
-const chromiumDir = join(env.XDG_CONFIG_HOME!, PRODUCT_IDENTITY.storageName)
-const port = Number(readFileSync(join(chromiumDir, 'DevToolsActivePort'), 'utf8').split('\n')[0])
+// The installed 0.7.7 selects the single populated profile before window creation.
+const port = Number(readFileSync(join(root, 'DevToolsActivePort'), 'utf8').split('\n')[0])
 assert(Number.isInteger(port) && port > 0 && port <= 65535)
 const socket = await waitFor('local app renderer', async () => {
   const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
