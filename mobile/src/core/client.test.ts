@@ -28,6 +28,31 @@ const response = (
 })
 
 describe('host-scoped API transport', () => {
+  test('local sessions check the authenticated instance on every verification', async () => {
+    const host: Host = { ...lan, id: 'local-abc', url: 'http://127.0.0.1:43210' }
+    let status: unknown = { status: 'ok', instanceId: 'abc' }
+    const fetch: FetchAdapter = async (url, init) => {
+      expect(url).toBe(host.url + '/api/status')
+      expect(init.method).toBe('GET')
+      expect(init.headers.Authorization).toBe('Bearer fixture')
+      return response(status)
+    }
+    const client = new ApiClient(host, 'fixture', { fetch, localInstanceId: 'abc' })
+    expect(await client.verify()).toEqual({ ok: true })
+    for (status of [{ status: 'ok' }, { status: 'ok', instanceId: 'other' }, { status: 'error', instanceId: 'abc' }]) {
+      await expect(client.verify()).rejects.toMatchObject({ code: 'LOCAL_INSTANCE_MISMATCH' })
+    }
+  })
+
+  test('local credentials require a native loopback target and a known identity', () => {
+    const local = { ...lan, id: 'local-abc', url: 'http://127.0.0.1:43210' }
+    for (const host of [lan, remote, { ...local, page: true as const }, { ...local, url: 'http://127.0.0.1.example.org:8080' }]) {
+      expect(() => new ApiClient(host, 'fixture', { localInstanceId: 'abc' })).toThrow()
+    }
+    expect(() => new ApiClient(local, '', { localInstanceId: 'abc' })).toThrow()
+    expect(() => new ApiClient(local, 'fixture', { localInstanceId: '' })).toThrow()
+  })
+
   test('the H5 page sends same-origin cookies and no Authorization when it has no token', async () => {
     const calls: { url: string; init: Parameters<FetchAdapter>[1] }[] = []
     const fetch: FetchAdapter = async (url, init) => {

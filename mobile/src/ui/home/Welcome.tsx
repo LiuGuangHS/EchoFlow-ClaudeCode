@@ -7,14 +7,20 @@ import { Button, InlineError, useColors } from '../kit'
 import { Logo } from '../Logo'
 import { PRODUCT_NAME } from '../../config/productIdentity.generated'
 
-/** 第一次打开（还没有电脑）：品牌、一张示意图、三步说明和两个入口。 */
+/** 第一次打开（还没有电脑）：品牌、连接说明和可用入口。 */
 export function Welcome({
   error,
+  onPhone,
+  busy,
+  onDevices,
   onScan,
   onManual,
 }: {
   /** 读取本地存储失败等需要告诉用户的错误。 */
   error?: string
+  onPhone?(): void
+  busy?: boolean
+  onDevices?(): void
   onScan(): void
   onManual(): void
 }) {
@@ -47,10 +53,18 @@ export function Welcome({
         {PRODUCT_NAME}
       </Text>
       <Text style={{ marginTop: 8, fontSize: 16, lineHeight: 24, color: colors.ink2 }}>
-        电脑上的任务在跑，你在手机上看着、拍板。
+        {onPhone ? '在手机上直接创建项目、对话和处理文件，或连接电脑继续工作。' : '电脑上的任务在跑，你在手机上看着、拍板。'}
       </Text>
 
-      <SettingsSketch />
+      {onPhone ? (
+        <View style={{ marginTop: 28, gap: 10 }}>
+          <Button title="在本机使用" size="lg" busy={busy} onPress={onPhone} />
+          <Text style={{ color: colors.ink3, fontSize: 14, lineHeight: 21 }}>
+            运行环境已内置。首次使用需配置模型服务，项目和会话保存在此手机。
+          </Text>
+          {onDevices ? <Button title="切换设备" variant="secondary" onPress={onDevices} disabled={busy} /> : null}
+        </View>
+      ) : <SettingsSketch />}
 
       <View
         style={{ marginTop: 14, backgroundColor: colors.card, borderRadius: 16, overflow: 'hidden' }}
@@ -96,8 +110,8 @@ export function Welcome({
       </View>
 
       <View style={{ flex: 1, minHeight: 24 }} />
-      <Button title="扫码连接" icon="scan" size="lg" onPress={onScan} />
-      <Button title="手动输入地址" variant="plain" onPress={onManual} style={{ marginTop: 8 }} />
+      <Button title="扫码连接" icon="scan" size="lg" variant={onPhone ? 'secondary' : 'primary'} disabled={busy} onPress={onScan} />
+      <Button title="手动输入地址" variant="plain" disabled={busy} onPress={onManual} style={{ marginTop: 8 }} />
     </ScrollView>
   )
 }

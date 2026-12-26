@@ -7,7 +7,7 @@ import { useApp, useConnection } from '../state/AppContext'
 import { useDashboard } from '../state/DashboardContext'
 import { isH5, reconnectH5 } from '../state/h5'
 import { groupDashboard, type DashboardRow } from '../core/dashboard'
-import { EmptyState, Icon, InlineError, Loading, ScreenView, useColors } from '../ui/kit'
+import { Button, Group, ListRow, EmptyState, Icon, InlineError, Loading, ScreenView, useColors } from '../ui/kit'
 import { Logo } from '../ui/Logo'
 import { canStartTask, hostLink, projectsOf } from '../ui/home/homeModel'
 import {
@@ -23,6 +23,7 @@ import {
 import { HomeSearch } from '../ui/home/HomeSearch'
 import { ComputerCard } from '../ui/home/ComputerCard'
 import { useHostCardInfo } from '../ui/home/useHostCardInfo'
+import { phoneId } from '../core/localRuntime'
 import { Welcome } from '../ui/home/Welcome'
 import {
   FilterPills,
@@ -46,9 +47,10 @@ const offlineRecent = 5
 export default function Home() {
   const colors = useColors()
   const insets = useSafeAreaInsets()
-  const { ready, error: storageError } = useApp()
+  const { ready, registry, error: storageError, startPhone, phoneBusy, phoneError, phoneConfigured } = useApp()
   const { host, client, error: credentialError, credentialIssue } = useConnection()
   const { snapshot: latest, loading, fresh, error, failure, refresh } = useDashboard()
+  const local = host?.id === phoneId
   const snapshot = latest?.hostId === host?.id ? latest : null
   const [searching, setSearching] = useState(false)
   // 状态筛选、项目展开都只在内存里，并且跟着电脑走：换电脑后回到默认。
@@ -84,7 +86,7 @@ export default function Home() {
   const groups = useMemo(() => projectGroups(rows, expanded, new Set(recent)), [rows, expanded, recent])
   const loose = useMemo(() => looseRows(rows, new Set(recent)), [rows, recent])
   const git = useHomeGit(
-    link === 'online' && !searching && snapshot && snapshot.hostId === client?.host.id ? client : null,
+    !local && link === 'online' && !searching && snapshot && snapshot.hostId === client?.host.id ? client : null,
     [...recent, ...groups.flatMap(group => group.expanded ? group.rows.slice(0, shown[group.key] ?? projectPage) : [])]
   )
   const background = useBackgroundCounts(
@@ -108,12 +110,14 @@ export default function Home() {
       params: { id: row.session.id, host: host.id, ...params },
     })
   // dir 是新任务页已有的参数：带上就把工作目录预选为这个项目。
-  const newTask = (dir?: string) =>
-    host &&
+  const newTask = (dir?: string) => {
+    if (!host) return
+    if (local && !phoneConfigured) return router.push('/providers')
     router.push({
       pathname: '/new',
       params: { host: host.id, ...(dir ? { dir } : {}) },
     })
+  }
   const disconnected = link === 'offline' || link === 'unauthorized'
   const canStart = canStartTask(link)
 
@@ -135,7 +139,10 @@ export default function Home() {
     return (
       <ScreenView>
         <Welcome
-          error={storageError}
+          error={storageError || phoneError}
+          onPhone={isH5 || storageError ? undefined : startPhone}
+          busy={phoneBusy}
+          onDevices={registry.hosts.length ? () => router.push('/hosts') : undefined}
           onScan={() => router.push('/connect')}
           onManual={() => router.push({ pathname: '/connect', params: { mode: 'manual' } })}
         />
@@ -191,7 +198,17 @@ export default function Home() {
         >
           {host ? (
             <View style={{ marginBottom: 14 }}>
-              <ComputerCard
+              {local ? (
+                <Group>
+                  <ListRow
+                    title="此手机"
+                    subtitle={disconnected ? '本机服务已断开' : phoneConfigured ? cardInfo?.model || '本机项目与会话' : '配置模型服务'}
+                    onPress={() => router.push('/providers')}
+                    trailing={<Icon name="chevron-right" size={18} color={colors.ink3} />}
+                  />
+                  <ListRow title="切换设备" onPress={() => router.push('/hosts')} />
+                </Group>
+              ) : <ComputerCard
                 name={host.name}
                 host={host}
                 link={link}
@@ -204,7 +221,7 @@ export default function Home() {
                 onSwitch={isH5 ? undefined : () => router.push('/hosts')}
                 onReconnect={() => void refresh()}
                 onRepair={() => (isH5 ? reconnectH5(host.auth === 'remote') : router.push('/connect'))}
-              />
+              />}
             </View>
           ) : null}
           {!ready || !host ? (
@@ -212,10 +229,14 @@ export default function Home() {
           ) : (
             <>
               <InlineError
-                text={storageError || credentialError || (link === 'failed' ? error : '')}
+                text={storageError || phoneError || credentialError || (link === 'failed' ? error : '')}
                 style={{ marginBottom: 12 }}
               />
-              {disconnected ? (
+              {local && (disconnected || phoneError) ? (
+                <Button title="重新连接本机" onPress={startPhone} busy={phoneBusy} />
+              ) : local && !phoneConfigured ? (
+                <Button title="配置模型并开始" onPress={() => router.push('/providers')} />
+              ) : disconnected ? (
                 <>
                   {all.length ? (
                     <View style={{ opacity: 0.72 }}>
@@ -236,7 +257,7 @@ export default function Home() {
                 <EmptyState
                   icon="compose"
                   title="还没有任务"
-                  detail="把下一件事交给电脑，在这里看它的进展。"
+                  detail={local ? '新建任务，直接在手机上开始对话或处理文件。' : '把下一件事交给电脑，在这里看它的进展。'}
                 />
               ) : (
                 <>
@@ -322,7 +343,7 @@ export default function Home() {
             </>
           )}
         </ScrollView>
-        {host ? (
+        {host && (!local || phoneConfigured) ? (
           <FloatingComposer disabled={!canStart} onPress={() => newTask()} />
         ) : null}
         {git.sheet ? <GitSheet {...git.sheet} /> : null}

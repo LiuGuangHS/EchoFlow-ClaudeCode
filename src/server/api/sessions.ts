@@ -36,6 +36,8 @@ import { emitSessionTurnEvent } from '../services/sessionTurnEvents.js'
  */
 
 import * as path from 'node:path'
+import { lstat, mkdir } from 'node:fs/promises'
+import { mobileInstanceId } from '../../utils/desktopBundledCli.js'
 import * as os from 'node:os'
 import { handleSideQuestionRoute } from './sideQuestions.js'
 import { handlePromptHistory } from './promptHistory.js'
@@ -1256,6 +1258,21 @@ async function createSession(req: Request): Promise<Response> {
 
   if (body.agentProfile !== undefined && body.agentProfile !== 'standard' && body.agentProfile !== 'lean') throw ApiError.badRequest('agentProfile must be standard or lean')
   if (body.agentProfile === 'lean' && body.permissionMode === 'plan') throw ApiError.badRequest('Plan mode is unavailable in lean sessions. Choose another permission mode.')
+  if (mobileInstanceId()) {
+    const root = process.env.CLAUDE_APP_ROOT
+    if (!root || !path.isAbsolute(root)) throw ApiError.badRequest('Missing mobile project root')
+    const projects = path.join(root, 'project')
+    const dir = body.workDir ?? projects
+    const name = path.basename(dir)
+    if (body.repository || (dir !== projects && (
+      path.join(projects, name) !== dir || name.startsWith('.') || name.includes('\\') || name.length > 64
+    )) || await canonicalizeExistingFilesystemPath(projects) !== projects)
+      throw ApiError.badRequest('Invalid mobile project')
+    await mkdir(dir, { recursive: true, mode: 0o700 })
+    if (!(await lstat(dir)).isDirectory() || await canonicalizeExistingFilesystemPath(dir) !== dir)
+      throw ApiError.badRequest('Invalid mobile project directory')
+    body.workDir = dir
+  }
   const result = await sessionService.createSession(body.workDir, body.repository, body.permissionMode, body.agentProfile)
   recentProjectsCache = null
   return Response.json(result, { status: 201 })

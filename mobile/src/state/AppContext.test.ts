@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { test } from 'bun:test'
 
 /** Isolated process: native modules are mocked before AppContext can load them. */
-function runCase(body: string) {
+function runCase(body: string, platform: 'ios' | 'android' = 'ios') {
   const directory = mkdtempSync(join(import.meta.dir, '../../.tmp-mobile-credential-recovery-'))
   const script = `
     globalThis.__DEV__ = false
@@ -20,6 +20,8 @@ function runCase(body: string) {
       useContext: context => context.value,
       useState(initial) { const id = cursor++; if (!(id in slots)) slots[id] = typeof initial === 'function' ? initial() : initial; const owner = slots; return [slots[id], next => { owner[id] = typeof next === 'function' ? next(owner[id]) : next }] },
       useMemo(make, deps) { const id = cursor++; if (!slots[id] || !same(slots[id].deps, deps)) slots[id] = { deps, value: make() }; return slots[id].value },
+      useCallback(value, deps) { const id = cursor++; if (!slots[id] || !same(slots[id].deps, deps)) slots[id] = { deps, value }; return slots[id].value },
+      useRef(initial) { const id = cursor++; return slots[id] ??= { current: initial } },
       useEffect(effect, deps) {
         const id = cursor++, owner = slots
         if (!slots[id] || !same(slots[id].deps, deps)) {
@@ -46,7 +48,12 @@ function runCase(body: string) {
     const listeners = new Set()
     const AppState = { currentState: 'active', addEventListener: (_name, listener) => { listeners.add(listener); return { remove: () => listeners.delete(listener) } } }
     const emit = state => { AppState.currentState = state; [...listeners].forEach(listener => listener(state)) }
-    mock.module('react-native', () => ({ Platform: { OS: 'ios' }, AppState }))
+    mock.module('react-native', () => ({ Platform: { OS: ${JSON.stringify(platform)} }, AppState }))
+    let launches = 0
+    const receipt = { instanceId: 'local-id', port: 40111, credential: 'private-launch', workDir: '/project' }
+    mock.module(${JSON.stringify(import.meta.resolve('../../modules/echoflow-local-runtime'))}, () => ({
+      localRuntime: { available: true, async start() { launches++; return receipt }, async stop() {} }
+    }))
     mock.module('expo-notifications', () => ({}))
     mock.module('expo-network', () => ({
       addNetworkStateListener: () => ({ remove() {} }),
@@ -76,7 +83,10 @@ function runCase(body: string) {
     mock.module(${JSON.stringify(import.meta.resolve('./backgroundDuty'))}, () => ({ BackgroundDuty: class { setAppActive() {} retain() {} } }))
     mock.module(${JSON.stringify(import.meta.resolve('./devicePushToken'))}, () => ({ getDevicePushToken() {}, getExpoPushToken() {} }))
     mock.module(${JSON.stringify(import.meta.resolve('./h5'))}, () => ({ isH5: false, h5Location: () => null }))
-    mock.module(${JSON.stringify(import.meta.resolve('./api'))}, () => ({ createApiClient: (host, credential) => ({ host, credential }) }))
+    mock.module(${JSON.stringify(import.meta.resolve('./api'))}, () => ({ createApiClient: (host, credential, instanceId) => ({
+      host, credential, instanceId, async verify() { assert.equal(instanceId, receipt.instanceId) },
+      async get() { return { providers: [], activeId: null } },
+    }) }))
     const module = await import(${JSON.stringify(import.meta.resolve('./AppContext'))})
     const flushEffects = async () => { const pending = effects; effects = []; pending.forEach(effect => effect()); await flush() }
     let context
@@ -256,4 +266,27 @@ test('a failed reread cannot reuse a previous credential for the same host', () 
     assert.equal(connection.credential, undefined)
     assert.equal(connection.credentialIssue, 'unavailable')
   `)
+})
+
+test('Android selects a verified phone without persisting a port or bearer and switches back to a paired computer', () => {
+  runCase(`
+    await Promise.all([context.value.startPhone(), context.value.startPhone()])
+    await renderProvider()
+    assert.equal(launches, 1)
+    selected = context.value.registry.selectedId
+    assert.equal(selected, '@phone')
+    assert.equal((await render()).client.credential, 'private-launch')
+    assert.equal(connection.client.instanceId, 'local-id')
+    assert.equal(context.value.phoneConfigured, false)
+    assert.deepEqual(writes.splice(0), [['metadata-set', 'agentmates.phone.selected']])
+    assert.equal(metadata.get('agentmates.phone.selected'), '1')
+    assert.equal(metadata.get('agentmates.hosts'), originalMetadata)
+    await context.value.select(hostA.id)
+    await renderProvider()
+    assert.equal(context.value.registry.selectedId, hostA.id)
+    assert.equal(metadata.has('agentmates.phone.selected'), false)
+    selected = hostA.id
+    assert.equal((await render()).client.credential, 'native_fake-a')
+    assert.deepEqual(writes.splice(0), [['metadata-set', 'agentmates.hosts'], ['metadata-remove', 'agentmates.phone.selected']])
+  `, 'android')
 })

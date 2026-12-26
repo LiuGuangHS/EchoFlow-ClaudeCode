@@ -59,6 +59,8 @@ export type FetchAdapter = (
  */
 export type FetchCredentials = 'omit' | 'same-origin'
 export type ApiClientOptions = {
+  /** Ephemeral identity supplied by the native launcher, never from a pairing URL. */
+  localInstanceId?: string
   fetch?: FetchAdapter
   /** Browser events need a streaming response. The direct tunnel buffers complete bodies. */
   streamFetch?: FetchAdapter
@@ -87,6 +89,7 @@ export class ApiClient {
   #timeoutMs: number
   #bodyTimeoutMs: number
   #credentials: FetchCredentials
+  #localInstanceId?: string
   constructor(host: Host, credential: string, options: ApiClientOptions = {}) {
     this.host = Object.freeze({
       ...host,
@@ -98,6 +101,13 @@ export class ApiClient {
     this.#timeoutMs = options.timeoutMs ?? 15000
     this.#bodyTimeoutMs = options.bodyTimeoutMs ?? BODY_TIMEOUT_MS
     this.#credentials = options.credentials ?? 'omit'
+    if (options.localInstanceId !== undefined) {
+      if (!options.localInstanceId.trim() || !credential || host.page ||
+          host.auth !== 'lan' || this.#credentials !== 'omit' ||
+          !/^http:\/\/127\.0\.0\.1:[1-9]\d*$/.test(this.host.url))
+        throw new ApiError('本机运行地址或凭据无效', 0, 'INVALID_LOCAL_RUNTIME')
+      this.#localInstanceId = options.localInstanceId
+    }
     connectionHeaders(this.host, credential)
     Object.freeze(this)
   }
@@ -276,6 +286,12 @@ export class ApiClient {
   async verify(
     options?: RequestControlOptions
   ): Promise<{ ok: true }> {
+    if (this.#localInstanceId) {
+      const result = await this.get<{ status: string; instanceId: string }>('/api/status', options)
+      if (result?.status !== 'ok' || result.instanceId !== this.#localInstanceId)
+        throw new ApiError('本机服务已更换，请重新启动测试', 0, 'LOCAL_INSTANCE_MISMATCH')
+      return { ok: true }
+    }
     // An H5 page opened on the computer itself is trusted by its loopback
     // address and has no token to verify; any authenticated read proves it.
     if (this.host.auth === 'lan' && !this.#credential)

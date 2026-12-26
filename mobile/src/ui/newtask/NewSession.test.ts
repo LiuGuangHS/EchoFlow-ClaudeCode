@@ -5,7 +5,7 @@ const setup = `
   const { ApiError } = require('./src/core/client')
   const { peekPendingTask } = require('./src/core/pendingTask')
   const reads = [], creates = [], drafts = new Map()
-  const host = { name: 'Fixture', auth: 'remote', id: 'h' }
+  const host = { name: 'Fixture', auth: 'remote', id: route.host ?? 'h' }
   route.host = host.id
   route.dir = '/project'
   const connection = () => ({
@@ -13,7 +13,7 @@ const setup = `
       if (path.includes('repository-context')) return new Promise((resolve, reject) => {
         reads.push({ path, signal: options?.signal, resolve, reject })
       })
-      return Promise.resolve({ projects: [], models: [], model: { id: 'model' }, activeId: null, mode: 'default' })
+      return Promise.resolve({ projects: [], models: [], model: { id: 'model' }, activeId: host.id === '@phone' ? 'mine' : null, mode: 'default' })
     },
     createSession(input) {
       return new Promise((resolve, reject) => creates.push({ input, resolve, reject }))
@@ -21,7 +21,7 @@ const setup = `
   })
   let client = connection()
   mock.module('./src/state/AppContext', () => ({
-    useConnection: () => ({ host, client }), useApp: () => ({ registry: {}, drafts }),
+    useConnection: () => ({ host, client }), useApp: () => ({ registry: {}, drafts, phoneProject: host.id === '@phone' ? '/private/project' : undefined }),
   }))
   mock.module('./src/core/useComputerUse', () => ({ useComputerUse: () => ({}) }))
   stub('./src/ui/ChatComposer', 'ChatComposer')
@@ -112,6 +112,26 @@ test('new task invalidates preflight and late create receipts when the paired tr
     assert.equal(peekPendingTask('h', 'late'), undefined)
     assert.equal(box().draft, 'start')
     assert.match(view('InlineError').text, /确认|核对/)
+    page.dispose()
+  `)
+})
+
+test('a local user draft opens normal chat with the configured model and a persistent named project', () => {
+  phoneScreen("route.host = '@phone'\n" + setup + `
+    view('FieldRow').onChangeText('旅行计划')
+    box().onDraft('帮我规划三天的行程')
+    assert.equal(box().disabled, false)
+    box().onSend()
+    assert.equal(reads.length, 0)
+    assert.equal(creates.length, 1)
+    assert.equal(creates[0].input.workDir, '/private/project/旅行计划')
+    creates[0].resolve({ sessionId: 'mine' })
+    await tick()
+    assert.deepEqual(navigation, [{ pathname: '/chat/[id]', params: { id: 'mine', host: '@phone' } }])
+    const task = peekPendingTask('@phone', 'mine')
+    assert.equal(task.content, '帮我规划三天的行程')
+    assert.equal(task.runtime.providerId, 'mine')
+    assert.equal(task.runtime.modelId, 'model')
     page.dispose()
   `)
 })

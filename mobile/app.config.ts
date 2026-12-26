@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import type { ConfigContext, ExpoConfig } from 'expo/config'
 import { readLegacyProductEnv } from '../src/shared/brandCompatibility.ts'
 
@@ -83,5 +83,47 @@ export function withH5Build(
   }
 }
 
+export function withLocalRuntime(
+  config: Partial<ExpoConfig>,
+  environment: { ECHOFLOW_MOBILE_RUNTIME_DIR?: string; EAS_BUILD?: string } = {
+    ECHOFLOW_MOBILE_RUNTIME_DIR: process.env.ECHOFLOW_MOBILE_RUNTIME_DIR,
+    EAS_BUILD: process.env.EAS_BUILD,
+  }
+): Partial<ExpoConfig> {
+  const dir = environment.ECHOFLOW_MOBILE_RUNTIME_DIR
+  const plugins = [...(config.plugins ?? [])]
+  const plugin = './plugins/withLocalRuntime'
+  if (!plugins.includes(plugin)) plugins.push(plugin)
+  if (!dir) return { ...config, plugins }
+  if (!isAbsolute(dir) || environment.EAS_BUILD || !config.android?.package)
+    throw new Error('请在 GitHub Actions 的 Android 构建中使用核心目录的绝对路径，并关闭 EAS 构建')
+  if (config.android.package.endsWith('.standalone')) return { ...config, plugins }
+
+  const index = plugins.findIndex((p) => Array.isArray(p) && p[0] === 'expo-build-properties')
+  const properties = plugins[index]
+  if (!Array.isArray(properties)) throw new Error('缺少 expo-build-properties 配置')
+  const options = properties[1]
+  const packaging = options.android.packagingOptions
+  plugins[index] = ['expo-build-properties', {
+    ...options,
+    android: {
+      ...options.android,
+      buildArchs: ['arm64-v8a'],
+      useLegacyPackaging: true,
+      packagingOptions: {
+        ...packaging,
+        doNotStrip: [...(packaging?.doNotStrip ?? []), '**/libagentmates-sidecar.so'],
+      },
+    },
+  }]
+  return {
+    ...config,
+    name: `${config.name} 本机版`,
+    scheme: 'agentmates-standalone',
+    android: { ...config.android, package: config.android.package + '.standalone' },
+    plugins,
+  }
+}
+
 export default ({ config }: ConfigContext) =>
-  withH5Build(withGoogleServicesFile(withEasProject(config)))
+  withH5Build(withGoogleServicesFile(withLocalRuntime(withEasProject(config))))

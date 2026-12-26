@@ -73,12 +73,13 @@ export async function handleStatusApi(
 
 // ─── Handlers ─────────────────────────────────────────────────────────────────
 
-function handleHealthCheck(): Response {
+export function handleHealthCheck(instanceId?: string): Response {
   return Response.json({
     status: 'ok',
     version: getVersion(),
     uptime: Date.now() - startedAt,
-  })
+    ...(instanceId && { instanceId }),
+  }, instanceId ? { headers: { 'Cache-Control': 'no-store' } } : undefined)
 }
 
 function handleDiagnostics(): Response {

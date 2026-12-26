@@ -1,3 +1,4 @@
+import { phoneId } from '../core/localRuntime'
 import { useCallback, useState } from 'react'
 import { Linking, Platform, ScrollView, View } from 'react-native'
 import { router, useFocusEffect } from 'expo-router'
@@ -351,9 +352,14 @@ export default function Settings() {
           </>
         )}
 
-        <SectionHeader title="电脑" />
+        <SectionHeader title={host?.id === phoneId ? "设备" : "电脑"} />
         <Group>
-          {host && (
+          {host?.id === phoneId ? (
+            <>
+              <ListRow title="本机模型服务" trailing={<Chev />} onPress={() => router.push('/providers')} />
+              <Separator />
+            </>
+          ) : host && (
             <>
               <ListRow
                 title={
@@ -394,8 +400,8 @@ export default function Settings() {
           )}
           {isH5 ? null : (
             <ListRow
-              title="你的电脑"
-              value={<Value text={computersValue(registry.hosts.length)} />}
+              title={host?.id === phoneId ? '切换设备' : '你的电脑'}
+              value={<Value text={computersValue(registry.hosts.filter(item => item.id !== phoneId).length)} />}
               trailing={<Chev />}
               onPress={() => router.push('/hosts')}
             />

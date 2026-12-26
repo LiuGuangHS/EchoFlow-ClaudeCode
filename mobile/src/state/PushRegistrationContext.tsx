@@ -1,3 +1,4 @@
+import { phoneId } from '../core/localRuntime'
 import {
   createContext,
   useCallback,
@@ -194,7 +195,7 @@ export function PushRegistrationProvider({ children }: PropsWithChildren) {
   return (
     <Context.Provider value={statuses}>
       <RetryContext.Provider value={retries}>
-        {registry.hosts.map((host) => (
+        {registry.hosts.filter(host => host.id !== phoneId).map((host) => (
           <RegisterHost key={host.id} id={host.id} onChange={onChange} retries={retries} />
         ))}
         {children}

@@ -1,3 +1,4 @@
+import { phoneId } from './localRuntime'
 import {
   MODEL_REASONING_EFFORTS,
   getModelReasoningCapabilityOverride,
@@ -79,7 +80,7 @@ export async function loadRuntimeDirectory(
       signal,
     }),
     Promise.all(
-      OFFICIAL_RUNTIME_SOURCES.map(async (source) => {
+      (client.host?.id === phoneId ? [] : OFFICIAL_RUNTIME_SOURCES).map(async (source) => {
         let auth: RuntimeSource['auth']
         try {
           const status = await client.get<{ hasAuth: boolean }>(
