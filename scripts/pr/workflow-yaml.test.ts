@@ -16,10 +16,15 @@ describe('workflow YAML', () => {
     expect(workflow.permissions).toEqual({ contents: 'read' })
     expect(source).not.toMatch(/secrets\.|EXPO_TOKEN|eas-cli|gh release/)
     const steps: { uses?: string; run?: string; with?: Record<string, unknown> }[] = workflow.jobs.android.steps
+    const sdk = steps.find(step => step.run?.includes('sdkmanager'))?.run
+    // Google publishes API 37 with a minor version in the SDK package ID.
+    expect(sdk).toContain("'platforms;android-37.0'")
     const upload = steps.findIndex(step => step.uses?.startsWith('actions/upload-artifact@'))
+    const prebuild = steps.findIndex(step => step.run?.includes('expo prebuild'))
     const build = steps.findIndex(step => step.run?.includes(':app:assembleRelease'))
     const verify = steps.findIndex(step => step.run?.includes('apksigner'))
-    expect(build).toBeGreaterThan(steps.findIndex(step => step.run?.includes('expo prebuild')))
+    expect(prebuild).toBeGreaterThanOrEqual(0)
+    expect(build).toBeGreaterThan(prebuild)
     expect(verify).toBeGreaterThan(build)
     expect(upload).toBeGreaterThan(verify)
     expect(steps[upload].with).toMatchObject({ path: 'artifacts/mobile-dev', 'if-no-files-found': 'error' })
