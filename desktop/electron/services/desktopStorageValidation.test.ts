@@ -72,6 +72,53 @@ describe('production desktop storage validators', () => {
     try { expect(reader.prepare('SELECT value FROM saved').get()).toEqual({ value: 'retained' }) } finally { reader.close() }
   })
 
+  it.each(['wal', 'wal and shm', 'orphan', 'unknown', 'invalid database', 'directory'])('checks a 0.7.7 login DIPS database with %s', async variant => {
+    const home = await fixture()
+    const source = path.join(home, 'source')
+    const binding = resolveStorageBinding({ env: {}, roots: [path.join(home, 'target')] })
+    const relative = path.join('Partitions', 'echoflow-dedicated-login', 'DIPS')
+    const database = path.join(source, relative)
+    await fs.mkdir(path.dirname(database), { recursive: true })
+    await fs.writeFile(path.join(source, 'app.json'), JSON.stringify(buildEchoFlowOwnershipMarker()))
+    const writer = new DatabaseSync(path.join(home, 'live'))
+    const suffixes = variant === 'wal and shm' ? ['', '-wal', '-shm'] : ['', '-wal']
+    try {
+      writer.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE bounces(site TEXT); INSERT INTO bounces VALUES ('fixture')")
+      for (const suffix of suffixes) await fs.copyFile(path.join(home, 'live') + suffix, database + suffix)
+    } finally { writer.close() }
+    expect((await fs.stat(database + '-wal')).size).toBeGreaterThan(0)
+    const hooks = { ...createDesktopStorageHooks(binding), platform: 'linux' as const, assertQuiescent: async () => {} }
+    const migration = await executeStorageMigration({ binding, sources: [{ directory: source, markerRoot: source }], hooks })
+    expect(migration.state, migration.issues.join('\n')).toBe('validation-required')
+    const published = path.join(binding.root, relative)
+    if (variant === 'orphan') await fs.unlink(published)
+    if (variant === 'unknown') await fs.writeFile(published + '-other', 'unrecognized')
+    if (variant === 'invalid database') await fs.writeFile(published, 'invalid')
+    if (variant === 'directory') await fs.mkdir(published + '-shm')
+    const childEntry = path.join(home, 'reader.cjs')
+    // Only the empty renderer and login responses are simulated. SQLite and migration use real files.
+    await fs.writeFile(childEntry, `
+      const { login } = JSON.parse(require('node:fs').readFileSync('request.json', 'utf8'))
+      const result = { localStorage: {}, indexedDB: [] }
+      if (login) result.login = {
+        cookieCount: 0, localCount: 0, indexedCount: 0, cookieDigest: 'empty', storageDigest: 'empty',
+        cookieExpiryDigest: require('node:crypto').createHmac('sha256', Buffer.from(login.proofKey, 'hex')).update('[]').digest('hex')
+      }
+      require('node:fs').writeFileSync('result.json', JSON.stringify(result))
+    `)
+    const validation = validateRestrictedDesktopStorage(binding, { executable: process.execPath, childEntry })
+    if (variant !== 'wal' && variant !== 'wal and shm') {
+      await expect(validation).rejects.toThrow(/login partition|DIPS|Invalid Chromium SQLite/)
+      return
+    }
+    await validation
+    for (const suffix of suffixes) expect(await digest(published + suffix)).toBe(await digest(database + suffix))
+    await validateDesktopSQLite(published, copy => {
+      const db = new DatabaseSync(copy, { readOnly: true })
+      try { expect(db.prepare('SELECT site FROM bounces').get()?.site).toBe('fixture') } finally { db.close() }
+    })
+  })
+
   it('rejects corrupt SQLite and removes its disposable snapshot', async () => {
     const directory = await fixture()
     const file = path.join(directory, 'broken.sqlite')

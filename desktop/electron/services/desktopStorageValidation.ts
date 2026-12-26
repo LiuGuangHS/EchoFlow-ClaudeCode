@@ -182,8 +182,20 @@ async function copyProfile(source: string, target: string, login?: EchoFlowLogin
   }
   for (const name of profileEntries) if (await exists(path.join(source, name))) await copy(path.join(source, name), path.join(profile, name))
   if (login) {
-    for (const name of await fs.readdir(source)) {
+    const entries = await fs.readdir(source)
+    // A cold 0.7.7 login partition can have an uncheckpointed Chromium DIPS
+    // database. Validate its SQLite family on the disposable profile only.
+    const hasDipsWal = entries.includes('DIPS-wal') || entries.includes('DIPS-shm')
+    if (hasDipsWal && !entries.includes('DIPS')) throw new Error('Incomplete login DIPS database')
+    for (const name of entries) {
       if (profileEntries.includes(name) || name === 'Network' || cookieFamily.test(name)) continue
+      if (hasDipsWal && /^DIPS(?:-wal|-shm|-journal)?$/.test(name)) {
+        const file = path.join(source, name)
+        const stat = await fs.lstat(file)
+        if (!stat.isFile() || (name === 'DIPS' && !stat.size)) throw new Error('Invalid login DIPS database')
+        await copy(file, path.join(profile, name))
+        continue
+      }
       if (await populated(path.join(source, name)) && !loginRuntimeEntries.has(name)) {
         throw new Error('Restricted validation has no lossless login partition persistence owner for this file')
       }
@@ -535,7 +547,7 @@ async function validateProfileFiles(profile: string, url: string): Promise<{ loc
       const header = Buffer.alloc(16)
       try { await handle.read(header, 0, 16, 0) } finally { await handle.close() }
       if (header.equals(Buffer.from('SQLite format 3\0'))) await validateDesktopSQLite(file)
-      else if (['Cookies', 'Login Data'].includes(name) && stat.size) throw new Error('Invalid Chromium SQLite database')
+      else if (['Cookies', 'Login Data', 'DIPS'].includes(name) && stat.size) throw new Error('Invalid Chromium SQLite database')
     }
   }
   await inspect(profile)
