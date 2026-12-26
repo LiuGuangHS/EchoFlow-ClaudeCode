@@ -212,7 +212,7 @@ describe('production desktop storage validators', () => {
     expect(await fs.readFile(path.join(shared, 'Partitions/foreign'), 'utf8')).toBe('foreign partition, never opened')
   })
 
-  it.each(['empty', 'saved origin', 'saved token', 'saved dictionary', 'extra preference', 'unknown file'])('validates a 0.7.7 browser partition with %s', async variant => {
+  it.each(['empty', 'dictionary download', 'other host', 'extra network data', 'saved origin', 'saved token', 'saved dictionary', 'extra preference', 'unknown file'])('validates a 0.7.7 browser partition with %s', async variant => {
     const home = await fixture()
     const source = path.join(home, 'source')
     const binding = resolveStorageBinding({ env: {}, roots: [path.join(home, 'target')] })
@@ -231,8 +231,21 @@ describe('production desktop storage validators', () => {
       spellcheck: { dictionaries: ['en-US'], dictionary: '' },
       ...(variant === 'extra preference' && { saved: true }),
     }))
+    const downloaded = ['dictionary download', 'other host', 'extra network data'].includes(variant)
+    const servers = [
+      { anonymization: [], server: 'https://redirector.gvt1.com', supports_spdy: true },
+      {
+        server: variant === 'other host' ? 'https://gvt1.com.example.org' : 'https://rr3---sn-vgqskndz.gvt1.com',
+        anonymization: [], network_stats: { srtt: 23262 },
+        alternative_service: [{ advertised_alpns: ['h3'], expiration: '13445320530146869', port: 443, protocol_str: 'quic' }],
+        ...(variant === 'extra network data' && { saved: true }),
+      },
+    ]
+    const properties = downloaded
+      ? { servers, supports_quic: { address: '192.0.2.1', used_quic: true }, version: 5 }
+      : { servers: [], version: 5 }
     await fs.writeFile(path.join(browser, 'Network Persistent State'), JSON.stringify({
-      net: { http_server_properties: { servers: [], version: 5 }, network_qualities: { fixture: '4G' } },
+      net: { http_server_properties: properties, network_qualities: { fixture: '4G' } },
     }))
     if (variant === 'unknown file') await fs.writeFile(path.join(browser, 'unrecognized'), 'unknown')
     await fs.mkdir(path.join(browser, 'Shared Dictionary', 'cache'), { recursive: true })
@@ -259,7 +272,7 @@ describe('production desktop storage validators', () => {
     const childEntry = path.join(home, 'reader.cjs')
     await fs.writeFile(childEntry, `require('node:fs').writeFileSync('result.json', '{"localStorage":{},"indexedDB":[]}')`)
     const validation = validateRestrictedDesktopStorage(binding, { executable: process.execPath, childEntry })
-    if (variant !== 'empty') {
+    if (variant !== 'empty' && variant !== 'dictionary download') {
       await expect(validation).rejects.toThrow(/browser partition/i)
       expect(await fs.readdir(local)).toContain('000003.log')
       return
