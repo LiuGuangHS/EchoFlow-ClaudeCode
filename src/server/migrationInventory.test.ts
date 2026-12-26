@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, writeFile, readdir, rm, symlink, readFile } from 'node:
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { assertMigrationQuiescent, countExternalMigrationProcesses, type MigrationInventoryTransport } from './migrationInventory.js'
+import { PRODUCT_IDENTITY } from '../utils/productIdentity.generated.js'
 import { createSandboxedTestEnvironment } from '../../scripts/pr/test-environment'
 
 const temporary: string[] = []
@@ -89,6 +90,78 @@ test('owned PIDs are exact exceptions, not an exception for their unregistered C
   await writeFile(join(child, 'status'), `State:\tS\nUid:\t${f.transport.uid}\nPPid:\t${process.pid}\n`)
   await expect(assertMigrationQuiescent([f.root], [process.pid], f.transport)).rejects.toThrow('application process 123')
   await assertMigrationQuiescent([f.root], [process.pid, 123], f.transport)
+})
+
+async function desktopFixture() {
+  const f = await fixture()
+  const app = join(f.home, PRODUCT_IDENTITY.packages.desktop.replace('/', ''))
+  await writeFile(app, 'desktop executable')
+  await symlink(app, join(f.proc, String(process.pid), 'exe'))
+  const uid = f.transport.uid!
+  async function child(pid: number, args: string, parent = process.pid) {
+    const dir = await f.entry(pid, app + args)
+    await writeFile(join(dir, 'status'), `State:\tS\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\nPPid:\t${parent}\n`)
+    await rm(join(dir, 'exe'))
+    await symlink(app, join(dir, 'exe'))
+    return dir
+  }
+  const check = () => assertMigrationQuiescent([f.root], [process.pid], f.transport, 'desktop-bootstrap')
+  return { ...f, app, child, check }
+}
+
+test('desktop bootstrap inspects both direct zygotes from the Linux x64 and arm64 probes', async () => {
+  const f = await desktopFixture()
+  for (const separator of ['\0', ' ']) {
+    for (const [pid, flags] of [[2776, ['--no-zygote-sandbox', '--no-sandbox']], [2777, ['--no-sandbox']]] as const) {
+      await f.child(pid, ['', '--type=zygote', ...flags].join(separator) + '\0\0')
+    }
+    await expect(assertMigrationQuiescent([f.root], [process.pid], f.transport)).rejects.toThrow('application process')
+    await f.check()
+    for (const pid of [2776, 2777]) await rm(join(f.proc, String(pid)), { recursive: true })
+  }
+})
+
+test('desktop bootstrap rejects ambiguous roles and unrelated or incomplete child identities', async () => {
+  const f = await desktopFixture()
+  const dir = await f.child(123, '\0--type=zygote\0')
+  await f.check()
+  for (const args of [
+    '\0--type=utility\0', '\0--type=zygote-helper\0', '\0--type=renderer\0--type=zygote\0',
+    '\0--type=zygote\0--type=zygote\0', ' --type=zygote --type=renderer\0', '\0--type=zygote\0server\0',
+    '\0--type=zygote\0--user-data-dir=' + f.root + '\0', '\0--type=zygote\0--no-sandbox-extra\0',
+  ]) {
+    await writeFile(join(dir, 'cmdline'), f.app + args)
+    await expect(f.check()).rejects.toThrow('application process 123')
+  }
+  await writeFile(join(dir, 'cmdline'), '/other/app\0--type=zygote\0')
+  await expect(f.check()).rejects.toThrow('application process 123')
+  await writeFile(join(dir, 'cmdline'), f.app + '\0--type=zygote\0')
+  const status = await readFile(join(dir, 'status'), 'utf8')
+  await writeFile(join(dir, 'status'), status.replace(/^Uid:.*$/m, 'Uid:\t99999\t99999\t99999\t99999'))
+  await expect(f.check()).rejects.toThrow('application process 123')
+  await writeFile(join(dir, 'status'), status.replace(/^PPid:.*$/m, 'PPid:\t456'))
+  await expect(f.check()).rejects.toThrow('application process 123')
+  await writeFile(join(dir, 'status'), status)
+  await rm(join(dir, 'exe'))
+  await expect(f.check()).rejects.toThrow('unreadable')
+  await symlink('/usr/bin/sleep', join(dir, 'exe'))
+  await expect(f.check()).rejects.toThrow('application process 123')
+})
+
+test('early zygotes still block on open, mapped, working-directory or unreadable storage evidence', async () => {
+  const f = await desktopFixture()
+  const dir = await f.child(123, ' --type=zygote --no-sandbox\0')
+  await symlink(join(f.root, 'index.sqlite (deleted)'), join(dir, 'fd', '1'))
+  await expect(f.check()).rejects.toThrow('holds selected storage')
+  await rm(join(dir, 'fd', '1'))
+  await writeFile(join(dir, 'maps'), '7f000-7f100 rw-s 00000000 00:01 10 ' + join(f.root, 'index.sqlite') + '\n')
+  await expect(f.check()).rejects.toThrow('holds selected storage')
+  await writeFile(join(dir, 'maps'), '')
+  await rm(join(dir, 'cwd'))
+  await symlink(f.root, join(dir, 'cwd'))
+  await expect(f.check()).rejects.toThrow('holds selected storage')
+  await rm(join(dir, 'maps'))
+  await expect(f.check()).rejects.toThrow('unreadable')
 })
 
 test('unknown/unreadable evidence blocks without leaking command lines or mutating files', async () => {

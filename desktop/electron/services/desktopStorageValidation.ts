@@ -10,13 +10,15 @@ import path from 'node:path'
 
 import { pathToFileURL } from 'node:url'
 
+import { isDeepStrictEqual } from 'node:util'
+
 import { assertUnlinkedDirectoryPath, migrationManifest, readStorageMigrationStatus, type StorageMigrationSource, type VerifiedMigrationFile } from '../../../src/services/storageMigration'
 
 import { DatabaseSync } from 'node:sqlite'
 
-import { validateStorageSQLite as validateDesktopSQLite } from '../../../src/services/storageMigrationValidation'
+import { createStorageMigrationHooks, validateStorageSQLite as validateDesktopSQLite } from '../../../src/services/storageMigrationValidation'
 
-export { createStorageMigrationHooks as createDesktopStorageHooks } from '../../../src/services/storageMigrationValidation'
+import { assertMigrationQuiescent } from '../../../src/server/migrationInventory'
 
 export { validateDesktopSQLite }
 
@@ -35,6 +37,15 @@ import { ECHOFLOW_LOGIN_PROFILES, type EchoFlowLoginEndpoint } from './echoFlowL
 import { resolveRendererEntry } from './rendererEntry'
 
 import { resolveWorkspaceBrowserPartition } from './workspaceBrowserGuest'
+
+/** The cold bootstrap worker shares the Electron host PID, before application writers start. */
+export function createDesktopStorageHooks(binding: StorageBinding) {
+  const hooks = createStorageMigrationHooks(binding)
+  if (process.platform === 'linux') {
+    hooks.assertQuiescent = roots => assertMigrationQuiescent(roots, [process.pid], undefined, 'desktop-bootstrap')
+  }
+  return hooks
+}
 
 export type NativeStorageSnapshot = {
   localStorage: Record<string, string>
@@ -225,6 +236,63 @@ function matchesBrowserManifest(actual: VerifiedMigrationFile[] | undefined, exp
   })
 }
 
+const browserRuntimeDatabases = new Map([
+  ['Trust Tokens', { version: '2', tables: ['trust_tokens_issuer_config', 'trust_tokens_toplevel_config', 'trust_tokens_issuer_toplevel_pair_config'] }],
+  [path.join('Shared Dictionary', 'db'), { version: '4', tables: ['dictionaries'] }],
+])
+
+// Chromium initializes these files even before the first browser navigation.
+// Only admit the empty layout after both trees have matched the complete receipt.
+async function emptyBrowserRuntimeFile(directory: string, relative: string, work: string): Promise<boolean> {
+  const file = path.join(directory, relative)
+  if (relative === 'Preferences' || relative === 'Network Persistent State') {
+    const data = await fs.readFile(file, 'utf8')
+    let value
+    try { value = JSON.parse(data) } catch { return false }
+    if (relative === 'Preferences') {
+      const dictionaries = value?.spellcheck?.dictionaries
+      return Array.isArray(dictionaries) && dictionaries.every(language => typeof language === 'string') &&
+        isDeepStrictEqual(value, { spellcheck: { dictionaries, dictionary: '' } })
+    }
+    const qualities = value?.net?.network_qualities
+    return !!qualities && typeof qualities === 'object' && !Array.isArray(qualities) &&
+      Object.values(qualities).every(quality => typeof quality === 'string') &&
+      isDeepStrictEqual(value, { net: { http_server_properties: { servers: [], version: 5 }, network_qualities: qualities } })
+  }
+  if (path.dirname(relative) === path.join('Local Storage', 'leveldb')) {
+    const name = path.basename(relative)
+    if (name === 'LOG' || name === 'LOG.old') return true
+    const size = (await fs.stat(file)).size
+    if (name === 'LOCK') return size === 0
+    const current = path.join(directory, 'Local Storage', 'leveldb', 'CURRENT')
+    if (!await exists(current)) return false
+    const manifest = (await fs.readFile(current, 'utf8')).trim()
+    if (!/^MANIFEST-\d+$/.test(manifest) || !await exists(path.join(path.dirname(current), manifest))) return false
+    return name === 'CURRENT' || name === manifest || isLocalStorageVersionLog(file, size)
+  }
+  if (relative.startsWith(path.join('Shared Dictionary', 'cache') + path.sep)) return true
+  const database = relative.replace(/-journal$/, '')
+  const schema = browserRuntimeDatabases.get(database)
+  if (!schema) return false
+  if (relative !== database) return (await fs.stat(file)).size === 0 && await exists(path.join(directory, database))
+  const copy = await fs.mkdtemp(path.join(work, 'browser-runtime-'))
+  const snapshot = path.join(copy, 'store')
+  await fs.copyFile(file, snapshot)
+  await validateDesktopSQLite(snapshot, checked => {
+    const db = new DatabaseSync(checked, { readOnly: true })
+    try {
+      const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()
+      const allowed = new Set(['meta', 'sqlite_sequence', ...schema.tables])
+      if (tables.some(row => !allowed.has(String(row.name))) ||
+          db.prepare("SELECT value FROM meta WHERE key = 'version'").get()?.value !== schema.version ||
+          schema.tables.some(table => db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get())) {
+        throw new Error('Browser partition contains unsupported or populated runtime storage')
+      }
+    } finally { db.close() }
+  })
+  return true
+}
+
 async function validateBrowserPartitions(root: string, journal: DesktopValidationJournal, work: string): Promise<void> {
   for (const name of browserPartitions) {
     const relative = path.join('Partitions', name)
@@ -262,6 +330,7 @@ async function validateBrowserPartitions(root: string, journal: DesktopValidatio
       const parent = path.dirname(item.relative)
       if (parent !== '.' && browserCaches.has(item.relative.split(path.sep)[0]!)) continue
       if ((parent !== '.' && parent !== 'Network') || !cookieFamily.test(path.basename(item.relative))) {
+        if (await emptyBrowserRuntimeFile(directory, item.relative, work)) continue
         throw new Error('Restricted validation has no lossless browser partition persistence owner for this file')
       }
       databases.add(path.join(parent, 'Cookies'))

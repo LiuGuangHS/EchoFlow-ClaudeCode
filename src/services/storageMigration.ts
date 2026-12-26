@@ -8,7 +8,8 @@ import { LOCAL_INDEX_SCHEMA_VERSION, migrateLocalIndexDatabase } from '../server
 
 import { constants, lstatSync, realpathSync } from 'node:fs'
 
-import { ensureEchoFlowConfigRoot, isEchoFlowOwnershipMarker, resolveStorageBinding, type StorageBinding } from '../utils/echoFlowConfigRoot'
+import { ensureEchoFlowConfigRoot, getDefaultEchoFlowConfigDir, isEchoFlowOwnershipMarker, resolveStorageBinding, type StorageBinding } from '../utils/echoFlowConfigRoot'
+import { PRODUCT_IDENTITY } from '../utils/productIdentity.generated'
 
 import { relocateManagedData } from '../utils/storageMigrationMetadata'
 
@@ -34,7 +35,7 @@ import fs from 'node:fs/promises'
 
 import path from 'node:path'
 
-import { LEGACY_INTERNAL_DIRNAMES } from '../shared/brandCompatibility'
+import { LEGACY_INTERNAL_DIRNAMES, LEGACY_SESSION_PARTITIONS } from '../shared/brandCompatibility'
 
 export type MigrationFile = {
   relative: string
@@ -265,7 +266,7 @@ export type StorageMigrationSource = {
   directory: string
   /** Existing, validated product marker, not a declaration of ownership. */
   markerRoot: string
-  /** Legacy product subtree proven by providers, or exact index schema plus a provider-owned sibling. */
+  /** Legacy subtree proven by providers, a provider-owned sibling and index, or the exact 0.7.7 layout. */
   ownership?: 'legacy-internal'
   /** For an internal-only source, e.g. R/AgentMates -> R/echoflow-code. */
   destination?: string
@@ -699,6 +700,24 @@ async function ownership(markerRoot: string): Promise<void> {
     throw error
   }
   if (!isEchoFlowOwnershipMarker(value, markerRoot)) throw new Error(`Unproven or future storage ownership: ${markerRoot}`)
+}
+
+// Linux 0.7.7 put the product marker in XDG_DATA_HOME and Chromium in
+// XDG_CONFIG_HOME. Only the paired defaults and all three product partitions
+// establish this split profile. An existing marker always takes precedence.
+async function verifyImportOwner(directory: string, target: StorageBinding) {
+  const profile = path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), '.config'), PRODUCT_IDENTITY.storageName)
+  if (process.platform !== 'linux' || directory !== profile || target.root !== getDefaultEchoFlowConfigDir()
+    || await present(path.join(directory, 'app.json'))) {
+    return ownership(directory)
+  }
+  await ownership(target.root)
+  const browser = LEGACY_SESSION_PARTITIONS.workspaceBrowser.replace(/^persist:/, '')
+  for (const partition of [browser, 'echoflow-site-login', 'echoflow-dedicated-login']) {
+    const location = path.join(directory, 'Partitions', partition)
+    if (!await present(location)) throw new Error(`Unproven Linux profile ownership: ${directory}`)
+    await assertUnlinkedDirectoryPath(location)
+  }
 }
 
 const handoffDirectory = path.join('echoflow-code', 'storage-handoffs')
@@ -1604,7 +1623,25 @@ async function recoverIndexInspection(binding: StorageBinding): Promise<void> {
   await syncDirectory(binding.root)
 }
 
-async function assertLegacyIndex(directory: string, binding: StorageBinding): Promise<void> {
+type PublishedIndex = {
+  name: 'index-v1.sqlite' | 'search-index-v1.sqlite'
+  identity: FileIdentity
+  checkpoint?: { wal: FileIdentity; shm: FileIdentity }
+}
+
+function publishedIndex(files: { relative: string; identity: FileIdentity }[], name: PublishedIndex['name']): PublishedIndex {
+  const base = path.join('db', name)
+  const identity = files.find(file => file.relative === base)?.identity
+  if (!identity) throw new Error('Unproven legacy product subtree: missing 0.7.7 database')
+  const wal = files.find(file => file.relative === base + '-wal')?.identity
+  const shm = files.find(file => file.relative === base + '-shm')?.identity
+  if (!wal && !shm) return { name, identity }
+  // macOS 0.7.7 leaves one shared-memory page and a truncated WAL on clean exit.
+  if (wal?.size !== 0 || shm?.size !== 32768) throw new Error('Unproven legacy product subtree: unexpected SQLite sidecars')
+  return { name, identity, checkpoint: { wal, shm } }
+}
+
+async function assertLegacyIndex(directory: string, binding: StorageBinding, published?: PublishedIndex): Promise<void> {
   // Preview never claims R. Its only writes are a process-owned, recoverable private
   // snapshot inside R; ordinary completion restores a previously absent target.
   const created: string[] = []
@@ -1626,13 +1663,22 @@ async function assertLegacyIndex(directory: string, binding: StorageBinding): Pr
       await syncDirectory(temporary)
       await syncDirectory(binding.root)
     })
-    const databasePath = path.join(directory, 'index-v1.sqlite')
+    const databasePath = path.join(directory, published?.name ?? 'index-v1.sqlite')
     const receipts: { file: string; identity: FileIdentity | null }[] = []
-    for (const suffix of ['', '-wal', '-journal']) {
+    const expected = published && new Map([
+      ['', published.identity], ['-wal', published.checkpoint?.wal], ['-shm', published.checkpoint?.shm],
+    ])
+    for (const suffix of sqliteSuffixes) {
+      if (!published && suffix === '-shm') continue
       const file = databasePath + suffix
       const identity = await present(file) ? await regularIdentity(file) : null
+      if (expected) {
+        const frozen = expected.get(suffix)
+        if (identity ? !frozen || !sameFile(identity, frozen) : frozen) throw new Error('Legacy database changed during ownership inspection')
+      }
       receipts.push({ file, identity })
-      if (identity) {
+      // SQLite rebuilds its own SHM for the private inspection copy.
+      if (identity && suffix !== '-shm') {
         const copy = path.join(temporary, 'index-v1.sqlite' + suffix)
         await fs.copyFile(file, copy, constants.COPYFILE_EXCL)
         if (await hashFile(copy) !== identity.digest) throw new Error('Legacy database changed during ownership inspection')
@@ -1643,19 +1689,35 @@ async function assertLegacyIndex(directory: string, binding: StorageBinding): Pr
     const reference = new DatabaseSync(':memory:')
     try {
       const version = database.prepare('PRAGMA user_version').get()?.user_version
-      if (typeof version !== 'number' || version < 1 || version > LOCAL_INDEX_SCHEMA_VERSION) throw new Error('Unproven legacy product database schema')
-      // Build the exact historical schema through its owner, stopping at the source version.
-      migrateLocalIndexDatabase({
-        prepare: (sql: string) => ({ get: () => reference.prepare(sql).get(), finalize() {} }),
-        exec: (sql: string) => {
-          if (Number(reference.prepare('PRAGMA user_version').get()?.user_version) < version) reference.exec(sql)
-        },
-        transaction: (operation: () => void) => operation,
-      } as unknown as Parameters<typeof migrateLocalIndexDatabase>[0])
       const schema = 'SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name'
-      const actual = new Map(database.prepare(schema).all().map(row => [row.name, row]))
-      if (reference.prepare(schema).all().some(row => JSON.stringify(actual.get(row.name)) !== JSON.stringify(row)) ||
-        database.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Unproven legacy product database schema')
+      const rows = database.prepare(schema).all()
+      if (published?.name === 'search-index-v1.sqlite') {
+        // Frozen 0.7.7 search schema, including FTS shadow tables and triggers.
+        // Hash only ordered DDL, never the user's indexed content.
+        const ddl = rows.map(row => [row.type, row.name, row.tbl_name, row.sql])
+        const digest = createHash('sha256').update(JSON.stringify(ddl)).digest('hex')
+        if (version !== 1 || digest !== '7da2102e7637ab8c83f7cd49cbfcd5a5872d4afa113c4f482318a82ace6f78d2') {
+          throw new Error('Unproven legacy product search database schema')
+        }
+      } else {
+        if (typeof version !== 'number' || version < 1 || version > LOCAL_INDEX_SCHEMA_VERSION || (published && version !== 8)) {
+          throw new Error('Unproven legacy product database schema')
+        }
+        // Build the exact historical schema through its owner, stopping at the source version.
+        migrateLocalIndexDatabase({
+          prepare: (sql: string) => ({ get: () => reference.prepare(sql).get(), finalize() {} }),
+          exec: (sql: string) => {
+            if (Number(reference.prepare('PRAGMA user_version').get()?.user_version) < version) reference.exec(sql)
+          },
+          transaction: (operation: () => void) => operation,
+        } as unknown as Parameters<typeof migrateLocalIndexDatabase>[0])
+        const actual = new Map(rows.map(row => [row.name, row]))
+        const expected = reference.prepare(schema).all()
+        if ((published && rows.length !== expected.length) || expected.some(row => JSON.stringify(actual.get(row.name)) !== JSON.stringify(row))) {
+          throw new Error('Unproven legacy product database schema')
+        }
+      }
+      if (database.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Unproven legacy product database schema')
     } finally { database.close(); reference.close() }
     for (const { file, identity } of receipts) {
       if (identity) await checkFile(file, identity)
@@ -1699,7 +1761,7 @@ async function armImportSource(source: StorageMigrationSource, target: StorageBi
   await withStorageLocation(target, async database => {
     await assertLocationBinding(target, database)
     if (target.location) assertSeparateLocation(target.location.file, root)
-    await ownership(root)
+    await verifyImportOwner(root, target)
     const pending = await pendingSourceHandoff(root)
     if (pending) {
       if (pending.target.canonical !== target.root) throw new Error('Storage handoff conflicts with migration target')
@@ -1797,6 +1859,7 @@ async function collectSource(source: StorageMigrationSource, binding: StorageBin
     const snapshot: SourceSnapshot = { ...source, directory: path.resolve(source.directory), markerRoot: path.resolve(source.markerRoot), identity: await migrationDirectoryIdentity(source.directory), directories: [] }
     return { snapshot, files }
   }
+  let published = false
   if (source.layout === 'legacy-controls' || source.layout === 'desktop-state') {
     // These fixed files carry their own narrow proof; no shared-parent adoption.
     await assertUnlinkedDirectoryPath(source.directory)
@@ -1805,12 +1868,18 @@ async function collectSource(source: StorageMigrationSource, binding: StorageBin
     if (await present(path.join(source.directory, 'providers.json'))) await assertLegacyProviders(source.directory)
     else {
       const sibling = sources.find(candidate => candidate.directory !== source.directory && candidate.markerRoot === source.markerRoot && legacyInternalScope(candidate))
-      if (!sibling) throw new Error('Unproven legacy product subtree: no provider-owned sibling')
-      assertSourceScope(sibling, binding)
-      await assertLegacyProviders(sibling.directory)
-      await assertLegacyIndex(source.directory, binding)
+      if (sibling) {
+        assertSourceScope(sibling, binding)
+        await assertLegacyProviders(sibling.directory)
+        await assertLegacyIndex(source.directory, binding)
+      } else {
+        if (source.directory !== path.join(homedir(), '.claude', LEGACY_INTERNAL_DIR) ||
+            await present(path.join(source.markerRoot, INTERNAL_DIR))) throw new Error('Unproven legacy product subtree: no provider-owned sibling')
+        published = true
+      }
     }
-  } else await ownership(source.markerRoot)
+  } else if (isCompleteSource(source)) await verifyImportOwner(source.directory, binding)
+  else await ownership(source.markerRoot)
   await assertUnlinkedDirectoryPath(source.directory)
   const snapshot: SourceSnapshot = { ...source, directory: path.resolve(source.directory), markerRoot: path.resolve(source.markerRoot), identity: await migrationDirectoryIdentity(source.directory), directories: [] }
   if (isCompleteSource(source)) {
@@ -1852,6 +1921,25 @@ async function collectSource(source: StorageMigrationSource, binding: StorageBin
       if (selectedLegacyFile(source, name)) files.push({ relative: name, identity: await regularIdentity(path.join(source.directory, name)) })
     }
   } else await walk(source.directory)
+  if (published) {
+    const index = publishedIndex(files, 'index-v1.sqlite')
+    const search = publishedIndex(files, 'search-index-v1.sqlite')
+    const devices = files.find(file => file.relative === 'public-access-devices.json')
+    const sidecars = (index.checkpoint ? 2 : 0) + (search.checkpoint ? 2 : 0)
+    if (snapshot.directories.length !== 2 || files.length !== (devices ? 4 : 3) + sidecars ||
+        !files.some(file => file.relative === path.join('diagnostics', 'electron-host.log'))) {
+      throw new Error('Unproven legacy product subtree: unexpected 0.7.7 layout')
+    }
+    if (devices) {
+      const file = path.join(source.directory, devices.relative)
+      const saved = JSON.parse(await fs.readFile(file, 'utf8'))
+      await checkFile(file, devices.identity)
+      if (saved?.version !== 1 || !Array.isArray(saved.devices)) throw new Error('Unsupported legacy remote device store')
+    }
+    const db = path.join(source.directory, 'db')
+    await assertLegacyIndex(db, binding, index)
+    await assertLegacyIndex(db, binding, search)
+  }
   if (source.controls) {
     for (const [name, expected] of Object.entries(source.controls)) {
       const actual = files.find(file => file.relative === name)?.identity
