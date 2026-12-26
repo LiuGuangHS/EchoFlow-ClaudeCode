@@ -91,7 +91,11 @@ async function waitFor<T>(label: string, probe: () => Promise<T>, ms = 180000) {
 const image = join(home, 'desktop.AppImage')
 copyFileSync(previous, image)
 chmodSync(image, 0o700)
-const child = spawn(image, ['--password-store=basic', '--remote-debugging-port=0'], {
+// Keep the signed-out fixture offline except for the production update chain.
+const hosts = ['localhost', '127.0.0.1', new URL(feed).hostname, 'github.com', '*.githubusercontent.com']
+const args = ['--password-store=basic', '--remote-debugging-port=0',
+  '--host-resolver-rules=MAP * ~NOTFOUND,' + hosts.map(host => 'EXCLUDE ' + host).join(',')]
+const child = spawn(image, args, {
   cwd: home, env, detached: true, stdio: 'ignore',
 })
 const state = join(root, 'desktop-server-state.json')
@@ -185,7 +189,7 @@ try {
   assert.equal(await sha256File(image), expected)
   const manual = join(home, 'reopen.jsonl')
   console.log('Reopening the installed AppImage with the isolated Linux package-smoke flags after natural process exit')
-  spawn(image, ['--no-sandbox', '--password-store=basic', '--remote-debugging-port=0'], {
+  spawn(image, ['--no-sandbox', ...args], {
     cwd: home, env: { ...env, ECHOFLOW_ELECTRON_WINDOW_SMOKE_LOG: manual }, detached: true, stdio: 'ignore',
   })
   updated = await startup(manual)
