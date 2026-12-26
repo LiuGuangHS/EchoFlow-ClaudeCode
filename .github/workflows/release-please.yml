@@ -20,13 +20,17 @@ on:
         description: 'Approved checksum receipt artifact ID to publish; leave blank to stage the draft'
         required: false
         type: string
+      windows_repair:
+        description: 'Stage or approve the v0.8.0 Windows repair for the original tag SHA'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 jobs:
   resolve-release:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && !inputs.windows_repair
     concurrency:
       group: desktop-release-mutation
       cancel-in-progress: false
@@ -92,6 +96,47 @@ jobs:
           fi
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "release_sha=${release_sha}" >> "$GITHUB_OUTPUT"
+
+  windows-repair:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.windows_repair
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: write
+    concurrency:
+      group: desktop-release-mutation
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - if: '!inputs.staged_artifact_id'
+        run: bun install --frozen-lockfile --ignore-scripts
+      - name: Verify the approved Windows build and preserve the original assets by ID
+        id: handoff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+          PREPARE_DRAFT: ${{ inputs.prepare_draft }}
+          STAGED_ARTIFACT_ID: ${{ inputs.staged_artifact_id }}
+        run: bun --no-env-file scripts/release-windows-repair.ts
+      - uses: actions/upload-artifact@v6
+        id: receipt
+        if: '!inputs.staged_artifact_id'
+        with:
+          name: windows-repair-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/windows-repair/
+          compression-level: 0
+          if-no-files-found: error
+      - if: '!inputs.staged_artifact_id'
+        run: echo "staged_artifact_id=${{ steps.receipt.outputs.artifact-id }}" >> "$GITHUB_STEP_SUMMARY"
 
   publish-release:
     needs: resolve-release
@@ -230,7 +275,7 @@ jobs:
 
   delivery-summary:
     needs: [promote-release, site-release-sync, release-mobile]
-    if: always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.staged_artifact_id != ''
+    if: always() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.staged_artifact_id != '' && !inputs.windows_repair
     runs-on: ubuntu-latest
     permissions: {}
     steps:

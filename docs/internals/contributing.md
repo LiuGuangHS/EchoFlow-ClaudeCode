@@ -354,7 +354,9 @@ bun run check:policy
 3. 下载草稿资产并用回执校验 SHA-256，按目标记录[发布前证据](#release-门禁)。证据齐全且获授权后，在 Actions 选择 `Release Please`，从 `main` 手动运行，填入回执对应的 `release_tag`、`release_sha`、`staged_artifact_id`。工作流校验成功暂存运行的来源、tag 指向、草稿 ID 和远端资产完整性，只放行这批资产，无需重建。站点同步和启用的移动发布在桌面公开后启动。
 4. 暂存失败、回执已过期或草稿资产需要重建时，获授权后从 `main` 手动运行 `Release Please`，提供原 `release_tag`、`release_sha` 并留空 `staged_artifact_id`。如暂存报告有多余资产，先核对并按授权清理草稿；新回执生成后重新校验证据。`bun run scripts/release.ts --tag <version>` 只会在本地创建 tag，不会发布正式版本。已发布版本禁止覆盖；独立 `Release Desktop` 手动草稿不生成正式回执。
 
-如果公开请求的响应丢失，用同一个回执重跑放行。工作流核对已公开版本的身份、说明和资产后继续交付。若桌面已公开且后续交付失败，只重跑失败的交付 job，或分别运行 `Deploy React Site`（默认跟随最新稳定版）和 `Release Mobile`（提供原 tag 与目标平台）。重跑移动交付前，先核对已有 APK 和交付记录。
+如果公开请求的响应丢失，用同一个回执重跑放行。工作流核对已公开版本的身份、说明和资产后继续交付。若桌面已公开且后续交付失败，只重跑失败的交付 job，或分别运行 `Deploy React Site`（指定原 tag）和 `Release Mobile`（提供原 tag 与目标平台）。重跑移动交付前，先核对已有 APK 和交付记录。仅允许免费构建时勾选 `free_only`，无法确认免费资格时流程会停止。
+
+v0.8.0 的 Windows 双目录升级修复单独授权。在同一 `main` 提交上运行两次 `Release Please`，填写原 tag 和原 tag SHA，勾选 `windows_repair`，关闭 `prepare_draft`。首次留空回执 ID，核对两种架构的原生升级记录、安装包、blockmap 和更新清单后，第二次填写原 `staged_artifact_id`。原件以原 ID 和 `.original` 后缀保留，最后切换 `latest.yml`。中断后用同一回执重试。
 
 ### 验证一条真实更新链路
 
