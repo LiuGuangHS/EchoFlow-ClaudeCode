@@ -26,7 +26,7 @@ function snapshot(localStorage: Record<string, string> = {}): NativeStorageSnaps
 async function digest(file: string) { return createHash('sha256').update(await fs.readFile(file)).digest('hex') }
 
 describe('production desktop storage validators', () => {
-  it.runIf(process.platform === 'linux')('only desktop bootstrap requests zygote inspection with the current host PID', async () => {
+  it.skipIf(process.platform !== 'linux')('only desktop bootstrap requests zygote inspection with the current host PID', async () => {
     const binding = resolveStorageBinding({ env: {}, roots: [await fixture()] })
     const check = vi.spyOn(inventory, 'assertMigrationQuiescent').mockRejectedValue(new Error('occupied'))
     try {
