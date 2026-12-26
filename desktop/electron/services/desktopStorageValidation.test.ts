@@ -212,6 +212,67 @@ describe('production desktop storage validators', () => {
     expect(await fs.readFile(path.join(shared, 'Partitions/foreign'), 'utf8')).toBe('foreign partition, never opened')
   })
 
+  it.each(['empty', 'saved origin', 'saved token', 'saved dictionary', 'extra preference', 'unknown file'])('validates a 0.7.7 browser partition with %s', async variant => {
+    const home = await fixture()
+    const source = path.join(home, 'source')
+    const binding = resolveStorageBinding({ env: {}, roots: [path.join(home, 'target')] })
+    const relative = path.join('Partitions', 'cc-haha-browser-app')
+    const browser = path.join(source, relative)
+    const local = path.join(browser, 'Local Storage', 'leveldb')
+    await fs.mkdir(local, { recursive: true })
+    await fs.writeFile(path.join(source, 'app.json'), JSON.stringify(buildEchoFlowOwnershipMarker()))
+    await fs.writeFile(path.join(local, 'CURRENT'), 'MANIFEST-000001\n')
+    await fs.writeFile(path.join(local, 'MANIFEST-000001'), Buffer.from('957cb9c5220001011a6c6576656c64622e4279746577697365436f6d70617261746f72020003020400', 'hex'))
+    await fs.writeFile(path.join(local, '000003.log'), Buffer.from('9a1bdc35170001010000000000000001000000010756455253494f4e0131', 'hex'))
+    await fs.writeFile(path.join(local, 'LOG'), 'database opened')
+    await fs.writeFile(path.join(local, 'LOCK'), '')
+    if (variant === 'saved origin') await fs.appendFile(path.join(local, '000003.log'), 'site-data')
+    await fs.writeFile(path.join(browser, 'Preferences'), JSON.stringify({
+      spellcheck: { dictionaries: ['en-US'], dictionary: '' },
+      ...(variant === 'extra preference' && { saved: true }),
+    }))
+    await fs.writeFile(path.join(browser, 'Network Persistent State'), JSON.stringify({
+      net: { http_server_properties: { servers: [], version: 5 }, network_qualities: { fixture: '4G' } },
+    }))
+    if (variant === 'unknown file') await fs.writeFile(path.join(browser, 'unrecognized'), 'unknown')
+    await fs.mkdir(path.join(browser, 'Shared Dictionary', 'cache'), { recursive: true })
+    await fs.writeFile(path.join(browser, 'Shared Dictionary', 'cache', 'index'), 'cache')
+    for (const [name, version, tables] of [
+      ['Trust Tokens', 2, ['trust_tokens_issuer_config', 'trust_tokens_toplevel_config', 'trust_tokens_issuer_toplevel_pair_config']],
+      ['Shared Dictionary/db', 4, ['dictionaries']],
+    ] as const) {
+      const file = path.join(browser, name)
+      const db = new DatabaseSync(file)
+      try {
+        db.exec("CREATE TABLE meta(key TEXT, value TEXT)")
+        db.prepare("INSERT INTO meta VALUES ('version', ?)").run(String(version))
+        for (const table of tables) db.exec(`CREATE TABLE ${table} (value TEXT)`)
+        if ((version === 2 && variant === 'saved token') || (version === 4 && variant === 'saved dictionary')) {
+          db.exec(`INSERT INTO ${tables[0]} VALUES ('saved')`)
+        }
+      } finally { db.close() }
+      await fs.writeFile(file + '-journal', '')
+    }
+    const hooks = { ...createDesktopStorageHooks(binding), assertQuiescent: async () => {} }
+    const result = await executeStorageMigration({ binding, sources: [{ directory: source, markerRoot: source }], hooks })
+    expect(result.state, result.issues.join('\n')).toBe('validation-required')
+    const childEntry = path.join(home, 'reader.cjs')
+    await fs.writeFile(childEntry, `require('node:fs').writeFileSync('result.json', '{"localStorage":{},"indexedDB":[]}')`)
+    const validation = validateRestrictedDesktopStorage(binding, { executable: process.execPath, childEntry })
+    if (variant !== 'empty') {
+      await expect(validation).rejects.toThrow(/browser partition/i)
+      expect(await fs.readdir(local)).toContain('000003.log')
+      return
+    }
+    await validation
+    for (const file of await fs.readdir(browser, { recursive: true })) {
+      if ((await fs.lstat(path.join(browser, file))).isFile()) {
+        expect(await digest(path.join(binding.root, relative, file))).toBe(await digest(path.join(browser, file)))
+      }
+    }
+    expect((await completeStorageMigration(binding, result.id!, hooks)).state).toBe('ready')
+  })
+
   it.each(['unchanged', 'changed leaf', 'missing companion', 'missing empty directory', 'extra leaf', 'missing source leaf', 'saved cookie', 'saved site data', 'unknown partition'])('checks complete named browser partitions across roots: %s', async variant => {
     const home = await fixture()
     const source = path.join(home, 'source')
