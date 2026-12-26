@@ -12,6 +12,7 @@ on:
           - all
           - unix
           - linux-replay
+          - published-replay
           - mac-replay
           - macos-arm64
           - macos-x64
@@ -29,6 +30,61 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  published-replay:
+    if: inputs.platforms == 'published-replay'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    env:
+      RELEASE_TAG: v0.8.0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Check published AppImage identity
+        id: public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          digest=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
+            jq -er 'select(.draft == false and .prerelease == false and .tag_name == env.RELEASE_TAG) |
+              [.assets[] | select(.name == "EchoFlow-AgentMates-0.8.0-linux-x86_64.AppImage" and .state == "uploaded")] |
+              select(length == 1) | .[0].digest | select(test("^sha256:[0-9a-f]{64}$"))')
+          echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
+      - name: Install v0.7.7 and upgrade from the published feed
+        env:
+          DIGEST: ${{ steps.public.outputs.digest }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libfuse2 xvfb xauth
+          work=$(mktemp -d /tmp/upgrade.XXXXXXXX)
+          account="upgrade-$RANDOM-$$"
+          trap 'rm -rf -- "$work"' EXIT
+          bun build scripts/quality-gate/package-smoke/verify-published-080.ts --target=bun --outfile="$work/check.mjs"
+          install -m 0755 "$(command -v bun)" "$work/bun"
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 300 \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/v0.7.7/EchoFlow-Code-0.7.7-linux-x86_64.AppImage" \
+            --output "$work/previous.AppImage"
+          chmod 0644 "$work/previous.AppImage"
+          sudo useradd --user-group --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$account"
+          cleanup() {
+            sudo pkill -TERM -u "$account" || true
+            sleep 2
+            sudo pkill -KILL -u "$account" || true
+            sudo userdel "$account"
+            sudo rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          sudo install -d -m 0700 -o "$account" "$work/home"
+          sudo chgrp "$account" "$work"
+          chmod 0750 "$work"
+          cd "$work"
+          sudo -H -u "$account" env CI=true RELEASE_TAG="$RELEASE_TAG" xvfb-run -a ./bun --no-env-file ./check.mjs ./previous.AppImage "$DIGEST"
+
   mac-replay:
     if: inputs.platforms == 'mac-replay'
     runs-on: macos-26-intel
