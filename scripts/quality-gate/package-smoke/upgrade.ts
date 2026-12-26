@@ -268,6 +268,10 @@ async function main(args: string[]) {
       JSON.parse(readFileSync(settings, 'utf8')).upgradeUnknown, sentinel, `${stage} changed shared settings`)
     const old = install(resolve(previous), join(home, 'previous'), env, '0.7.7')
     await launch(old, '0.7.7', env, controller.signal)
+    const legacy = join(shared, LEGACY_INTERNAL_DIRNAMES[0])
+    for (const entry of statSync(legacy, { throwIfNoEntry: false }) ? readdirSync(legacy, { recursive: true, withFileTypes: true }) : []) {
+      console.log('[legacy fixture]', entry.name, entry.isDirectory() ? 'directory' : statSync(join(entry.parentPath, entry.name)).size)
+    }
     checkSettings('0.7.7')
     controller.signal.throwIfAborted()
     const next = install(resolve(candidate), join(home, 'candidate'), env, '0.8.0')
