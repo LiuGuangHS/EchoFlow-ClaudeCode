@@ -1,5 +1,4 @@
 import {
-  cloneElement,
   isValidElement,
   useCallback,
   useEffect,
@@ -7,11 +6,11 @@ import {
   useRef,
   useState,
   type CSSProperties,
-  type ReactElement,
   type ReactNode,
 } from 'react'
 
 import { createPortal } from 'react-dom'
+import { useRender } from '@base-ui/react/use-render'
 import { useAnchoredPosition } from '@/hooks/useAnchoredPosition'
 
 import { Check } from 'lucide-react'
@@ -58,8 +57,8 @@ type DropdownProps<T extends string> = {
  * trigger was a `<div onClick>` (not focusable, not activated by Enter or
  * Space), the panel had no role, and arrow keys did nothing.
  *
- * **Contract for `trigger`**: it must reach a real DOM element. This component
- * clones it to attach a ref, the aria state, and its own `onClick`/`onKeyDown`.
+ * **Contract for `trigger`**: it must reach a real DOM element. Base UI
+ * composes its ref and handlers with the dropdown's ARIA state and events.
  * A plain `<button>` works. A custom component works only if it is wrapped in
  * `forwardRef` *and* spreads the rest of its props onto the DOM node —
  * otherwise the handlers land nowhere and the dropdown silently never opens.
@@ -82,7 +81,7 @@ export function Dropdown<T extends string>({
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
   const containerRef = useRef<HTMLDivElement>(null)
-  const triggerRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   const listId = useId()
   const anchored = useAnchoredPosition({
@@ -112,17 +111,18 @@ export function Dropdown<T extends string>({
     stopEscapePropagation: true,
   })
 
-  // Track the highlighted option so arrow keys have somewhere to start, and
-  // move focus into the list so those keys reach it at all.
+  // A portalled list is hidden during measurement. Chromium ignores focus
+  // until the position commits, leaving arrow keys on the trigger.
+  const listVisible = open && (!portal || anchored.ready)
   useEffect(() => {
-    if (!open) return
+    if (!listVisible) return
     const selected = items.findIndex((item) => item.value === value)
     setActiveIndex(selected >= 0 ? selected : 0)
     listRef.current?.focus()
     // Only on open: re-running on every `items` identity change would steal
     // focus back from a user who tabbed away.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open])
+  }, [listVisible])
 
   // A trigger that swallows the cloned props leaves this ref null. Nothing else
   // reports it: the click handler simply never fires and the menu looks inert.
@@ -203,39 +203,27 @@ export function Dropdown<T extends string>({
     }
   }
 
-  // The aria state goes onto the caller's own trigger element rather than a
-  // wrapper. Every call site passes a `<button>`, and wrapping a button in a
-  // `role="combobox" tabIndex=0` div nests one interactive control inside
-  // another — two tab stops for one control, and a role the button overrides.
-  const triggerNode = isValidElement(trigger)
-    ? cloneElement(trigger as ReactElement<Record<string, unknown>>, {
-      ref: triggerRef,
-      'aria-expanded': open,
-      'aria-haspopup': 'listbox',
-      'aria-controls': open ? listId : undefined,
-      onClick: (event: React.MouseEvent) => {
-        ;((trigger as ReactElement<Record<string, unknown>>).props.onClick as ((e: React.MouseEvent) => void) | undefined)?.(event)
-        if (open) close()
-        else setOpen(true)
-      },
-      onKeyDown: handleTriggerKeyDown,
-    })
-    : (
+  // Put the listbox controls on the original button to keep a single tab stop.
+  const triggerNode = useRender({
+    ref: triggerRef,
+    render: isValidElement(trigger) ? trigger : (
       <div
-        ref={triggerRef}
         role="button"
         tabIndex={0}
-        aria-expanded={open}
-        aria-haspopup="listbox"
-        aria-controls={open ? listId : undefined}
         aria-label={label}
-        onClick={() => (open ? close() : setOpen(true))}
-        onKeyDown={handleTriggerKeyDown}
         className="cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]"
       >
         {trigger}
       </div>
-    )
+    ),
+    props: {
+      'aria-expanded': open,
+      'aria-haspopup': 'listbox',
+      'aria-controls': open ? listId : undefined,
+      onClick: () => (open ? close() : setOpen(true)),
+      onKeyDown: handleTriggerKeyDown,
+    },
+  })
 
   const menuStyle: CSSProperties = portal
     ? {

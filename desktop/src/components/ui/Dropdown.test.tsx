@@ -1,9 +1,11 @@
+import { createRef } from 'react'
 import { fireEvent, render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom'
 import { describe, expect, it, vi } from 'vitest'
 
 import { Button } from './Button'
 import { Dropdown } from './Dropdown'
+import { Modal } from './Modal'
 
 const ITEMS = [
   { value: 'sonnet', label: 'Sonnet' },
@@ -16,6 +18,66 @@ function open() {
 }
 
 describe('Dropdown', () => {
+  it('shares the component trigger with its owner and composes its keyboard and click handlers', () => {
+    const ref = createRef<HTMLButtonElement>()
+    const onKeyDown = vi.fn()
+    const onClick = vi.fn()
+    const { unmount } = render(
+      <Dropdown
+        items={ITEMS}
+        value="sonnet"
+        onChange={vi.fn()}
+        label="Model"
+        trigger={<Button ref={ref} onKeyDown={onKeyDown} onClick={onClick}>Model</Button>}
+      />,
+    )
+    const trigger = screen.getByRole('button', { name: 'Model' })
+    expect(ref.current).toBe(trigger)
+    fireEvent.keyDown(trigger, { key: 'ArrowDown' })
+    expect(onKeyDown).toHaveBeenCalledOnce()
+    expect(screen.getByRole('listbox')).toHaveFocus()
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(ref.current).toHaveFocus()
+    fireEvent.click(trigger)
+    expect(onClick).toHaveBeenCalledOnce()
+    expect(screen.getByRole('listbox')).toHaveFocus()
+    unmount()
+    expect(ref.current).toBeNull()
+  })
+
+  it('keeps a text trigger keyboard-accessible and returns focus after selecting', () => {
+    const change = vi.fn()
+    render(<Dropdown items={ITEMS} value="sonnet" onChange={change} label="Model" trigger="Sonnet" />)
+    const trigger = screen.getByRole('button', { name: 'Model' })
+    expect(trigger).toHaveAttribute('tabindex', '0')
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(screen.getByRole('option', { name: 'Opus' }))
+    expect(change).toHaveBeenCalledExactlyOnceWith('opus')
+    expect(trigger).toHaveFocus()
+  })
+
+  it('moves keyboard focus into a portal only after it can receive the next key', () => {
+    const focus = HTMLElement.prototype.focus
+    const spy = vi.spyOn(HTMLElement.prototype, 'focus').mockImplementation(function (this: HTMLElement, options) {
+      // Chromium ignores focus on the hidden measurement frame. jsdom accepts it.
+      if (this.style.visibility !== 'hidden') focus.call(this, options)
+    })
+    try {
+      const change = vi.fn()
+      render(<Dropdown portal items={ITEMS} value="sonnet" onChange={change} trigger={<Button>Model</Button>} />)
+      const trigger = screen.getByRole('button', { name: 'Model' })
+      trigger.focus()
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+      expect(screen.getByRole('listbox')).toHaveFocus()
+      fireEvent.keyDown(document.activeElement!, { key: 'ArrowDown' })
+      fireEvent.keyDown(document.activeElement!, { key: 'Enter' })
+      expect(change).toHaveBeenCalledExactlyOnceWith('opus')
+      expect(trigger).toHaveFocus()
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
   it('puts the expanded state on the caller\'s own trigger', () => {
     // The state goes onto the caller's button rather than a wrapper. Wrapping
     // it in a `role="combobox" tabIndex=0` div would nest one interactive
@@ -119,6 +181,23 @@ describe('Dropdown', () => {
     fireEvent.keyDown(document, { key: 'Escape' })
     expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Model' }))
+  })
+
+  it('dismisses the list before its parent dialog on successive Escape presses', () => {
+    const close = vi.fn()
+    render(
+      <Modal open onClose={close} title="Settings">
+        <Dropdown items={ITEMS} value="sonnet" onChange={vi.fn()} trigger={<Button>Model</Button>} />
+      </Modal>,
+    )
+    open()
+    fireEvent.keyDown(screen.getByRole('listbox'), { key: 'Escape' })
+    expect(screen.queryByRole('listbox')).not.toBeInTheDocument()
+    const trigger = screen.getByRole('button', { name: 'Model' })
+    expect(trigger).toHaveFocus()
+    expect(close).not.toHaveBeenCalled()
+    fireEvent.keyDown(trigger, { key: 'Escape' })
+    expect(close).toHaveBeenCalledOnce()
   })
 
   it('closes on an outside press', () => {
