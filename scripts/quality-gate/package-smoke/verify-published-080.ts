@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { checkReady } from './upgrade'
@@ -83,6 +83,11 @@ async function waitFor<T>(label: string, probe: () => Promise<T>, ms = 180000) {
   const until = Date.now() + ms
   for (;;) {
     try { return await probe() } catch (error) {
+      if (label.startsWith('0.8.0') && error instanceof Error && error.message.includes('Waiting for visible Electron window')) {
+        const records = readFileSync(nextLog, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+        const blocked = records.find(row => row.missingWindow && row.reason.startsWith('storage-bootstrap:'))
+        if (blocked) throw new Error(blocked.reason.replaceAll(home, '[fixture]'))
+      }
       if (Date.now() > until) throw new Error('Timed out: ' + label, { cause: error })
       await Bun.sleep(500)
     }
@@ -91,12 +96,13 @@ async function waitFor<T>(label: string, probe: () => Promise<T>, ms = 180000) {
 const image = join(home, 'desktop.AppImage')
 copyFileSync(previous, image)
 chmodSync(image, 0o700)
-const child = spawn(image, ['--password-store=basic', '--remote-debugging-port=0', '--user-data-dir=' + root], {
+const child = spawn(image, ['--password-store=basic', '--remote-debugging-port=0'], {
   cwd: home, env, detached: true, stdio: 'ignore',
 })
 const state = join(root, 'desktop-server-state.json')
 const initial = await waitFor('0.7.7 visible window and health', () => checkReady(oldLog, state))
-const port = Number(readFileSync(join(root, 'DevToolsActivePort'), 'utf8').split('\n')[0])
+const chromiumDir = join(env.XDG_CONFIG_HOME!, PRODUCT_IDENTITY.storageName)
+const port = Number(readFileSync(join(chromiumDir, 'DevToolsActivePort'), 'utf8').split('\n')[0])
 assert(Number.isInteger(port) && port > 0 && port <= 65535)
 const socket = await waitFor('local app renderer', async () => {
   const pages = await (await fetch('http://127.0.0.1:' + port + '/json/list')).json()
@@ -125,6 +131,8 @@ async function evaluate(expression: string) {
 }
 assert.equal(await evaluate('window.desktopHost.app.getVersion()'), '0.7.7')
 verify('0.7.7')
+const fixtureProcesses = () => execFileSync('/bin/ps', ['-u', String(process.getuid!()), '-o', 'pid,ppid,comm'], { encoding: 'utf8' })
+console.log('Previous desktop PID', child.pid, fixtureProcesses())
 console.log('Old app ready', initial, feed)
 assert.equal(await evaluate('(async () => { window.testUpdate = await window.desktopHost.updates.check(); return window.testUpdate?.version })()'), '0.8.0')
 await evaluate('window.testUpdate.download()')
@@ -138,6 +146,7 @@ await waitFor('AppImage replacement', async () => {
 })
 console.log('Installed AppImage SHA-256 verified', expected)
 const updated = await waitFor('0.8.0 visible window and health', () => checkReady(nextLog, state)).catch(error => {
+  console.error('Fixture processes at failure', fixtureProcesses())
   const snapshots = readFileSync(nextLog, 'utf8').trim().split('\n').map(line => JSON.parse(line))
   for (const snapshot of snapshots) {
     console.error('Window state', String(snapshot.reason).replaceAll(home, '[fixture]').slice(0, 500), snapshot.visible)
