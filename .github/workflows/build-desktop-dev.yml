@@ -62,10 +62,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: ubuntu-22.04
-            arch: x64
-            image: x86_64
-            digest: 8f979b2bba8ff48cca83c18b395fa262842405b21b541c64c0a9da53e5780dca
+          - platform: ubuntu-22.04-arm
+            arch: arm64
+            image: arm64
+            digest: b84a450f4a9b03e52523154f9e015ae32a57880b20385ac6389ff85db528c129
     runs-on: ${{ matrix.platform }}
     steps:
       - uses: actions/checkout@v5
@@ -83,7 +83,7 @@ jobs:
       - uses: actions/download-artifact@v7
         with:
           name: EchoFlow-AgentMates-v0.8.0-linux-${{ matrix.arch }}
-          run-id: 51887485601
+          run-id: 51889663468
           github-token: ${{ github.token }}
           path: desktop/build-artifacts/electron
       - name: Verify original preview bytes

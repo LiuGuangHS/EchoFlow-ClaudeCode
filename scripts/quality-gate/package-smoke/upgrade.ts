@@ -168,6 +168,21 @@ function reportFixture(home: string) {
     console.log('[fixture root]', basename(profile), readdirSync(profile).sort().join(', '))
     const partitions = join(profile, 'Partitions')
     if (!statSync(partitions, { throwIfNoEntry: false })) continue
+    for (const name of readdirSync(partitions).filter(name => name.endsWith('-login'))) {
+      const database = join(partitions, name, 'Local Storage', 'leveldb')
+      if (!statSync(database, { throwIfNoEntry: false })) continue
+      for (const file of readdirSync(database)) {
+        const bytes = readFileSync(join(database, file))
+        console.log('[fixture login]', name, file, bytes.length)
+        if (!/^\d+\.log$/.test(file)) continue
+        for (let offset = 0; offset + 19 <= bytes.length;) {
+          const size = bytes.readUInt16LE(offset + 4)
+          const payload = bytes.subarray(offset + 19, offset + 7 + size)
+          console.log('[fixture batch]', size, bytes.readUInt32LE(offset + 15), payload.includes('VERSION'), payload.includes('META:'), payload.includes('METAACCESS:'), payload.includes('_https:'))
+          offset += size + 7
+        }
+      }
+    }
     for (const name of readdirSync(partitions).filter(name => name.endsWith('browser-app'))) {
       const dir = join(partitions, name)
       for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
