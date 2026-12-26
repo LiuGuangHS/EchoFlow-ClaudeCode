@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import * as os from 'node:os'
 import { join } from 'node:path'
 import { migrateLocalIndexDatabase } from '../server/services/localIndex/migrations'
+import { migrateScheduledRunIndexDatabase } from '../server/services/localIndex/scheduledRunMigrations'
 import { migrateSearchContentDatabase } from '../server/services/localIndex/searchContentMigrations'
 import { LEGACY_INTERNAL_DIRNAMES, LEGACY_SESSION_PARTITIONS } from '../shared/brandCompatibility'
 import { PRODUCT_IDENTITY } from '../utils/productIdentity.generated'
@@ -106,6 +107,44 @@ test('macOS 0.7.7 checkpointed sidecars survive ownership preview, migration and
   for (const [i, name] of names.entries()) {
     expect(await fs.readFile(join(f.binding.internalDir, 'db', name))).toEqual(originals[i])
   }
+  expect(await fs.readdir(f.shared)).toEqual(['settings.json'])
+})
+
+test.each(['checkpointed', 'foreign table', 'future version', 'unknown export'])('macOS 0.7.7 scheduled history and diagnostics with %s', async kind => {
+  const f = await fixture()
+  const scheduled = join(f.directory, 'db', 'scheduled-runs-v1.sqlite')
+  const db = new Database(scheduled)
+  try {
+    migrateScheduledRunIndexDatabase(db)
+    db.exec(`INSERT INTO scheduled_runs (run_id, task_id, started_at, started_at_ms, status, has_output, has_error, source_ordinal, revision)
+      VALUES ('run-77', 'task-77', '2026-01-01T00:00:00Z', 1767225600000, 'completed', 1, 0, 0, 1)`)
+    if (kind === 'foreign table') db.exec('CREATE TABLE unrelated (value TEXT)')
+    if (kind === 'future version') db.exec('PRAGMA user_version = 3')
+  } finally { db.close() }
+  const diagnostics = join(f.directory, 'diagnostics')
+  await fs.mkdir(join(diagnostics, 'exports'))
+  await fs.writeFile(join(diagnostics, 'runtime-errors.log'), 'fixture error\n')
+  await fs.writeFile(join(diagnostics, 'diagnostics.jsonl'), '{"fixture":true}\n')
+  if (kind === 'unknown export') await fs.writeFile(join(diagnostics, 'exports', 'other'), 'foreign')
+  for (const file of [f.index, f.search, scheduled]) await checkpointedPair(file)
+  const original = await fs.readFile(scheduled)
+  if (kind !== 'checkpointed') {
+    await expect(prepareStorageMigration(f)).rejects.toThrow('Unproven legacy product')
+    expect(await fs.readFile(scheduled)).toEqual(original)
+    expect(await fs.exists(f.binding.root)).toBe(false)
+    return
+  }
+  expect((await prepareStorageMigration(f)).files).toBe(12)
+  const result = await executeStorageMigration(f)
+  expect(result.state, result.issues.join('\n')).toBe('validation-required')
+  expect((await completeStorageMigration(f.binding, result.id!, hooks)).state).toBe('ready')
+  const target = join(f.binding.internalDir, 'db', 'scheduled-runs-v1.sqlite')
+  expect(await fs.readFile(target)).toEqual(original)
+  const history = new Database(target, { readonly: true })
+  try {
+    expect(history.query('SELECT task_id, status FROM scheduled_runs').get()).toEqual({ task_id: 'task-77', status: 'completed' })
+  } finally { history.close() }
+  expect(await fs.readFile(join(f.binding.internalDir, 'diagnostics', 'diagnostics.jsonl'), 'utf8')).toBe('{"fixture":true}\n')
   expect(await fs.readdir(f.shared)).toEqual(['settings.json'])
 })
 
