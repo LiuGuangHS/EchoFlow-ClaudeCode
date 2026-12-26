@@ -1,7 +1,9 @@
-import { cloneElement, useCallback, useId, useRef, useState, type ReactElement, type ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
+import type { HTMLProps } from '@base-ui/react/types'
+import { useRender } from '@base-ui/react/use-render'
+import { cloneElement, useEffect, useId, useRef, type ReactElement, type ReactNode } from 'react'
 
-import { useAnchoredPosition, type AnchoredPlacement } from '@/hooks/useAnchoredPosition'
+import type { AnchoredPlacement } from '@/hooks/useAnchoredPosition'
 import { cx } from '@/lib/cx'
 
 export type TooltipProps = {
@@ -12,11 +14,30 @@ export type TooltipProps = {
    */
   children: ReactElement<Record<string, unknown>>
   placement?: AnchoredPlacement
-  /** Delay before showing, in ms. Prevents flicker when sweeping the cursor. */
+  /** Hover delay, in ms. Prevents flicker when sweeping the cursor. */
   delay?: number
   disabled?: boolean
   className?: string
   appearance?: 'inverse' | 'surface'
+}
+
+function TooltipAnchor({ children, triggerProps, descriptionId }: {
+  children: TooltipProps['children']
+  triggerProps: HTMLProps<HTMLElement>
+  descriptionId?: string
+}) {
+  // Base UI starts its hover delay on movement. Start it on entry so a
+  // stationary pointer also gets a hint, without firing the child's mousemove.
+  const { onMouseMove, ...props } = triggerProps
+  // The child's own props take precedence in useRender. Append the hint to
+  // existing descriptions on the child, leaving events and refs to Base UI.
+  const describedBy = children.props['aria-describedby']
+  return useRender({
+    render: descriptionId
+      ? cloneElement(children, { 'aria-describedby': [describedBy, descriptionId].filter(Boolean).join(' ') })
+      : children,
+    props: { ...props, onMouseEnter: onMouseMove },
+  })
 }
 
 /**
@@ -43,86 +64,50 @@ export function Tooltip({
   className,
   appearance = 'inverse',
 }: TooltipProps) {
-  const [open, setOpen] = useState(false)
-  const anchorRef = useRef<HTMLElement | null>(null)
-  const floatingRef = useRef<HTMLDivElement | null>(null)
-  const timerRef = useRef<number | null>(null)
   const tooltipId = useId()
+  const actionsRef = useRef<BaseTooltip.Root.Actions>(null)
 
-  const { style } = useAnchoredPosition({
-    open,
-    anchorRef,
-    floatingRef,
-    placement,
-    offset: 6,
-  })
-
-  const cancelTimer = useCallback(() => {
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current)
-      timerRef.current = null
-    }
-  }, [])
-
-  const show = useCallback(() => {
-    if (disabled) return
-    cancelTimer()
-    if (delay <= 0) {
-      setOpen(true)
-      return
-    }
-    timerRef.current = window.setTimeout(() => setOpen(true), delay)
-  }, [cancelTimer, delay, disabled])
-
-  const hide = useCallback(() => {
-    cancelTimer()
-    setOpen(false)
-  }, [cancelTimer])
-
-  const trigger = cloneElement(children, {
-    ref: (node: HTMLElement | null) => {
-      anchorRef.current = node
-      const forwarded = (children as unknown as { ref?: unknown }).ref
-      if (typeof forwarded === 'function') forwarded(node)
-      else if (forwarded && typeof forwarded === 'object') {
-        (forwarded as { current: HTMLElement | null }).current = node
-      }
-    },
-    onMouseEnter: show,
-    onMouseLeave: hide,
-    // Focus, not just hover: a keyboard user never generates a mouseenter.
-    onFocus: show,
-    onBlur: hide,
-    // Escape dismisses without moving focus away.
-    onKeyDown: (event: React.KeyboardEvent) => {
-      if (event.key === 'Escape' && open) hide()
-      ;(children.props.onKeyDown as ((e: React.KeyboardEvent) => void) | undefined)?.(event)
-    },
-    'aria-describedby': open ? tooltipId : undefined,
-  })
+  // Disabling closes a visible popup. Also cancel a pending hover so it
+  // cannot open after a quick disable/enable cycle.
+  useEffect(() => {
+    if (disabled) actionsRef.current?.close()
+  }, [disabled])
 
   return (
-    <>
-      {trigger}
-      {open && createPortal(
-        <div
-          ref={floatingRef}
-          id={tooltipId}
-          role="tooltip"
-          style={{ ...style, zIndex: 'var(--z-tooltip)' }}
-          className={cx(
-            'pointer-events-none max-w-xs rounded-[var(--radius-md)] px-2 py-1',
-            appearance === 'surface'
-              ? 'border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] text-[var(--color-text-primary)] text-[13px] leading-5'
-              : 'bg-[var(--color-inverse-surface)] text-[var(--color-inverse-on-surface)] text-xs leading-5 shadow-[var(--shadow-dropdown)]',
-            'animate-overlay-in',
-            className,
-          )}
+    <BaseTooltip.Root actionsRef={actionsRef} disabled={disabled} disableHoverablePopup>
+      <BaseTooltip.Trigger
+        delay={Math.max(0, delay)}
+        render={(props, { open }) => (
+          <TooltipAnchor triggerProps={props} descriptionId={open ? tooltipId : undefined}>
+            {children}
+          </TooltipAnchor>
+        )}
+      />
+      <BaseTooltip.Portal>
+        <BaseTooltip.Positioner
+          positionMethod="fixed"
+          side={placement.startsWith('top') ? 'top' : 'bottom'}
+          align={placement.endsWith('end') ? 'end' : 'start'}
+          sideOffset={6}
+          collisionPadding={8}
+          style={{ zIndex: 'var(--z-tooltip)' }}
         >
-          {content}
-        </div>,
-        document.body,
-      )}
-    </>
+          <BaseTooltip.Popup
+            id={tooltipId}
+            role="tooltip"
+            className={({ open }) => cx(
+              'pointer-events-none max-w-xs rounded-[var(--radius-md)] px-2 py-1',
+              appearance === 'surface'
+                ? 'border border-[var(--color-border)] bg-[var(--color-surface-container-lowest)] text-[var(--color-text-primary)] text-[13px] leading-5'
+                : 'bg-[var(--color-inverse-surface)] text-[var(--color-inverse-on-surface)] text-xs leading-5 shadow-[var(--shadow-dropdown)]',
+              open ? 'animate-overlay-in' : 'hidden',
+              className,
+            )}
+          >
+            {content}
+          </BaseTooltip.Popup>
+        </BaseTooltip.Positioner>
+      </BaseTooltip.Portal>
+    </BaseTooltip.Root>
   )
 }
