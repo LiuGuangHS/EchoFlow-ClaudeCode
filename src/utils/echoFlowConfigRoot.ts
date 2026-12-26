@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import * as fs from 'node:fs/promises'
 import * as os from 'node:os'
 import * as path from 'node:path'
@@ -54,10 +54,13 @@ export function isEchoFlowOwnershipMarker(value: unknown, directory?: string): v
     && value.schemaVersion === 1
 }
 
-function namedDefaultRoot(local: string): string {
+function namedDefaultRoot(local: string, platform: 'win32' | 'darwin'): string {
   const current = path.join(local, ECHOFLOW_APP_NAME)
   const previous = path.join(local, PRODUCT_IDENTITY.storageName)
-  if (lstatSync(current, { throwIfNoEntry: false })) return current
+  // macOS Electron can create an empty default profile even after userData
+  // was bound to the verified 0.7.7 root. Keep that binding on relaunch.
+  const profile = lstatSync(current, { throwIfNoEntry: false })
+  if (profile && (platform !== 'darwin' || !profile.isDirectory() || readdirSync(current).length > 0)) return current
   const directory = lstatSync(previous, { throwIfNoEntry: false })
   if (!directory) return current
   if (!directory.isDirectory()) throw new Error('Linked or invalid previous desktop profile')
@@ -75,11 +78,11 @@ export function getDefaultEchoFlowConfigDir(options: ResolveOptions = {}): strin
   const homeDir = options.homeDir ?? os.homedir()
 
   if (platform === 'win32') {
-    return namedDefaultRoot(env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'))
+    return namedDefaultRoot(env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'), platform)
   }
 
   if (platform === 'darwin') {
-    return namedDefaultRoot(path.join(homeDir, 'Library', 'Application Support'))
+    return namedDefaultRoot(path.join(homeDir, 'Library', 'Application Support'), platform)
   }
 
   return path.join(env.XDG_DATA_HOME || path.join(homeDir, '.local', 'share'), PRODUCT_CONFIG_DIR)
