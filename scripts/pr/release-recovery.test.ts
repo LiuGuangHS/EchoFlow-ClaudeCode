@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parse } from 'yaml'
@@ -21,8 +21,8 @@ test('official staging stops at a draft until a main dispatch approves its recei
   expect(jobs['promote-release'].if).toContain('inputs.staged_artifact_id')
   expect(jobs['promote-release'].needs).toBe('resolve-release')
   expect(staging.concurrency).toMatchObject({ group: 'desktop-release-mutation', queue: 'max', 'cancel-in-progress': false })
+  expect(jobs['resolve-release'].concurrency).toEqual(staging.concurrency)
   expect(jobs['promote-release'].concurrency).toEqual(staging.concurrency)
-  expect(jobs['release-please'].concurrency).toEqual(staging.concurrency)
   for (const followup of ['site-release-sync', 'release-mobile']) {
     expect(desktop().jobs[followup]).toBeUndefined()
     expect(jobs[followup].needs).toBe('promote-release')
@@ -179,14 +179,17 @@ test('release recovery uses the main trusted publisher without creating a new ve
   const { on, jobs } = workflow()
   expect(on.workflow_dispatch.inputs.release_tag).toMatchObject({ required: true, type: 'string' })
   expect(on.workflow_dispatch.inputs.release_sha).toMatchObject({ required: true, type: 'string' })
-  expect(jobs['release-please'].if).toBe("github.event_name == 'push'")
-  expect(jobs['resolve-release'].if).toBe("always() && (needs.release-please.outputs.release_created == 'true' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'))")
+  expect(on.workflow_dispatch.inputs.prepare_draft).toMatchObject({ type: 'boolean', default: false })
+  expect(Object.keys(on)).toEqual(['workflow_dispatch'])
+  expect(jobs['release-please']).toBeUndefined()
+  expect(jobs['resolve-release'].if).toBe("github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'")
   expect(jobs['publish-release'].if).toBe("always() && needs.resolve-release.result == 'success' && !inputs.staged_artifact_id")
   expect(jobs['publish-release'].uses).toBe('./.github/workflows/release-desktop.yml')
   expect(jobs['publish-release'].with).toMatchObject({ official_release: true, draft: false })
   const resolver = jobs['resolve-release'].steps.find((step: { id?: string }) => step.id === 'resolve')
-  expect(resolver.env.EXPECTED_SHA).toBe('${{ inputs.release_sha || needs.release-please.outputs.release_sha }}')
-  expect(resolver.env.RELEASE_TAG).toBe('${{ inputs.release_tag || needs.release-please.outputs.tag_name }}')
+  expect(resolver.env.PREPARE_DRAFT).toBe('${{ inputs.prepare_draft }}')
+  expect(resolver.env.EXPECTED_SHA).toBe('${{ inputs.release_sha }}')
+  expect(resolver.env.RELEASE_TAG).toBe('${{ inputs.release_tag }}')
   expect(resolver.env.EVENT_NAME).toBe('${{ github.event_name }}')
   expect(resolver.env.WORKFLOW_REF).toBe('${{ github.ref }}')
   expect(resolver.env.STAGED_ARTIFACT_ID).toBe('${{ inputs.staged_artifact_id }}')
@@ -214,7 +217,12 @@ test('release recovery rejects wrong refs, tag identity, off-main commits and in
     git('init', '-q', '-b', 'main')
     git('config', 'user.name', 'Release fixture')
     git('config', 'user.email', 'fixture@example.invalid')
-    git('commit', '-qm', 'release', '--allow-empty')
+    mkdirSync(join(directory, 'desktop'))
+    mkdirSync(join(directory, 'release-notes'))
+    writeFileSync(join(directory, 'desktop/package.json'), JSON.stringify({ version: '1.2.3' }))
+    writeFileSync(join(directory, 'release-notes/v1.2.3.md'), 'Fixture notes')
+    git('add', 'desktop', 'release-notes')
+    git('commit', '-qm', 'release')
     const sha = git('rev-parse', 'HEAD')
     git('tag', '-a', 'v1.2.3', '-m', 'release')
     git('update-ref', 'refs/remotes/origin/main', sha)
@@ -222,15 +230,32 @@ test('release recovery rejects wrong refs, tag identity, off-main commits and in
     git('commit', '-qm', 'not on main', '--allow-empty')
     const unmerged = git('rev-parse', 'HEAD')
     git('tag', 'v1.2.4')
-    writeFileSync(join(directory, 'gh'), '#!/usr/bin/env bash\n[[ "$FAKE_API_FAILURE" != true ]] || exit 17\nprintf \'%s\\n\' "$FAKE_RELEASE_PAGES"\n')
+    const mutations = join(directory, 'mutations')
+    writeFileSync(join(directory, 'gh'), `#!/usr/bin/env bash
+set -eu
+[[ "$FAKE_API_FAILURE" != true ]] || exit 17
+case "$1 $2" in
+  "api --method")
+    [[ "$3" == POST && "$4" == repos/fixture/release/git/refs && "$6" == "ref=refs/tags/$RELEASE_TAG" && "$8" == "sha=$EXPECTED_SHA" ]]
+    echo tag >> "$MUTATIONS"
+    echo "$EXPECTED_SHA" ;;
+  "release create")
+    [[ "$3" == "$RELEASE_TAG" && "$4" == --verify-tag && "$5" == --draft && "$8" == --notes-file ]]
+    grep -qx 'Fixture notes' "$9"
+    echo draft >> "$MUTATIONS" ;;
+  "api repos/fixture/release/releases?per_page=100") echo "$FAKE_RELEASE_PAGES" ;;
+  *) exit 2 ;;
+esac
+`)
     chmodSync(join(directory, 'gh'), 0o755)
     const release = { id: 42, tag_name: 'v1.2.3', draft: true }
     const run = (overrides: Record<string, string> = {}) => {
+      writeFileSync(mutations, '')
       writeFileSync(output, '')
       const result = Bun.spawnSync(['bash', '-e', '-o', 'pipefail', '-c', script], {
         cwd: directory,
         env: {
-          ...env, EXPECTED_SHA: sha, RELEASE_TAG: 'v1.2.3', EVENT_NAME: 'workflow_dispatch',
+          ...env, RUNNER_TEMP: directory, MUTATIONS: mutations, PREPARE_DRAFT: 'false', EXPECTED_SHA: sha, RELEASE_TAG: 'v1.2.3', EVENT_NAME: 'workflow_dispatch',
           WORKFLOW_REF: 'refs/heads/main', GITHUB_OUTPUT: output, GITHUB_REPOSITORY: 'fixture/release',
           CLAUDE_CONFIG_DIR: directory, STAGED_ARTIFACT_ID: '',
           FAKE_RELEASE_PAGES: JSON.stringify([[], [release]]), FAKE_API_FAILURE: 'false', ...overrides,
@@ -242,6 +267,7 @@ test('release recovery rejects wrong refs, tag identity, off-main commits and in
     expect(valid.code, valid.stderr).toBe(0)
     expect(valid.output).toBe(`release_tag=v1.2.3\nrelease_sha=${sha}\n`)
     const invalidInputs: Record<string, string>[] = [
+      { EVENT_NAME: 'push' },
       { WORKFLOW_REF: 'refs/heads/feature' },
       { RELEASE_TAG: 'main' },
       { EXPECTED_SHA: 'invalid' },
@@ -264,8 +290,24 @@ test('release recovery rejects wrong refs, tag identity, off-main commits and in
     expect(promotion.code, promotion.stderr).toBe(0)
     expect(promotion.output).toBe(valid.output)
     expect(run({ STAGED_ARTIFACT_ID: '456', EXPECTED_SHA: unmerged }).code).not.toBe(0)
-    // Automatic Release Please staging still resolves without a recovery API call.
-    expect(run({ EVENT_NAME: 'push', FAKE_API_FAILURE: 'true' }).code).toBe(0)
+
+    const prepare = { PREPARE_DRAFT: 'true', FAKE_RELEASE_PAGES: '[[]]' }
+    expect(run(prepare).code).toBe(0)
+    expect(readFileSync(mutations, 'utf8').trim()).toBe('draft')
+    expect(run({ PREPARE_DRAFT: 'true' }).code).toBe(0)
+    expect(readFileSync(mutations, 'utf8')).toBe('')
+    git('tag', '-d', 'v1.2.3')
+    for (const invalid of [
+      { STAGED_ARTIFACT_ID: '456' }, { RELEASE_TAG: 'v1.2.5' }, { EXPECTED_SHA: unmerged },
+      { FAKE_API_FAILURE: 'true' }, { FAKE_RELEASE_PAGES: JSON.stringify([[{ ...release, draft: false }]]) },
+    ]) {
+      expect(run({ ...prepare, ...invalid }).code).not.toBe(0)
+      expect(readFileSync(mutations, 'utf8')).toBe('')
+    }
+    const first = run(prepare)
+    expect(first.code, first.stderr).toBe(0)
+    expect(first.output).toBe(valid.output)
+    expect(readFileSync(mutations, 'utf8').trim().split('\n')).toEqual(['tag', 'draft'])
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }

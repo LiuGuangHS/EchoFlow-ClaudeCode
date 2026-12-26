@@ -349,8 +349,8 @@ bun run check:policy
 
 `main` 受分支保护：`pr-quality-gate` 必须通过，管理员也不例外。正式发布只由可信的 `Release Please` 工作流授权。它验证 tag 和 commit 后，以 `official_release: true` 调用 `Release Desktop` 暂存草稿。不要把直接推送 tag 当作正式发布流程。
 
-1. 按当前 Release Please 配置准备版本变更，并通过 PR 合入 `main`。如使用 `bun run scripts/release.ts <version>` 辅助更新版本，需先准备对应的 release notes；脚本会创建版本更新分支并提示如何提交 PR。
-2. `Release Please` 在 `main` 更新后生成或验证正式 release tag，调用 `Release Desktop` 运行门禁、构建、签名（按选定模式）并上传完整草稿。成功的正式暂存运行在摘要中提供 checksum 回执和 artifact ID。回执记录 release ID、tag、候选 SHA 以及所有资产名称和 SHA-256；此时草稿仍不可公开下载。
+1. 选定版本并准备 `release-notes/vX.Y.Z.md`。运行 `bun run scripts/release.ts X.Y.Z` 创建版本分支，在同一 PR 中将 `.release-please-manifest.json` 的 `desktop` 同步到该版本，通过门禁后合入 `main`。
+2. 确认候选提交后，在 Actions 从 `main` 手动运行 `Release Please`。填入 `release_tag`（如 `vX.Y.Z`）和完整提交 `release_sha`，勾选 `prepare_draft`，留空 `staged_artifact_id`。工作流核对版本、提交及发行说明，按需创建标签和草稿，再调用 `Release Desktop` 执行门禁、构建、签名和资产上传。运行摘要提供 checksum 回执和 artifact ID。回执记录 release ID、tag、候选 SHA 及所有资产名称和 SHA-256。
 3. 下载草稿资产并用回执校验 SHA-256，按目标记录[发布前证据](#release-门禁)。证据齐全且获授权后，在 Actions 选择 `Release Please`，从 `main` 手动运行，填入回执对应的 `release_tag`、`release_sha`、`staged_artifact_id`。工作流校验成功暂存运行的来源、tag 指向、草稿 ID 和远端资产完整性，只放行这批资产，无需重建。站点同步和启用的移动发布在桌面公开后启动。
 4. 暂存失败、回执已过期或草稿资产需要重建时，获授权后从 `main` 手动运行 `Release Please`，提供原 `release_tag`、`release_sha` 并留空 `staged_artifact_id`。如暂存报告有多余资产，先核对并按授权清理草稿；新回执生成后重新校验证据。`bun run scripts/release.ts --tag <version>` 只会在本地创建 tag，不会发布正式版本。已发布版本禁止覆盖；独立 `Release Desktop` 手动草稿不生成正式回执。
 
