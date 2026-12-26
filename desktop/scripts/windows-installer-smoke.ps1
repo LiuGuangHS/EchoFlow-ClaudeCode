@@ -699,6 +699,10 @@ function Assert-PreviousVersionProfile {
       (Test-Path -LiteralPath (Join-Path $localAppData $productIdentity.name))) {
     throw "Direct v0.7.7 upgrade lost or split the original profile on $Stage"
   }
+  if ((Test-Path -LiteralPath (Join-Path $browser 'app.json')) -or
+      (Get-FileHash -LiteralPath $browserFile -Algorithm SHA256).Hash -ne $browserHash) {
+    throw "Direct v0.7.7 upgrade altered the retained browser profile on $Stage"
+  }
   Write-SmokeDiagnostic "Verified v0.7.7 profile on $Stage (owner $($saved.owner), unknown fields and sentinel SHA-256 $before)"
 }
 
@@ -730,6 +734,15 @@ function Invoke-PreviousVersionUpgrade {
         (Get-Item -LiteralPath $updater).Length -eq 0 -or (Get-Item -LiteralPath $previousUninstaller).Length -eq 0) {
       throw 'Original installation version, uninstaller or updater configuration mismatch'
     }
+    # The old package can leave Chromium storage without an app marker alongside populated Local.
+    $browser = Join-Path $appData $productIdentity.legacyDesktopPackageNames[0]
+    New-Item -ItemType Directory -Path "$browser\Local Storage\leveldb", "$browser\Partitions" -Force | Out-Null
+    foreach ($name in @('Local State', 'Preferences', '.updaterId', 'DIPS-wal')) {
+      [IO.File]::WriteAllText((Join-Path $browser $name), '{}')
+    }
+    $browserFile = Join-Path $browser 'Local Storage\leveldb\000001.log'
+    [IO.File]::WriteAllText($browserFile, 'retained browser state')
+    $browserHash = (Get-FileHash -LiteralPath $browserFile -Algorithm SHA256).Hash
     $sentinel = Join-Path $internalDir 'previous-version.json'
     $marker = Join-Path $profileDir 'app.json'
     $unknown = [ordered]@{ nested = [ordered]@{ retain = $true; values = @(0, $false, '中文', $null) } }
@@ -738,6 +751,18 @@ function Invoke-PreviousVersionUpgrade {
     [IO.File]::WriteAllText($marker, ($original | ConvertTo-Json -Depth 8 -Compress))
     [IO.File]::WriteAllText($sentinel, '{"version":"0.7.7","unknown":{"retain":true}}')
     $before = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+    # A second application's settings must stop setup before it removes the old copy.
+    $conflictingSettings = Join-Path $browser 'settings.json'
+    [IO.File]::WriteAllText($conflictingSettings, '{"retain":true}')
+    Invoke-ProcessExpectFailure -FilePath $installer -Stage 'Two Windows application profiles' -ExpectedExitCode 20 -Arguments @('--updated', '/S', '/currentuser', "/D=$installDir")
+    if ([IO.File]::ReadAllText($conflictingSettings) -cne '{"retain":true}' -or
+        -not (Test-Path -LiteralPath $previousExe -PathType Leaf) -or
+        -not (Test-Path -LiteralPath $previousUninstaller -PathType Leaf) -or
+        (Test-Path -LiteralPath $appExe)) {
+      throw 'Profile conflict changed installed applications or settings'
+    }
+    Assert-PreviousVersionProfile -Stage 'conflict' -Original
+    Remove-Item -LiteralPath $conflictingSettings
     Invoke-CheckedProcess -FilePath $installer -Stage 'Direct v0.7.7 upgrade' -ObserveOldUninstaller -ExpectedOldUninstaller $previousUninstaller -Arguments @('--updated', '/S', '/currentuser', "/D=$installDir")
     if ((Test-Path -LiteralPath $previousExe) -or (Test-Path -LiteralPath $previousUninstaller)) {
       throw 'Direct upgrade left the original v0.7.7 installation in place'
@@ -759,7 +784,7 @@ function Invoke-PreviousVersionUpgrade {
   Assert-PreviousVersionProfile -Stage 'uninstall'
   $results['previous-version-upgrade'] = [ordered]@{
     status = 'passed'; reason = 'v0.7.7 direct NSIS upgrade, two candidate launches and uninstall with the original Local profile fixture.'
-    evidence = "Source SHA-256 $PreviousInstallerSha256. Verified original uninstaller and setup exited 0, marker and sentinel retained. See launch logs and diagnostics.log."
+    evidence = "Source SHA-256 $PreviousInstallerSha256. Verified conflict exit 20, original uninstaller and setup exit 0, Local marker and sentinel retained, Roaming SHA-256 $browserHash. See launch logs and diagnostics.log."
   }
 }
 

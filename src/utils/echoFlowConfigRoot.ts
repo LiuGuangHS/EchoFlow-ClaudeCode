@@ -72,6 +72,41 @@ function namedDefaultRoot(local: string, platform: 'win32' | 'darwin'): string {
   return isPreviousMarker(value) || isEchoFlowOwnershipMarker(value) ? previous : current
 }
 
+const browserDirectories = new Set([
+  'Cache', 'Code Cache', 'GPUCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'Dictionaries',
+  'Local Storage', 'Network', 'Partitions', 'Session Storage', 'Shared Dictionary', 'blob_storage',
+  'IndexedDB', 'WebStorage', 'ShaderCache', 'GrShaderCache', 'Crashpad',
+])
+const browserFiles = new Set([
+  '.updaterId', 'Local State', 'Preferences', 'lockfile', 'DIPS', 'DIPS-wal', 'DIPS-shm', 'DIPS-journal',
+  'SharedStorage', 'SharedStorage-wal', 'SharedStorage-shm', 'SharedStorage-journal',
+])
+
+/** v0.7.7 used populated Local even when Chromium left a separate package profile in Roaming.
+ * Leave that browser state untouched. Any app state or unknown entry still requires resolution. */
+export function retainedWindowsBrowserProfile(root: string, options: ResolveOptions = {}): string | undefined {
+  if ((options.platform ?? process.platform) !== 'win32') return
+  const env = options.env ?? process.env
+  if (!env.APPDATA || !env.LOCALAPPDATA || !path.isAbsolute(env.APPDATA) || !path.isAbsolute(env.LOCALAPPDATA)) return
+  if (root !== path.join(env.LOCALAPPDATA, PRODUCT_IDENTITY.storageName)) return
+  const browser = path.join(env.APPDATA, PRODUCT_IDENTITY.legacyDesktopPackageNames[0])
+  if (!lstatSync(browser, { throwIfNoEntry: false })?.isDirectory()) return
+  if (namedDefaultRoot(env.LOCALAPPDATA, 'win32') !== root ||
+    realpathSync.native(root) !== root || realpathSync.native(browser) !== browser) return
+  // Login partitions and the updater ID are optional in earlier installations.
+  const required = new Set(['Local State', 'Preferences'])
+  for (const entry of readdirSync(browser, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (!browserDirectories.has(entry.name)) return
+    } else {
+      if (!entry.isFile() || (!browserFiles.has(entry.name) && !/^[a-z]{2}-[A-Z]{2}-\d+-\d+\.bdic$/.test(entry.name))) return
+      if (lstatSync(path.join(browser, entry.name)).nlink !== 1) return
+    }
+    required.delete(entry.name)
+  }
+  if (!required.size) return browser
+}
+
 export function getDefaultEchoFlowConfigDir(options: ResolveOptions = {}): string {
   const env = options.env ?? process.env
   const platform = options.platform ?? process.platform

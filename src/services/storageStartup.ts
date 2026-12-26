@@ -1,7 +1,7 @@
 import { lstat, readdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { bindStorageRoot, resolveStorageBinding, type StorageBinding } from '../utils/echoFlowConfigRoot.js'
+import { bindStorageRoot, resolveStorageBinding, retainedWindowsBrowserProfile, type StorageBinding } from '../utils/echoFlowConfigRoot.js'
 import { PRODUCT_IDENTITY } from '../utils/productIdentity.generated.js'
 import type { StorageMigrationHooks, StorageMigrationResult, StorageMigrationSource } from './storageMigration.js'
 import { LEGACY_INTERNAL_DIRNAMES } from '../shared/brandCompatibility.js'
@@ -29,6 +29,8 @@ export async function discoverHeadlessStorageSources(binding: StorageBinding): P
       : [process.env.XDG_CONFIG_HOME || join(home, '.config')]
   const profiles = new Set(parents.flatMap(parent =>
     [PRODUCT_IDENTITY.storageName, ...PRODUCT_IDENTITY.legacyDesktopNames, ...PRODUCT_IDENTITY.legacyDesktopPackageNames].map(name => join(parent, name))))
+  const browser = retainedWindowsBrowserProfile(binding.root)
+  if (browser) profiles.delete(browser)
   for (const directory of profiles) {
     if (resolve(directory) !== binding.root && await populated(directory)) sources.push({ directory, markerRoot: directory })
   }

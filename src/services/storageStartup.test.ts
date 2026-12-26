@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createSandboxedTestEnvironment } from '../../scripts/pr/test-environment.js'
+import { PRODUCT_IDENTITY } from '../utils/productIdentity.generated'
 
 const repository = resolve(import.meta.dir, '../..')
 const sandboxes: string[] = []
@@ -39,6 +40,34 @@ afterEach(() => {
 })
 
 describe('headless storage startup', () => {
+  test('does not adopt a Windows browser profile as headless app data', async () => {
+    const { home, env } = fixture()
+    const local = join(home, 'Local')
+    const roaming = join(home, 'Roaming')
+    const profile = join(local, PRODUCT_IDENTITY.storageName)
+    const browser = join(roaming, PRODUCT_IDENTITY.legacyDesktopPackageNames[0])
+    mkdirSync(profile, { recursive: true })
+    mkdirSync(join(browser, 'Local Storage'), { recursive: true })
+    writeFileSync(join(browser, 'Local State'), '{}')
+    writeFileSync(join(browser, 'Preferences'), '{}')
+    writeFileSync(join(profile, 'app.json'), JSON.stringify({
+      owner: PRODUCT_IDENTITY.storageName, appId: 'com.echoflow.code.desktop', schemaVersion: 1,
+    }))
+    const result = await child(['--eval', `
+      import assert from 'node:assert/strict'
+      import { writeFileSync } from 'node:fs'
+      import { discoverHeadlessStorageSources } from './src/services/storageStartup.ts'
+      import { resolveStorageBinding } from './src/utils/echoFlowConfigRoot.ts'
+      const binding = resolveStorageBinding()
+      const browser = ${JSON.stringify(browser)}
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      assert.deepEqual(await discoverHeadlessStorageSources(binding), [])
+      writeFileSync(${JSON.stringify(join(browser, 'settings.json'))}, '{}')
+      assert.deepEqual(await discoverHeadlessStorageSources(binding), [{ directory: browser, markerRoot: browser }])
+    `], { ...env, LOCALAPPDATA: local, APPDATA: roaming, CLAUDE_CONFIG_DIR: profile })
+    expect(result).toEqual({ code: 0, stdout: '', stderr: '' })
+  })
+
   test('discovers overlapping legacy layouts without treating shared settings or current data as sources', async () => {
     const { root, env } = fixture()
     const result = await child(['--eval', String.raw`

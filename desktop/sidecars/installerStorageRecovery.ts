@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { homedir } from 'node:os'
-import { resolveStorageBinding, type StorageBinding } from '../../src/utils/echoFlowConfigRoot'
+import { resolveStorageBinding, retainedWindowsBrowserProfile, type StorageBinding } from '../../src/utils/echoFlowConfigRoot'
 import {
   armStorageHandoff, assertUnlinkedDirectoryPath, canonicalPath, completeStorageMigration, executeStorageMigration,
   isWithin, legacyControlNames, prepareStorageHandoff, prepareStorageMigration, readStorageHandoff, readStorageLocation, readStorageMigrationStatus, recoverStorageMigration, storageLocationFile,
@@ -13,7 +13,7 @@ import { validateRestrictedHeadlessStorage } from '../../src/services/storageSta
 import { readLegacyDataMigrationReceipt } from '../electron/services/dataMigrationLegacyRecovery'
 import { readEnvWithLegacy } from '../../src/shared/brandCompatibility'
 
-type InstallerRecoveryRequest = { source?: string; profile: string; installDirs: string[]; env?: NodeJS.ProcessEnv }
+type InstallerRecoveryRequest = { source?: string; profile: string; retainedBrowser?: string; installDirs: string[]; env?: NodeJS.ProcessEnv }
 type InstallerRecoveryOptions = {
   hooks?: StorageMigrationHooks
   validateRestrictedStartup?(binding: StorageBinding): Promise<void>
@@ -69,6 +69,21 @@ export async function recoverInstallerStorage(request: InstallerRecoveryRequest,
   const env = request.env ?? process.env
   const homeDir = env.USERPROFILE || env.HOME || homedir()
   const targetBinding = resolveStorageBinding({ env: { ...env, CLAUDE_CONFIG_DIR: undefined }, homeDir })
+  if (request.retainedBrowser !== undefined) {
+    if (request.source !== undefined || request.profile !== targetBinding.root ||
+      (env.CLAUDE_CONFIG_DIR && path.resolve(env.CLAUDE_CONFIG_DIR) !== request.profile) ||
+      retainedWindowsBrowserProfile(targetBinding.root, { env }) !== request.retainedBrowser) {
+      throw new Error('Unresolved Windows profile conflict')
+    }
+    const active = readStorageLocation(storageLocationFile(homeDir))
+    if (active && active !== request.profile) throw new Error('Active storage conflicts with the previous Windows profile')
+    for (const install of request.installDirs) {
+      const directory = await canonicalPath(install)
+      if (isWithin(directory, request.retainedBrowser) || isWithin(request.retainedBrowser, directory)) {
+        throw new Error('Retained browser profile overlaps an install directory')
+      }
+    }
+  }
   if (request.source === undefined) {
     // Accepted cleanup can retire the source and its pointer before the ready receipt is durable.
     const status = await readStorageMigrationStatus(targetBinding)
@@ -147,7 +162,7 @@ export function parseInstallerRecoveryArgs(args: string[]): InstallerRecoveryReq
   for (let index = 0; index < args.length; index += 2) {
     const flag = args[index]!
     const value = args[index + 1]
-    if (!['--source', '--profile', '--install-dir'].includes(flag) || !value || !path.isAbsolute(value) || value.includes('\0')) throw new Error('Invalid installer recovery arguments')
+    if (!['--source', '--profile', '--install-dir', '--retained-browser'].includes(flag) || !value || !path.isAbsolute(value) || value.includes('\0')) throw new Error('Invalid installer recovery arguments')
     if (flag === '--install-dir') installDirs.push(value)
     else {
       if (values.has(flag)) throw new Error('Duplicate installer recovery argument')
@@ -155,5 +170,5 @@ export function parseInstallerRecoveryArgs(args: string[]): InstallerRecoveryReq
     }
   }
   if (!values.has('--profile') || !installDirs.length) throw new Error('Missing installer recovery arguments')
-  return { source: values.get('--source'), profile: values.get('--profile')!, installDirs }
+  return { source: values.get('--source'), profile: values.get('--profile')!, retainedBrowser: values.get('--retained-browser'), installDirs }
 }
