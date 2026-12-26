@@ -245,7 +245,7 @@ async function launch(command: string[], stage: string, env: Record<string, stri
   }
 }
 
-async function main(args: string[]) {
+async function main(args: string[], inventoryOnly = false) {
   assert(process.env.CI === 'true', 'Upgrade smoke requires CI')
   const [previous, candidate, arch] = args
   assert(args.length === 3 && (arch === 'arm64' || arch === 'x64') && arch === process.arch, 'Expected previousFile candidateFile nativeArch')
@@ -285,6 +285,23 @@ async function main(args: string[]) {
       JSON.parse(readFileSync(settings, 'utf8')).upgradeUnknown, sentinel, `${stage} changed shared settings`)
     const old = install(resolve(previous), join(home, 'previous'), env, '0.7.7')
     await launch(old, '0.7.7', env, controller.signal)
+    if (inventoryOnly) {
+      const directory = join(home, 'Library', 'Application Support')
+      for (const profile of readdirSync(directory)) {
+        const partitions = join(directory, profile, 'Partitions')
+        if (!statSync(partitions, { throwIfNoEntry: false })) continue
+        for (const name of readdirSync(partitions).filter(name => name.endsWith('-login'))) {
+          const partition = join(partitions, name)
+          for (const entry of readdirSync(partition, { withFileTypes: true })) {
+            const file = join(partition, entry.name)
+            const size = entry.isFile() ? statSync(file).size : 'dir'
+            console.log('[login inventory]', name, entry.name, size)
+          }
+        }
+      }
+      checkSettings('0.7.7')
+      return
+    }
     const legacy = join(shared, LEGACY_INTERNAL_DIRNAMES[0])
     for (const entry of statSync(legacy, { throwIfNoEntry: false }) ? readdirSync(legacy, { recursive: true, withFileTypes: true }) : []) {
       console.log('[legacy fixture]', entry.name, entry.isDirectory() ? 'directory' : statSync(join(entry.parentPath, entry.name)).size)
@@ -311,4 +328,9 @@ async function main(args: string[]) {
   console.log('[upgrade] Shared settings preserved across upgrade and relaunch')
 }
 
-if (import.meta.main) await main(process.argv.slice(2))
+if (import.meta.main) {
+  if (process.env.GITHUB_REF === 'refs/heads/fix/diagnose-unix-080' && process.platform === 'darwin' && process.arch === 'x64') {
+    for (let i = 0; i < 8; i++) await main(process.argv.slice(2), true)
+  }
+  await main(process.argv.slice(2))
+}
