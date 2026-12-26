@@ -253,6 +253,27 @@ describe('release workflow wiring', () => {
     expect(desktop.on.workflow_call.inputs.official_release.default).toBe(false)
     expect(desktop.on.workflow_dispatch.inputs.official_release).toBeUndefined()
   })
+  test('a free-only delivery rejects unverified projects, API errors and billable accounts privately', () => {
+    const workflow = parse(readFileSync('.github/workflows/release-mobile.yml', 'utf8'))
+    const step = workflow.jobs.deliver.steps.at(-1)
+    expect(step.env.FREE_ONLY).toBe('${{ inputs.free_only == true }}')
+    const check = step.run.split("<<'NODE'\n")[1].split('\nNODE')[0]
+    for (const [plan, errors, owner, expected] of [
+      ['price_free', undefined, 'example', 0],
+      ['price_paid', undefined, 'example', 1],
+      ['price_free', [{ message: 'sensitive' }], 'example', 1],
+      ['price_free', undefined, 'other', 1],
+      [undefined, undefined, 'example', 1],
+    ] as const) {
+      const payload = { errors, data: { app: { byId: { ownerAccount: { name: owner, subscription: { planId: plan } } } } } }
+      const mock = 'globalThis.fetch = async () => Response.json(' + JSON.stringify(payload) + ')\n'
+      const result = Bun.spawnSync(['node', '--input-type=module'], {
+        stdin: Buffer.from(mock + check), env: { PATH: process.env.PATH, EXPO_OWNER: 'example', EXPO_PROJECT_ID: buildId, EXPO_TOKEN: 'fixture' },
+      })
+      expect(result.exitCode).toBe(expected)
+      expect(result.stdout.toString() + result.stderr.toString()).not.toMatch(/sensitive|example|fixture|price_/)
+    }
+  })
   test('manual retry requires a tag, defaults read-only, checks out that tag and preserves platform failure', () => {
     const workflow = parse(readFileSync('.github/workflows/release-mobile.yml', 'utf8'))
     expect(workflow.on.release).toBeUndefined()

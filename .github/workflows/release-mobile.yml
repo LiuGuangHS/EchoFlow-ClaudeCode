@@ -24,6 +24,10 @@ on:
         description: 'Plan only: no EAS build, submission or release upload'
         default: true
         type: boolean
+      free_only:
+        description: 'Require non-billable EAS delivery'
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -98,8 +102,34 @@ jobs:
       - name: Plan or deliver changed mobile inputs
         env:
           DRY_RUN: ${{ inputs.dry_run == true }}
+          FREE_ONLY: ${{ inputs.free_only == true }}
         shell: bash
         run: |
+          if [[ "$FREE_ONLY" == true && "$DRY_RUN" != true ]]; then
+            node --input-type=module <<'NODE'
+          const { EXPO_PROJECT_ID, EXPO_OWNER, EXPO_TOKEN } = process.env
+          // Match the linked project and eas-cli 25.3.0's FREE_PLAN_PRICE_ID.
+          // Keep account data, API errors and credentials out of public logs.
+          try {
+            const response = await fetch('https://api.expo.dev/graphql', {
+              method: 'POST',
+              redirect: 'error',
+              signal: AbortSignal.timeout(15000),
+              headers: { Authorization: 'Bearer ' + EXPO_TOKEN, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                query: 'query Delivery($id: String!) { app { byId(appId: $id) { ownerAccount { name subscription { planId } } } } }',
+                variables: { id: EXPO_PROJECT_ID },
+              }),
+            })
+            const result = await response.json()
+            const account = result.data?.app?.byId?.ownerAccount
+            if (!response.ok || result.errors?.length || !EXPO_OWNER || !EXPO_TOKEN ||
+                account?.name !== EXPO_OWNER || account.subscription?.planId !== 'price_free') process.exit(1)
+          } catch {
+            process.exit(1)
+          }
+          NODE
+          fi
           args=()
           if [ "$DRY_RUN" = 'true' ]; then args+=(--dry-run); fi
           bun --no-env-file run scripts/mobile-release.ts "${args[@]}"
