@@ -16,7 +16,7 @@ test('phone screenshots describe synthetic Chinese H5 sessions, not a native app
       assert.match(alt, /合成|synthetic/i, locale)
       if (locale === 'en') assert.match(alt, /Chinese interface/, locale)
     }
-    assert.match(c.mobile.screens[0].alt, /echoflow-demo/, locale)
+    assert.match(c.mobile.screens[0].alt, /agentmates-demo/, locale)
     assert.match(c.mobile.screens[1].alt, /尚未批准或执行|not approved or executed/i, locale)
     assert.match(c.mobile.screens[2].alt, /v0\.7\.6/, locale)
     assert.match(c.mobile.screens[2].alt, /已完成|completed/i, locale)

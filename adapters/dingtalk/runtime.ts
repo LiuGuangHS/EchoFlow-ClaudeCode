@@ -1,6 +1,6 @@
 import { adapterMigrationLifecycle, registerAdapterShutdown } from '../common/migration-lifecycle.js'
 /**
- * DingTalk Adapter for Claude Code Desktop.
+ * DingTalk Adapter for EchoFlow AgentMates Desktop.
  *
  * Uses DingTalk Stream to receive bot messages without a public webhook.
  * The desktop Settings page stores clientId/clientSecret via QR registration.
@@ -24,6 +24,7 @@ import { SessionSelectionController } from '../common/session-selection.js'
 import { type RecentProject } from '../common/http-client.js'
 import { createAdapterClient } from '../common/adapter-client.js'
 import {
+  formatProjectPicker,
   formatProjectSelectionOutcome,
   ProjectSelectionController,
   ProjectPicker,
@@ -178,7 +179,7 @@ async function sendText(chatId: string, text: string, options: { requireDelivery
   for (const chunk of splitMessage(text, 3500)) {
     const { response, data } = await postDingTalk(sessionWebhook, {
       msgtype: 'markdown',
-      markdown: { title: 'Claude Code', text: chunk },
+      markdown: { title: 'EchoFlow AgentMates', text: chunk },
     }, token)
     if (!response.ok || data?.errcode) {
       const message = `[DingTalk] sendText failed: ${response.status} ${data?.errcode ?? ''}`
@@ -357,7 +358,7 @@ async function showProjectPicker(chatId: string): Promise<void> {
     const projects = await projectSelectionController.listProjects(chatId)
     const scopeHint = projectPicker.notice(chatId)
     if (projects.length === 0) {
-      await sendText(chatId, scopeHint || `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`)
+      await sendText(chatId, scopeHint || formatProjectPicker({ projects: [], filteredCount: 0 }, defaultWorkDir))
       return
     }
     await sendText(chatId, [formatProjectList(projects), scopeHint].filter(Boolean).join('\n\n'))
@@ -569,7 +570,7 @@ async function handleRobotMessage(data: DingTalkRobotMessage): Promise<void> {
       chatId,
       success
         ? '✅ 配对成功！现在可以开始聊天了。\n\n发送消息即可与 Claude 对话。发送 /help 查看可用命令。'
-        : '🔒 未授权。请先在 Claude Code 桌面端完成钉钉扫码绑定，再生成 IM 配对码后发送给我。',
+        : '🔒 未授权。请先在 EchoFlow AgentMates 桌面端完成钉钉扫码绑定，再生成 IM 配对码后发送给我。',
     )
     return
   }

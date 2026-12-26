@@ -551,7 +551,7 @@ describe('DesktopUiPreferencesService', () => {
 
   })
 
-  test('patches pet preferences without downgrading future schema or sibling fields', async () => {
+  test('refuses every desktop preference write for a future schema', async () => {
     await fs.mkdir(path.join(tmpDir, 'echoflow-code'), { recursive: true })
     await fs.writeFile(
       path.join(tmpDir, 'echoflow-code', 'desktop-ui.json'),
@@ -585,42 +585,20 @@ describe('DesktopUiPreferencesService', () => {
       'utf-8',
     )
 
-    const after = await new DesktopUiPreferencesService().updatePetPreferences({ enabled: true })
+    const service = new DesktopUiPreferencesService()
+    const original = await readDesktopUiFile()
+    const error = 'Newer desktop UI preferences cannot be modified'
 
-    expect(after).toMatchObject({
-      schemaVersion: 99,
-      futureRoot: { keep: 'root' },
-      sidebar: { futureSidebar: { keep: 'sidebar' } },
-      profile: { futureProfile: { keep: 'profile' } },
-      pet: {
-        enabled: true,
-        futurePet: { keep: 'pet' },
-      },
-      projectAdditionalDirectories: {},
-      projectDisplayNames: {
-        '/workspace/future': 'Future project',
-      },
-    })
-    expect(await readDesktopUiFile()).toEqual(after)
+    await expect(service.updatePetPreferences({ enabled: true })).rejects.toThrow(error)
+    await expect(service.updateSidebarPreferences({ projectOrder: ['/workspace/future'] })).rejects.toThrow(error)
+    await expect(service.updateProfilePreferences({ displayName: 'Changed' })).rejects.toThrow(error)
+    await expect(service.updateVoiceInputPreferences({ enabled: true })).rejects.toThrow(error)
+    await expect(service.updateProjectDisplayName({ projectKey: '/workspace/future', displayName: 'Changed' })).rejects.toThrow(error)
+    await expect(service.updateProfileAvatar(new Uint8Array([1, 2, 3]), 'image/png')).rejects.toThrow(error)
+    await expect(service.clearProfileAvatar()).rejects.toThrow(error)
 
-    const afterSidebarPatch = await new DesktopUiPreferencesService().updateSidebarPreferences({
-      projectOrder: ['/workspace/future'],
-      pinnedProjects: [],
-      hiddenProjects: [],
-      projectOrganization: 'project',
-      projectSortBy: 'createdAt',
-    })
-    expect(afterSidebarPatch).toMatchObject({
-      schemaVersion: 99,
-      sidebar: {
-        projectOrder: ['/workspace/future'],
-        futureSidebar: { keep: 'sidebar' },
-      },
-      profile: { futureProfile: { keep: 'profile' } },
-      pet: { futurePet: { keep: 'pet' } },
-      projectAdditionalDirectories: {},
-      projectDisplayNames: { '/workspace/future': 'Future project' },
-    })
+    expect(await readDesktopUiFile()).toEqual(original)
+    await expect(fs.access(path.join(tmpDir, 'echoflow-code', 'profile', 'avatar.png'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   test('normalizes and persists profile preferences without touching sidebar preferences', async () => {

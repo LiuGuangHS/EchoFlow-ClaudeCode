@@ -8,6 +8,23 @@ import { zh as zhTW } from './locales/zh-TW'
 
 const LOCALES = { en, jp, kr, zh, 'zh-TW': zhTW }
 
+it.each(Object.keys(LOCALES) as Locale[])('names AgentMates in session and settings copy in %s', (locale) => {
+  expect(LOCALES[locale]['slashCmd.init.description']).not.toMatch(/claude/i)
+  for (const key of [
+    'empty.subtitle',
+    'empty.heroSubtitle',
+    'chat.placeholder',
+    'settings.computerUse.description',
+    'permMode.autoModeDesc',
+    'settings.general.responseLangDescription',
+    'settings.general.outputStyleBuiltin.default.description',
+    'settings.agents.description',
+    'settings.agents.form.modelDefaultDescription',
+  ] as const) {
+    expect(LOCALES[locale][key], key).toContain('AgentMates')
+  }
+})
+
 describe('voice vocabulary product copy', () => {
   it.each(Object.keys(LOCALES) as Locale[])('uses EchoFlow AgentMates examples and interpolates session counts in %s', (locale) => {
     const example = translate(locale, 'voice.settings.vocabulary.bulk.placeholder')

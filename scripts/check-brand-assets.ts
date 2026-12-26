@@ -1,11 +1,25 @@
 #!/usr/bin/env bun
 
 import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
 import sharp from 'sharp'
 
 const root = path.resolve(import.meta.dir, '..')
+
+const retiredMedia = [
+  'site/src/pages/home/assets/project-session.png',
+  'docs/images/readme/cover-en.webp',
+  'docs/images/readme/cover-zh.webp',
+  'docs/images/readme-cover-en.jpg',
+  'docs/images/readme-cover-zh.jpg',
+]
+
+for (const relative of retiredMedia) {
+  assert.equal(existsSync(path.join(root, relative)), false, relative + ' is retired legacy brand media')
+}
+
 const sourcePath = path.join(root, 'brand', 'echoflow-logo.svg')
 const source = await readFile(sourcePath)
 const sourceText = source.toString('utf8')

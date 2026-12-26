@@ -195,7 +195,7 @@ describe('restored Runtime panel', () => {
       render(<RuntimeSettings />)
       await waitFor(() => expect(getDesktopHost().runtime.getClaudeCode).toHaveBeenCalled())
       fireEvent.click(screen.getByRole('button', { name: 'CLI runtime' }))
-      fireEvent.click(screen.getByRole('option', { name: 'Claude Code on this computer' }))
+      fireEvent.click(screen.getByRole('option', { name: 'External Agent on this computer' }))
       await waitFor(() => expect(getDesktopHost().runtime.setClaudeCode).toHaveBeenCalledWith('installed'))
       expect(useSessionStore.getState().activeSessionId).toBe(sessionsBefore.activeSessionId)
       expect(useSessionStore.getState().sessions).toBe(sessionsBefore.sessions)
@@ -205,14 +205,14 @@ describe('restored Runtime panel', () => {
     }
   })
 
-  it('mounts the behaviour, discovery, Claude Code and DeepSeek harness cards', async () => {
+  it('mounts the behaviour, discovery, AgentMates and DeepSeek harness cards', async () => {
     render(<RuntimeSettings />)
 
     await waitFor(() => {
       expect(screen.getAllByText('Runtime management').length).toBeGreaterThan(0)
       expect(screen.getAllByText('Output Style').length).toBeGreaterThan(0)
       expect(screen.getAllByText('Installed runtimes').length).toBeGreaterThan(0)
-      expect(screen.getAllByText('EchoFlow Agent runtime').length).toBeGreaterThan(0)
+      expect(screen.getAllByText('AgentMates runtime').length).toBeGreaterThan(0)
       expect(screen.getAllByText('DeepSeek Harness').length).toBeGreaterThan(0)
       expect(screen.getByRole('button', { name: 'CLI runtime' })).toBeInTheDocument()
       for (const title of ['Ultracode', 'Agent Teams', 'Automatic question answers', 'Auto-dream']) {

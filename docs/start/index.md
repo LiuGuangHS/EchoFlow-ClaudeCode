@@ -13,13 +13,13 @@ order: 0
 
 上图在真实桌面应用中展示预置的示例会话：左边是项目和历史，中间是对话。示例内容用于说明界面，不代表一次在线模型运行。实际任务中的文件改动可在对话和工作区里逐行审阅。
 
-## 和 Claude Code CLI 是什么关系
+## 和外部 CLI runtime 是什么关系
 
-Claude Code 是 Anthropic 出的命令行编程 Agent，跑在终端里。EchoFlow AgentMates 的内核就是从 Claude Code 源码修复而来的一份 CLI（仓库里叫 `agentmates`），桌面端是包在它外面的图形界面。
+EchoFlow AgentMates 自带一个名为 `agentmates` 的 CLI runtime，桌面端是它的图形工作台。模型服务商、执行 runtime 和兼容配置彼此分离，现有用户的旧 CLI 名称与数据路径只用于迁移和兼容。
 
 对你来说，这意味着两件事：
 
-- **不用先装 Claude Code。** CLI 内核已经打进安装包，装完应用就能用，不需要 Node.js、npm 或任何全局命令。
+- **不用先装外部 CLI。** CLI runtime 已经打进安装包，装完应用就能用，不需要 Node.js、npm 或任何全局命令。
 - **终端里能干的，这里都能干。** 权限审批、子 Agent、Skills、MCP、记忆，都是同一套东西，只是从滚动的终端输出变成了看得懂的界面。
 
 想直接用终端的人也没被落下，源码里的 CLI 一直在，见 [命令行](../cli/index.md)。

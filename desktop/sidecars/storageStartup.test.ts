@@ -117,7 +117,7 @@ describe('real merged sidecar storage startup', () => {
         const { code, stdout, stderr, before, after } = await launch(mode, { unowned, args: [flag] })
         expect.soft(after).toEqual(before)
         expect.soft(code, stderr).toBe(0)
-        expect.soft(stdout.trim()).toBe('0.0.0-sidecar-fixture (Claude Code)')
+        expect.soft(stdout.trim()).toBe('0.0.0-sidecar-fixture (EchoFlow AgentMates)')
         expect.soft(stderr).toBe('')
       }
     }, 35_000)

@@ -228,6 +228,59 @@ describe('AdapterHttpClient', () => {
     }
   })
 
+  it('returns structured path issues while keeping the legacy matcher shape', async () => {
+    const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'im-root-'))
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'im-outside-'))
+    const projectDir = path.join(rootDir, 'project')
+    const filePath = path.join(rootDir, 'notes.txt')
+    const aliasPath = path.join(rootDir, 'outside-alias')
+    fs.mkdirSync(projectDir)
+    fs.writeFileSync(filePath, 'not a directory')
+    fs.symlinkSync(outsideDir, aliasPath, 'junction')
+
+    try {
+      client = new AdapterHttpClient('ws://127.0.0.1:3456', { allowedProjectRoots: [rootDir] })
+
+      await expect(client.matchProjectWithScope(path.join(rootDir, 'missing'))).resolves.toEqual({
+        issue: 'path_not_found',
+      })
+      await expect(client.matchProjectWithScope(filePath)).resolves.toEqual({
+        issue: 'not_directory',
+      })
+      await expect(client.matchProjectWithScope(aliasPath)).resolves.toEqual({
+        issue: 'outside',
+      })
+      await expect(client.matchProjectWithScope(projectDir)).resolves.toMatchObject({
+        project: { realPath: fs.realpathSync(projectDir) },
+      })
+
+      await expect(client.matchProject(path.join(rootDir, 'missing'))).resolves.toEqual({})
+      await expect(client.matchProject(filePath)).resolves.toEqual({})
+      await expect(client.matchProject(aliasPath)).resolves.toEqual({})
+    } finally {
+      fs.rmSync(rootDir, { recursive: true, force: true })
+      fs.rmSync(outsideDir, { recursive: true, force: true })
+    }
+  })
+
+  it('reports missing project roots without treating a path as a generic miss', async () => {
+    const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'im-no-roots-'))
+    try {
+      client = new AdapterHttpClient('ws://127.0.0.1:3456')
+      await expect(client.matchProjectWithScope(projectDir)).resolves.toEqual({
+        issue: 'no_allowed_roots',
+      })
+      globalThis.fetch = mock(() => Promise.resolve(Response.json({ projects: [] }))) as any
+      await expect(client.listRecentProjectsWithScope()).resolves.toEqual({
+        projects: [],
+        filteredCount: 0,
+        issue: 'no_allowed_roots',
+      })
+    } finally {
+      fs.rmSync(projectDir, { recursive: true, force: true })
+    }
+  })
+
   it('createSession throws on server error', async () => {
     globalThis.fetch = mock(() =>
       Promise.resolve(new Response(JSON.stringify({ error: 'BAD_REQUEST', message: 'workDir required' }), {

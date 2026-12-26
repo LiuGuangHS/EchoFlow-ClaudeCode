@@ -175,7 +175,7 @@ export const useTeamPlanStore = create<TeamPlanState>((set, get) => {
       }
       if (!entry?.plan) return false
       const plan = entry.plan
-      const key = `${id}:${plan.planId}:${plan.revision}:${action}`
+      const key = `${id}:${plan.incarnationId}:${plan.planId}:${plan.revision}:${action}:${feedback ?? ''}`
       const requestId = actionRequests.get(key) ?? crypto.randomUUID()
       actionRequests.set(key, requestId)
       epochs.set(id, (epochs.get(id) ?? 0) + 1)

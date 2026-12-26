@@ -1,6 +1,6 @@
 import { adapterMigrationLifecycle, registerAdapterShutdown } from '../common/migration-lifecycle.js'
 /**
- * 飞书 (Feishu/Lark) Adapter for Claude Code Desktop
+ * 飞书 (Feishu/Lark) Adapter for EchoFlow AgentMates Desktop
  *
  * 基于 @larksuiteoapi/node-sdk 的轻量飞书 Bot，直连服务端 /ws/:sessionId。
  * 使用 WebSocket 长连接接收事件，无需公网地址。
@@ -30,6 +30,7 @@ import { SessionSelectionController } from '../common/session-selection.js'
 import { type RecentProject } from '../common/http-client.js'
 import { createAdapterClient } from '../common/adapter-client.js'
 import {
+  formatProjectPicker,
   formatProjectSelectionOutcome,
   ProjectSelectionController,
   ProjectPicker,
@@ -718,7 +719,7 @@ async function showProjectPicker(chatId: string): Promise<void> {
     const scopeHint = projectPicker.notice(chatId)
     if (projects.length === 0) {
       await sendText(chatId,
-        scopeHint || `没有找到最近的项目。发送 /new 会使用默认工作目录：${defaultWorkDir}\n也可以发送 /new /path/to/project 指定项目。`)
+        scopeHint || formatProjectPicker({ projects: [], filteredCount: 0 }, defaultWorkDir))
       return
     }
     const cardId = await sendCard(chatId, buildProjectPickerCard(projects, scopeHint))
@@ -981,9 +982,9 @@ async function handleMessage(data: any): Promise<void> {
       if (pairText) {
         const success = tryPair(pairText.trim(), { userId: senderOpenId, displayName: 'Feishu User' }, 'feishu')
         if (success) {
-          await sendText(chatId, '✅ 配对成功！现在可以开始聊天了。\n\n发送消息即可与 Claude 对话。')
+          await sendText(chatId, '✅ 配对成功！现在可以开始聊天了。\n\n发送消息即可与 AgentMates 对话。')
         } else {
-          await sendText(chatId, '🔒 未授权。请在 Claude Code 桌面端生成配对码后发送给我。')
+          await sendText(chatId, '🔒 未授权。请在 EchoFlow AgentMates 桌面端生成配对码后发送给我。')
         }
       }
       return

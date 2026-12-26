@@ -1,6 +1,6 @@
 import { adapterMigrationLifecycle, registerAdapterShutdown } from '../common/migration-lifecycle.js'
 /**
- * QQ Adapter for Claude Code Desktop
+ * QQ Adapter for EchoFlow AgentMates Desktop
  *
  * Uses the official QQ Open Platform SDK (`@tencent-connect/qqbot-nodejs`) over
  * the WebSocket gateway, so no public callback URL is needed. Credentials

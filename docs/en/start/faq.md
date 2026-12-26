@@ -7,11 +7,11 @@ order: 8
 
 # EchoFlow AgentMates FAQ
 
-EchoFlow AgentMates is a local-first AI coding desktop client based on Claude Code, available for macOS, Windows, and Linux. Connect your model, let the agent read and edit project files or run commands, and follow execution through permission requests, tool records, and diff review. This page explains installation, networking, licensing, and cross-device boundaries. Public source does not mean open-source licensing, and local first does not mean fully offline.
+EchoFlow AgentMates is a local-first AI coding workbench for macOS, Windows, and Linux. Connect your model, let the agent read and edit project files or run commands, and follow execution through permission requests, tool records, and diff review. This page explains installation, networking, licensing, and cross-device boundaries. Public source does not mean open-source licensing, and local first does not mean fully offline.
 
-## Do I need to install Claude Code, Node.js, or Python first?
+## Do I need to install an external CLI, Node.js, or Python first?
 
-The desktop installer bundles the CLI and file-search components, so you do not need a separate Claude Code or Node.js installation. Choose the package for your OS and CPU architecture from the [download page](https://agentmates.echoflow.cn/download), then [connect a model](./models.md). Some Computer Use compatibility executors need a Python environment; follow the checks in Settings. Running from source has separate requirements, including Bun and Git. See [Download and install](./install.md) and [Computer Use](../desktop/computer-use.md).
+The desktop installer bundles the AgentMates CLI and file-search components, so you do not need a separate external CLI or Node.js installation. Choose the package for your OS and CPU architecture from the [download page](https://agentmates.echoflow.cn/download), then [connect a model](./models.md). Some Computer Use compatibility executors need a Python environment; follow the checks in Settings. Running from source has separate requirements, including Bun and Git. See [Download and install](./install.md) and [Computer Use](../desktop/computer-use.md).
 
 ## Does EchoFlow AgentMates include a model? Do I need a Claude subscription?
 
@@ -23,7 +23,7 @@ Subscriptions, quotas, and API charges are set by the relevant provider. Running
 
 ## Does local first mean it works offline and code never leaves my computer?
 
-No. Sessions, settings, memory, and skills are primarily stored locally, but remote model calls send prompts, attachments, selected code context, and tool results to your chosen service. MCP, search and other external tools, messaging, relays, updates, and the upstream runtime can also use the network. Account sign-in authenticates with the relevant service.
+No. Sessions, settings, memory, and skills are primarily stored locally, but remote model calls send prompts, attachments, selected code context, and tool results to your chosen service. MCP, search and other external tools, messaging, relays, updates, and runtime integrations can also use the network. Account sign-in authenticates with the relevant service.
 
 A local model can keep inference on your computer, but does not automatically disable other network features. Check enabled tools, services, and permissions before working with private code. See [Privacy and network access](./privacy.md). The project not operating a cloud backend that receives session content does not prevent third-party services from receiving data.
 

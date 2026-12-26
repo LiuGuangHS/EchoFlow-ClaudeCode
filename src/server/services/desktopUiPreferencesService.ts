@@ -433,6 +433,7 @@ export class DesktopUiPreferencesService {
   }
 
   private async writePreferences(preferences: DesktopUiPreferences): Promise<void> {
+    this.assertWritablePreferences(preferences)
     const filePath = this.getPreferencesPath()
     const dir = path.dirname(filePath)
     const contents = JSON.stringify(preferences, null, 2) + '\n'
@@ -474,10 +475,7 @@ export class DesktopUiPreferencesService {
     if (typeof pinned !== 'boolean') throw ApiError.badRequest('pinned must be a boolean')
 
     return this.withWriteLock(this.getPreferencesPath(), async () => {
-      const { preferences } = await this.readPreferences()
-      if (preferences.schemaVersion > CURRENT_DESKTOP_UI_PREFERENCES_SCHEMA_VERSION) {
-        throw ApiError.conflict('Newer desktop UI preferences cannot be modified')
-      }
+      const preferences = await this.readWritablePreferences()
       const current = preferences.sidebar.pinnedSessions ?? []
       if (current.includes(sessionId) === pinned) return current
       if (pinned && current.length >= MAX_PROJECT_PREFERENCE_ENTRIES) {
@@ -492,7 +490,7 @@ export class DesktopUiPreferencesService {
   async updateSidebarPreferences(sidebar: unknown): Promise<DesktopUiPreferences> {
     const filePath = this.getPreferencesPath()
     return this.withWriteLock(filePath, async () => {
-      const { preferences } = await this.readPreferences()
+      const preferences = await this.readWritablePreferences()
       const sidebarPatch = sidebar && typeof sidebar === 'object' && !Array.isArray(sidebar)
         ? { ...sidebar } as Record<string, unknown>
         : {}
@@ -519,7 +517,7 @@ export class DesktopUiPreferencesService {
   async updateProfilePreferences(profile: unknown): Promise<DesktopUiPreferences> {
     const filePath = this.getPreferencesPath()
     return this.withWriteLock(filePath, async () => {
-      const { preferences } = await this.readPreferences()
+      const preferences = await this.readWritablePreferences()
       const currentProfile = normalizeProfilePreferences(preferences.profile)
       const patch = validateProfilePreferencesPatch(profile)
       const nextProfile = normalizeProfilePreferences({
@@ -563,7 +561,7 @@ export class DesktopUiPreferencesService {
     const project = await resolveProjectDirectories(patch.workDir)
     const additionalDirectories = await validateProjectAdditionalDirectories(project.mainDirectory, patch.additionalDirectories)
     return this.withWriteLock(this.getPreferencesPath(), async () => {
-      const { preferences } = await this.readPreferences()
+      const preferences = await this.readWritablePreferences()
       const projectAdditionalDirectories = {
         ...preferences.projectAdditionalDirectories,
         [project.projectKey]: additionalDirectories,
@@ -580,7 +578,7 @@ export class DesktopUiPreferencesService {
     const update = validateProjectDisplayNameUpdate(value)
     const filePath = this.getPreferencesPath()
     return this.withWriteLock(filePath, async () => {
-      const { preferences } = await this.readPreferences()
+      const preferences = await this.readWritablePreferences()
       const projectDisplayNames = normalizeProjectDisplayNames(preferences.projectDisplayNames)
       if (update.displayName === null) {
         delete projectDisplayNames[update.projectKey]
@@ -614,7 +612,7 @@ export class DesktopUiPreferencesService {
   async updatePetPreferences(pet: unknown): Promise<DesktopUiPreferences> {
     const filePath = this.getPreferencesPath()
     return this.withWriteLock(filePath, async () => {
-      const { preferences } = await this.readPreferences()
+      const preferences = await this.readWritablePreferences()
       const currentPet = normalizeDesktopPetPreferences(preferences.pet)
       const patch = pet && typeof pet === 'object' && !Array.isArray(pet)
         ? pet as Record<string, unknown>
@@ -640,7 +638,7 @@ export class DesktopUiPreferencesService {
   async updateVoiceInputPreferences(voiceInput: unknown): Promise<DesktopUiPreferences> {
     const filePath = this.getPreferencesPath()
     return this.withWriteLock(filePath, async () => {
-      const { preferences } = await this.readPreferences()
+      const preferences = await this.readWritablePreferences()
       const currentVoiceInput = normalizeVoicePreferences(preferences.voiceInput)
       const patch = voiceInput && typeof voiceInput === 'object' && !Array.isArray(voiceInput)
         ? voiceInput as Record<string, unknown>
@@ -675,7 +673,7 @@ export class DesktopUiPreferencesService {
 
     const filePath = this.getPreferencesPath()
     return this.withWriteLock(filePath, async () => {
-      const { preferences } = await this.readPreferences()
+      const preferences = await this.readWritablePreferences()
       const profileDir = this.getProfileDir()
       const avatarFile = `profile/avatar.${avatarType.extension}`
       const avatarPath = this.getProfileAvatarPath(avatarFile)
@@ -718,7 +716,7 @@ export class DesktopUiPreferencesService {
   async clearProfileAvatar(): Promise<DesktopUiPreferences> {
     const filePath = this.getPreferencesPath()
     return this.withWriteLock(filePath, async () => {
-      const { preferences } = await this.readPreferences()
+      const preferences = await this.readWritablePreferences()
       const profileDir = this.getProfileDir()
       await Promise.all(
         Object.values(AVATAR_CONTENT_TYPES)
@@ -774,6 +772,18 @@ export class DesktopUiPreferencesService {
     } catch (error) {
       if (errnoCode(error) === 'ENOENT') return null
       throw ApiError.internal(`Failed to read profile avatar: ${error}`)
+    }
+  }
+
+  private async readWritablePreferences(): Promise<DesktopUiPreferences> {
+    const { preferences } = await this.readPreferences()
+    this.assertWritablePreferences(preferences)
+    return preferences
+  }
+
+  private assertWritablePreferences(preferences: DesktopUiPreferences): void {
+    if (preferences.schemaVersion > CURRENT_DESKTOP_UI_PREFERENCES_SCHEMA_VERSION) {
+      throw ApiError.conflict('Newer desktop UI preferences cannot be modified')
     }
   }
 }

@@ -22,7 +22,7 @@ afterEach(async () => {
   else process.env.CLAUDE_CONFIG_DIR = saved.config
   await rm(root, { recursive: true, force: true })
 })
-const identity = (plan: TeamPlanRecord) => ({ planId: plan.planId, sessionId: plan.sessionId, incarnationId: plan.incarnationId, expectedRevision: plan.revision, requestId: 'request' })
+const identity = (plan: TeamPlanRecord, requestId = 'request') => ({ planId: plan.planId, sessionId: plan.sessionId, incarnationId: plan.incarnationId, expectedRevision: plan.revision, requestId })
 async function ready() {
   const runtime = { providerId: 'fake', modelId: 'fixture' }
   await ensureTeamDraft('review', 'session', runtime)
@@ -91,7 +91,7 @@ test('a lost running-state commit after launch cannot make accepted work retryab
     while (service.hasActiveOperations()) await Bun.sleep(5)
     const current = await readTeamPlan('review')
     expect(current?.state).toBe('interrupted')
-    await expect(service.action('review', 'retry', identity(current!))).rejects.toThrow('Only failed launches')
+    await expect(service.action('review', 'retry', identity(current!, 'retry'))).rejects.toThrow('Only failed launches')
   } finally { commit.mockRestore() }
 })
 test('validation failure starts no process; launch failure requires explicit review retry', async () => {
@@ -105,7 +105,7 @@ test('validation failure starts no process; launch failure requires explicit rev
   await service.approve('review', identity(plan))
   const failed = await settle('launch_failed')
   expect(failed.launch?.error).toBe('fixture launch failed')
-  expect((await service.action('review', 'retry', identity(failed))).state).toBe('review_pending')
+  expect((await service.action('review', 'retry', identity(failed, 'retry'))).state).toBe('review_pending')
 })
 test('approving after an app restart starts the disconnected lead before launching', async () => {
   // The real launch refuses a lead without a process ("Team leader must be
@@ -121,7 +121,7 @@ test('approving after an app restart starts the disconnected lead before launchi
   expect((await service.approve('review', identity(plan), { startLeader })).state).toBe('launching')
   expect((await settle('running')).launch?.memberIds).toEqual({ worker: 'child-1' })
   // A replayed approval is already launching: it starts no second lead.
-  await service.approve('review', identity(plan), { startLeader })
+  await service.approve('review', identity(plan, ' request '), { startLeader })
   expect(started).toEqual(['session'])
 })
 test('a lead that cannot start leaves the plan reviewable and launches nothing', async () => {
@@ -157,7 +157,7 @@ test('a launch cut off before any member started fails like any launch and can b
   expect(failed?.launch?.error).toContain('before any member started')
   expect(reclaimed).toEqual([plan.planId])
   // Nothing replays by itself; the user's retry goes back to review.
-  expect((await cold.action('review', 'retry', identity(failed!))).state).toBe('review_pending')
+  expect((await cold.action('review', 'retry', identity(failed!, 'retry'))).state).toBe('review_pending')
 
   // One that may have started a member stays interrupted.
   const started = await readTeamPlan('review')
@@ -185,10 +185,14 @@ test('return and cancel send trusted leader control exactly once per revision', 
   const controls: string[] = []
   const service = new TeamPlanService({ validate: async item => item, launch: async () => ({ memberIds: {} }), stop: async () => {}, notifyLeader: async (_plan, kind) => { controls.push(kind) } })
   const plan = await ready()
-  const returned = await service.action('review', 'return', { ...identity(plan), feedback: 'Use economy model' })
+  const returnAction = { ...identity(plan), feedback: 'Use economy model' }
+  const returned = await service.action('review', 'return', returnAction)
   expect(returned.feedback).toBe('Use economy model')
-  await expect(service.action('review', 'return', identity(plan))).rejects.toThrow('changed')
-  await service.action('review', 'cancel', identity(returned))
+  await expect(service.action('review', 'return', identity(plan))).rejects.toThrow('conflicts')
+  expect((await service.action('review', 'return', returnAction)).revision).toBe(returned.revision)
+  const cancelAction = identity(returned, 'cancel')
+  await service.action('review', 'cancel', cancelAction)
+  expect((await service.action('review', 'cancel', cancelAction)).revision).toBe(returned.revision + 1)
   expect(controls).toEqual(['returned', 'cancelled'])
 })
 
@@ -202,7 +206,7 @@ test('a failed launch can be cancelled, which removes a team no member joined', 
   })
   await service.approve('review', identity(await ready()))
   const failed = await settle('launch_failed')
-  expect((await service.action('review', 'cancel', identity(failed))).state).toBe('cancelled')
+  expect((await service.action('review', 'cancel', identity(failed, 'cancel'))).state).toBe('cancelled')
   expect(ended).toEqual([{ planId: failed.planId, options: { unlessStarted: true } }])
   expect(notices).toEqual(['removed'])
 })
@@ -216,10 +220,10 @@ test('only an interrupted team can be ended, and ending removes it', async () =>
     notifyLeader: async (_plan, kind) => { notices.push(kind) },
   })
   const plan = await ready()
-  await expect(service.action('review', 'end', identity(plan))).rejects.toThrow('Only an interrupted team can be ended')
+  await expect(service.action('review', 'end', identity(plan, 'end'))).rejects.toThrow('Only an interrupted team can be ended')
   await service.approve('review', identity(plan))
   const interrupted = await settle('interrupted')
-  expect((await service.action('review', 'end', identity(interrupted))).state).toBe('cancelled')
+  expect((await service.action('review', 'end', identity(interrupted, 'end'))).state).toBe('cancelled')
   // Its members did start, so it is ended whole rather than only if unstarted.
   expect(ended).toEqual([{ options: undefined }])
   expect(notices).toEqual(['ended'])
@@ -230,7 +234,7 @@ test('partial execution failure and lost running process cannot replay approved 
   const service = new TeamPlanService({ validate: async item => item, launch: async () => { throw Object.assign(new Error('release interrupted'), { executionStarted: true }) }, stop: async () => {} })
   await service.approve('review', identity(plan))
   const interrupted = await settle('interrupted')
-  await expect(service.action('review', 'retry', identity(interrupted))).rejects.toThrow('Only failed launches')
+  await expect(service.action('review', 'retry', identity(interrupted, 'retry'))).rejects.toThrow('Only failed launches')
   const { mutateTeamPlan } = await import('../../utils/swarm/teamPlanStore.js')
   await mutateTeamPlan('review', identity(interrupted), current => ({ ...current, state: 'running' }))
   const restarted = new TeamPlanService({ validate: async item => item, launch: async () => ({ memberIds: {} }), stop: async () => {}, isRunning: () => false })

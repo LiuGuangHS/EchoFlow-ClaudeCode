@@ -75,7 +75,7 @@ function RuntimeDiscoveryCard() {
 
   const productNames = {
     'echoflow-agent': t('settings.runtime.discovery.echoflow'),
-    'claude-code': 'Claude Code',
+    'claude-code': t('settings.runtime.external'),
     codex: 'Codex',
     antigravity: t('settings.runtime.antigravity.name'),
     wsl: t('settings.runtime.discovery.sourceWsl'),

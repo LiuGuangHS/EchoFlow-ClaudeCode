@@ -50,7 +50,7 @@ order: 6
 | 自动做梦 | 默认关闭。会话积累足够后，可在后台整理 auto-memory；会产生额外模型调用和 token 消耗。 |
 | Agent Trace | 默认开启。新会话的原始请求、响应与状态事件写入本机 traces 目录，出错时在会话「轨迹」里点开助手行，看「原始请求」页；关闭后不再产生新记录，旧记录仍可查看。 |
 
-在采用统一数据根的版本中，Agent Trace 默认将 JSONL 文件写入 `<data-root>/echoflow-code/traces`，辅助索引位于 `<data-root>/echoflow-code/db`。`ECHOFLOW_TRACE_DIR`（兼容旧 `CC_HAHA_TRACE_DIR`）可以指定数据根内的绝对目录；根外路径仅用于查找旧数据，迁移成功后使用根内的目标目录。未迁移的根外路径会明确报错，不会静默切到空目录。v0.7.7 等旧版本默认使用配置目录下的 `cc-haha/traces`，并允许该变量直接指定根外写入目录。
+在采用统一数据根的版本中，Agent Trace 默认将 JSONL 文件写入 `<data-root>/echoflow-code/traces`，辅助索引位于 `<data-root>/echoflow-code/db`。`ECHOFLOW_TRACE_DIR` 仍兼容旧版本的环境变量，可以指定数据根内的绝对目录；根外路径仅用于查找旧数据，迁移成功后使用根内的目标目录。未迁移的根外路径会明确报错，不会静默切到空目录。旧版本默认使用配置目录下的旧 traces 目录，并允许该变量直接指定根外写入目录。
 
 ### 网络与提醒
 
@@ -164,7 +164,7 @@ Windows 用户可以在这里指定启动 Shell（系统默认 / PowerShell 7 / 
 
 ## Token 用量
 
-![设置 → Token 用量：EchoFlow 默认资料与零 Token 用量的示例记录](../images/app/zh-CN/settings-usage.webp)
+![设置 → Token 用量：EchoFlow AgentMates 默认资料与暂无用量时的界面](../images/app/zh-CN/settings-usage.webp)
 
 图中使用示例会话记录，Token 用量为零，未运行在线模型。
 

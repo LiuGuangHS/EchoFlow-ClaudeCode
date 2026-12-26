@@ -1,6 +1,7 @@
 import { describe, expect, it, mock } from 'bun:test'
 import {
   OPENAI_OFFICIAL_DEFAULT_MODEL_ID,
+  buildTelegramHelpText,
   buildModelSelectionItems,
   buildProviderSelectionItems,
   createTelegramCommandController,
@@ -303,6 +304,8 @@ describe('Telegram command controller helpers', () => {
 
     expect(action).not.toHaveBeenCalled()
     expect(denied.replies[0]).toContain('未授权')
+    expect(denied.replies[0]).toContain('EchoFlow AgentMates 桌面端')
+    expect(buildTelegramHelpText()).toContain('EchoFlow AgentMates Bot')
   })
 
   it('only resolves pending permission callbacks from authorized users', () => {

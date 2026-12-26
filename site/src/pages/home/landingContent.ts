@@ -77,7 +77,7 @@ export const landingContent: Record<LandingLocale, LandingContent> = {
       iphone: 'iPhone 分发状态',
       androidLabel: '查看 EchoFlow Android 分发状态',
       iphoneLabel: '查看 EchoFlow iPhone 分发状态',
-      requirement: 'EchoFlow 手机安装包尚未核验，可先用手机浏览器连接。上游 v0.7.6 要求不代表 EchoFlow 版本承诺。'
+      requirement: 'AgentMates 手机安装包尚未核验，可先用手机浏览器连接桌面端。'
     },
     mobile: {
       description: '用 Android 或 iPhone 的浏览器扫码连接。任务继续在电脑上跑，手机上就能看进度、做决定。',
@@ -90,9 +90,9 @@ export const landingContent: Record<LandingLocale, LandingContent> = {
       docs: '了解手机连接',
       route: '/desktop/remote',
       screens: [
-        { caption: 'H5 首页：演示会话列表', alt: '中文 H5 浏览器首页：echoflow-demo 项目的合成会话列表' },
+        { caption: 'H5 首页：演示会话列表', alt: '中文 H5 浏览器首页：agentmates-demo 项目的合成会话列表' },
         { caption: 'H5 审批：演示请求，尚未批准或执行', alt: '中文 H5 浏览器审批面板：合成的待审批请求，尚未批准或执行' },
-        { caption: 'H5 回复：演示发布说明', alt: '中文 H5 浏览器会话页：合成的 v0.7.6 发布说明，显示已完成状态' }
+        { caption: 'H5 回复：演示发布说明', alt: '中文 H5 浏览器会话页：已完成的合成 v0.7.6 发布说明对话与文件变更摘要' }
       ]
     },
     taskSuggestions: [
@@ -151,7 +151,7 @@ export const landingContent: Record<LandingLocale, LandingContent> = {
     faqs: [
       { question: 'EchoFlow AgentMates 的使用条款是什么？', answer: '请阅读仓库 LICENSE 与 THIRD_PARTY_LICENSES.md。根许可证仅保留 EchoFlow AgentMates 原创内容的全部权利；该原创内容的授权须另行取得由 LiuGuangHS / EchoFlow AgentMates 签署的书面协议。它不授予第三方代码许可，也不是完整的最终用户许可协议。第三方代码保留各自适用的许可与声明。模型订阅和 API 费用由相应服务商收取。' },
       { question: '我的设备能用吗？', answer: '桌面应用提供 macOS、Windows 和 Linux 安装包，支持对应的 Intel / AMD 与 ARM 架构，按下载指南选择适合系统的版本即可。手机连接支持浏览器扫码接力；EchoFlow Android / iPhone 安装包分发状态以发布页及手机连接文档为准。Computer Use 的平台支持有所不同，见下方说明。' },
-      { question: '手机怎么连上电脑？', answer: '在桌面端「手机连接」里开启浏览器连接并扫码配对：同一 Wi-Fi 下直接连接，外出时走 Cloudflare。EchoFlow 手机安装包尚未核验，上游 APK 和 TestFlight 群组不属于 EchoFlow 分发渠道。任务始终在电脑上运行。' },
+      { question: '手机怎么连上电脑？', answer: '在桌面端「手机连接」里开启浏览器连接，用手机扫码配对。同一 Wi-Fi 下可以直接连接，外出时可以使用 Cloudflare。任务始终在电脑上运行。' },
       { question: '可以用我已经有的模型吗？', answer: '可以。支持通过 Claude、ChatGPT、Grok 官方账号登录，也可配置第三方 API 或连接本地模型。可用模型取决于账号权限和服务商；完整的 Agent 工作流还需要模型支持工具调用。' },
       { question: 'Computer Use 会抢我的鼠标吗？', answer: 'macOS 14.4 及更新版本的原生运行组件不移动真实鼠标；Windows 和 Linux 支持受控件与桌面环境限制的后台语义操作，物理输入可能占用真实鼠标或键盘。Linux 需要可用的图形会话与 AT-SPI 服务；后台操作仍可能改变应用焦点或内容，不会创建独立虚拟桌面。启用前需要完成应用内确认及相应系统授权。' },
       { question: '我能控制 AI 改哪些东西吗？', answer: '可以选择权限模式。默认「询问权限」会在需要授权的写文件、执行命令操作前请求确认，也可以切换到仅规划等模式。编辑后可在工作区审阅差异、留下反馈。Computer Use 单独启用并确认后可操作所有受支持应用，因此也要在任务中写清范围。' }
@@ -178,7 +178,7 @@ export const landingContent: Record<LandingLocale, LandingContent> = {
       iphone: 'iPhone availability',
       androidLabel: 'Check EchoFlow Android availability',
       iphoneLabel: 'Check EchoFlow iPhone availability',
-      requirement: 'EchoFlow mobile packages are not verified; use the phone browser meanwhile. The upstream v0.7.6 requirement is not an EchoFlow version promise.'
+      requirement: 'AgentMates mobile packages are awaiting verification. Use your phone browser to connect to the desktop app.'
     },
     mobile: {
       description: 'Scan a QR code in your Android or iPhone browser. Follow progress on your phone while tasks run on your computer.',
@@ -191,9 +191,9 @@ export const landingContent: Record<LandingLocale, LandingContent> = {
       docs: 'How phone pairing works',
       route: '/en/desktop/remote',
       screens: [
-        { caption: 'H5 home: demo sessions', alt: 'H5 browser home (Chinese interface): synthetic sessions in the echoflow-demo project' },
+        { caption: 'H5 home: demo sessions', alt: 'H5 browser home (Chinese interface): synthetic sessions in the agentmates-demo project' },
         { caption: 'H5 approval: demo request, not approved or executed', alt: 'H5 browser approval panel (Chinese interface): a synthetic pending request, not approved or executed' },
-        { caption: 'H5 reply: demo release notes', alt: 'H5 browser conversation (Chinese interface): synthetic v0.7.6 release notes with completed status' }
+        { caption: 'H5 reply: demo release notes', alt: 'H5 browser conversation (Chinese interface): completed synthetic v0.7.6 release notes and a file change summary' }
       ]
     },
     taskSuggestions: [
@@ -252,7 +252,7 @@ export const landingContent: Record<LandingLocale, LandingContent> = {
     faqs: [
       { question: 'What are the EchoFlow AgentMates use terms?', answer: 'Read LICENSE and THIRD_PARTY_LICENSES.md in the repository. The root license reserves all rights in original EchoFlow AgentMates work only. Permission for that work requires a separate written agreement signed by LiuGuangHS / EchoFlow AgentMates. It does not license third-party code and is not a full end-user license agreement. Third-party code retains its applicable licenses and notices. Model subscriptions and API usage are billed separately by your provider.' },
       { question: 'Will it work on my devices?', answer: 'Desktop packages are available for macOS, Windows, and Linux, with supported Intel / AMD and ARM builds. Choose the right package in the installation guide. Phone access supports browser pairing; check the release page and phone connection guide for EchoFlow Android / iPhone package availability. Computer Use has separate platform requirements, described below.' },
-      { question: 'How do I connect my phone?', answer: 'Enable browser access under Phone connection in the desktop app and scan its QR code. Connect directly on the same Wi-Fi, or through Cloudflare when away. EchoFlow mobile packages are not verified; upstream APKs and TestFlight groups are not EchoFlow distribution channels. Tasks always run on your computer.' },
+      { question: 'How do I connect my phone?', answer: 'Enable browser access under Phone connection in the desktop app and scan its QR code. Connect directly on the same Wi-Fi, or through Cloudflare when away. Tasks always run on your computer.' },
       { question: 'Can I use a model I already have?', answer: 'Yes. Sign in with an official Claude, ChatGPT, or Grok account, configure a third-party API, or connect a local model. Available models depend on your account and provider. Agent workflows also require a model that supports tool calling.' },
       { question: 'Will Computer Use take over my mouse?', answer: 'On macOS 14.4 and later, native operations do not move your physical mouse. Windows and Linux support background semantic operations where the control and desktop environment allow them; physical input may use your mouse or keyboard. Linux needs an available graphical session and AT-SPI services. Background operations can still change app focus or content and do not create a separate virtual desktop. Enabling the feature requires in-app consent and the relevant system permissions.' },
       { question: 'Can I control what AI changes?', answer: 'Choose a permission mode. The default Ask mode requests approval for file writes and commands that require authorization; other modes include planning only. Review edits and leave feedback in the workspace. Computer Use is enabled separately: once confirmed, it can operate all supported apps, so define the scope in your task as well.' }

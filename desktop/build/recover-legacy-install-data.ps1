@@ -732,7 +732,7 @@ function Resolve-UserDataDirectory {
   foreach ($profile in @($candidates)) {
     foreach ($name in $ProfileNames) {
       if ([string]::IsNullOrWhiteSpace($name)) { continue }
-      if ($name -notmatch '\A[a-z0-9][a-z0-9-]*\z') { throw "Invalid package profile name: $name" }
+      if ($name -cne 'EchoFlow Code' -and $name -notmatch '\A[a-z0-9][a-z0-9-]*\z') { throw "Invalid package profile name: $name" }
       $candidates += [IO.Path]::Combine([IO.Path]::GetDirectoryName($profile), $name)
     }
   }
@@ -982,7 +982,15 @@ function Invoke-LegacyRecovery {
   }
 
   # Source retirement can already have removed the discovery evidence. The bridge checks the shared receipt at R.
-  $destination = Invoke-InstallerStorageRecovery -Bridge $RecoveryBridge -Source $source -UserDataDir $UserDataDir -InstallDirs $potentialInstallDirs -ExpectedRoot $LocalUserDataDir
+  $expectedRoot = $LocalUserDataDir
+  if ($LocalUserDataDir -and -not (Test-Path -LiteralPath $LocalUserDataDir)) {
+    $previous = Join-Path ([IO.Path]::GetDirectoryName($LocalUserDataDir)) 'EchoFlow Code'
+    if ($UserDataDir -ceq $previous -and (Test-Path -LiteralPath (Join-Path $previous 'app.json') -PathType Leaf)) {
+      Assert-NoReparsePointInPath -Path $previous
+      $expectedRoot = $previous
+    }
+  }
+  $destination = Invoke-InstallerStorageRecovery -Bridge $RecoveryBridge -Source $source -UserDataDir $UserDataDir -InstallDirs $potentialInstallDirs -ExpectedRoot $expectedRoot
   if (-not $hasSource) { return $null }
   if (-not $SkipProcessCheck) {
     Assert-NoRunningApplication -InstallDirs $existingInstallDirs -ProcessName $ProcessName
@@ -2067,7 +2075,7 @@ try {
       -SharedInstallDirs @($PerMachineInstallDir) `
       -UserDataDir $UserDataDir `
       -LocalUserDataDir $LocalUserDataDir `
-      -ProfileNames @($DesktopPackageName, $LegacyDesktopPackageName) `
+      -ProfileNames @($DesktopPackageName, $LegacyDesktopPackageName, 'EchoFlow Code', 'echoflow-code') `
       -RecoveryBridge $RecoveryBridge `
       -ProcessName $ProcessName `
       -ActiveConfigDir $ActiveConfigDir `

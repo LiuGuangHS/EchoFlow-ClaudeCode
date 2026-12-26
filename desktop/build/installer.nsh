@@ -276,6 +276,16 @@ Function AgentMatesCanSkipLegacyRecovery
   Call AgentMatesIsAbsentOrEmptyDirectory
   Pop $R3
   StrCmp $R3 "1" 0 agentmates_skip_recovery_done
+  Push "$R1\${ECHOFLOW_STORAGE_NAME}"
+  Push ""
+  Call AgentMatesIsAbsentOrEmptyDirectory
+  Pop $R3
+  StrCmp $R3 "1" 0 agentmates_skip_recovery_done
+  Push "$R2\${ECHOFLOW_STORAGE_NAME}"
+  Push ""
+  Call AgentMatesIsAbsentOrEmptyDirectory
+  Pop $R3
+  StrCmp $R3 "1" 0 agentmates_skip_recovery_done
   Push "$R1\${ECHOFLOW_LEGACY_SLUG_PROFILE_NAME}"
   Push ""
   Call AgentMatesIsAbsentOrEmptyDirectory
@@ -551,6 +561,65 @@ FunctionEnd
   System::Call 'kernel32::SetEnvironmentVariable(w "PSModulePath", p 0)'
 !macroend
 
+!ifdef BUILD_UNINSTALLER
+Function un.AgentMatesCheckTerminalMatches
+!else
+Function AgentMatesCheckTerminalMatches
+!endif
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  StrCpy $0 0
+  ClearErrors
+  FileOpen $1 "$PLUGINSDIR\agentmates-matches.csv" r
+  IfErrors agentmates_matches_done
+  FileSeek $1 0 END $2
+  FileSeek $1 0 SET
+  IfErrors agentmates_matches_close
+  agentmates_matches_next:
+    FileRead $1 $3
+    IfErrors agentmates_matches_close
+    StrLen $4 '"OpenConsole.exe","'
+    StrCpy $4 $3 "" $4
+    IntOp $4 $4 + 0
+    StrCpy $5 '"OpenConsole.exe","$4",'
+    StrLen $6 $5
+    StrCpy $3 $3 $6
+    StrCmp $3 $5 0 agentmates_matches_close
+    System::Call 'kernel32::OpenProcess(i 0x1000, i 0, i r4) p.r4'
+    StrCmp $4 0 agentmates_matches_close
+    System::Call 'kernel32::QueryFullProcessImageNameW(p r4, i 0, w .r3, *i ${NSIS_MAX_STRLEN}) i.r5'
+    System::Call 'kernel32::CloseHandle(p r4)'
+    StrCmp $5 1 0 agentmates_matches_close
+    StrLen $4 "$PROGRAMFILES64\WindowsApps\"
+    StrLen $5 "\OpenConsole.exe"
+    IntOp $5 0 - $5
+    StrCpy $4 $3 $5 $4
+    StrCmp $3 "$PROGRAMFILES64\WindowsApps\$4\OpenConsole.exe" 0 agentmates_matches_close
+    System::Call 'kernel32::PackageFamilyNameFromFullName(w r4, *i ${NSIS_MAX_STRLEN}, w .r5) i.r6'
+    StrCmp $6 0 0 agentmates_matches_close
+    StrCmpS $5 "Microsoft.WindowsTerminal_8wekyb3d8bbwe" 0 agentmates_matches_close
+    FileSeek $1 0 CUR $3
+    IfErrors agentmates_matches_close
+    StrCmp $3 $2 0 agentmates_matches_next
+    StrCpy $0 1
+  agentmates_matches_close:
+    FileClose $1
+  agentmates_matches_done:
+    ClearErrors
+    Pop $6
+    Pop $5
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
+    Exch $0
+FunctionEnd
+
 !macro AgentMatesFindInstallProcess _FILE _RETURN
   ${If} $IsPowerShellAvailable == 0
     nsExec::ExecToStack '"$PowerShellPath" -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$PLUGINSDIR\check-install-processes.ps1" -InstallDir "$INSTDIR" -ProcessName "${_FILE}" -Action Find -InstallerPid "$pid"'
@@ -571,8 +640,7 @@ FunctionEnd
     Delete "$PLUGINSDIR\agentmates-processes.csv"
     ; No USERNAME filter: it makes tasklist look up the owner of every process,
     ; and that lookup can block forever, which froze setup and the silent
-    ; uninstaller with no message. Image names are all this fallback matches; a
-    ; same-named process of another user only makes it block setup with the
+    ; uninstaller with no message. An unknown same-named process blocks setup with the
     ; close-manually message, the fail-closed direction. The timeout turns any
     ; other stall into the enumeration-failed message below: nsExec then pushes
     ; "timeout" (or "error") instead of an exit code, so the result checks must
@@ -583,8 +651,16 @@ FunctionEnd
       StrCpy $agentMatesProcessDiagnostic "PowerShell unavailable and tasklist process enumeration failed (exit code ${_RETURN}); blocking setup."
       StrCpy ${_RETURN} 0
     ${Else}
-      nsExec::Exec /TIMEOUT=30000 '"$SYSDIR\findstr.exe" /I /L /C:"${_FILE}" /C:"agentmates-sidecar-x86_64-pc-windows-msvc.exe" /C:"agentmates-sidecar-aarch64-pc-windows-msvc.exe" /C:"agentmates-sidecar.exe" ${ECHOFLOW_LEGACY_SIDECAR_FINDSTR_ARGS} /C:"OpenConsole.exe" /C:"winpty-agent.exe" /C:"rg.exe" "$PLUGINSDIR\agentmates-processes.csv"'
+      nsExec::Exec /TIMEOUT=30000 '"$CmdPath" /D /S /C ""$SYSDIR\findstr.exe" /I /L /C:"${_FILE}" /C:"agentmates-sidecar-x86_64-pc-windows-msvc.exe" /C:"agentmates-sidecar-aarch64-pc-windows-msvc.exe" /C:"agentmates-sidecar.exe" ${ECHOFLOW_LEGACY_SIDECAR_FINDSTR_ARGS} /C:"OpenConsole.exe" /C:"winpty-agent.exe" /C:"rg.exe" "$PLUGINSDIR\agentmates-processes.csv" > "$PLUGINSDIR\agentmates-matches.csv""'
       Pop ${_RETURN}
+      ${If} ${_RETURN} == 0
+        !ifdef BUILD_UNINSTALLER
+          Call un.AgentMatesCheckTerminalMatches
+        !else
+          Call AgentMatesCheckTerminalMatches
+        !endif
+        Pop ${_RETURN}
+      ${EndIf}
       ${If} ${_RETURN} == 0
         StrCpy $agentMatesProcessDiagnostic "PowerShell unavailable; the main app, a known sidecar, or a bundled terminal/search helper is running with an unknown path, possibly in another user's session. Close it manually."
       ${ElseIf} ${_RETURN} == 1
@@ -693,7 +769,16 @@ FunctionEnd
   !endif
 !macroend
 
-!ifndef BUILD_UNINSTALLER
+!ifdef BUILD_UNINSTALLER
+!macro customUnInstall
+  ClearErrors
+  GetFullPathName /SHORT $R0 "$INSTDIR"
+  ${IfNot} ${Errors}
+  ${AndIf} $R0 != ""
+    StrCpy $INSTDIR $R0
+  ${EndIf}
+!macroend
+!else
 !macro customPageAfterChangeDir
   Function AgentMatesRecoveryBeforeInstall
     ${If} ${UAC_IsInnerInstance}

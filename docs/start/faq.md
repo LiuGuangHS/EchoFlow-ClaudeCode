@@ -7,11 +7,11 @@ order: 8
 
 # EchoFlow AgentMates 常见问题
 
-EchoFlow AgentMates 是基于 Claude Code 的本地优先 AI 编程桌面客户端，支持 macOS、Windows 和 Linux。它让你连接自己的模型，在项目中读写文件和运行命令，并通过权限请求、工具记录和 Diff 审阅跟踪执行过程。本页说明安装、联网、许可与跨设备使用的边界；源码公开不代表开源授权，本地优先也不代表完全离线。
+EchoFlow AgentMates 是本地优先的 AI 编程桌面工作台，支持 macOS、Windows 和 Linux。它让你连接自己的模型，在项目中读写文件和运行命令，并通过权限请求、工具记录和 Diff 审阅跟踪执行过程。本页说明安装、联网、许可与跨设备使用的边界；源码公开不代表开源授权，本地优先也不代表完全离线。
 
-## 需要先安装 Claude Code、Node.js 或 Python 吗？
+## 需要先安装外部 CLI、Node.js 或 Python 吗？
 
-使用桌面安装包，不需要另装 Claude Code 或 Node.js：CLI 和文件搜索组件已经随包提供。先从[下载页](https://agentmates.echoflow.cn/download)选择与你的系统和 CPU 架构对应的包，再[连接模型](./models.md)。部分 Computer Use 兼容执行器需要 Python 环境，以设置页检查为准；从源码运行则另有 Bun、Git 等要求。步骤见[下载与安装](./install.md)和 [Computer Use](../desktop/computer-use.md)。
+使用桌面安装包，不需要另装外部 CLI 或 Node.js：AgentMates CLI 和文件搜索组件已经随包提供。先从[下载页](https://agentmates.echoflow.cn/download)选择与你的系统和 CPU 架构对应的包，再[连接模型](./models.md)。部分 Computer Use 兼容执行器需要 Python 环境，以设置页检查为准；从源码运行则另有 Bun、Git 等要求。步骤见[下载与安装](./install.md)和 [Computer Use](../desktop/computer-use.md)。
 
 ## EchoFlow AgentMates 自带模型吗？必须订阅 Claude 吗？
 
