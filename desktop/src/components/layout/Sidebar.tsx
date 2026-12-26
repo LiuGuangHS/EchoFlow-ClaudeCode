@@ -1602,15 +1602,16 @@ export function Sidebar({
                         )}
                         {showSessionFoldControl && (
                           <div className="mt-px flex justify-start">
-                            <Button
-                              variant="ghost" size="sm" className="ml-6"
+                            <button
+                              type="button"
                               onClick={() => toggleProjectSessionExpansion(project.key)}
+                              className={`inline-flex items-center justify-start rounded-[var(--radius-sm)] pl-8 pr-2 text-[12px] text-[var(--color-text-tertiary)] transition-colors hover:text-[var(--color-text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)] h-7`}
                               aria-expanded={sessionsExpanded}
                             >
                               {sessionsExpanded
                                 ? t('sidebar.showFewerSessions')
                                 : t('sidebar.showMoreSessions')}
-                            </Button>
+                            </button>
                           </div>
                         )}
                       </div>

@@ -1284,6 +1284,12 @@ describe('Sidebar', () => {
 
     expect(screen.getByTestId('sidebar-project-session-list-workspace-alpha')).toHaveClass('max-h-[420px]', 'overflow-y-auto')
     expect(screen.getByRole('button', { name: 'Collapse display' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: /Alpha 14/ })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse display' }))
+
+    expect(screen.getByRole('button', { name: 'Expand display' })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('button', { name: /Alpha 14/ })).not.toBeInTheDocument()
   })
 
   it('offers automatic history expansion when the preview contains exactly six rows', async () => {
