@@ -32,6 +32,18 @@ describe('central product storage identity', () => {
       await ensureEchoFlowConfigRoot(directory)
       expect(root()).toBe(directory)
       expect(JSON.parse(readFileSync(marker, 'utf8'))).toEqual({ ...buildEchoFlowOwnershipMarker(), custom: previous.custom })
+      if (platform === 'darwin') {
+        const chromium = path.join(path.dirname(directory), PRODUCT_IDENTITY.name)
+        mkdirSync(chromium)
+        expect(root()).toBe(directory)
+        writeFileSync(path.join(chromium, 'Preferences'), '{}')
+        expect(root()).toBe(chromium)
+        rmSync(chromium, { recursive: true })
+        const empty = path.join(homeDir, 'empty')
+        mkdirSync(empty)
+        symlinkSync(empty, chromium, process.platform === 'win32' ? 'junction' : 'dir')
+        expect(root()).toBe(chromium)
+      }
       writeFileSync(path.join(homeDir, 'app.json'), JSON.stringify(previous))
       await expect(ensureEchoFlowConfigRoot(homeDir)).rejects.toThrow('foreign')
     } finally {

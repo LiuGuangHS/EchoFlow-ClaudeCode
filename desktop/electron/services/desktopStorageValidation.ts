@@ -4,6 +4,8 @@ import { createHmac, randomBytes } from 'node:crypto'
 
 import fs from 'node:fs/promises'
 
+import { isIP } from 'node:net'
+
 import { homedir } from 'node:os'
 
 import path from 'node:path'
@@ -241,6 +243,27 @@ const browserRuntimeDatabases = new Map([
   [path.join('Shared Dictionary', 'db'), { version: '4', tables: ['dictionaries'] }],
 ])
 
+// The spellchecker can cache transport capabilities before the first navigation.
+function isDictionaryServer(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false
+  const entry = value as Record<string, unknown>
+  const { server, supports_spdy, network_stats, alternative_service } = entry
+  if (typeof server !== 'string' || !/^https:\/\/(?:redirector|rr\d+---[a-z0-9-]+)\.gvt1\.com$/.test(server)) return false
+  const stats = network_stats as { srtt?: number } | undefined
+  if (stats && !Number.isSafeInteger(stats.srtt)) return false
+  if (alternative_service !== undefined) {
+    if (!Array.isArray(alternative_service) || !alternative_service.every(service =>
+      typeof service?.expiration === 'string' && /^\d+$/.test(service.expiration) &&
+      isDeepStrictEqual(service, { advertised_alpns: ['h3'], expiration: service.expiration, port: 443, protocol_str: 'quic' }))) return false
+  }
+  return isDeepStrictEqual(value, {
+    server, anonymization: [],
+    ...(supports_spdy !== undefined && { supports_spdy: true }),
+    ...(stats && { network_stats: { srtt: stats.srtt } }),
+    ...(alternative_service !== undefined && { alternative_service }),
+  })
+}
+
 // Chromium initializes these files even before the first browser navigation.
 // Only admit the empty layout after both trees have matched the complete receipt.
 async function emptyBrowserRuntimeFile(directory: string, relative: string, work: string): Promise<boolean> {
@@ -255,9 +278,15 @@ async function emptyBrowserRuntimeFile(directory: string, relative: string, work
         isDeepStrictEqual(value, { spellcheck: { dictionaries, dictionary: '' } })
     }
     const qualities = value?.net?.network_qualities
+    const properties = value?.net?.http_server_properties
+    const servers = properties?.servers
+    if (!Array.isArray(servers) || !servers.every(isDictionaryServer)) return false
+    const address = properties.supports_quic?.address
+    const transport = typeof address === 'string' && isIP(address)
+      ? { supports_quic: { address, used_quic: true } } : {}
     return !!qualities && typeof qualities === 'object' && !Array.isArray(qualities) &&
       Object.values(qualities).every(quality => typeof quality === 'string') &&
-      isDeepStrictEqual(value, { net: { http_server_properties: { servers: [], version: 5 }, network_qualities: qualities } })
+      isDeepStrictEqual(value, { net: { http_server_properties: { servers, version: 5, ...transport }, network_qualities: qualities } })
   }
   if (path.dirname(relative) === path.join('Local Storage', 'leveldb')) {
     const name = path.basename(relative)

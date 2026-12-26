@@ -1953,6 +1953,7 @@ export class SessionService {
     filePath: string,
     input: Record<string, unknown> | Record<string, unknown>[],
     signal?: AbortSignal,
+    current?: () => boolean,
   ): Promise<void> {
     if (!this.shouldPersistSession()) return
     const entries = Array.isArray(input) ? input : [input]
@@ -1971,6 +1972,8 @@ export class SessionService {
     }
     try {
       if (!this.shouldPersistSession()) return
+      // Ownership can change while opening the transcript for append.
+      if (current && !current()) throw ApiError.conflict('Runtime no longer owns this session')
       await handle.writeFile(line, { encoding: 'utf-8', signal })
     } finally {
       await handle.close()
@@ -5815,7 +5818,7 @@ export class SessionService {
           if (!this.shouldPersistSession()) throw ApiError.conflict('File history requires persistence')
           records.push({ ...base, type: 'file-history-snapshot', messageId: message.fileHistory.messageId, snapshot: message.fileHistory })
         }
-        if (records.length) await this.appendJsonlEntry(launch.filePath, records)
+        if (records.length) await this.appendJsonlEntry(launch.filePath, records, undefined, current)
       }
       this.invalidateSessionListCache()
       return undefined

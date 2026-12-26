@@ -105,6 +105,12 @@
       "category": "Development",
       "maintainer": "LiuGuangHS <zhijun2003@users.noreply.github.com>"
     },
+    "deb": {
+      "packageName": "echoflow-code"
+    },
+    "rpm": {
+      "packageName": "echoflow-code"
+    },
     "publish": [
       {
         "provider": "github",

@@ -16,7 +16,7 @@ function resolveReleaseBase(env) {
   const releaseTag = typeof env?.RELEASE_TAG === 'string' ? env.RELEASE_TAG.trim() : ''
   if (releaseTag) {
     if (!releaseTagPattern.test(releaseTag)) throw new Error('invalid release tag')
-    return `${releaseApiBase}/tags/${encodeURIComponent(releaseTag)}/download/`
+    return `${releaseApiBase}/download/${encodeURIComponent(releaseTag)}/`
   }
   if (env?.ALLOW_LATEST_RELEASE === 'true') return `${releaseApiBase}/latest/download/`
   throw new Error('RELEASE_TAG is required')

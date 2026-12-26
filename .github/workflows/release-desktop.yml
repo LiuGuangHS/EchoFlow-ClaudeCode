@@ -454,7 +454,7 @@ jobs:
             label: macOS-ARM64
             smoke_platform: macos
             arch: arm64
-          - platform: macos-latest
+          - platform: macos-26-intel
             target_triple: x86_64-apple-darwin
             builder_args: --mac dmg zip --x64
             app_bundle_dir: mac
@@ -522,7 +522,7 @@ jobs:
         if: contains(matrix.platform, 'ubuntu')
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential curl wget file libfuse2 rpm
+          sudo apt-get install -y build-essential curl wget file libfuse2 rpm xvfb xauth
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -1061,6 +1061,55 @@ jobs:
         if: matrix.smoke_platform == 'windows'
         run: bun run scripts/refresh-windows-update-metadata.ts --verify-only --installer "desktop/build-artifacts/electron/EchoFlow-AgentMates-${{ steps.version.outputs.value }}-win-${{ matrix.arch }}.exe" --metadata desktop/build-artifacts/electron/latest.yml --app-update "desktop/build-artifacts/electron/${{ matrix.unpacked_dir }}/resources/app-update.yml"
 
+      - name: Verify installed package identity for Linux upgrades
+        if: matrix.smoke_platform == 'linux'
+        working-directory: desktop/build-artifacts/electron
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=$(node -p "require('../../../brand/product.json').configDir")
+          test "$(dpkg-deb -f ./*.deb Package)" = "$expected"
+          test "$(rpm -qp --qf '%{NAME}' ./*.rpm)" = "$expected"
+
+      - name: Verify original v0.7.7 installer and fingerprint the candidate
+        id: previous-installer
+        if: steps.version.outputs.value == '0.8.0'
+        run: bun run scripts/quality-gate/package-smoke/previous.ts ${{ matrix.arch }}
+
+      - name: Verify native Unix upgrade
+        if: matrix.smoke_platform != 'windows' && steps.version.outputs.value == '0.8.0'
+        shell: bash
+        env:
+          PREVIOUS: ${{ steps.previous-installer.outputs.previous }}
+          CANDIDATE: ${{ steps.previous-installer.outputs.candidate }}
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            bun run scripts/quality-gate/package-smoke/upgrade.ts "$PREVIOUS" "$CANDIDATE" "${{ matrix.arch }}"
+            exit 0
+          fi
+          # Hosted runners have inaccessible processes under the build UID.
+          # Run both versions under one fresh unprivileged UID with the real
+          # /proc inventory, including any processes left by the previous app.
+          work=$(mktemp -d /tmp/upgrade.XXXXXXXX)
+          account="upgrade-$RANDOM-$$"
+          trap 'rm -rf -- "$work"' EXIT
+          bun build scripts/quality-gate/package-smoke/upgrade.ts --target=bun --outfile="$work/upgrade.mjs"
+          install -m 0755 "$(command -v bun)" "$work/bun"
+          install -m 0644 "$PREVIOUS" "$work/previous.AppImage"
+          install -m 0644 "$CANDIDATE" "$work/candidate.AppImage"
+          cmp "$PREVIOUS" "$work/previous.AppImage"
+          cmp "$CANDIDATE" "$work/candidate.AppImage"
+          sudo useradd --user-group --no-create-home --home-dir "$work/home" --shell /usr/sbin/nologin "$account"
+          trap 'sudo userdel "$account"; sudo rm -rf -- "$work"' EXIT
+          sudo install -d -m 0700 -o "$account" "$work/home"
+          # Bun enumerates the module directory even for an explicit entry file.
+          sudo chgrp "$account" "$work"
+          chmod 0750 "$work"
+          cd "$work"
+          sudo -H -u "$account" env CI=true xvfb-run -a ./bun --no-env-file ./upgrade.mjs \
+            ./previous.AppImage ./candidate.AppImage "${{ matrix.arch }}"
+
       - name: Verify Windows installer execution
         if: matrix.smoke_platform == 'windows'
         timeout-minutes: 20
@@ -1069,7 +1118,17 @@ jobs:
           ECHOFLOW_SIGNED_RECOVERY_SHA256: ${{ steps.restore-signpath-application.outputs.recovery_sha256 }}
           ECHOFLOW_WINDOWS_SIGNED: ${{ needs.signing-preflight.outputs.windows_signed }}
           REQUIRE_TRUSTED_WINDOWS_SIGNATURE: ${{ github.event_name != 'workflow_dispatch' || inputs.draft == false }}
-        run: powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File ./scripts/windows-installer-smoke.ps1 -ArtifactsDir ./build-artifacts/electron -Arch ${{ matrix.arch }}
+          PREVIOUS: ${{ steps.previous-installer.outputs.previous }}
+          PREVIOUS_SHA256: ${{ steps.previous-installer.outputs.previous_sha256 }}
+          CANDIDATE_SHA256: ${{ steps.previous-installer.outputs.candidate_sha256 }}
+        shell: powershell
+        run: |
+          $upgrade = @()
+          if ('${{ steps.version.outputs.value }}' -eq '0.8.0') {
+            if (!$env:PREVIOUS -or !$env:PREVIOUS_SHA256 -or !$env:CANDIDATE_SHA256) { throw 'Missing verified upgrade inputs' }
+            $upgrade = @('-PreviousInstaller', $env:PREVIOUS, '-PreviousInstallerSha256', $env:PREVIOUS_SHA256, '-ExpectedInstallerSha256', $env:CANDIDATE_SHA256)
+          }
+          powershell -NoLogo -NoProfile -ExecutionPolicy Bypass -File ./scripts/windows-installer-smoke.ps1 -ArtifactsDir ./build-artifacts/electron -Arch ${{ matrix.arch }} @upgrade
 
       - name: Upload Windows installer diagnostics
         if: always() && matrix.smoke_platform == 'windows' && matrix.arch == 'x64'

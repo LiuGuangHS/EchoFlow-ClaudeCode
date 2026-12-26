@@ -1460,8 +1460,10 @@ async function runBoundRuntimeTurn(
   const unsubscribe = host.onConnectionExit(({ installationId }) => {
     if (!host.hasSession(sessionId)) exitedInstallation ??= installationId
   })
+  // A live owner still records interrupted tools on Stop. Crash recovery
+  // loses its write authority on Stop, including queued tool checkpoints.
   const canWrite = () => ownsTurn() && (isCurrentRuntime(host, sessionId, owner) ||
-    Boolean(exitedInstallation && !host.hasSession(sessionId)))
+    Boolean(!turn.cancelled && exitedInstallation && !host.hasSession(sessionId)))
   const output = runtimeTurnOutput(sessionService, sessionId, owner,
     frame => sendToSession(sessionId, frame), canWrite, uuid)
   let completed = false

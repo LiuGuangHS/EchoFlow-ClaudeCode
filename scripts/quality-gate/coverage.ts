@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative, resolve, sep, win32 } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep, win32 } from 'node:path'
 import { rootBunTestFilter } from '../pr/bun-test-filter'
 import { createSandboxedTestEnvironment, removeTestSandbox } from '../pr/test-environment'
 import { loadQuarantineManifest, quarantinedPathSet } from './quarantine'
@@ -533,12 +533,15 @@ export function removeSandboxHome(directory: string, warn: (message: string) => 
   removeTestSandbox(directory, 'coverage', warn)
 }
 
-export async function runCommand(command: string[], cwd: string, logPath: string) {
+export async function runCommand(command: string[], cwd: string, logPath: string, captureRoot?: string) {
   const started = Date.now()
   const startedAt = new Date(started).toISOString()
   const sandboxHome = mkdtempSync(join(tmpdir(), 'agentmates-coverage-test-'))
   const header = `$ ${command.join(' ')}\n`
-  const capturePath = join(sandboxHome, 'coverage-output.log')
+  // A cancelled runner can still upload this sibling of the reporter directory.
+  const capturePath = captureRoot
+    ? join(captureRoot, `live-${basename(dirname(logPath))}-${basename(sandboxHome)}.log`)
+    : join(sandboxHome, 'coverage-output.log')
   const context = { command, cwd, logPath, capturePath, startedAt }
   let logFd: number | undefined
   let exitCode: number | null = null
@@ -549,7 +552,7 @@ export async function runCommand(command: string[], cwd: string, logPath: string
     try {
       // Reporters such as Vitest delete their output directory on startup. Keep
       // the live capture outside that directory until the process has finished.
-      logFd = openSync(capturePath, 'w')
+      logFd = openSync(capturePath, 'wx', 0o600)
       console.log(`[coverage] ${JSON.stringify({ phase: 'start', ...context })}`)
       // Bun's synchronous text coverage reporter can fail while writing a large
       // report to a pipe, before it emits LCOV or its test-count summary. Give
@@ -571,7 +574,7 @@ export async function runCommand(command: string[], cwd: string, logPath: string
     } finally {
       if (logFd !== undefined) closeSync(logFd)
     }
-    const output = existsSync(capturePath) ? readFileSync(capturePath, 'utf8') : ''
+    const output = logFd !== undefined && existsSync(capturePath) ? readFileSync(capturePath, 'utf8') : ''
     const diagnostics = {
       ...context,
       exitCode,
@@ -588,6 +591,7 @@ export async function runCommand(command: string[], cwd: string, logPath: string
     }
     mkdirSync(dirname(logPath), { recursive: true })
     writeFileSync(logPath, `${header}${output}`)
+    if (captureRoot && logFd !== undefined) unlinkSync(capturePath)
     writeFileSync(`${logPath}.process.json`, JSON.stringify(diagnostics, null, 2) + '\n')
     console.log(`[coverage] ${JSON.stringify({ phase: 'end', ...diagnostics })}`)
     if (failed) throw failure
@@ -607,7 +611,7 @@ async function runSuite(
 ): Promise<SuiteCoverage> {
   mkdirSync(suiteDir, { recursive: true })
   const logPath = join(suiteDir, 'coverage.log')
-  const result = await runCommand(command, cwd, logPath)
+  const result = await runCommand(command, cwd, logPath, dirname(suiteDir))
   const termination = { exitCode: result.exitCode, signalCode: result.signalCode }
   const processError = terminationError(result)
   if (processError || result.exitCode !== 0) {
@@ -1027,7 +1031,7 @@ export async function runCoverageGate(options: {
   mkdirSync(join(outputDir, 'root-server'), { recursive: true })
   const rootCommand = buildRootCoverageCommand(outputDir, serverFiles, rootDir)
   const rootLogPath = join(outputDir, 'root-server', 'coverage.log')
-  const rootResult = await runCommand(rootCommand, rootDir, rootLogPath)
+  const rootResult = await runCommand(rootCommand, rootDir, rootLogPath, outputDir)
   const rootLcovPath = join(outputDir, 'root-server', 'lcov.info')
   const rootLcov = existsSync(rootLcovPath)
     ? readFileSync(rootLcovPath, 'utf8')

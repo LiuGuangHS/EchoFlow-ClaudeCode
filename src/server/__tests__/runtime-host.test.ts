@@ -1,7 +1,8 @@
 import { expect, spyOn, test } from 'bun:test'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, constants, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import * as fs from 'node:fs/promises'
 import { createOfflineTestEnvironment } from '../../../scripts/pr/test-environment.js'
 import { createQualityGateSandbox } from '../../../scripts/quality-gate/sandbox.js'
 import { createAntigravityDriver, createDshDriver } from '../runtime/dshDriver.js'
@@ -379,8 +380,26 @@ test('one service isolates two ACP sessions and retires the previous run before 
       // The child really exits. Hold the next read so the host retires its
       // session first, independent of whether the OS delivers EOF before exit.
       const readNext = Promise.withResolvers<void>()
+      // Stall the second tool checkpoint after the writer's initial ownership
+      // check. Pausing the next driver read alone leaves disk I/O racing Stop.
+      const openFile = fs.open
+      let promptSent = false
+      let toolAppends = 0
+      let checkpointPending = false
+      const delayedOpen = action === 'cancel' ? spyOn(fs, 'open').mockImplementation(async (...args) => {
+        const handle = await openFile(...args)
+        const [path, flags] = args
+        if (!promptSent || path !== info!.filePath || typeof flags !== 'number' || !(flags & constants.O_APPEND)) return handle
+        toolAppends++
+        if (toolAppends === 2) {
+          checkpointPending = true
+          await readNext.promise
+        }
+        return handle
+      }) : undefined
       const send = owner.send.bind(owner)
       const exitFirst = spyOn(owner, 'send').mockImplementation(async function* (input) {
+        promptSent = true
         for await (const event of send(input)) {
           yield event
           if (action !== 'unpaused' && event.kind === 'tool.completed' && !event.incomplete) await readNext.promise
@@ -404,11 +423,16 @@ test('one service isolates two ACP sessions and retires the previous run before 
           await connectAccount('first@example.test')
           await host.resumeSession({ ...selection, sessionId, nativeSessionId: owner.nativeSessionId })
         } else if (action === 'cancel') {
+          await waitFor(() => checkpointPending)
           socket.send(JSON.stringify({ type: 'stop_generation' }))
           socket.send(JSON.stringify({ type: 'sync_state' }))
           await waitFor(() => replies.some(frame => frame.type === 'session_state'))
         }
         const beforeFlush = readFileSync(info!.filePath)
+        if (action === 'cancel') {
+          expect(beforeFlush.toString()).toContain(calls[0]!.toolUseId)
+          expect(beforeFlush.toString()).not.toContain(calls[1]!.toolUseId)
+        }
         readNext.resolve()
         await migrationMaintenance.drain()
         if (action !== 'exit' && action !== 'unpaused') {
@@ -439,6 +463,7 @@ test('one service isolates two ACP sessions and retires the previous run before 
         expect(replies.some(frame => frame.type === 'message_complete')).toBe(false)
       } finally {
         readNext.resolve()
+        delayedOpen?.mockRestore()
         exitFirst.mockRestore()
         socket.close()
       }

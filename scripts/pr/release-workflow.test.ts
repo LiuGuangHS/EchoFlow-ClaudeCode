@@ -378,6 +378,19 @@ describe('release desktop workflow', () => {
     }
   })
 
+  test('macOS previews use native builders and explicitly select unsigned helper and app builds', () => {
+    const workflow = readFileSync('.github/workflows/build-desktop-dev.yml', 'utf8')
+    const prepare = extractStep(workflow, 'Select unsigned macOS native runtime identities')
+    expect(prepare).toContain("if: matrix.smoke_platform == 'macos'")
+    expect(prepare).toContain('ECHOFLOW_SIGN_IDENTITY=-')
+    expect(prepare).toContain('ECHOFLOW_MACOS_SIGNING_MODE=unsigned')
+    expect(prepare).toContain('CU_HELPER_TIMESTAMP_MODE=none')
+    expect(workflow.indexOf(prepare)).toBeLessThan(workflow.indexOf('- name: Build sidecars'))
+    expect(extractStep(workflow, 'Build Electron app')).toContain('-c.mac.identity=- -c.mac.notarize=false -c.mac.timestamp=none')
+    const matrix = JSON.parse(workflow.match(/ALL='(\[.*\])'/)![1])
+    expect(matrix.find((row: MatrixRow) => row.label === 'macOS-x64').platform).toMatch(/-intel$/)
+  })
+
   test('development desktop artifacts exclude unpacked macOS app bundles and updater-only files', () => {
     const workflow = readFileSync('.github/workflows/build-desktop-dev.yml', 'utf8')
     const collectStep = workflow.match(
@@ -1588,6 +1601,36 @@ fi
     expect(recoveryHelper).toContain('[Console]::Out.WriteLine("Legacy recovery error:')
     expect(recoveryHelper).toContain('reparse point')
     expect(recoveryHelper).toContain('Run-SelfTest')
+  })
+
+  test('Linux package managers upgrade the existing package despite the scoped npm name', () => {
+    const { build } = JSON.parse(readFileSync('desktop/package.json', 'utf8'))
+    const { configDir } = JSON.parse(readFileSync('brand/product.json', 'utf8'))
+    for (const target of ['deb', 'rpm']) {
+      expect(build[target]?.packageName).toBe(configDir)
+      expect(build[target].packageName).toMatch(/^[a-z0-9][a-z0-9+.-]+$/)
+    }
+  })
+
+  test('both Windows architectures and native Unix builds exercise the 0.7.7 upgrade', () => {
+    const build = parse(readReleaseWorkflow()).jobs.build
+    const steps = build.steps
+    const previous = steps.find((step: { id?: string }) => step.id === 'previous-installer')
+    expect(previous.if).toContain("steps.version.outputs.value == '0.8.0'")
+    expect(previous.run).toContain('scripts/quality-gate/package-smoke/previous.ts')
+    const windows = steps.find((step: { name?: string }) => step.name === 'Verify Windows installer execution')
+    expect(windows.run).toContain('-PreviousInstallerSha256')
+    expect(windows.run).toContain('-ExpectedInstallerSha256')
+    const unix = steps.find((step: { name?: string }) => step.name === 'Verify native Unix upgrade')
+    expect(unix.run).toContain('scripts/quality-gate/package-smoke/upgrade.ts')
+    expect(unix.run).toContain('xvfb-run')
+    expect(unix.run).toContain('sudo -H -u "$account"')
+    expect(unix.run).toContain('sudo chgrp "$account" "$work"')
+    expect(unix.run).toContain('chmod 0750 "$work"')
+    expect(unix.run).toContain('cmp "$PREVIOUS"')
+    expect(unix.run).toContain('cmp "$CANDIDATE"')
+    expect(unix.run).toContain('sudo userdel "$account"')
+    expect(build.strategy.matrix.include.find((row: MatrixRow) => row.label === 'macOS-x64').platform).toMatch(/-intel$/)
   })
 
   test('Windows build and release jobs execute helper and compiled-installer smoke tests', () => {
