@@ -244,9 +244,11 @@ async function inspectDarwin(roots: readonly string[], owned: Set<number>, trans
   try {
     output = await command(transport, '/usr/sbin/lsof', ['-nP', '-F0pfn', '-p', pids.join(',')])
   } catch (error) {
-    // A selected process can exit between ps and lsof. Discard the entire
-    // incomplete snapshot and require fresh, complete evidence once.
-    if (retry && error instanceof Error && error.cause === 'lsof-no-match' && pids.some(pid => !alive(pid))) {
+    // Darwin can deny signal 0 even for a PID visible to ps and lsof.
+    // An inconclusive exit probe only permits discarding the entire sample.
+    if (retry && error instanceof Error && error.cause === 'lsof-no-match' && pids.some(pid => {
+      try { return !alive(pid) } catch { return true }
+    })) {
       return inspectDarwin(roots, owned, transport, false)
     }
     throw error

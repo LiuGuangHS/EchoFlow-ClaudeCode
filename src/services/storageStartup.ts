@@ -73,7 +73,7 @@ export type StorageStartupOptions = {
 
 /** Run before dynamic imports of business modules. No unproven quiescence or automatic acceptance. */
 export async function prepareHeadlessStorage(options?: StorageStartupOptions): Promise<{ binding: StorageBinding; release(): Promise<void> }> {
-  const { acquireStorageWriter, completeStorageMigration, executeStorageMigration, prepareStorageMigration, readStorageMigrationStatus, recoverStorageMigration, selectStartupStorage, storageLocationFile } = await import('./storageMigration.js')
+  const { acquireStorageWriter, completeStorageMigration, migrateStartupStorage, readStorageMigrationStatus, recoverStorageMigration, selectStartupStorage, storageLocationFile } = await import('./storageMigration.js')
   const binding = selectStartupStorage(resolveStorageBinding(), storageLocationFile())
   const status = await readStorageMigrationStatus(binding)
   if (status && status.state !== 'ready' && status.state !== 'cleanup-pending' && (status.handoff || status.legacySelection)) {
@@ -97,8 +97,7 @@ export async function prepareHeadlessStorage(options?: StorageStartupOptions): P
     // Recovery can retire old sources or expose another candidate before writer admission.
     if (result.state === 'ready') sources = await discoverHeadlessStorageSources(binding)
     if (result.state === 'ready' && sources.length) {
-      await prepareStorageMigration({ binding, sources })
-      result = await executeStorageMigration({ binding, sources, hooks: options.hooks })
+      result = await migrateStartupStorage({ binding, sources, hooks: options.hooks })
     }
     if (result.state === 'validation-required') {
       result = await completeStorageMigration(binding, result.id!, options.hooks, options.validateRestrictedStartup)

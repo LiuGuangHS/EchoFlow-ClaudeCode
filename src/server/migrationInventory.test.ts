@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import { mkdtemp, mkdir, writeFile, readdir, rm, symlink, readFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -276,6 +276,30 @@ test('macOS repeats the complete inventory when a selected PID exits between ps 
     else await expect(inspection).rejects.toThrow(scenario === 'occupied' ? /holds selected storage/ : /lsof evidence unavailable/)
     expect(listings).toBe(scenario === 'denied' || scenario === 'still alive' ? 1 : 2)
   }
+})
+
+test('macOS needs fresh complete descriptor evidence when the exit probe is denied', async () => {
+  const f = await fixture()
+  const probe = spyOn(process, 'kill').mockImplementation(() => { throw Object.assign(new Error('denied'), { code: 'EPERM' }) })
+  try {
+    for (const scenario of ['clean', 'occupied', 'incomplete']) {
+      let listings = 0
+      const transport: MigrationInventoryTransport = { platform: 'darwin', uid: f.transport.uid, run: async program => {
+        if (program === '/bin/ps') {
+          listings++
+          return { stdout: `${f.transport.uid} 156 1 /usr/bin/sleep\n`, stderr: '' }
+        }
+        if (listings === 1) throw Object.assign(new Error('lsof exited'), { code: 1, stderr: '' })
+        const cwd = scenario === 'occupied' ? f.root : '/tmp'
+        const stdout = scenario === 'incomplete' ? '' : `p156\0fcwd\0n${cwd}\0ftxt\0n/usr/bin/sleep\0`
+        return { stdout, stderr: '' }
+      } }
+      const inspect = assertMigrationQuiescent([f.root], [process.pid], transport)
+      if (scenario === 'clean') await inspect
+      else await expect(inspect).rejects.toThrow(scenario === 'occupied' ? /holds selected storage/ : /cannot inspect process/)
+      expect(listings).toBe(2)
+    }
+  } finally { probe.mockRestore() }
 })
 
 test('macOS missing tools, truncated evidence, inaccessible descriptors and live unreported PIDs block', async () => {
