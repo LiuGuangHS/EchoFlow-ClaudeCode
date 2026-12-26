@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -7,6 +7,8 @@ import { DatabaseSync } from 'node:sqlite'
 import { createHash } from 'node:crypto'
 import { buildEchoFlowOwnershipMarker, resolveStorageBinding } from '../../../src/utils/echoFlowConfigRoot'
 import { completeStorageMigration, executeStorageMigration } from '../../../src/services/storageMigration'
+import * as inventory from '../../../src/server/migrationInventory'
+import { createStorageMigrationHooks } from '../../../src/services/storageMigrationValidation'
 import { CURRENT_PROVIDER_INDEX_SCHEMA_VERSION } from '../../../src/server/services/persistentStorageMigrations'
 import { APP_ZOOM_STORAGE_KEY, LEGACY_UI_ZOOM_STORAGE_KEY } from '../../src/lib/appZoom'
 import { CURRENT_DESKTOP_PERSISTENCE_SCHEMA_VERSION, DESKTOP_PERSISTENCE_VERSION_KEY, runDesktopPersistenceMigrations } from '../../src/lib/persistenceMigrations'
@@ -24,6 +26,18 @@ function snapshot(localStorage: Record<string, string> = {}): NativeStorageSnaps
 async function digest(file: string) { return createHash('sha256').update(await fs.readFile(file)).digest('hex') }
 
 describe('production desktop storage validators', () => {
+  it.runIf(process.platform === 'linux')('only desktop bootstrap requests zygote inspection with the current host PID', async () => {
+    const binding = resolveStorageBinding({ env: {}, roots: [await fixture()] })
+    const check = vi.spyOn(inventory, 'assertMigrationQuiescent').mockRejectedValue(new Error('occupied'))
+    try {
+      const roots = [binding.root, path.join(binding.root, 'source')]
+      await expect(createDesktopStorageHooks(binding).assertQuiescent(roots)).rejects.toThrow('occupied')
+      expect(check).toHaveBeenLastCalledWith(roots, [process.pid], undefined, 'desktop-bootstrap')
+      await expect(createStorageMigrationHooks(binding).assertQuiescent(roots)).rejects.toThrow('occupied')
+      expect(check).toHaveBeenLastCalledWith(roots, [process.pid])
+    } finally { check.mockRestore() }
+  })
+
   it('wires the production JSON schema owner and rejects a future provider schema', async () => {
     const binding = resolveStorageBinding({ env: {}, roots: [await fixture()] })
     const hooks = createDesktopStorageHooks(binding)

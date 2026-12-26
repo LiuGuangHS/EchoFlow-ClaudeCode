@@ -14,9 +14,9 @@ import { assertUnlinkedDirectoryPath, migrationManifest, readStorageMigrationSta
 
 import { DatabaseSync } from 'node:sqlite'
 
-import { validateStorageSQLite as validateDesktopSQLite } from '../../../src/services/storageMigrationValidation'
+import { createStorageMigrationHooks, validateStorageSQLite as validateDesktopSQLite } from '../../../src/services/storageMigrationValidation'
 
-export { createStorageMigrationHooks as createDesktopStorageHooks } from '../../../src/services/storageMigrationValidation'
+import { assertMigrationQuiescent } from '../../../src/server/migrationInventory'
 
 export { validateDesktopSQLite }
 
@@ -35,6 +35,15 @@ import { ECHOFLOW_LOGIN_PROFILES, type EchoFlowLoginEndpoint } from './echoFlowL
 import { resolveRendererEntry } from './rendererEntry'
 
 import { resolveWorkspaceBrowserPartition } from './workspaceBrowserGuest'
+
+/** The cold bootstrap worker shares the Electron host PID, before application writers start. */
+export function createDesktopStorageHooks(binding: StorageBinding) {
+  const hooks = createStorageMigrationHooks(binding)
+  if (process.platform === 'linux') {
+    hooks.assertQuiescent = roots => assertMigrationQuiescent(roots, [process.pid], undefined, 'desktop-bootstrap')
+  }
+  return hooks
+}
 
 export type NativeStorageSnapshot = {
   localStorage: Record<string, string>
