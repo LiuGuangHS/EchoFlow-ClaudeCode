@@ -1,6 +1,8 @@
 import React, {
   createContext,
   useContext,
+  useCallback,
+  useRef,
   useEffect,
   useMemo,
   useState,
@@ -16,6 +18,8 @@ import { PushTokens } from './pushProvider'
 import { BackgroundDuty } from './backgroundDuty'
 import { getDevicePushToken, getExpoPushToken } from './devicePushToken'
 import { createApiClient } from './api'
+import { localRuntime } from '../../modules/echoflow-local-runtime'
+import { openPhone, phoneId, type PhoneRuntime } from '../core/localRuntime'
 import { hostLinks } from '../core/hostLink'
 import { sessionHistory } from '../core/historyCache'
 import { clearHostPendingTasks } from '../core/pendingTask'
@@ -55,7 +59,17 @@ export const pushTokens = new PushTokens(secrets, {
 export const backgroundDuty = new BackgroundDuty(
   Platform.OS === 'android' ? AgentMatesDuty : null
 )
+const phoneSelection = 'agentmates.phone.selected'
+const runtime = Platform.OS === 'android' && localRuntime?.available ? localRuntime : null
+
 type AppContextValue = {
+  startPhone?: () => Promise<void>
+  phoneBusy?: boolean
+  phoneError?: string
+  phoneProject?: string
+  phoneInstance?: string
+  phoneConfigured?: boolean
+  modelSaved?: (instanceId: string) => void
   registry: Registry
   ready: boolean
   error: string
@@ -86,6 +100,64 @@ function NativeAppProvider({ children }: React.PropsWithChildren) {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const [drafts] = useState(() => new Drafts())
+  const [phone, setPhone] = useState<PhoneRuntime>()
+  const [phoneSelected, setPhoneSelected] = useState(false)
+  const [phoneBusy, setPhoneBusy] = useState(false)
+  const [phoneError, setPhoneError] = useState('')
+  const opening = useRef(false)
+  const targetVersion = useRef(0)
+  const startPhone = useCallback(async () => {
+    if (!runtime || opening.current) return
+    const version = ++targetVersion.current
+    opening.current = true
+    setPhoneBusy(true)
+    setPhoneError('')
+    try {
+      const connection = await openPhone(runtime, createApiClient)
+      if (version !== targetVersion.current) return
+      await AsyncStorage.setItem(phoneSelection, '1')
+      if (version !== targetVersion.current) return
+      setPhone(connection)
+      setPhoneSelected(true)
+    } catch {
+      if (version !== targetVersion.current) return
+      setPhoneError('手机运行环境启动失败，请重试或切换设备。')
+    } finally {
+      opening.current = false
+      setPhoneBusy(false)
+    }
+  }, [])
+  const chooseComputer = async (next: Registry) => {
+    targetVersion.current++
+    if (runtime) await AsyncStorage.removeItem(phoneSelection)
+    setPhoneSelected(false)
+    setPhoneError('')
+    setRegistry(next)
+  }
+  const activeRegistry = useMemo(() => {
+    if (!phoneSelected) return registry
+    return { ...registry, selectedId: phoneId, hosts: phone ? [phone.host, ...registry.hosts] : registry.hosts }
+  }, [registry, phone, phoneSelected])
+  const credential = useCallback(async (id: string) =>
+    id === phoneId ? phone?.credential ?? null : storedCredential(id), [phone?.credential])
+  useEffect(() => {
+    if (!phoneSelected || !runtime || !phone) return
+    let listening = true
+    const listener = AppState.addEventListener('change', state => {
+      if (state !== 'active' || opening.current) return
+      const version = targetVersion.current
+      // A killed child gets a new receipt. Never replay a request on the new process.
+      void runtime.start().then(current => {
+        if (listening && version === targetVersion.current && current.instanceId !== phone.instanceId) void startPhone()
+      }).catch(() => {
+        if (listening && version === targetVersion.current) setPhoneError('本机服务已停止，请重新连接。')
+      })
+    })
+    return () => {
+      listening = false
+      listener.remove()
+    }
+  }, [phoneSelected, phone, startPhone])
   const recoverAddress = useMemo(() => async (notice: AddressNotice, signal: AbortSignal) => {
     const host = registry.hosts.find(item => item.id === notice.hostId)
     if (!host || host.auth !== 'remote' || signal.aborted) return
@@ -106,10 +178,17 @@ function NativeAppProvider({ children }: React.PropsWithChildren) {
   useEffect(() => {
     repository
       .load()
-      .then(setRegistry)
+      .then(async saved => {
+        const usePhone = runtime && await AsyncStorage.getItem(phoneSelection) === '1'
+        if (usePhone) {
+          setPhoneSelected(true)
+          await startPhone()
+        }
+        setRegistry(saved)
+      })
       .catch((e) => setError(e.message))
       .finally(() => setReady(true))
-  }, [])
+  }, [startPhone])
   useEffect(() => {
     // The background service mutes its alerts while the app itself is on screen,
     // and can only (re)start from the foreground.
@@ -129,17 +208,25 @@ function NativeAppProvider({ children }: React.PropsWithChildren) {
   return (
     <Context.Provider
       value={{
-        registry,
+        registry: activeRegistry,
+        startPhone: runtime ? startPhone : undefined,
+        phoneBusy,
+        phoneError,
+        phoneProject: phone?.workDir,
+        phoneInstance: phone?.instanceId,
+        phoneConfigured: phone?.configured,
+        modelSaved: instanceId => setPhone(current =>
+          current?.instanceId === instanceId ? { ...current, configured: true } : current),
         ready,
         error,
         drafts,
-        credential: storedCredential,
+        credential,
         recoverAddress,
         add: async (host, credential, signal) => {
           if (error) throw new Error(error)
-          setRegistry(await repository.add(host, credential, signal))
+          await chooseComputer(await repository.add(host, credential, signal))
         },
-        select: async (id) => setRegistry(await repository.select(id)),
+        select: async (id) => chooseComputer(await repository.select(id)),
         remove: async (id) => {
           const host = registry.hosts.find((value) => value.id === id)
           if (!host) return
@@ -238,7 +325,7 @@ export function useApp() {
   return context
 }
 export function useConnection(id?: string) {
-  const { registry, credential: credentialOf } = useApp()
+  const { registry, credential: credentialOf, phoneInstance } = useApp()
   const host = registry.hosts.find(
     (item) => item.id === (id ?? registry.selectedId)
   )
@@ -304,12 +391,13 @@ export function useConnection(id?: string) {
     }
   }, [host, credentialOf])
   const current = restored?.host === host ? restored : null
+  const localInstance = host?.id === phoneId ? phoneInstance : undefined
   const client = useMemo(
     () =>
       host && current?.credential !== null && current?.credential !== undefined
-        ? createApiClient(host, current.credential)
+        ? createApiClient(host, current.credential, localInstance)
         : null,
-    [host, current]
+    [host, current, localInstance]
   )
   return {
     host,

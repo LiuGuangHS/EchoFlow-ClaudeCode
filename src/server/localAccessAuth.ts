@@ -1,7 +1,7 @@
 import { timingSafeEqual } from 'node:crypto'
 import { isLoopbackHost } from './h5AccessPolicy.js'
 import { currentEnvName, readEnvWithLegacy } from '../shared/brandCompatibility.js'
-import { isMobileTestSidecar, mobileTestInstanceId } from '../utils/desktopBundledCli.js'
+import { isMobileSidecar, mobileInstanceId } from '../utils/desktopBundledCli.js'
 import { validateUuid } from '../utils/uuid.js'
 
 export const LOCAL_ACCESS_TOKEN_ENV = currentEnvName('LOCAL_ACCESS_TOKEN')
@@ -56,25 +56,36 @@ export function isLocalAccessAuthorized(
   return candidate ? tokensEqual(candidate, expected) : false
 }
 
-function isMobileTestRoute(method: string, path: string): boolean {
+const mobileReads = new Set([
+  '/api/status', '/api/providers', '/api/providers/presets', '/api/models', '/api/models/current',
+  '/api/effort', '/api/permissions/mode', '/api/sessions', '/api/sessions/mobile-status',
+  '/api/sessions/recent-projects', '/api/skills/commands', '/api/skills/mentions',
+])
+
+function isMobileRuntimeRoute(method: string, path: string): boolean {
   if (method === 'POST') {
     return path === '/api/providers' || path === '/api/sessions' ||
+      /^\/api\/providers\/[\w~-]+\/activate$/.test(path) ||
       /^\/proxy\/(?:providers\/[\w~-]+\/)?v1\/messages$/.test(path)
   }
-  if (method !== 'GET') return false
-  // Only generated session IDs can reach history. Named collection routes
-  // such as recent-projects take precedence over :id/messages in the router.
-  return path === '/api/status' || path === '/api/mobile-test/result' ||
-    path === '/api/sessions' || /^\/(?:ws|sdk)\/[\w-]{1,64}$/.test(path) ||
-    Boolean(validateUuid(/^\/api\/sessions\/([^/]+)\/messages$/.exec(path)?.[1]))
+  if (method === 'PUT') return path === '/api/models/current' || path === '/api/effort' ||
+    Boolean(validateUuid(/^\/api\/providers\/([^/]+)$/.exec(path)?.[1]))
+  const session = /^\/api\/sessions\/([^/]+)(?:\/(.+))?$/.exec(path)
+  if (session && validateUuid(session[1])) {
+    const part = session[2]
+    if (!part) return ['GET', 'PATCH', 'DELETE'].includes(method)
+    if (method === 'PATCH') return part === 'archive'
+    return method === 'GET' && /^(messages|summary|slash-commands|inspection|background-tasks|media-image|tool-images\/[\w-]+\/\d+|turn-checkpoints(?:\/diff)?|workspace\/(tree|file|status|download))$/.test(part)
+  }
+  return method === 'GET' && (mobileReads.has(path) || /^\/(?:ws|sdk)\/[\w-]{1,64}$/.test(path))
 }
 
-export function createMobileTestAccess(host: string) {
-  if (!isMobileTestSidecar()) return null
-  const instanceId = mobileTestInstanceId()
-  if (!instanceId) throw new Error('Invalid ECHOFLOW_MOBILE_TEST_INSTANCE')
-  if (host !== '127.0.0.1') throw new Error('Mobile test server requires 127.0.0.1')
-  if (process.env.SERVER_AUTH_REQUIRED !== '1') throw new Error('Mobile test server requires SERVER_AUTH_REQUIRED=1')
+export function createMobileRuntimeAccess(host: string) {
+  if (!isMobileSidecar()) return null
+  const instanceId = mobileInstanceId()
+  if (!instanceId) throw new Error('Invalid ECHOFLOW_MOBILE_INSTANCE')
+  if (host !== '127.0.0.1') throw new Error('Mobile server requires 127.0.0.1')
+  if (process.env.SERVER_AUTH_REQUIRED !== '1') throw new Error('Mobile server requires SERVER_AUTH_REQUIRED=1')
   const credential = process.env[LOCAL_ACCESS_TOKEN_ENV]
   if (!credential || /[\s,]/.test(credential)) throw new Error('Invalid ECHOFLOW_LOCAL_ACCESS_TOKEN')
 
@@ -89,7 +100,7 @@ export function createMobileTestAccess(host: string) {
       ) {
         return Response.json({ error: 'Forbidden' }, { status: 403 })
       }
-      if (!isMobileTestRoute(req.method, url.pathname)) {
+      if (!isMobileRuntimeRoute(req.method, url.pathname)) {
         return Response.json({ error: 'Not Found' }, { status: 404 })
       }
       // Force-auth also accepts model and H5 keys. This listener accepts only

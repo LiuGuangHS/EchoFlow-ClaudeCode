@@ -3,6 +3,7 @@ import { Alert, Animated, PanResponder, Pressable, RefreshControl, ScrollView, V
 import { Redirect, router } from 'expo-router'
 import { Text } from '../ui/Text'
 import { useApp } from '../state/AppContext'
+import { phoneId } from '../core/localRuntime'
 import type { Host } from '../core/types'
 import {
   EmptyState,
@@ -168,7 +169,8 @@ export default function HostsRoute() {
 }
 
 function Hosts() {
-  const { registry, select, remove, error: storageError } = useApp()
+  const { registry, select, remove, error: storageError, startPhone, phoneBusy, phoneError } = useApp()
+  const computers = registry.hosts.filter(host => host.id !== phoneId)
   const colors = useColors()
   const [error, setError] = useState('')
   const [refresh, setRefresh] = useState(0)
@@ -187,7 +189,7 @@ function Hosts() {
     ])
   }
   async function selectHost(host: Host) {
-    if (busy) return
+    if (busy || phoneBusy) return
     setBusy(true)
     setError('')
     try {
@@ -201,7 +203,7 @@ function Hosts() {
   }
   return (
     <ScreenView>
-      <NavBar floating title="你的电脑" />
+      <NavBar floating title={startPhone ? '切换设备' : '你的电脑'} />
       <ScrollView
         refreshControl={
           <RefreshControl
@@ -212,11 +214,24 @@ function Hosts() {
         }
         contentContainerStyle={{ paddingHorizontal: 16, paddingTop: 8, paddingBottom: 32 }}
       >
-        <InlineError text={error || storageError} style={{ marginBottom: 12 }} />
-        {registry.hosts.length ? (
+        <InlineError text={error || storageError || phoneError} style={{ marginBottom: 12 }} />
+        {startPhone ? (
+          <Group style={{ marginBottom: 16 }}>
+            <ListRow
+              title="在本机使用"
+              subtitle={phoneBusy ? '正在启动…' : registry.selectedId === phoneId ? '当前设备' : '使用手机上的项目与模型'}
+              onPress={async () => {
+                if (busy || phoneBusy) return
+                if (registry.selectedId !== phoneId || phoneError) await startPhone()
+                goHome()
+              }}
+            />
+          </Group>
+        ) : null}
+        {computers.length ? (
           <>
             <Group>
-              {registry.hosts.map((host, index) => (
+              {computers.map((host, index) => (
                 <Fragment key={host.id}>
                   {index > 0 && <Separator inset={46} />}
                   <HostRow
@@ -235,7 +250,7 @@ function Hosts() {
               {'电脑休眠或没打开 ' + PRODUCT_NAME + ' 时连不上。左滑或长按可移除，只会删掉手机上的连接，电脑上的会话还在。'}
             </Footnote>
           </>
-        ) : (
+        ) : startPhone ? null : (
           <EmptyState
             icon="laptop"
             title="先连接第一台电脑"

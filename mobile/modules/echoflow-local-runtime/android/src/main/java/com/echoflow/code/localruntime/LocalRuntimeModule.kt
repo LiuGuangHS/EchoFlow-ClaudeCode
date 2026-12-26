@@ -18,7 +18,7 @@ class LocalRuntimeModule : Module() {
     Name("EchoFlowLocalRuntime")
 
     Property("available") { binary.isFile }
-    AsyncFunction("start") Coroutine { -> manager.start(binary, context.cacheDir) }
+    AsyncFunction("start") Coroutine { -> manager.start(binary, context.noBackupFilesDir) }
     AsyncFunction("stop") Coroutine { instanceId: String -> manager.stop(instanceId) }
 
     OnActivityDestroys {

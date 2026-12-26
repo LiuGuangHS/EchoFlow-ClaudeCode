@@ -37,7 +37,8 @@ import {
   runtimeSelection,
   type Model,
 } from '../core/runtimeCatalog'
-import { InlineError, TextButton, goBack, useColors } from '../ui/kit'
+import { phoneId, projectDirectory } from '../core/localRuntime'
+import { FieldRow, Footnote, Group, InlineError, TextButton, goBack, useColors } from '../ui/kit'
 import { errorText } from '../ui/theme'
 import { TargetCard } from '../ui/newtask/TargetCard'
 import { simulatedPhoneChrome } from '../ui/webChrome'
@@ -70,7 +71,11 @@ export default function NewSession() {
 
 function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string }) {
   const { host, client, error: connectionError } = useConnection(hostId)
-  const { drafts } = useApp()
+  const { drafts, phoneProject } = useApp()
+  const local = hostId === phoneId
+  const [project, setProject] = useState(() =>
+    local && phoneProject && initialDir.startsWith(phoneProject + '/') ? initialDir.slice(phoneProject.length + 1) : ''
+  )
   const colors = useColors()
   const draftKey = `${hostId}:new`
   const [draftOwner] = useState(() => composerLifetime(hostId))
@@ -92,7 +97,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
   const [busy, setBusy] = useState(false)
   const [whereOpen, setWhereOpen] = useState(false)
   const [runOpen, setRunOpen] = useState(false)
-  const computer = useComputerUse(client)
+  const computer = useComputerUse(local ? null : client)
   const [creation] = useState(() => new FocusedRequests())
   const owner = useRef(client)
   const creating = useRef<'checking' | 'posting' | 'unknown' | undefined>(undefined)
@@ -124,7 +129,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
     if (!client) return
     const controller = new AbortController()
     const signal = controller.signal
-    client
+    if (!local) client
       .get<{ projects: RecentProject[] }>(
         '/api/sessions/recent-projects?limit=10',
         { signal }
@@ -146,6 +151,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
     ])
       .then(([provider, model, effort, catalog]) => {
         if (signal.aborted || touchedRuntime.current) return
+        if (local && !provider.activeId) throw new Error('请先配置本机模型服务。')
         const current = catalog.models.find(
           (value) => value.id === model.model.id
         ) ?? { id: model.model.id, name: model.model.id }
@@ -171,8 +177,9 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
         if (!signal.aborted) setError(errorText(e))
       })
     return () => controller.abort()
-  }, [client])
+  }, [client, local])
   useEffect(() => {
+    if (local) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       if (path.trim() && client)
@@ -196,7 +203,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
       clearTimeout(timer)
       controller.abort()
     }
-  }, [client, path, repoEpoch])
+  }, [client, path, repoEpoch, local])
   const lean = profile === 'lean'
   const teamOn = team && !lean
   function changePath(value: string) {
@@ -224,6 +231,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
   async function create() {
     if (
       !client ||
+      (local && (!phoneProject || !runtime)) ||
       client !== owner.current ||
       client.host.id !== hostId ||
       draftOwner.aborted ||
@@ -242,13 +250,14 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
       const message = buildComposerMessage(serializeComposer(content, references), attachments, teamOn, sessionTargets(references, hostId))
       validateMessageSize(message, client.host.auth)
       // Refresh at submission: a checkout may have changed while this draft was open.
-      const context = await checkRepository(client, path.trim(), request.signal)
+      const workDir = local ? projectDirectory(phoneProject!, project) : path.trim() || undefined
+      const context = local ? null : await checkRepository(client, path.trim(), request.signal)
       if (!request.isCurrent() || draftOwner.aborted) return
       if (!context && (branch || worktree)) throw new Error('电脑端暂不支持选择分支和工作树，请更新电脑端。')
       const repository = newTaskRepository(context, branch, worktree)
       creating.current = 'posting'
       const result = await client.createSession({
-        workDir: path.trim() || undefined,
+        workDir,
         ...(lean ? { agentProfile: profile } : {}),
         permissionMode: mode,
         ...(repository ? { repository } : {}),
@@ -332,19 +341,27 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={{ paddingHorizontal: 16, gap: 12, paddingBottom: 12 }}
         >
-          <TargetCard
+          {local ? (
+            <>
+              <Group>
+                <FieldRow label="本机项目" placeholder="默认项目" value={project}
+                  maxLength={64} onChangeText={setProject} editable={!busy} />
+              </Group>
+              <Footnote>输入新名称创建项目，使用已有名称可继续处理同一组文件。</Footnote>
+            </>
+          ) : <TargetCard
             name={target.name}
             branch={target.branch}
             status={target.status}
             worktree={worktree}
             disabled={busy}
             onPress={() => setWhereOpen(true)}
-          />
+          />}
           <InlineError text={failure} />
         </ScrollView>
         <ChatComposer
           client={client}
-          workDir={path || undefined}
+          workDir={local ? phoneProject : path || undefined}
           runtime={runtime?.config}
           draft={content}
           onDraft={changeContent}
@@ -358,7 +375,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
           lean={lean}
           empty
           busy={busy}
-          disabled={!client || busy || repo?.state === 'missing_workdir'}
+          disabled={!client || busy || (local && (!phoneProject || !runtime)) || repo?.state === 'missing_workdir'}
           run={run}
           onOpenRun={() => setRunOpen(true)}
           onSend={() => void create()}
@@ -383,7 +400,7 @@ function NewTask({ hostId, initialDir }: { hostId: string; initialDir: string })
         lean={lean}
         disabled={busy ? { mode: '正在创建任务。', runtime: '正在创建任务。' } : undefined}
         profile={{ value: profile, onChange: changeProfile, disabled: busy ? '正在创建任务。' : undefined }}
-        workDir={path || undefined}
+        workDir={local ? phoneProject : path || undefined}
       />
 
       <WherePage

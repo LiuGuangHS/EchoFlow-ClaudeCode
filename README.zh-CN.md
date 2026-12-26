@@ -96,7 +96,7 @@ EchoFlow AgentMates 的目标不是再包一层聊天框，而是把 Coding Agen
 - **模型请求追踪**：本地记录每轮模型请求的状态与耗时，可搜索筛选，快速定位卡死或失败调用。
 - **Computer Use**：macOS / Windows / Linux 原生桌面控制，无需 Python；一次确认授权所有受支持应用。macOS 保留原生引擎，Windows / Linux 复用 agent-desktop。支持的后台语义操作不移动真实鼠标；物理输入仍受前台和系统限制。
 - **桌面宠物**：搭搭、弧弧、补补、回回随任务状态换动作，也能自己做一只（默认关闭）。
-- **手机 App 与 H5**：Android / iPhone App 或手机浏览器扫码接入，可审批工具调用、回答提问、派新任务、查看改动或停止工作；任务始终在电脑运行，锁屏不打断。EchoFlow 手机安装包状态以 [Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest) 为准，上游 APK 和 TestFlight 群组不是 EchoFlow 分发渠道。上游手机实现要求桌面端 v0.7.6 或更新版本，不代表 EchoFlow 的版本承诺。
+- **手机 App 与 H5**：Android / iPhone App 或手机浏览器扫码接入，可审批工具调用、回答提问、派新任务、查看改动或停止工作；配对任务在电脑上运行。[Android ARM64 本机版开发包](docs/mobile/index.md)内置运行环境，配置模型服务后也可以直接在手机上创建项目和对话。EchoFlow 手机安装包状态以 [Releases](https://github.com/LiuGuangHS/EchoFlow-AgentMates/releases/latest) 为准，上游 APK 和 TestFlight 群组不是 EchoFlow 分发渠道。上游手机实现要求桌面端 v0.7.6 或更新版本，不代表 EchoFlow 的版本承诺。
 - **IM 接入**：通过 Telegram / 飞书 / 微信 / 钉钉 / WhatsApp / 企业微信 / QQ / Slack 远程对话、切换项目和审批权限。
 - **定时任务与用量统计**：创建计划任务在独立会话执行，并查看本机 Token 使用趋势。
 

@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test'
-import { ApiClient } from './client'
-import { startLocalRuntimeTest, type LocalRuntimeConnection, type LocalRuntimeTestState } from './localRuntimeTest'
-import type { SocketLike } from './sessionTransport'
+import { ApiClient } from '../../../mobile/src/core/client'
+import { startLocalRuntimeTest, type LocalRuntimeConnection, type LocalRuntimeTestState } from './mobileScenario'
+import type { SocketLike } from '../../../mobile/src/core/sessionTransport'
 
 const connection: LocalRuntimeConnection = {
   instanceId: 'test-core', port: 3456, credential: 'fixture-token',
@@ -32,10 +32,14 @@ function fixture(result: unknown, instanceId = connection.instanceId) {
         expect(JSON.parse(String(init.body))).toMatchObject({ workDir: connection.workDir, permissionMode: 'default' })
         return Response.json({ sessionId: 'session' })
       }
-      return Response.json(path === '/api/mobile-test/result' ? result : { messages: [] })
+      return Response.json({ messages: [] })
     },
   })
   const run = startLocalRuntimeTest(connection, {
+    async inspect() {
+      requests.push('inspect')
+      return result as { exists: boolean; matches: boolean }
+    },
     client,
     socketFactory({ url, headers }) {
       expect(headers?.Authorization).toBe('Bearer fixture-token')
@@ -86,11 +90,11 @@ for (const action of ['allow', 'deny'] as const) {
       expect(sent.at(-1)).not.toHaveProperty('rule')
       receive({ type: 'permission_resolved', requestId: 'write', permissionType: 'tool', allowed })
       receive({ type: 'status', state: 'idle' })
-      expect(requests).not.toContain('GET /api/mobile-test/result')
+      expect(requests).not.toContain('inspect')
       receive(complete)
       await Bun.sleep(0)
       expect(states.at(-1)).toMatchObject({ phase: 'done', result })
-      expect(requests.filter(path => path.endsWith('/result'))).toEqual(['GET /api/mobile-test/result'])
+      expect(requests.filter(path => path === 'inspect')).toEqual(['inspect'])
     } finally {
       run.dispose()
     }

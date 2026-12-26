@@ -83,21 +83,21 @@ export function withH5Build(
   }
 }
 
-export function withTestRuntime(
+export function withLocalRuntime(
   config: Partial<ExpoConfig>,
-  environment: { ECHOFLOW_MOBILE_TEST_RUNTIME_DIR?: string; EAS_BUILD?: string } = {
-    ECHOFLOW_MOBILE_TEST_RUNTIME_DIR: process.env.ECHOFLOW_MOBILE_TEST_RUNTIME_DIR,
+  environment: { ECHOFLOW_MOBILE_RUNTIME_DIR?: string; EAS_BUILD?: string } = {
+    ECHOFLOW_MOBILE_RUNTIME_DIR: process.env.ECHOFLOW_MOBILE_RUNTIME_DIR,
     EAS_BUILD: process.env.EAS_BUILD,
   }
 ): Partial<ExpoConfig> {
-  const dir = environment.ECHOFLOW_MOBILE_TEST_RUNTIME_DIR
+  const dir = environment.ECHOFLOW_MOBILE_RUNTIME_DIR
   const plugins = [...(config.plugins ?? [])]
   const plugin = './plugins/withLocalRuntime'
   if (!plugins.includes(plugin)) plugins.push(plugin)
   if (!dir) return { ...config, plugins }
   if (!isAbsolute(dir) || environment.EAS_BUILD || !config.android?.package)
     throw new Error('请在 GitHub Actions 的 Android 构建中使用核心目录的绝对路径，并关闭 EAS 构建')
-  if (config.android.package.endsWith('.localtest')) return { ...config, plugins }
+  if (config.android.package.endsWith('.standalone')) return { ...config, plugins }
 
   const index = plugins.findIndex((p) => Array.isArray(p) && p[0] === 'expo-build-properties')
   const properties = plugins[index]
@@ -118,12 +118,12 @@ export function withTestRuntime(
   }]
   return {
     ...config,
-    name: `${config.name} 本机测试`,
-    scheme: 'agentmates-localtest',
-    android: { ...config.android, package: config.android.package + '.localtest' },
+    name: `${config.name} 本机版`,
+    scheme: 'agentmates-standalone',
+    android: { ...config.android, package: config.android.package + '.standalone' },
     plugins,
   }
 }
 
 export default ({ config }: ConfigContext) =>
-  withH5Build(withGoogleServicesFile(withTestRuntime(withEasProject(config))))
+  withH5Build(withGoogleServicesFile(withLocalRuntime(withEasProject(config))))

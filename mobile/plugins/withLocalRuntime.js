@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto')
 const { join } = require('node:path')
 const { filename, readAndroidRuntime } = require('./localRuntimeArtifact')
 
-function installTestRuntime(androidRoot, dir) {
+function installLocalRuntime(androidRoot, dir) {
   const abi = join(androidRoot, 'app/src/main/jniLibs/arm64-v8a')
   const destination = join(abi, filename)
   if (!dir) {
@@ -27,14 +27,14 @@ function withLocalRuntime(config) {
   return withDangerousMod(config, [
     'android',
     async (next) => {
-      const dir = process.env.ECHOFLOW_MOBILE_TEST_RUNTIME_DIR
-      if (dir && !next.android?.package?.endsWith('.localtest'))
-        throw new Error('Local runtime requires a separate test application')
-      installTestRuntime(next.modRequest.platformProjectRoot, dir)
+      const dir = process.env.ECHOFLOW_MOBILE_RUNTIME_DIR
+      if (dir && !next.android?.package?.endsWith('.standalone'))
+        throw new Error('Local runtime requires a separate application')
+      installLocalRuntime(next.modRequest.platformProjectRoot, dir)
       return next
     },
   ])
 }
 
 module.exports = withLocalRuntime
-module.exports.installTestRuntime = installTestRuntime
+module.exports.installLocalRuntime = installLocalRuntime

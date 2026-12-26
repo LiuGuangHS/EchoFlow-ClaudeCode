@@ -10,7 +10,7 @@ const sessionId = crypto.randomUUID()
 const token = crypto.randomUUID()
 const sdk = `ws://127.0.0.1:42315/sdk/${sessionId}?token=${token}`
 const fixture = {
-  ECHOFLOW_MOBILE_TEST_INSTANCE: crypto.randomUUID(),
+  ECHOFLOW_MOBILE_INSTANCE: crypto.randomUUID(),
   ECHOFLOW_LOCAL_ACCESS_TOKEN: 'mobile-process',
   ECHOFLOW_DESKTOP_SERVER_URL: 'http://127.0.0.1:42315',
   ECHOFLOW_SESSION_ID: sessionId,
@@ -51,9 +51,9 @@ test('only the running compiled mobile sidecar with a valid instance can relaunc
   Object.assign(Bun, { embeddedFiles: [] })
   expect(resolveClaudeCliLauncher()).toBeNull()
   Object.assign(Bun, { embeddedFiles: [new Blob(['fixture'])] })
-  process.env.ECHOFLOW_MOBILE_TEST_INSTANCE = 'invalid'
+  process.env.ECHOFLOW_MOBILE_INSTANCE = 'invalid'
   expect(resolveClaudeCliLauncher()).toBeNull()
-  delete process.env.ECHOFLOW_MOBILE_TEST_INSTANCE
+  delete process.env.ECHOFLOW_MOBILE_INSTANCE
   expect(resolveClaudeCliLauncher()).toBeNull()
 })
 

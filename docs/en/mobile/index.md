@@ -7,7 +7,7 @@ order: 0
 
 # Mobile App
 
-EchoFlow has one iOS / Android app mainline, built with Expo and React Native. It connects to a running EchoFlow Desktop or local service. Your phone displays sessions, handles approvals and questions, submits tasks, and shows results; model execution, project files, and the desktop runtime remain on your computer.
+EchoFlow has one iOS / Android app mainline, built with Expo and React Native. When you connect to EchoFlow Desktop, your tasks and projects stay on your computer. The Android ARM64 development build with the embedded runtime also lets you create projects, chat, and approve file edits directly on your phone.
 
 The H5 browser entry shares the same UI and session protocol and is useful for temporary access. Remote browser access still requires a restricted entry configured on the computer and browser pairing. H5 is not a second app: it has no native scanner, push notifications, SecureStore, or OS-level background activities, but it can display and control tasks running on the computer.
 
@@ -20,6 +20,15 @@ The H5 browser entry shares the same UI and session protocol and is useful for t
 | Quick task submission, reminders, and lightweight approvals | A configured [IM adapter](../im/index.md) |
 
 See [desktop remote access](../desktop/remote.md) for enabling connections on the computer, browser pairing, and the remote entry. See [IM integrations](../im/index.md) for platform credentials, pairing codes, and access boundaries. This page covers user operations and support limits; development, Expo configuration, platform differences, and build commands belong in `mobile/README.md` at the repository root.
+
+## Work on this phone
+
+The Android ARM64 standalone development APK from GitHub Actions uses a test signature. Check the release notes for features available in each public build.
+
+1. Choose **在本机使用** (Use this phone). If you already paired a computer, open **设置 → 你的电脑** to switch devices.
+2. Choose **配置模型并开始**, select OpenAI Chat, Responses, or Anthropic, then enter a service URL, model ID, and API key. Tap **保存并使用**. Online models require a network connection and receive the conversation and relevant file contents.
+3. Start a task with a project name and your own message. Reuse a name to work on the same files. Projects, model configuration, and sessions stay in private app storage. Export any files you need before uninstalling.
+4. Tap **切换设备** on the home screen to connect to a computer. Each device keeps its own projects and sessions. Keep the app in the foreground for local work. If Android stops it, reopen the session to check progress.
 
 ## Distribution and availability
 

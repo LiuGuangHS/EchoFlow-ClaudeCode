@@ -5,7 +5,6 @@ export type LocalConnection = Readonly<{
   port: number
   credential: string
   workDir: string
-  providerId: string
 }>
 
 export type LocalRuntime = {

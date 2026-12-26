@@ -9,11 +9,11 @@ order: 0
 
 首版目标是让用户在电脑关机时，用 Android 手机新建项目、选择在线模型、审批一次文件修改，重启后继续同一个会话。用户也可以随时选择已配对电脑，处理那台电脑上的任务。
 
-**状态**　Android 实验 APK 由 GitHub Actions 的 [Build Mobile (Dev)](../../.github/workflows/build-mobile-dev.yml) 构建。A 阶段已完成 Linux 对照实验、Android 核心交叉编译、Expo 原生工程生成和 Android JS 导出。Actions 首次运行、Kotlin 编译、APK 和真机验收待完成。研究基线为 `a46c5d4d3920` 加当时工作区改动，移动端 0.1.7、Expo 58.0.17、React Native 0.88.0、Bun 1.4.3。开发前先读[移动端维护资料](mobile-maintenance.md)、[执行与数据边界](../internals/execution-boundaries.md)和[仓库规范](../../AGENTS.md)。
+**状态**　Android 实验 APK 由 GitHub Actions 的 [Build Mobile (Dev)](../../.github/workflows/build-mobile-dev.yml) 构建。本机版使用内置 Server 和 CLI，支持自定义模型服务、命名项目和标准聊天。Linux 打包对照已验证重启后读取历史、切换服务商和续聊。设备端验收待完成。研究基线为 `a46c5d4d3920` 加当时工作区改动，移动端 0.1.7、Expo 58.0.17、React Native 0.88.0、Bun 1.4.3。开发前先读[移动端维护资料](mobile-maintenance.md)、[执行与数据边界](../internals/execution-boundaries.md)和[仓库规范](../../AGENTS.md)。
 
 ## 首版怎么用
 
-1. 新安装的用户看到「在此手机运行」和「连接电脑」。升级用户进入原来选中的电脑，可从设备列表选择「此手机」。不支持本机运行的设备仍可扫码或手动连接。
+1. 新安装的用户看到「在本机使用」和「连接电脑」。升级用户进入原来选中的电脑，可从设备列表选择「此手机」。不支持本机运行的设备仍可扫码或手动连接。
 2. 第一次选择「此手机」时启动内置核心，展示启动状态。准备好后，用户选择服务商、填写 API 地址和密钥、选择模型。页面明确显示「任务在此手机执行，模型请求需要联网」，并说明哪些内容会发给服务商。
 3. 用户新建项目，或通过系统文件选择器把文件复制进项目。首次导入显示副本位置，原文件由用户主动导出时更新。默认工作区在应用私有目录。
 4. 用户发出「把这份会议纪要整理成待办清单，保存为 tasks.md」。界面显示执行设备、修改内容和审批动作。批准后可以查看、导出文件，拒绝后可以继续对话。
@@ -48,8 +48,8 @@ order: 0
 
 1. 首次在已授权的 `feat/mobile-local-runtime` 分支推送实验源码与工作流，触发 `Build Mobile (Dev)`。工作流进入默认分支后，也可在 Actions 页面选择该工作流，用 `Run workflow` 指定待测分支。
 2. GitHub 的 Ubuntu 构建机按锁文件安装依赖，校验 Android Bun，运行审批回归、Expo 预构建、Kotlin 测试和 Gradle Release 打包。实验包使用 Expo 模板测试签名，内置 JS 和 ARM64 核心。正式发布另走 `Release Mobile`。
-3. 在对应提交的运行页面打开 Artifacts，下载 `agentmates-localtest-arm64-<提交 SHA>`，保留期为 7 天。解压后执行 `sha256sum -c SHA256SUMS`，把 `agentmates-localtest-arm64.apk` 装到 ARM64 测试机。核心摘要见 `runtime-manifest.json`。
-4. 在手机关闭外网后启动，选择「运行本机测试」。分别批准、拒绝和在待审批时结束测试。记录对应的 Actions 运行、手机型号、系统版本和各次结果。
+3. 在对应提交的运行页面打开 Artifacts，下载 `agentmates-standalone-arm64-<提交 SHA>`，保留期为 7 天。解压后执行 `sha256sum -c SHA256SUMS`，把 `agentmates-standalone-arm64.apk` 装到 ARM64 测试机。核心摘要见 `runtime-manifest.json`。
+4. 在电脑关机时启动，选择「在本机使用」，配置模型服务。发送自选消息，验证审批、文件与重启后续聊。记录对应的 Actions 运行、手机型号、系统版本和各次结果。
 
 ### A0　先在开发机跑通建会话和首轮同步
 
@@ -138,9 +138,9 @@ TS
 
 ### A1　准备可复现的运行核心
 
-- [x] [离线编译入口](../../scripts/build-mobile-runtime.ts) 使用固定版本和输入摘要。输出目录包含可执行文件和 `manifest.json`，清单记录输入及产物摘要、字节数、目标和外部依赖。每次编译应使用新目录。实验入口只编译 Server、CLI 和回环模拟模型需要的模块。
-- [x] [配置插件](../../mobile/plugins/withLocalRuntime.js) 在 Expo 生成的 Android 应用源集中写入已校验的 `arm64-v8a/libagentmates-sidecar.so`。[构建回归](../../mobile/plugins/localRuntimeBuild.test.ts) 覆盖缺件、架构、输入摘要、产物变更和重复生成。实验包名为 `com.echoflow.agentmates.mobile.localtest`。不设置实验路径时生成普通包，去掉实验核心。
-- [x] [Kotlin 模块](../../mobile/modules/echoflow-local-runtime/index.ts) 已接入原生启动、私有测试目录、实例凭据和退出清理。Android 未配对欢迎页在检测到内置核心后显示「运行本机测试」。[测试页](../../mobile/src/ui/home/LocalRuntimeTest.tsx) 复用聊天传输和差异预览，仅允许确认固定文件。设备实测待完成。
+- [x] [离线编译入口](../../scripts/build-mobile-runtime.ts) 使用固定版本和输入摘要。输出目录包含可执行文件和 `manifest.json`，清单记录输入及产物摘要、字节数、目标和外部依赖。每次编译应使用新目录。[本机入口](../../scripts/mobile-runtime.ts) 启动 Server 或 CLI，模拟模型只在构建机的独立验证进程中运行。
+- [x] [配置插件](../../mobile/plugins/withLocalRuntime.js) 在 Expo 生成的 Android 应用源集中写入已校验的 `arm64-v8a/libagentmates-sidecar.so`。[构建回归](../../mobile/plugins/localRuntimeBuild.test.ts) 覆盖缺件、架构、输入摘要、产物变更和重复生成。实验包名为 `com.echoflow.agentmates.mobile.standalone`。不设置实验路径时生成普通包，去掉实验核心。
+- [x] [Kotlin 模块](../../mobile/modules/echoflow-local-runtime/index.ts) 在应用私有目录启动服务，按实例隔离就绪回执与临时文件。退出时清理该实例的临时目录，项目、配置和会话保留。
 
 **联网准备**　从 [Oven 的 Bun 1.4.3 官方发布](https://github.com/oven-sh/bun/releases/tag/bun-v1.4.3) 取 `bun-linux-aarch64-android.zip`，核对上文压缩包摘要，提取 `bun-linux-aarch64-android/bun`。Bun 使用 MIT 许可，随附的 JavaScriptCore、WebKit 和链接库分别按[该版本许可和署名清单](https://github.com/oven-sh/bun/blob/bun-v1.4.3/LICENSE.md)处理。正式分发前核对依赖许可、署名和重新链接材料。
 
@@ -156,7 +156,7 @@ bun --no-env-file run check:mobile
 **复现 Actions 的 Android 工程生成步骤**　在隔离副本中从仓库根目录运行，使用已安装 Expo 自带的模板。生成前核对移动目录和共享源码，保留已有原生工程。切回普通包时移除实验变量并重新生成。
 
 ```bash
-export ECHOFLOW_MOBILE_TEST_RUNTIME_DIR="$PWD/artifacts/mobile-runtime-arm64"
+export ECHOFLOW_MOBILE_RUNTIME_DIR="$PWD/artifacts/mobile-runtime-arm64"
 cd mobile
 EXPO_OFFLINE=1 EXPO_NO_DOTENV=1 bunx --no-install expo prebuild --platform android --no-install --template ./node_modules/expo/template.tgz
 EXPO_OFFLINE=1 EXPO_NO_DOTENV=1 bunx --no-install expo export --platform android --output-dir ../artifacts/mobile-test-js
@@ -175,13 +175,13 @@ EXPO_OFFLINE=1 EXPO_NO_DOTENV=1 bunx --no-install expo export --platform android
 | 原局域网配对验证对本机凭据返回 401 | [手机客户端](../../mobile/src/core/client.ts) 为本机连接单独验证受认证的 `/api/status` 和启动实例。健康检查只用于等待启动，局域网与远程配对沿用原验证流程 |
 | 强制认证下 CLI 首轮退出 | 在 [SDK 入口](../../src/server/serverRuntime.ts) 和 [CLI 传输](../../src/cli/remoteIO.ts) 绑定本次启动的本机身份和当前会话。仅向匹配的本机 SDK 目标发送认证信息。验证 HTTP、会话 WebSocket、内部 SDK、模型代理四条通路，旧启动实例的响应不得更新新实例 |
 
-- [x] [打包对照场景](../../scripts/quality-gate/mock-llm/mobileRuntimeSmoke.ts) 使用 [隔离环境](../../scripts/quality-gate/sandbox.ts) 和真实的手机版控制器、Server、CLI。模拟模型限定一次 Write。服务端、客户端和 CLI 回归已覆盖启动身份、会话认证和模型代理。
+- [x] [打包对照场景](../../scripts/quality-gate/mock-llm/mobileRuntimeSmoke.ts) 使用 [隔离环境](../../scripts/quality-gate/sandbox.ts) 和真实的手机版控制器、Server、CLI。回环模型分别验证 Write 审批与冷启动后自定义对话。服务端、客户端和 CLI 回归已覆盖启动身份、会话认证和模型代理。
 - [ ] 在 ARM64 真机的测试构建中使用仅本机监听的模拟模型，关闭电脑和手机外网。断言首轮有流式响应，审批前文件不存在，允许后内容一致，拒绝后目标不存在。记录手机型号、系统版本、页面大小、构建摘要、进程退出原因和请求数。测试模型只进入测试构建。
 - [ ] 若提取失败，检查 APK 条目、原生库打包选项与安装后路径。若进程失败，依次定位链接、Bun 初始化、SQLite、CLI 二次启动。若系统持续阻止执行，带失败证据评估进程内适配或用户另装独立运行环境。改为外部环境会改变首次使用步骤，需要单独决定。
 
-### A3　从「在此手机运行」到首个文件写入
+### A3　从「在本机使用」到首个文件写入
 
-第一轮在实验构建提供「运行本机测试」入口。用内置测试模型提出一次写入 `tasks.md` 的请求，用户在临时测试页审批。测试页通过[会话控制器](../../mobile/src/core/localRuntimeTest.ts)直接创建会话、选择模型并发送消息，结束或重试时清理临时项目。下表第 4–6 步列出后续正式设备选择与现有聊天路由的接入方式。
+用户选择「在本机使用」后，[本机连接](../../mobile/src/core/localRuntime.ts) 校验本次启动身份，再通过[模型设置](../../mobile/src/app/providers.tsx) 和标准新任务页进入聊天。
 
 | 调用位置 | 开发动作 | 可观察结果 |
 | --- | --- | --- |
@@ -192,9 +192,9 @@ EXPO_OFFLINE=1 EXPO_NO_DOTENV=1 bunx --no-install expo export --platform android
 | 5. 发起任务 | 在 [新任务页](../../mobile/src/app/new.tsx) 使用已创建的本机项目路径。仅在确有 Git 能力时请求仓库上下文。调用 `client.createSession` 一次，沿用 [putPendingTask](../../mobile/src/core/pendingTask.ts) 暂存首条消息和模型选择，带设备 ID 与会话 ID 进入聊天页 | 刷新界面不会再次建会话。若请求结果不明，先在原设备查询会话列表 |
 | 6. 首轮对话 | [聊天页](../../mobile/src/app/chat/[id].tsx) 等连接 `ready`。需要切模型时先送 `set_runtime_config`，确认成功后发送 `user_message`。沿用现有首条任务交接与审批处理。Server 通过 [ConversationService](../../src/server/services/conversationService.ts) 启动同一核心的 `cli` 模式 | 模拟模型提出写入，待审批时文件不存在。批准后只写一次，拒绝时无文件。断线重连后待审批仍归原会话 |
 
-**从实验入口切换到正式入口。** 在 [欢迎页](../../mobile/src/ui/home/Welcome.tsx) 增加 `onLocal`。在 [AppContext](../../mobile/src/state/AppContext.tsx) 增加当前执行设备的选择状态，远程配对列表继续供通知与电脑值守使用。本机设备 ID 在首次选择时生成并持久化，启动实例 ID 每次重新生成。新任务、聊天页和路由缺省设备都从同一个选择状态取值，显式传入的设备 ID 优先。这样切换到手机时，已有电脑会话仍然能按路由打开。
+[欢迎页](../../mobile/src/ui/home/Welcome.tsx) 和设备列表共用 [AppContext](../../mobile/src/state/AppContext.tsx) 的本机入口。保留设备标识 `@phone` 与配对主机的 ID 格式互斥。只持久化本机选择标记，每次启动重新获取端口和凭据。
 
-**从模拟模型切换到用户模型。** 首次启动本机后提供「添加模型服务」。配置页录入协议、地址、密钥和模型 ID，由系统安全存储保存密钥，手机专用的供应商适配将凭据引用交给服务。保存成功后重新读取模型目录，选中模型，再开放创建任务。保存与联网测试分开，联网测试由用户主动触发。在线服务失败时保留草稿与原项目，显示可重试的具体原因。
+用户配置模型协议、服务地址、密钥和模型 ID。服务商配置由现有 ProviderService 保存在应用私有目录，读取时复用移动端密钥脱敏逻辑。用户发消息时才调用所选服务。
 
 ## B　让「此手机」成为稳定的设备选项
 

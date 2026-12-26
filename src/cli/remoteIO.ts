@@ -6,7 +6,7 @@ import { getPollIntervalConfig } from '../bridge/pollConfig.js'
 import { registerCleanup } from '../utils/cleanupRegistry.js'
 import { setCommandLifecycleListener } from '../utils/commandLifecycle.js'
 import { isDebugMode, logForDebugging } from '../utils/debug.js'
-import { mobileTestInstanceId } from '../utils/desktopBundledCli.js'
+import { mobileInstanceId } from '../utils/desktopBundledCli.js'
 import { logForDiagnosticsNoPII } from '../utils/diagLogs.js'
 import { isEnvTruthy } from '../utils/envUtils.js'
 import { errorMessage } from '../utils/errors.js'
@@ -32,7 +32,7 @@ import { getTransportForUrl } from './transports/transportUtils.js'
 import { isPermanentCloseCode } from './transports/WebSocketTransport.js'
 
 function mobileSdkCredential(streamUrl: string): string | undefined {
-  if (!mobileTestInstanceId()) return undefined
+  if (!mobileInstanceId()) return undefined
 
   // Compare the original argument, before URL normalization can hide aliases,
   // dot segments or extra credentials. Only the server's WS transport is local.

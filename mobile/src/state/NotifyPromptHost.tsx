@@ -1,3 +1,4 @@
+import { phoneId } from '../core/localRuntime'
 import { useEffect, useRef, useState } from 'react'
 import { Platform } from 'react-native'
 import { router, usePathname, useRootNavigationState } from 'expo-router'
@@ -24,10 +25,11 @@ export function NotifyPromptHost() {
   const [permission, setPermission] = useState<NotifyPermission>('unknown')
   const shown = useRef(false)
   const marked = useRef(false)
+  const computers = registry.hosts.filter(host => host.id !== phoneId)
   const eligible =
     Platform.OS !== 'web' &&
     ready &&
-    registry.hosts.length > 0 &&
+    computers.length > 0 &&
     preferencesReady &&
     !preferencesError &&
     !preferences.notifyPrompted
@@ -48,7 +50,7 @@ export function NotifyPromptHost() {
   const decision = decideNotifyPrompt({
     platform: Platform.OS,
     appReady: ready,
-    hostCount: registry.hosts.length,
+    hostCount: computers.length,
     preferencesReady,
     preferencesError: Boolean(preferencesError),
     prompted: preferences.notifyPrompted,

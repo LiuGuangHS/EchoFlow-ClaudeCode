@@ -3,7 +3,7 @@ import { configureSessionCollaborationHost, getSessionCollaborationService } fro
 import { authenticateCollaborationCaller, collaborationToolAction } from './sessionCollaborationAuth.js'
 import { handleSessionCollaborationApi } from './api/sessionCollaboration.js'
 import { handleScheduledTaskToolsApi } from './api/scheduledTaskTools.js'
-import { handleHealthCheck, handleMobileTestResult } from './api/status.js'
+import { handleHealthCheck } from './api/status.js'
 /**
  * EchoFlow AgentMates Desktop App — HTTP + WebSocket Server
  *
@@ -77,7 +77,7 @@ import {
 import { H5AccessService } from './services/h5AccessService.js'
 import { refreshDisconnectGraceMs } from './ws/disconnectGraceConfig.js'
 import {
-  createMobileTestAccess,
+  createMobileRuntimeAccess,
   hasConfiguredLocalAccessToken,
   hasConfiguredPetAccessToken,
   isLocalAccessAuthorized,
@@ -278,7 +278,7 @@ function originFromUrl(value: string | null): string | null {
 }
 
 export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOptions['drivers']) {
-  const mobile = createMobileTestAccess(host)
+  const mobile = createMobileRuntimeAccess(host)
   // Everything before this point is module loading. When a host reports that
   // the sidecar "never started listening", this line splits that time from
   // the work below that still runs before Bun.serve binds (#1746).
@@ -477,7 +477,6 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
           (migrationMaintenance.isValidation || !pathname.startsWith('/sdk/'))) return migrationUnavailableResponse()
         return migrationMaintenance.track((async () => {
         if (mobile && pathname === '/api/status') return handleHealthCheck(mobile.instanceId)
-        if (mobile && pathname === '/api/mobile-test/result') return handleMobileTestResult()
         if (url.pathname === '/api/public-access/p2p/endpoint') {
           // The desktop's own WebRTC endpoint (a hidden Electron window): loopback
           // and its own per-launch token only. The public gateway never serves it.
@@ -799,7 +798,8 @@ export function startServer(port = PORT, host = HOST, browserDrivers?: BrowserOp
           try {
             const requestKind = classifyH5Request(req, url, h5RequestContext)
             const context: import('./remoteBrowserPolicy.js').ApiRequestContext = {
-              remoteBrowser: requestKind === 'h5-browser',
+              // Apply the existing phone projection to keep saved API keys out of responses.
+              remoteBrowser: requestKind === 'h5-browser' || (!!mobile && pathname.startsWith('/api/providers')),
               localTrustedRequest: requestKind === 'local-trusted',
               retireSession,
             }

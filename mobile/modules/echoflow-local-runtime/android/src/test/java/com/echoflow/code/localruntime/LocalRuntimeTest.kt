@@ -36,7 +36,7 @@ class LocalRuntimeTest {
   private fun mode(value: String) = File(temp.root, "mode").writeText(value)
 
   private suspend fun waitForCleanup() = withTimeout(5_000) {
-    while (cache.list()?.size != 1) delay(20)
+    while (File(cache, "agentmates").list()?.any { it.startsWith("run-") } == true) delay(20)
     assertEquals("keep", File(cache, "existing").readText())
   }
 
@@ -55,22 +55,25 @@ class LocalRuntimeTest {
     assertTrue(first == concurrent)
     assertEquals(listOf(id), File(temp.root, "started").readLines())
     assertEquals(41002, first["port"])
-    assertEquals("fixture", first["providerId"])
+    assertFalse(first.containsKey("providerId"))
     assertTrue((first["credential"] as String).length >= 32)
     val project = File(first["workDir"] as String)
     assertEquals("project", project.name)
     val root = checkNotNull(project.parentFile)
     assertEquals(cache.canonicalFile, root.parentFile)
     assertFalse(File(temp.root, "eof-$id").exists())
+    File(project, "notes.md").writeText("keep my work")
     manager.stop(id)
     assertTrue(File(temp.root, "eof-$id").exists())
-    assertFalse(root.exists())
+    assertTrue(root.isDirectory)
+    assertFalse(File(root, "run-$id").exists())
     assertTrue(binary.exists())
 
     val next = manager.start(binary, cache)
     assertNotEquals(id, next["instanceId"])
     assertTrue(first["credential"] != next["credential"])
-    assertNotEquals(first["workDir"], next["workDir"])
+    assertEquals(first["workDir"], next["workDir"])
+    assertEquals("keep my work", File(project, "notes.md").readText())
     manager.stop(id)
     assertTrue(next == manager.start(binary, cache))
     manager.destroy()
@@ -78,14 +81,32 @@ class LocalRuntimeTest {
     assertTrue(File(temp.root, "eof-${next["instanceId"]}").exists())
   }
 
+  @Test fun aRecreatedModuleWaitsForThePreviousOwnerToExit() = runBlocking {
+    mode("valid")
+    val id = manager.start(binary, cache)["instanceId"] as String
+    val replacement = LocalRuntime(startupTimeoutMs = 2_000)
+    try {
+      val pending = async { replacement.start(binary, cache) }
+      delay(100)
+      assertEquals(listOf(id), File(temp.root, "started").readLines())
+      manager.destroy()
+      val next = withTimeout(5_000) { pending.await() }
+      assertTrue(File(temp.root, "eof-$id").exists())
+      assertNotEquals(id, next["instanceId"])
+      replacement.stop(next["instanceId"] as String)
+    } finally {
+      replacement.destroy()
+    }
+  }
+
   @Test fun rejectsBadReceiptsAndReleasesEachDirectoryBeforeRetry() = runBlocking {
-    for (invalid in listOf("stale", "version", "zero", "high", "string", "fraction", "outside", "blank", "malformed")) {
+    for (invalid in listOf("stale", "version", "zero", "high", "string", "fraction", "outside", "malformed")) {
       mode(invalid)
       val failure = runCatching { manager.start(binary, cache) }.exceptionOrNull()
       assertTrue(invalid, failure is IllegalStateException && "receipt" in failure.message.orEmpty())
       assertFalse(failure.toString().contains("private-fixture"))
       assertFalse(failure.toString().contains(temp.root.path))
-      assertEquals(listOf("existing"), cache.list()?.toList())
+      waitForCleanup()
     }
     mode("valid")
     assertEquals(41002, manager.start(binary, cache)["port"])
@@ -109,7 +130,7 @@ class LocalRuntimeTest {
       mode(failure)
       val error = runCatching { manager.start(binary, cache) }.exceptionOrNull()
       assertTrue(error is IllegalStateException && reason in error.message.orEmpty())
-      assertEquals(listOf("existing"), cache.list()?.toList())
+      waitForCleanup()
     }
     mode("crash")
     val previous = manager.start(binary, cache)

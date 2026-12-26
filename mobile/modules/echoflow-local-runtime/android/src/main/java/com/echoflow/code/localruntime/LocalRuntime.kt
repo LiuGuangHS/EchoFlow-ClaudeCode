@@ -21,6 +21,8 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -28,6 +30,10 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 internal class LocalRuntime(private val startupTimeoutMs: Long = 30_000) {
+  private companion object {
+    // React can recreate the module while the previous child is still draining.
+    val storageOwner = Mutex()
+  }
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var current: Instance? = null
 
@@ -40,7 +46,7 @@ internal class LocalRuntime(private val startupTimeoutMs: Long = 30_000) {
     var cleaned = true
   }
 
-  suspend fun start(binary: File, cache: File): Map<String, Any> {
+  suspend fun start(binary: File, storage: File): Map<String, Any> {
     while (true) {
       val instance: Instance
       val stopping: Boolean
@@ -49,7 +55,7 @@ internal class LocalRuntime(private val startupTimeoutMs: Long = 30_000) {
         val active = current
         stopping = active != null && (active.job.isCancelled ||
           (active.ready.isCompleted && active.process?.exited() == true))
-        instance = active ?: begin(binary, cache)
+        instance = active ?: begin(binary, storage)
       }
       if (!stopping) return instance.ready.await()
       instance.job.join()
@@ -69,44 +75,11 @@ internal class LocalRuntime(private val startupTimeoutMs: Long = 30_000) {
   fun destroy() = scope.cancel()
 
   // One job owns the child and its directory from creation through exit.
-  private fun begin(binary: File, cache: File): Instance {
+  private fun begin(binary: File, storage: File): Instance {
     val instance = Instance()
     current = instance
     instance.job = scope.async {
-      check(binary.isFile)
-      val root = File(cache.canonicalFile, "echoflow-runtime-${instance.id}")
-      check(root.mkdir())
-      instance.cleaned = false
-      try {
-        val credential = ByteArray(32).also { SecureRandom().nextBytes(it) }
-          .joinToString("") { "%02x".format(it) }
-        val ready = File(root, "ready.json")
-        ensureActive()
-        val child = spawn(binary, root, ready, instance.id, credential)
-        instance.process = child
-        try {
-          launch { drain(child) }
-          instance.failure = "Local runtime exited before readiness"
-          withTimeout(startupTimeoutMs) {
-            while (!ready.exists()) {
-              check(!child.exited())
-              delay(50)
-            }
-          }
-          instance.failure = "Invalid local runtime receipt"
-          val connection = readReceipt(ready, instance.id, credential)
-          instance.failure = "Local runtime exited before readiness"
-          ensureActive()
-          check(!child.exited())
-          instance.ready.complete(connection)
-          runInterruptible { child.waitFor() }
-        } finally {
-          shutdown(child, instance.ready.isCompleted)
-        }
-      } finally {
-        removeTree(root)
-        instance.cleaned = !root.exists()
-      }
+      storageOwner.withLock { runInstance(instance, binary, storage) }
     }
     instance.job.invokeOnCompletion { cause ->
       synchronized(this) { if (current === instance) current = null }
@@ -123,9 +96,48 @@ internal class LocalRuntime(private val startupTimeoutMs: Long = 30_000) {
     return instance
   }
 
-  private fun spawn(binary: File, root: File, ready: File, id: String, credential: String): Process {
-    val tmp = File(root, "tmp")
+  private suspend fun CoroutineScope.runInstance(instance: Instance, binary: File, storage: File) {
+    check(binary.isFile)
+    val root = File(storage.canonicalFile, "agentmates")
+    check(root.mkdir() || (root.isDirectory && root.canonicalFile == root))
+    // Only the launch receipt and disposable files belong to this process.
+    val tmp = File(root, "run-${instance.id}")
     check(tmp.mkdir())
+    instance.cleaned = false
+    try {
+      val credential = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        .joinToString("") { "%02x".format(it) }
+      val ready = File(tmp, "ready.json")
+      ensureActive()
+      val child = spawn(binary, root, ready, instance.id, credential)
+      instance.process = child
+      try {
+        launch { drain(child) }
+        instance.failure = "Local runtime exited before readiness"
+        withTimeout(startupTimeoutMs) {
+          while (!ready.exists()) {
+            check(!child.exited())
+            delay(50)
+          }
+        }
+        instance.failure = "Invalid local runtime receipt"
+        val connection = readReceipt(ready, instance.id, credential)
+        instance.failure = "Local runtime exited before readiness"
+        ensureActive()
+        check(!child.exited())
+        instance.ready.complete(connection)
+        runInterruptible { child.waitFor() }
+      } finally {
+        shutdown(child, instance.ready.isCompleted)
+      }
+    } finally {
+      removeTree(tmp)
+      instance.cleaned = !tmp.exists()
+    }
+  }
+
+  private fun spawn(binary: File, root: File, ready: File, id: String, credential: String): Process {
+    val tmp = checkNotNull(ready.parentFile)
     val builder = ProcessBuilder(
       binary.absolutePath, "server", "--app-root", root.path,
       "--host", "127.0.0.1", "--port", "0", "--auth-required"
@@ -136,7 +148,7 @@ internal class LocalRuntime(private val startupTimeoutMs: Long = 30_000) {
       put("CLAUDE_CONFIG_DIR", File(root, ".claude").path)
       put("TMPDIR", tmp.path)
       put("ECHOFLOW_LOCAL_ACCESS_TOKEN", credential)
-      put("ECHOFLOW_MOBILE_TEST_INSTANCE", id)
+      put("ECHOFLOW_MOBILE_INSTANCE", id)
       put("ECHOFLOW_MOBILE_READY_PATH", ready.path)
     }
     return builder.start()
@@ -147,16 +159,14 @@ internal class LocalRuntime(private val startupTimeoutMs: Long = 30_000) {
     val json = JSONTokener(file.readBytes().decodeToString(throwOnInvalidSequence = true))
     val receipt = json.nextValue() as JSONObject
     check(json.nextClean() == '\u0000')
-    check(receipt.opt("protocol") == 1 && receipt.opt("instanceId") == id)
+    check(receipt.opt("protocol") == 2 && receipt.opt("instanceId") == id)
     val port = receipt.opt("port")
     check(port is Int && port in 1..65535)
-    val project = File(file.parentFile, "project")
+    val project = File(file.parentFile!!.parentFile, "project")
     check(receipt.opt("workDir") == project.path && project.isDirectory && project.canonicalFile == project)
-    val provider = receipt.opt("providerId")
-    check(provider is String && provider.isNotBlank())
     return mapOf(
       "instanceId" to id, "port" to port, "credential" to credential,
-      "workDir" to project.path, "providerId" to provider
+      "workDir" to project.path
     )
   }
 
@@ -192,7 +202,7 @@ internal class LocalRuntime(private val startupTimeoutMs: Long = 30_000) {
   }
 
   private fun removeTree(file: File) {
-    // A project can contain links to files outside this run.
+    // A temporary directory can contain links to files outside this run.
     if (file.isDirectory && file.canonicalFile == file) file.listFiles()?.forEach(::removeTree)
     file.delete()
   }

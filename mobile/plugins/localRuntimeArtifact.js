@@ -24,7 +24,7 @@ function readAndroidRuntime(dir) {
   const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'))
   if (manifest?.protocol !== 1 || manifest.target !== target ||
       manifest.bun !== bunVersion || manifest.inputSha256 !== androidBunSha256)
-    throw new Error('Invalid mobile test runtime manifest')
+    throw new Error('Invalid mobile runtime manifest')
   const binary = readFileSync(join(dir, filename))
   checkAndroidElf(binary)
   if (binary.length !== manifest.size || digest(binary) !== manifest.sha256)

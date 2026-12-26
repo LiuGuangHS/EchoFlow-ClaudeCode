@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import app from '../app.json'
-import { withTestRuntime } from '../app.config'
-import { installTestRuntime } from './withLocalRuntime'
+import { withLocalRuntime } from '../app.config'
+import { installLocalRuntime } from './withLocalRuntime'
 import { androidBunSha256 } from './localRuntimeArtifact'
 
 const roots: string[] = []
@@ -37,37 +37,37 @@ function fixture(arch = 183) {
 
 test('prebuild validates the ARM64 binary, including the embedded application', () => {
   const { dir, android, dest, binary, filename } = fixture()
-  installTestRuntime(android, dir)
-  installTestRuntime(android, dir)
+  installLocalRuntime(android, dir)
+  installLocalRuntime(android, dir)
   expect(readFileSync(dest)).toEqual(binary)
   binary[binary.length - 1] = 1
   writeFileSync(join(dir, filename), binary)
-  expect(() => installTestRuntime(android, dir)).toThrow('SHA-256')
-  installTestRuntime(android, undefined)
+  expect(() => installLocalRuntime(android, dir)).toThrow('SHA-256')
+  installLocalRuntime(android, undefined)
   expect(existsSync(dest)).toBe(false)
 })
 
 test('prebuild rejects missing inputs, the host binary and a mismatched manifest', () => {
   const { dir, android, dest } = fixture(62)
   mkdirSync(android)
-  expect(() => installTestRuntime(android, android)).toThrow()
-  expect(() => installTestRuntime(android, dir)).toThrow('ARM64')
+  expect(() => installLocalRuntime(android, android)).toThrow()
+  expect(() => installLocalRuntime(android, dir)).toThrow('ARM64')
   const valid = fixture()
   const path = join(valid.dir, 'manifest.json')
   const manifest = JSON.parse(readFileSync(path, 'utf8'))
   writeFileSync(path, JSON.stringify({ ...manifest, inputSha256: 'different' }))
-  expect(() => installTestRuntime(android, valid.dir)).toThrow('manifest')
+  expect(() => installLocalRuntime(android, valid.dir)).toThrow('manifest')
   expect(existsSync(dest)).toBe(false)
 })
 
 test('only the isolated local build opts into native executable packaging', () => {
   const config = app.expo as never
-  const enabled = { ECHOFLOW_MOBILE_TEST_RUNTIME_DIR: join(tmpdir(), 'input') }
-  expect(withTestRuntime(config, {}).android?.package).toBe(app.expo.android.package)
-  expect(() => withTestRuntime(config, { ...enabled, EAS_BUILD: 'true' })).toThrow()
-  const testConfig = withTestRuntime(config, enabled)
-  expect(withTestRuntime(testConfig, enabled)).toEqual(testConfig)
-  expect(testConfig.android?.package).toBe(app.expo.android.package + '.localtest')
+  const enabled = { ECHOFLOW_MOBILE_RUNTIME_DIR: join(tmpdir(), 'input') }
+  expect(withLocalRuntime(config, {}).android?.package).toBe(app.expo.android.package)
+  expect(() => withLocalRuntime(config, { ...enabled, EAS_BUILD: 'true' })).toThrow()
+  const testConfig = withLocalRuntime(config, enabled)
+  expect(withLocalRuntime(testConfig, enabled)).toEqual(testConfig)
+  expect(testConfig.android?.package).toBe(app.expo.android.package + '.standalone')
   expect(testConfig.plugins).toContainEqual(['expo-build-properties', expect.objectContaining({
     android: expect.objectContaining({
       usesCleartextTraffic: true,

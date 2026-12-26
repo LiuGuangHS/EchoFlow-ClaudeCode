@@ -82,42 +82,6 @@ export function handleHealthCheck(instanceId?: string): Response {
   }, instanceId ? { headers: { 'Cache-Control': 'no-store' } } : undefined)
 }
 
-const expectedTasks = Buffer.from('# 待办清单\n\n- [ ] 确认本机运行\n')
-
-export async function handleMobileTestResult(): Promise<Response> {
-  const root = process.env.CLAUDE_APP_ROOT
-  if (!root || !path.isAbsolute(root)) return Response.json({ error: 'Missing app root' }, { status: 500 })
-  const result = (exists: boolean, matches = false) =>
-    Response.json({ exists, matches }, { headers: { 'Cache-Control': 'no-store' } })
-  const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW, O_NONBLOCK } = fs.constants
-  const directoryFlags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW
-  const pinned = (handle: fs.FileHandle, directory: string) =>
-    process.platform === 'linux' || process.platform === 'android' ? `/proc/self/fd/${handle.fd}` : directory
-  let app: fs.FileHandle | undefined
-  let project: fs.FileHandle | undefined
-  let file: fs.FileHandle | undefined
-  try {
-    // O_NOFOLLOW checks only the last component. Pin each directory on
-    // Android so replacing it after open cannot redirect the next read.
-    app = await fs.open(path.resolve(root), directoryFlags)
-    const directory = path.join(pinned(app, root), 'project')
-    project = await fs.open(directory, directoryFlags)
-    file = await fs.open(path.join(pinned(project, directory), 'tasks.md'), O_RDONLY | O_NOFOLLOW | O_NONBLOCK)
-    const stat = await file.stat()
-    if (!stat.isFile() || stat.size !== expectedTasks.length) return result(true)
-    const bytes = Buffer.alloc(expectedTasks.length + 1)
-    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
-    return result(true, bytesRead === expectedTasks.length && bytes.subarray(0, bytesRead).equals(expectedTasks))
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code
-    if (code === 'ENOENT' || code === 'ENOTDIR') return result(false)
-    if (code === 'ELOOP') return result(!!project)
-    return Response.json({ error: 'Could not inspect mobile test result' }, { status: 500 })
-  } finally {
-    await Promise.all([file?.close(), project?.close(), app?.close()])
-  }
-}
-
 function handleDiagnostics(): Response {
   return Response.json({
     nodeVersion: process.version,

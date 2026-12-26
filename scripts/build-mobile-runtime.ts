@@ -31,7 +31,7 @@ export async function buildMobileRuntime(input: string, output: string) {
   try {
     const outfile = join(staging, filename)
     const result = await Bun.build({
-      entrypoints: [join(import.meta.dir, 'quality-gate/mock-llm/mobileRuntime.ts')],
+      entrypoints: [join(import.meta.dir, 'mobile-runtime.ts')],
       target: 'bun',
       features: ['TRANSCRIPT_CLASSIFIER'],
       minify: true,

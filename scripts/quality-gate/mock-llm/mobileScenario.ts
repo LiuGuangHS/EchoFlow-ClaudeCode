@@ -1,12 +1,12 @@
-import type { LocalConnection } from '../../modules/echoflow-local-runtime'
-import type { ChatState } from './chat'
-import { notificationPermissionResponse, runtimeMatches } from './chatActions'
-import type { ApiClient } from './client'
-import { newStreamId } from './resumableStream'
-import { SessionTransport, type SocketFactory } from './sessionTransport'
-import type { PermissionRequest } from './types'
+import type { LocalConnection } from '../../../mobile/modules/echoflow-local-runtime'
+import type { ChatState } from '../../../mobile/src/core/chat'
+import { notificationPermissionResponse, runtimeMatches } from '../../../mobile/src/core/chatActions'
+import type { ApiClient } from '../../../mobile/src/core/client'
+import { newStreamId } from '../../../mobile/src/core/resumableStream'
+import { SessionTransport, type SocketFactory } from '../../../mobile/src/core/sessionTransport'
+import type { PermissionRequest } from '../../../mobile/src/core/types'
 
-export type LocalRuntimeConnection = LocalConnection
+export type LocalRuntimeConnection = LocalConnection & { providerId: string }
 type Decision = 'allow' | 'deny'
 type Result = { exists: boolean; matches: boolean }
 type WriteRequest = PermissionRequest & { input: { file_path: string; content: string } }
@@ -21,6 +21,7 @@ type Dependencies = {
   client: Pick<ApiClient, 'host' | 'verify' | 'createSession' | 'history' | 'get'>
   socketFactory: SocketFactory
   random: Parameters<typeof newStreamId>[0]
+  inspect(): Promise<Result>
   onState(state: LocalRuntimeTestState): void
 }
 
@@ -34,7 +35,7 @@ function expectedWrite(request: PermissionRequest, workDir: string): request is 
 /** One temporary session. The caller owns the native instance and stops it after dispose(). */
 export function startLocalRuntimeTest(
   connection: LocalRuntimeConnection,
-  { client, socketFactory, random, onState }: Dependencies
+  { client, socketFactory, random, inspect, onState }: Dependencies
 ) {
   const { workDir, credential, providerId } = connection
   const model = { providerId, modelId: 'mock-model' }
@@ -65,7 +66,7 @@ export function startLocalRuntimeTest(
   async function checkResult(action: Decision) {
     publish({ phase: 'checking' })
     try {
-      const result = await client.get<Result>('/api/mobile-test/result', { signal })
+      const result = await inspect()
       if (typeof result?.exists !== 'boolean' || typeof result.matches !== 'boolean')
         return fail('无法核对 tasks.md 的写入结果')
       if (action === 'allow' && (!result.exists || !result.matches))

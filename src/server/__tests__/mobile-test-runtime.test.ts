@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test'
-import { mkdir, rename, symlink, unlink, writeFile } from 'node:fs/promises'
+import { mkdir, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { createQualityGateSandbox, realUserConfigDir } from '../../../scripts/quality-gate/sandbox.js'
 import { resolveClaudeCliLauncher } from '../../utils/desktopBundledCli.js'
@@ -37,7 +37,7 @@ beforeAll(async () => {
     sourceConfigDir: realUserConfigDir(),
     envOverrides: {
       NODE_ENV: 'test',
-      ECHOFLOW_MOBILE_TEST_INSTANCE: instanceId,
+      ECHOFLOW_MOBILE_INSTANCE: instanceId,
       ECHOFLOW_LOCAL_ACCESS_TOKEN: credential,
       SERVER_AUTH_REQUIRED: '1',
       ANTHROPIC_API_KEY: 'model-key',
@@ -87,9 +87,9 @@ test('mobile startup skips desktop CLI installation and scheduling', () => {
 test('mobile startup requires a launch UUID, the IPv4 loopback host and explicit process auth', async () => {
   let unexpected: typeof server | undefined
   try {
-    process.env.ECHOFLOW_MOBILE_TEST_INSTANCE = 'bad-launch'
-    expect(() => { unexpected = startServer(0) }).toThrow(/ECHOFLOW_MOBILE_TEST_INSTANCE/)
-    process.env.ECHOFLOW_MOBILE_TEST_INSTANCE = instanceId
+    process.env.ECHOFLOW_MOBILE_INSTANCE = 'bad-launch'
+    expect(() => { unexpected = startServer(0) }).toThrow(/ECHOFLOW_MOBILE_INSTANCE/)
+    process.env.ECHOFLOW_MOBILE_INSTANCE = instanceId
     expect(() => { unexpected = startServer(0, 'localhost') }).toThrow(/127\.0\.0\.1/)
     process.env.SERVER_AUTH_REQUIRED = '0'
     expect(() => { unexpected = startServer(0) }).toThrow(/SERVER_AUTH_REQUIRED/)
@@ -107,7 +107,7 @@ test('the mobile API requires the process bearer and excludes desktop routes bef
   expect(await status.json()).toMatchObject({ status: 'ok', instanceId })
   const { token } = await new H5AccessService().enable()
   for (const authorization of ['', 'Bearer model-key', 'Bearer pet-key', 'Bearer ' + token, 'Bearer ' + credential + ' extra']) {
-    for (const path of ['/api/status', '/api/mobile-test/result', '/api/sessions', '/ws/' + instanceId]) {
+    for (const path of ['/api/status', '/api/providers', '/api/sessions', '/ws/' + instanceId]) {
       expect((await fetch(base + path, { headers: { Authorization: authorization } })).status).toBe(401)
     }
   }
@@ -115,7 +115,7 @@ test('the mobile API requires the process bearer and excludes desktop routes bef
     expect((await fetch(base + path)).status).toBe(401)
   }
   for (const path of [
-    '/health', '/api/status/diagnostics', '/api/providers', '/api/h5-access', '/api/settings',
+    '/health', '/api/status/diagnostics', '/api/providers/settings', '/api/mobile-test/result', '/api/h5-access', '/api/settings',
     '/api/public-access/status', '/api/public-access/p2p/endpoint', '/api/remote-host', '/api/runtime/migration/preview',
     '/api/scheduled-task-tools', '/api/sessions/recent-projects/messages', '/local-file/test',
     '/ws/extra/' + instanceId, '/sdk/extra/' + instanceId, '/m/', '/callback',
@@ -136,39 +136,27 @@ test('mobile API errors are JSON and local credentials do not authorize forwarde
   }
 })
 
-test('the write check reads only a regular tasks.md with exactly the expected bytes', async () => {
-  const path = join(project, 'tasks.md')
-  const expected = '# 待办清单\n\n- [ ] 确认本机运行\n'
-  const result = async () => (await fetch(base + '/api/mobile-test/result', { headers })).json()
-  expect(await result()).toEqual({ exists: false, matches: false })
-  for (const content of [expected.trimEnd(), expected + '\n', expected + 'extra', expected.replace('确认', '检查'), expected]) {
-    await writeFile(path, content)
-    expect(await result()).toEqual({ exists: true, matches: content === expected })
+test('mobile sessions stay inside the persistent project directory', async () => {
+  const create = (workDir?: string, repository?: object) =>
+    fetch(base + '/api/sessions', { method: 'POST', headers, body: JSON.stringify({ workDir, repository }) })
+  const named = join(project, 'notes')
+  for (const workDir of [undefined, named, named]) {
+    const response = await create(workDir)
+    expect(response.status).toBe(201)
+    const { sessionId } = await response.json() as { sessionId: string }
+    const summary = await fetch(base + '/api/sessions/' + sessionId + '/summary', { headers })
+    expect(await summary.json()).toMatchObject({ workDir: workDir ?? project })
   }
+  for (const dir of [sandbox.home, join(project, '.private'), join(named, 'nested')])
+    expect((await create(dir)).status).toBe(400)
+  expect((await create(project, { worktree: true })).status).toBe(400)
   if (process.platform !== 'win32') {
-    const other = join(sandbox.home, 'other')
-    await rename(path, other)
-    await symlink(other, path)
-    expect(await result()).toEqual({ exists: true, matches: false })
-    await unlink(path)
-    await rename(other, path)
-    await rename(project, other)
-    try {
-      await symlink(other, project)
-      expect(await result()).toMatchObject({ matches: false })
-    } finally {
-      await unlink(project)
-      await rename(other, project)
-    }
-    await symlink(sandbox.home, other)
-    try {
-      process.env.CLAUDE_APP_ROOT = other
-      expect(await result()).toMatchObject({ matches: false })
-    } finally {
-      process.env.CLAUDE_APP_ROOT = sandbox.home
-      await unlink(other)
-    }
+    const link = join(project, 'link')
+    await symlink(sandbox.home, link)
+    expect((await create(link)).status).toBe(400)
   }
+  for (const path of ['mobile-status', 'recent-projects'])
+    expect((await fetch(base + '/api/sessions/' + path, { headers })).status).toBe(200)
 })
 
 function openSocket(path: string): Promise<void> {
