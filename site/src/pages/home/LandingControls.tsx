@@ -39,7 +39,30 @@ export function ChoiceTabs({ id, label, options, selected, onSelect }: TabsProps
     >
       {/* Each group updates one persistent panel in its parent. */}
       {options.map(({ label, icon: Symbol }, index) => (
-        <Tabs.Tab key={label} value={index} id={`${id}-${index}`} aria-controls={`${id}-panel`}>
+        <Tabs.Tab
+          key={label}
+          value={index}
+          id={`${id}-${index}`}
+          aria-controls={`${id}-panel`}
+          onKeyDown={event => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+            // Base UI prevents page scrolling only when it moves focus.
+            if ((event.key === 'Home' && index === 0) || (event.key === 'End' && index === options.length - 1)) {
+              event.preventDefault()
+            }
+          }}
+          onMouseDown={event => {
+            // A press can still be dragged away. Leave touch gestures to the browser.
+            if (event.button === 0) event.preventDefault()
+          }}
+          onClick={event => {
+            const tab = event.currentTarget
+            if (tab === tab.ownerDocument.activeElement) return
+            tab.focus({ preventScroll: true })
+            // activateOnFocus already handles this click.
+            event.preventBaseUIHandler()
+          }}
+        >
           <Symbol size={17} />{label}
         </Tabs.Tab>
       ))}

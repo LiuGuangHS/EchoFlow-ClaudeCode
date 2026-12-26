@@ -155,6 +155,51 @@ test('choice tabs follow controlled selection and point to their shared panel', 
   }
 })
 
+// SSR omits event handlers. Exercise the events passed to Base UI before rendering.
+async function choiceTabs(t) {
+  const vite = await loadSite(t)
+  const { ChoiceTabs } = await vite.ssrLoadModule('/src/pages/home/LandingControls.tsx')
+  const options = landingContent.en.taskSuggestions.map(({ label }) => ({ label, icon: () => null }))
+  const group = ChoiceTabs({ id: 'task', label: 'Example tasks', options, selected: 0, onSelect: assert.fail })
+  return group.props.children
+}
+
+test('choice tabs prevent page scrolling at Home and End boundaries and leave shortcuts alone', async t => {
+  const tabs = await choiceTabs(t)
+  for (const [key, tab] of [['Home', tabs[0]], ['End', tabs.at(-1)]]) {
+    for (const modifier of [null, 'altKey', 'ctrlKey', 'metaKey', 'shiftKey']) {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), { key, repeat: true })
+      if (modifier) event[modifier] = true
+      tab.props.onKeyDown?.(event)
+      assert.equal(event.defaultPrevented, modifier === null, `${modifier ?? ''} ${key}`)
+    }
+  }
+})
+
+test('choice tabs defer mouse focus until click and allow touch scrolling', async t => {
+  const [, tab] = await choiceTabs(t)
+  const touch = Object.assign(new Event('pointerdown', { cancelable: true }), { pointerType: 'touch', button: 0 })
+  tab.props.onPointerDown?.(touch)
+  assert.equal(touch.defaultPrevented, false)
+
+  const down = Object.assign(new Event('mousedown', { cancelable: true }), { button: 0 })
+  tab.props.onMouseDown?.(down)
+  assert.equal(down.defaultPrevented, true, 'pressing alone must not focus and activate the tab')
+
+  const ownerDocument = { activeElement: null }
+  const button = {
+    ownerDocument,
+    focus(options) {
+      assert.equal(options.preventScroll, true)
+      ownerDocument.activeElement = this
+    }
+  }
+  const click = { currentTarget: button, preventBaseUIHandler() { this.baseUIHandlerPrevented = true } }
+  tab.props.onClick?.(click)
+  assert.equal(ownerDocument.activeElement, button)
+  assert.equal(click.baseUIHandlerPrevented, true, 'focus activation must not be followed by a second click activation')
+})
+
 test('home, docs and download navigation share localized routes under a site prefix', async t => {
   const vite = await loadSite(t)
   const { default: HomePage } = await vite.ssrLoadModule('/src/pages/home/HomePage.tsx')
