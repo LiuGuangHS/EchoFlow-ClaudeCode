@@ -184,7 +184,7 @@ try {
   console.log('Automatic relaunch blocked', reason, fixtureProcesses())
   await waitFor('natural exit of first launch and storage holder', async () => {
     assert.throws(() => process.kill(Number(occupancy[1]), 0), { code: 'ESRCH' })
-    assert(!/echoflow|agentmates|desktop\.AppImag|claude-sidecar/i.test(fixtureProcesses()))
+    assert(!/echoflow|agentmates|desktop\.AppImag|sidecar/i.test(fixtureProcesses()))
   }, 30000)
   assert.equal(await sha256File(image), expected)
   const manual = join(home, 'reopen.jsonl')

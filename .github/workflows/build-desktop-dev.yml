@@ -13,6 +13,7 @@ on:
           - unix
           - linux-replay
           - published-replay
+          - published-mac-replay
           - mac-replay
           - macos-arm64
           - macos-x64
@@ -30,6 +31,27 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  published-mac-replay:
+    if: inputs.platforms == 'published-mac-replay'
+    runs-on: macos-15
+    timeout-minutes: 12
+    env:
+      RELEASE_TAG: v0.8.0
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: package.json
+      - name: Install original and public ARM64 DMGs with an offline legacy profile
+        run: |
+          set -euo pipefail
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download"
+          curl -fsSL --retry 3 --max-time 240 "$base/v0.7.7/EchoFlow-Code-0.7.7-mac-arm64.dmg" -o "$RUNNER_TEMP/previous.dmg"
+          curl -fsSL --retry 3 --max-time 240 "$base/$RELEASE_TAG/EchoFlow-AgentMates-0.8.0-mac-arm64.dmg" -o "$RUNNER_TEMP/published.dmg"
+          bun --no-env-file scripts/quality-gate/package-smoke/verify-public-dmg.ts "$RUNNER_TEMP/previous.dmg" "$RUNNER_TEMP/published.dmg"
+
   published-replay:
     if: inputs.platforms == 'published-replay'
     runs-on: ubuntu-22.04
