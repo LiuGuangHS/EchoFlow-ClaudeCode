@@ -87,8 +87,13 @@ describe('OpenProjectMenu', () => {
     ['aligns the right edges below the trigger', 400, 20, 224, 54],
     ['clamps at the left edge', 0, 20, 12, 54],
     ['clamps at the right edge', window.innerWidth - 44, 20, window.innerWidth - 232, 54],
-  ] as const)('%s', (_, x, y, left, top) => {
+  ] as const)('%s', async (_, x, y, left, top) => {
     const { trigger } = renderDropdown()
+    const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(window.innerWidth)
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(window.innerHeight)
+    const panelWidth = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.querySelector('[role="menu"]') ? 220 : 0
+    })
     const original = HTMLElement.prototype.getBoundingClientRect
     const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
       if (this === trigger) return new DOMRect(x, y, 44, 28)
@@ -97,29 +102,50 @@ describe('OpenProjectMenu', () => {
     })
     try {
       fireEvent.click(trigger)
-      expect(screen.getByRole('menu')).toHaveStyle({
-        left: `${left}px`,
-        top: `${top}px`,
-        maxHeight: `${window.innerHeight - top - 12}px`,
-      })
+      const menu = screen.getByRole('menu')
+      await waitFor(() => expect(menu).toBeVisible())
+      const panel = menu.parentElement!
+      expect(panel).toHaveStyle({ transform: `translate(${left}px, ${top}px)` })
+      expect(panel.style.getPropertyValue('--available-height')).toBe(`${window.innerHeight - top - 12}px`)
+      expect(menu).toHaveClass('max-h-[var(--available-height)]')
     } finally {
       rect.mockRestore()
+      width.mockRestore()
+      height.mockRestore()
+      panelWidth.mockRestore()
     }
   })
 
-  it('moves focus through the commands and returns it to the trigger on Escape', () => {
+  it('moves focus through the commands and returns it to the trigger on Escape', async () => {
     const { trigger } = renderDropdown()
     fireEvent.click(trigger)
     const first = screen.getByRole('menuitem', { name: 'VS Code' })
     const last = screen.getByRole('menuitem', { name: 'Finder' })
-    expect(first).toHaveFocus()
+    await waitFor(() => expect(first).toHaveFocus())
     fireEvent.keyDown(first, { key: 'ArrowUp' })
-    expect(last).toHaveFocus()
+    await waitFor(() => expect(last).toHaveFocus())
     fireEvent.keyDown(last, { key: 'ArrowDown' })
-    expect(first).toHaveFocus()
+    await waitFor(() => expect(first).toHaveFocus())
     fireEvent.keyDown(first, { key: 'Escape' })
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
-    expect(trigger).toHaveFocus()
+    await waitFor(() => expect(trigger).toHaveFocus())
+  })
+
+  it('keeps commands available when the conversation follows new messages', async () => {
+    const { trigger } = renderDropdown()
+    const chat = document.createElement('section')
+    document.body.append(chat)
+    try {
+      fireEvent.click(trigger)
+      const first = await screen.findByRole('menuitem', { name: 'VS Code' })
+      await waitFor(() => expect(first).toHaveFocus())
+      fireEvent.scroll(chat)
+      expect(trigger).toHaveAttribute('aria-expanded', 'true')
+      fireEvent.keyDown(first, { key: 'End' })
+      await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Finder' })).toHaveFocus())
+    } finally {
+      chat.remove()
+    }
   })
 
   it('keeps internal scrolling usable and closes on resize or a project change', () => {
@@ -143,29 +169,63 @@ describe('OpenProjectMenu', () => {
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     fireEvent.click(trigger)
     await act(async () => finish())
-    expect(screen.getByRole('menu')).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('menu')).toBeVisible())
   })
 
-  it('closes on a second trigger click and on an outside press', () => {
+  it('closes on a second trigger click and on an outside press', async () => {
     const { trigger } = renderDropdown()
     fireEvent.click(trigger)
-    expect(screen.getByRole('menu')).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('menu')).toBeVisible())
     fireEvent.pointerDown(trigger)
     fireEvent.click(trigger)
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     fireEvent.click(trigger)
-    expect(screen.getByRole('menu')).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('menu')).toBeVisible())
     fireEvent.pointerDown(document.body)
     expect(screen.queryByRole('menu')).not.toBeInTheDocument()
     expect(storeMocks.openTarget).not.toHaveBeenCalled()
   })
 
-  it('offers a manual retry only when discovery failed without targets', () => {
+  it.each(['success', 'failure', 'moved'])('keeps the keyboard entry during retry (%s)', async (result) => {
+    let finish!: () => void
+    storeMocks.refreshTargets.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve }))
+    storeMocks.state.error = 'unavailable'
+    const view = <><OpenProjectMenu path="/repo" /><button>Other</button></>
+    const { rerender } = render(view)
+    const retry = screen.getByRole('button', { name: 'Retry loading apps' })
+    retry.focus()
+    fireEvent.click(retry)
+    storeMocks.state.error = null
+    storeMocks.state.loading = true
+    rerender(<><OpenProjectMenu path="/repo" /><button>Other</button></>)
+    expect(retry).toHaveFocus()
+    expect(retry).toHaveAttribute('aria-busy', 'true')
+    fireEvent.click(retry)
+    expect(storeMocks.refreshTargets).toHaveBeenCalledTimes(1)
+    const other = screen.getByRole('button', { name: 'Other' })
+    if (result === 'moved') other.focus()
+    storeMocks.state.loading = false
+    if (result === 'failure') {
+      storeMocks.state.error = 'unavailable'
+    } else {
+      storeMocks.state.targets = [
+        { id: 'vscode', kind: 'ide', label: 'VS Code', icon: 'vscode', platform: 'darwin' },
+        { id: 'finder', kind: 'file_manager', label: 'Finder', icon: 'finder', platform: 'darwin' },
+      ]
+    }
+    await act(async () => finish())
+    rerender(view)
+    if (result === 'success') expect(screen.getByRole('button', { name: 'Open project' })).toHaveFocus()
+    if (result === 'failure') expect(retry).toHaveFocus()
+    if (result === 'moved') expect(other).toHaveFocus()
+  })
+
+  it('offers a manual retry only when discovery failed without targets', async () => {
     const { rerender } = render(<OpenProjectMenu path="/repo" />)
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
     storeMocks.state.error = 'unavailable'
     rerender(<OpenProjectMenu path="/repo" />)
-    fireEvent.click(screen.getByRole('button', { name: 'Retry loading apps' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Retry loading apps' })) })
     expect(storeMocks.refreshTargets).toHaveBeenCalledTimes(1)
     expect(storeMocks.openTarget).not.toHaveBeenCalled()
     storeMocks.state.error = null

@@ -1715,11 +1715,15 @@ code, kbd, pre, samp, .font-mono {
    pixels it covers. Tooltips are click-through, so they keep none. Its own box
    is the rectangle: from Electron 44 (Chromium 152) app-region inherits, and a
    list scrolled inside the overlay would otherwise report its hidden rows. */
-body > :not(#root, [role="tooltip"]) {
+/* Base UI portals wrap the positioned popup. Only its visible interactive
+   box owns clicks, not the empty wrapper or a click-through tooltip. */
+body > :not(#root, [role="tooltip"], [data-base-ui-portal]),
+body > [data-base-ui-portal] :is([role="menu"], [role="dialog"]) {
   app-region: no-drag;
   -webkit-app-region: no-drag;
 }
-body > :not(#root, [role="tooltip"]) * {
+body > :not(#root, [role="tooltip"], [data-base-ui-portal]) *,
+body > [data-base-ui-portal] :is([role="menu"], [role="dialog"]) * {
   app-region: initial;
   -webkit-app-region: initial;
 }

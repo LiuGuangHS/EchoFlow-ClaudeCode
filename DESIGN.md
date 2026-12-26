@@ -122,7 +122,8 @@ EchoFlow AgentMates 是面向持续阅读、编辑和操作控制的高密度 Ag
 
 - 新功能面板独立成模块；单调用方组件放 `components/<feature>/`，至少两个真实调用方共享相同语义行为才抽取。纯 UI 放 `ui/`，不得 import store/API 或功能目录；业务复合件放 `composite/`，可依赖 store/API。既有两处 `contract.test.ts` 检查边界与调用方数量。
 - 新增产品组件必须通过路由或 import 从产品入口可达，由既有 `componentReachability` 检查验证；仅开发 gallery 不替代产品接入。
-- 不重建 `shared/`、`common/`；import 使用 `@/` 别名。不引 UI 依赖，不加 barrel `index.ts`。不新增通用 `Table`、`Divider`、`Avatar`，分别复用 CSS Grid、`divide-y`、`market/SkillAvatar`；不引虚拟滚动库，保留虚拟化项禁用 `content-visibility` 的不变量。
+- 不重建 `shared/`、`common/`；import 使用 `@/` 别名。不加 barrel `index.ts`。不新增通用 `Table`、`Divider`、`Avatar`，分别复用 CSS Grid、`divide-y`、`market/SkillAvatar`；不引虚拟滚动库，保留虚拟化项禁用 `content-visibility` 的不变量。
+- 桌面项目菜单和工作区添加菜单使用 `@base-ui/react/menu`，推理强度使用 Popover 和 Slider，共享提示使用 Tooltip。通过各自子路径引入，项目组件负责主题、翻译、业务值和异步状态。Dropdown 用 `useRender` 合并触发器事件和 ref，列表继续维护焦点、循环导航与显式选值。扩展前验证焦点、嵌套退出与触屏行为。其他 UI 依赖单独评估。
 - 通用能力不足时补 variant/tone/size 和测试，不以冲突 className 或退回手写按钮规避；领域列表项、树节点、标签页、拖拽把手及窗口控件保留自己的语义。在任务范围内验证调用方、交互和主题；仅缺产品决策或超出授权时确认，未完成项说明 blocker。
 - 设置页复用 `settings/SettingsSection.tsx` 的 PageHeader → Section → Group → Row 骨架。
 
@@ -139,7 +140,7 @@ EchoFlow AgentMates 是面向持续阅读、编辑和操作控制的高密度 Ag
 
 ### 浮层、本地化与无障碍
 
-- 复用 `hooks/useDismissable.ts`（pointerdown 外部关闭/Esc）、`hooks/useAnchoredPosition.ts`（锚定、翻转与夹取）、`hooks/useRoomAbove.ts`（向上浮层限高）；不另写 mousedown 外部关闭。Modal 内浮层传 `stopEscapePropagation: true`，避免一次 Esc 同关两层。
+- 使用 Base UI 的浮层只注册一套定位、关闭和焦点管理。其余浮层复用 `hooks/useDismissable.ts`（pointerdown 外部关闭/Esc）、`hooks/useAnchoredPosition.ts`（锚定、翻转与夹取）、`hooks/useRoomAbove.ts`（向上浮层限高）；不另写 mousedown 外部关闭。Modal 内浮层每次 Esc 只关一层，使用 useDismissable 时传 `stopEscapePropagation: true`。
 - 被 Tooltip/Dropdown 锚定的组件必须 `forwardRef`，保留定位、关闭后焦点恢复与模态焦点契约。
 - 所有可见文案走 `useTranslation()`，含 `aria-label`、`title`；所有翻译 key 同步五种 locale，包括表达式生成的 key。组件默认文案由调用方传入，不写中文/英文字面量或拼接英文（包括 SearchField 的 `clearLabel`）。
 - 可聚焦元素有可见 focus ring：`focus-visible:ring-2 focus-visible:ring-[var(--color-border-focus)]`；图标按钮用 `IconButton` 并传必需的 `label`。

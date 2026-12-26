@@ -62,13 +62,17 @@ describe('css custom property usage', () => {
       // preview-agent/editBubble.test.ts 用同等强度的检查守住。
       if (file.includes('/preview-agent/')) continue
 
-      const lines = readFileSync(file, 'utf8').split('\n')
+      const source = readFileSync(file, 'utf8')
+      // Base UI writes the available space on its Positioner at runtime.
+      const hasPositioner = /<(Menu|Popover)\.Positioner\b/.test(source)
+      const lines = source.split('\n')
       lines.forEach((line, index) => {
         for (const match of line.matchAll(/var\(\s*(--[a-zA-Z0-9-]+)/g)) {
           const token = match[1]!
           if (definedTokens.has(token)) continue
           if (TAILWIND_BUILTIN.has(token)) continue
           if (RUNTIME_INJECTED.has(token)) continue
+          if (hasPositioner && (token === '--available-width' || token === '--available-height')) continue
           unresolved.push(`${file.replace(SRC_ROOT, 'src')}:${index + 1}  ${token}`)
         }
       })
