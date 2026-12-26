@@ -896,6 +896,15 @@ describe('AgentManager', () => {
     expect(screen.getByText('Configures the CLI status line.')).toBeInTheDocument()
     expect(screen.getByText('Custom guide')).toBeInTheDocument()
     expect(screen.getByText(custom.agentType)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('CLI and API guide'))
+    expect(screen.getByRole('heading', { level: 2, name: 'CLI and API guide' })).toBeVisible()
+    expect(screen.getByText('Answers questions about CLI settings, hooks, MCP servers, SDKs and APIs.')).toBeVisible()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to list' }))
+    fireEvent.click(await screen.findByText('Custom guide'))
+    expect(screen.getByRole('heading', { level: 2, name: custom.agentType })).toBeVisible()
+    expect(screen.getByText('Custom guide')).toBeVisible()
   })
 
   it('offers a built-in row model adjustment but never a delete', async () => {
