@@ -1624,7 +1624,7 @@ async function recoverIndexInspection(binding: StorageBinding): Promise<void> {
 }
 
 type PublishedIndex = {
-  name: 'index-v1.sqlite' | 'search-index-v1.sqlite'
+  name: 'index-v1.sqlite' | 'search-index-v1.sqlite' | 'scheduled-runs-v1.sqlite'
   identity: FileIdentity
   checkpoint?: { wal: FileIdentity; shm: FileIdentity }
 }
@@ -1691,13 +1691,16 @@ async function assertLegacyIndex(directory: string, binding: StorageBinding, pub
       const version = database.prepare('PRAGMA user_version').get()?.user_version
       const schema = 'SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name'
       const rows = database.prepare(schema).all()
-      if (published?.name === 'search-index-v1.sqlite') {
-        // Frozen 0.7.7 search schema, including FTS shadow tables and triggers.
+      if (published && published.name !== 'index-v1.sqlite') {
+        // Frozen 0.7.7 search and scheduled-run schemas, including indexes and triggers.
         // Hash only ordered DDL, never the user's indexed content.
         const ddl = rows.map(row => [row.type, row.name, row.tbl_name, row.sql])
         const digest = createHash('sha256').update(JSON.stringify(ddl)).digest('hex')
-        if (version !== 1 || digest !== '7da2102e7637ab8c83f7cd49cbfcd5a5872d4afa113c4f482318a82ace6f78d2') {
-          throw new Error('Unproven legacy product search database schema')
+        const expected = published.name === 'search-index-v1.sqlite'
+          ? { version: 1, digest: '7da2102e7637ab8c83f7cd49cbfcd5a5872d4afa113c4f482318a82ace6f78d2' }
+          : { version: 2, digest: '73e7b029868c11fd4bf3f09b1f746e0cbc4c9c9c1088f123c7c05d6e67e8dd4a' }
+        if (version !== expected.version || digest !== expected.digest) {
+          throw new Error(`Unproven legacy product database schema: ${published.name}`)
         }
       } else {
         if (typeof version !== 'number' || version < 1 || version > LOCAL_INDEX_SCHEMA_VERSION || (published && version !== 8)) {
@@ -1922,12 +1925,25 @@ async function collectSource(source: StorageMigrationSource, binding: StorageBin
     }
   } else await walk(source.directory)
   if (published) {
-    const index = publishedIndex(files, 'index-v1.sqlite')
-    const search = publishedIndex(files, 'search-index-v1.sqlite')
+    const databases = [publishedIndex(files, 'index-v1.sqlite'), publishedIndex(files, 'search-index-v1.sqlite')]
+    if (files.some(file => file.relative === path.join('db', 'scheduled-runs-v1.sqlite'))) {
+      databases.push(publishedIndex(files, 'scheduled-runs-v1.sqlite'))
+    }
     const devices = files.find(file => file.relative === 'public-access-devices.json')
-    const sidecars = (index.checkpoint ? 2 : 0) + (search.checkpoint ? 2 : 0)
-    if (snapshot.directories.length !== 2 || files.length !== (devices ? 4 : 3) + sidecars ||
-        !files.some(file => file.relative === path.join('diagnostics', 'electron-host.log'))) {
+    const hostLog = path.join('diagnostics', 'electron-host.log')
+    const directories = new Set(['db', 'diagnostics', path.join('diagnostics', 'exports')])
+    const allowed = new Set([hostLog, path.join('diagnostics', 'diagnostics.jsonl'),
+      path.join('diagnostics', 'runtime-errors.log'), 'public-access-devices.json'])
+    for (const database of databases) {
+      const base = path.join('db', database.name)
+      allowed.add(base)
+      if (database.checkpoint) {
+        allowed.add(base + '-wal')
+        allowed.add(base + '-shm')
+      }
+    }
+    if (snapshot.directories.some(item => !directories.has(item.relative)) ||
+        files.some(file => !allowed.has(file.relative)) || !files.some(file => file.relative === hostLog)) {
       throw new Error('Unproven legacy product subtree: unexpected 0.7.7 layout')
     }
     if (devices) {
@@ -1937,8 +1953,7 @@ async function collectSource(source: StorageMigrationSource, binding: StorageBin
       if (saved?.version !== 1 || !Array.isArray(saved.devices)) throw new Error('Unsupported legacy remote device store')
     }
     const db = path.join(source.directory, 'db')
-    await assertLegacyIndex(db, binding, index)
-    await assertLegacyIndex(db, binding, search)
+    for (const database of databases) await assertLegacyIndex(db, binding, database)
   }
   if (source.controls) {
     for (const [name, expected] of Object.entries(source.controls)) {
