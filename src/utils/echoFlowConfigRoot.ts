@@ -29,17 +29,23 @@ export type EchoFlowOwnershipMarker = {
 
 export const LEGACY_OWNERSHIP_NAMES: readonly string[] = [PRODUCT_IDENTITY.storageName, ...PRODUCT_IDENTITY.legacyDesktopNames]
 
-type PreviousWindowsMarker = { owner: string; appId: 'com.echoflow.code.desktop'; schemaVersion: 1 }
+type PreviousMarker = { owner: string; appId: 'com.echoflow.code.desktop'; schemaVersion: 1 }
 
-function isPreviousWindowsMarker(value: unknown): value is PreviousWindowsMarker {
+function isPreviousMarker(value: unknown): value is PreviousMarker {
   return isRecord(value) && value.owner === PRODUCT_IDENTITY.storageName && value.appId === 'com.echoflow.code.desktop' && value.schemaVersion === 1
 }
 
-export function isEchoFlowOwnershipMarker(value: unknown, directory?: string): value is EchoFlowOwnershipMarker | PreviousWindowsMarker {
-  if (directory && isPreviousWindowsMarker(value) && process.env.LOCALAPPDATA) {
-    const previous = path.join(process.env.LOCALAPPDATA, PRODUCT_IDENTITY.storageName)
-    return !!lstatSync(previous, { throwIfNoEntry: false })?.isDirectory()
-      && realpathSync.native(previous) === realpathSync.native(directory)
+export function isEchoFlowOwnershipMarker(value: unknown, directory?: string): value is EchoFlowOwnershipMarker | PreviousMarker {
+  if (directory && isPreviousMarker(value)) {
+    const home = os.homedir()
+    const previousRoots = [
+      path.join(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), PRODUCT_IDENTITY.storageName),
+      path.join(home, 'Library', 'Application Support', PRODUCT_IDENTITY.storageName),
+      getDefaultEchoFlowConfigDir({ platform: 'linux', homeDir: home }),
+    ]
+    const canonical = realpathSync.native(directory)
+    return previousRoots.some(root => lstatSync(root, { throwIfNoEntry: false })?.isDirectory()
+      && realpathSync.native(root) === canonical)
   }
   return isRecord(value)
     && typeof value.owner === 'string'
@@ -48,19 +54,19 @@ export function isEchoFlowOwnershipMarker(value: unknown, directory?: string): v
     && value.schemaVersion === 1
 }
 
-function windowsDefaultRoot(local: string): string {
+function namedDefaultRoot(local: string): string {
   const current = path.join(local, ECHOFLOW_APP_NAME)
   const previous = path.join(local, PRODUCT_IDENTITY.storageName)
   if (lstatSync(current, { throwIfNoEntry: false })) return current
   const directory = lstatSync(previous, { throwIfNoEntry: false })
   if (!directory) return current
-  if (!directory.isDirectory()) throw new Error('Linked or invalid previous Windows profile')
+  if (!directory.isDirectory()) throw new Error('Linked or invalid previous desktop profile')
   const marker = getEchoFlowMarkerPath(previous)
   const file = lstatSync(marker, { throwIfNoEntry: false })
   if (!file) return current
-  if (!file.isFile() || file.nlink !== 1) throw new Error('Linked or invalid previous Windows marker')
+  if (!file.isFile() || file.nlink !== 1) throw new Error('Linked or invalid previous desktop marker')
   const value: unknown = JSON.parse(readFileSync(marker, 'utf8'))
-  return isPreviousWindowsMarker(value) || isEchoFlowOwnershipMarker(value) ? previous : current
+  return isPreviousMarker(value) || isEchoFlowOwnershipMarker(value) ? previous : current
 }
 
 export function getDefaultEchoFlowConfigDir(options: ResolveOptions = {}): string {
@@ -69,11 +75,11 @@ export function getDefaultEchoFlowConfigDir(options: ResolveOptions = {}): strin
   const homeDir = options.homeDir ?? os.homedir()
 
   if (platform === 'win32') {
-    return windowsDefaultRoot(env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'))
+    return namedDefaultRoot(env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'))
   }
 
   if (platform === 'darwin') {
-    return path.join(homeDir, 'Library', 'Application Support', ECHOFLOW_APP_NAME)
+    return namedDefaultRoot(path.join(homeDir, 'Library', 'Application Support'))
   }
 
   return path.join(env.XDG_DATA_HOME || path.join(homeDir, '.local', 'share'), PRODUCT_CONFIG_DIR)
