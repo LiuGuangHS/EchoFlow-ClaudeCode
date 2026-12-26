@@ -254,6 +254,30 @@ test('macOS ps/lsof transport detects idle owners and null-delimited open paths 
   expect(calls).toContain('/usr/sbin/lsof -nP -F0pfn -p 123')
 })
 
+test('macOS repeats the complete inventory when a selected PID exits between ps and lsof', async () => {
+  const f = await fixture()
+  for (const scenario of ['clean', 'occupied', 'persistent', 'denied', 'still alive']) {
+    let listings = 0
+    const transport: MigrationInventoryTransport = { platform: 'darwin', uid: f.transport.uid, run: async (program, args) => {
+      if (program === '/bin/ps') {
+        listings++
+        const vanished = scenario !== 'still alive' && (listings === 1 || scenario === 'persistent')
+        const pid = vanished ? 2147483647 : process.ppid
+        return { stdout: `${f.transport.uid} ${pid} 1 /usr/bin/sleep\n`, stderr: '' }
+      }
+      if (args.at(-1) === '2147483647' || scenario === 'still alive') {
+        throw Object.assign(new Error('lsof exited'), { code: 1, stderr: scenario === 'denied' ? 'permission denied' : '' })
+      }
+      const cwd = scenario === 'occupied' ? f.root : '/tmp'
+      return { stdout: `p${process.ppid}\0fcwd\0n${cwd}\0ftxt\0n/usr/bin/sleep\0`, stderr: '' }
+    } }
+    const inspection = assertMigrationQuiescent([f.root], [process.pid], transport)
+    if (scenario === 'clean') await inspection
+    else await expect(inspection).rejects.toThrow(scenario === 'occupied' ? /holds selected storage/ : /lsof evidence unavailable/)
+    expect(listings).toBe(scenario === 'denied' || scenario === 'still alive' ? 1 : 2)
+  }
+})
+
 test('macOS missing tools, truncated evidence, inaccessible descriptors and live unreported PIDs block', async () => {
   const f = await fixture()
   for (const output of ['', `p${process.ppid}\0\n`, `p${process.ppid}\0\nf3\0nunknown (readlink: Permission denied)\0`]) {

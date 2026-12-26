@@ -104,9 +104,12 @@ async function command(transport: MigrationInventoryTransport, program: string, 
     const result = await transport.run(program, args)
     if (result.stderr.trim()) throw blocked(`${program} could not provide complete process evidence`)
     return result
-  } catch {
+  } catch (error) {
     // OS error messages can contain command lines. Never forward them to the UI.
-    throw blocked(`${program} evidence unavailable; install/authorize the OS inspection tool before retrying`)
+    const failure = blocked(`${program} evidence unavailable; install/authorize the OS inspection tool before retrying`)
+    const exit = error as { code?: number; stderr?: string }
+    if (program === '/usr/sbin/lsof' && exit?.code === 1 && exit.stderr === '') failure.cause = 'lsof-no-match'
+    throw failure
   }
 }
 async function assertRegistrations(roots: readonly string[], owned: Set<number>): Promise<void> {
@@ -220,7 +223,7 @@ async function inspectLinux(roots: readonly string[], owned: Set<number>, transp
   }
 }
 
-async function inspectDarwin(roots: readonly string[], owned: Set<number>, transport: MigrationInventoryTransport): Promise<void> {
+async function inspectDarwin(roots: readonly string[], owned: Set<number>, transport: MigrationInventoryTransport, retry = true): Promise<void> {
   if (transport.uid === undefined) throw blocked('current OS user identity unavailable')
   const listing = await command(transport, '/bin/ps', ['-ww', '-axo', 'uid=,pid=,ppid=,command='])
   const privateRoots = await hasPrivateRoots(roots, transport.uid)
@@ -237,7 +240,17 @@ async function inspectDarwin(roots: readonly string[], owned: Set<number>, trans
   if (!pids.length) return
   // Per-PID lsof includes cwd, text/mapped images and all descriptors, not just
   // files that happen to be registered as sessions. Never silence its warnings.
-  const output = await command(transport, '/usr/sbin/lsof', ['-nP', '-F0pfn', '-p', pids.join(',')])
+  let output: CommandResult
+  try {
+    output = await command(transport, '/usr/sbin/lsof', ['-nP', '-F0pfn', '-p', pids.join(',')])
+  } catch (error) {
+    // A selected process can exit between ps and lsof. Discard the entire
+    // incomplete snapshot and require fresh, complete evidence once.
+    if (retry && error instanceof Error && error.cause === 'lsof-no-match' && pids.some(pid => !alive(pid))) {
+      return inspectDarwin(roots, owned, transport, false)
+    }
+    throw error
+  }
   const seen = new Set<number>()
   const cwd = new Set<number>()
   const text = new Set<number>()
