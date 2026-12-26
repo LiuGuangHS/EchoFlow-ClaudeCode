@@ -160,6 +160,25 @@ function diagnostics(stage: string, root: string, log: string, home: string) {
   console.error(`[upgrade] ${stage} window log: ${tail(log)}\nHost diagnostics: ${tail(host)}`)
 }
 
+function reportFixture(home: string) {
+  const parent = process.platform === 'darwin' ? join(home, 'Library', 'Application Support') : join(home, '.config')
+  const profiles = new Set([getDefaultEchoFlowConfigDir({ homeDir: home, env: {} }), join(parent, PRODUCT_IDENTITY.storageName), join(parent, PRODUCT_IDENTITY.name)])
+  for (const profile of profiles) {
+    if (!statSync(profile, { throwIfNoEntry: false })) continue
+    console.log('[fixture root]', basename(profile), readdirSync(profile).sort().join(', '))
+    const partitions = join(profile, 'Partitions')
+    if (!statSync(partitions, { throwIfNoEntry: false })) continue
+    for (const name of readdirSync(partitions).filter(name => name.endsWith('browser-app'))) {
+      const dir = join(partitions, name)
+      for (const file of readdirSync(dir, { recursive: true, encoding: 'utf8' })) {
+        if (file.includes('Cache/')) continue
+        const entry = statSync(join(dir, file))
+        if (entry.isFile()) console.log('[fixture browser]', name, file, entry.size)
+      }
+    }
+  }
+}
+
 async function launch(command: string[], stage: string, env: Record<string, string>, signal: AbortSignal) {
   signal.throwIfAborted()
   const previous = stage === '0.7.7'
@@ -259,6 +278,7 @@ async function main(args: string[]) {
     controller.signal.throwIfAborted()
     const next = install(resolve(candidate), join(home, 'candidate'), env, '0.8.0')
     for (const stage of ['0.8.0', '0.8.0-relaunch']) {
+      reportFixture(home)
       await launch(next, stage, env, controller.signal)
       checkSettings(stage)
       controller.signal.throwIfAborted()
