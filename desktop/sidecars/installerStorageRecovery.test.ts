@@ -33,6 +33,17 @@ async function fixture() {
   return { home, source, profile, binding, mode, hooks, request }
 }
 
+test('the installer cannot retain an arbitrary second profile before removing the old version', async () => {
+  const f = await fixture()
+  const args = ['--profile', f.profile, '--install-dir', f.request.installDirs[0]!, '--retained-browser', f.source]
+  const request = parseInstallerRecoveryArgs(args)
+  expect(request.retainedBrowser).toBe(f.source)
+  expect(() => parseInstallerRecoveryArgs([...args, '--retained-browser', f.profile])).toThrow('Duplicate')
+  await expect(recoverInstallerStorage({ ...request, env: f.request.env })).rejects.toThrow('Unresolved Windows profile')
+  expect(await fs.readFile(path.join(f.source, 'settings.json'), 'utf8')).toBe('{"unknown":{"future":42}}')
+  expect(await fs.exists(f.binding.root)).toBe(false)
+})
+
 test('installer bridge uses R and shared receipts, preserving unknown bytes without a recovered pointer', async () => {
   const f = await fixture()
   const result = await recoverInstallerStorage(f.request, { hooks: f.hooks })

@@ -3,7 +3,7 @@ import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync, statSyn
 import os from 'node:os'
 import path from 'node:path'
 import { PRODUCT_IDENTITY } from '../../src/lib/productIdentity.generated'
-import { resolveStorageBinding, type StorageBinding } from '../../../src/utils/echoFlowConfigRoot'
+import { resolveStorageBinding, retainedWindowsBrowserProfile, type StorageBinding } from '../../../src/utils/echoFlowConfigRoot'
 import { assertMigrationDirectory, isWithin, legacyControlNames, legacyDesktopStateNames, readConsumedStorageControls, readPendingDesktopStorageHandoff, readStorageLocation, selectStartupStorage, storageLocationFile, type StorageMigrationHooks, type StorageMigrationInput, type StorageMigrationSource } from '../../../src/services/storageMigration'
 import { determineStartupPortableDir, normalizedCustomDir, parseLegacyPortableSelection, type AppModeAppLike } from './appMode'
 import { cleanupLegacyDataMigrationRecovery, inspectLegacyDataMigrationRecovery, readLegacyDataMigrationReceipt, type LegacyDataMigrationRecoveryPlan } from './dataMigrationLegacyRecovery'
@@ -33,7 +33,14 @@ export type DesktopStorageLaunch = {
   move?: DesktopMoveLaunch
   adoption?: DesktopStorageAdoptionLaunch
   /** The worker must rediscover after recovery; callbacks cannot cross workerData. */
-  discovery?: { profileDirectories: string[]; homeDir: string; defaultRoot?: string; executable?: string; platform?: NodeJS.Platform }
+  discovery?: {
+    profileDirectories: string[]
+    homeDir: string
+    defaultRoot?: string
+    executable?: string
+    platform?: NodeJS.Platform
+    windowsEnv?: Pick<NodeJS.ProcessEnv, 'APPDATA' | 'LOCALAPPDATA'>
+  }
   recovery?: { protectedDirectories: string[]; archiveDirectories: string[]; controls: ControlSnapshot[] }
 }
 export type DesktopStorageApp = AppModeAppLike & {
@@ -131,7 +138,8 @@ export function discoverDesktopStorage(
   }
   candidates.add(root)
   const binding = { ...resolveStorageBinding({ env: {}, roots: [root] }), selection: selections.length ? 'explicit' as const : 'default' as const }
-  const discovery = { profileDirectories: [...candidates], homeDir, defaultRoot, executable: app.getPath('exe'), platform }
+  const windowsEnv = platform === 'win32' ? { APPDATA: env.APPDATA, LOCALAPPDATA: env.LOCALAPPDATA } : undefined
+  const discovery = { profileDirectories: [...candidates], homeDir, defaultRoot, executable: app.getPath('exe'), platform, windowsEnv }
   return { binding, ...discoverDesktopStorageSources(binding, discovery), discovery, controls, locationFile }
 }
 
@@ -265,7 +273,9 @@ function discoverDesktopStorageSources(binding: StorageBinding, discovery: NonNu
   }
   const shared = desktopStorageIdentity(path.join(homeDir, '.claude'))
   const scoped = new Set([shared, ...(recovery?.protectedDirectories ?? [])])
+  const browser = retainedWindowsBrowserProfile(root, { platform: discovery.platform, env: discovery.windowsEnv })
   for (const directory of profileDirectories) {
+    if (directory === browser) continue
     if (!existsSync(directory)) continue
     const controls = recovery?.controls.find(snapshot => snapshot.directory === directory)?.values
     const archive = recovery?.archiveDirectories.includes(directory) ? true : undefined

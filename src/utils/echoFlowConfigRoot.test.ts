@@ -1,12 +1,54 @@
 import { describe, expect, spyOn, test } from 'bun:test'
 import * as os from 'node:os'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { PRODUCT_IDENTITY } from './productIdentity.generated'
-import { buildEchoFlowOwnershipMarker, ensureEchoFlowConfigRoot, getDefaultEchoFlowConfigDir, getEchoFlowConfigDir, getEchoFlowInternalDir } from './echoFlowConfigRoot'
+import { buildEchoFlowOwnershipMarker, ensureEchoFlowConfigRoot, getDefaultEchoFlowConfigDir, getEchoFlowConfigDir, getEchoFlowInternalDir, retainedWindowsBrowserProfile } from './echoFlowConfigRoot'
 
 describe('central product storage identity', () => {
+  test('requires verified Windows Local and a known, separate Chromium-only Roaming profile', () => {
+    const homeDir = realpathSync(mkdtempSync(path.join(tmpdir(), 'windows-browser-profile-')))
+    const env = { LOCALAPPDATA: path.join(homeDir, 'Local'), APPDATA: path.join(homeDir, 'Roaming') }
+    const local = path.join(env.LOCALAPPDATA, PRODUCT_IDENTITY.storageName)
+    const browser = path.join(env.APPDATA, PRODUCT_IDENTITY.legacyDesktopPackageNames[0])
+    const retained = () => retainedWindowsBrowserProfile(local, { platform: 'win32', env })
+    try {
+      mkdirSync(local, { recursive: true })
+      mkdirSync(path.join(browser, 'Local Storage'), { recursive: true })
+      mkdirSync(path.join(browser, 'Partitions'))
+      for (const name of ['Preferences', '.updaterId', 'Local State']) writeFileSync(path.join(browser, name), '{}')
+      const marker = path.join(local, 'app.json')
+      expect(retained()).toBeUndefined()
+      writeFileSync(marker, JSON.stringify({ ...buildEchoFlowOwnershipMarker(), schemaVersion: 2 }))
+      expect(retained()).toBeUndefined()
+      writeFileSync(marker, JSON.stringify(buildEchoFlowOwnershipMarker()))
+      expect(retained()).toBe(browser)
+      expect(retainedWindowsBrowserProfile(local, { platform: 'linux', env })).toBeUndefined()
+      expect(retainedWindowsBrowserProfile(homeDir, { platform: 'win32', env })).toBeUndefined()
+      const prefs = path.join(browser, 'Preferences')
+      linkSync(prefs, path.join(homeDir, 'linked'))
+      expect(retained()).toBeUndefined()
+      unlinkSync(prefs)
+      expect(retained()).toBeUndefined()
+      mkdirSync(prefs)
+      expect(retained()).toBeUndefined()
+      rmSync(prefs, { recursive: true })
+      writeFileSync(prefs, '{}')
+      unlinkSync(path.join(browser, '.updaterId'))
+      rmSync(path.join(browser, 'Partitions'), { recursive: true })
+      mkdirSync(path.join(browser, 'IndexedDB'))
+      expect(retained()).toBe(browser)
+      const unknown = path.join(browser, 'other-app.json')
+      writeFileSync(unknown, '{}')
+      expect(retained()).toBeUndefined()
+      unlinkSync(unknown)
+      expect(retained()).toBe(browser)
+      mkdirSync(path.join(env.LOCALAPPDATA, PRODUCT_IDENTITY.name))
+      expect(retained()).toBeUndefined()
+    } finally { rmSync(homeDir, { recursive: true, force: true }) }
+  })
+
   test.each(['linux', 'darwin'] as const)('keeps a verified 0.7.7 %s root and its extra fields across relaunch', async platform => {
     const homeDir = mkdtempSync(path.join(tmpdir(), 'unix-previous-'))
     const home = spyOn(os, 'homedir').mockReturnValue(homeDir)

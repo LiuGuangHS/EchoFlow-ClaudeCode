@@ -662,7 +662,7 @@ function Assert-TreeManifestsEqual {
 }
 
 function Invoke-InstallerStorageRecovery {
-  param([string]$Bridge, [string]$Source, [string]$UserDataDir, [string[]]$InstallDirs, [string]$ExpectedRoot)
+  param([string]$Bridge, [string]$Source, [string]$UserDataDir, [string[]]$InstallDirs, [string]$ExpectedRoot, [string]$RetainedBrowser)
 
   if ([string]::IsNullOrWhiteSpace($Bridge) -or -not (Test-Path -LiteralPath $Bridge -PathType Leaf)) {
     throw 'Packaged installer storage recovery runtime is unavailable; the old version and source were retained.'
@@ -675,6 +675,7 @@ function Invoke-InstallerStorageRecovery {
   } else {
     $arguments = @('--profile', $UserDataDir)
   }
+  if ($RetainedBrowser) { $arguments += @('--retained-browser', $RetainedBrowser) }
   foreach ($installDir in $InstallDirs) { $arguments += @('--install-dir', $installDir) }
   $savedErrorAction = $ErrorActionPreference
   # Keep the inspected executable open without write/delete sharing until it exits.
@@ -693,7 +694,11 @@ function Invoke-InstallerStorageRecovery {
     $ErrorActionPreference = $savedErrorAction
     $lockedBridge.Dispose()
   }
-  if ($exitCode -ne 0) { throw "Shared installer storage recovery blocked (exit $exitCode): $($output -join ' ')" }
+  if ($exitCode -ne 0) {
+    $reason = "Shared installer storage recovery blocked (exit $exitCode): $($output -join ' ')"
+    if ($RetainedBrowser -and $exitCode -eq 20) { throw [IO.InvalidDataException]::new($reason) }
+    throw $reason
+  }
   $receiptText = $output -join [Environment]::NewLine
   if ([string]::IsNullOrWhiteSpace($receiptText)) { throw 'Shared installer storage recovery returned no receipt' }
   if (-not $receiptText.TrimStart().StartsWith('{')) { throw 'Shared installer storage recovery expected a receipt object' }
@@ -722,7 +727,8 @@ function Resolve-UserDataDirectory {
     [Parameter(Mandatory = $true)][string]$Current,
     [AllowEmptyString()][string]$Published,
     [string[]]$ProfileNames = @(),
-    [ref]$PopulatedRoots
+    [ref]$PopulatedRoots,
+    [ref]$RetainedBrowser
   )
 
   $candidates = @([IO.Path]::GetFullPath($Current))
@@ -756,8 +762,23 @@ function Resolve-UserDataDirectory {
   }
   if ($null -ne $PopulatedRoots) { $PopulatedRoots.Value = $populated }
   if ($publishedHasState) { return $Published }
+  # 0.7.7 selected populated Local. Only the packaged bridge may confirm the
+  # second directory is a browser profile, before the old uninstaller runs.
+  if ($null -ne $RetainedBrowser -and $populated.Count -eq 2 -and $env:LOCALAPPDATA -and $env:APPDATA -and
+      $Published -ceq (Join-Path $env:LOCALAPPDATA 'EchoFlow AgentMates') -and
+      $Current -ceq (Join-Path $env:APPDATA 'EchoFlow AgentMates') -and
+      -not (Test-Path -LiteralPath $Published -ErrorAction Stop)) {
+    $previous = Join-Path $env:LOCALAPPDATA 'EchoFlow Code'
+    $browser = Join-Path $env:APPDATA 'claude-code-desktop'
+    if ($populated -ccontains $previous -and $populated -ccontains $browser -and
+        -not (Test-JournalPathsOverlap $previous $browser) -and
+        (Test-Path -LiteralPath (Join-Path $previous 'app.json') -PathType Leaf -ErrorAction Stop)) {
+      $RetainedBrowser.Value = $browser
+      return $previous
+    }
+  }
   if ($populated.Count -gt 1) {
-    throw "Both Windows data directories contain user state (or multiple profile aliases). Back up and resolve the conflict manually before upgrading: $($populated -join '; ')"
+    throw [IO.InvalidDataException]::new("Both Windows data directories contain user state or multiple profile aliases: $($populated -join '; ')")
   }
   if ($populated.Count -eq 1) { return $populated[0] }
   if ([string]::IsNullOrWhiteSpace($Published)) { return $Current }
@@ -927,7 +948,8 @@ function Invoke-LegacyRecovery {
   }
 
   $profileRoots = @()
-  $UserDataDir = Resolve-UserDataDirectory -Current $UserDataDir -Published $LocalUserDataDir -ProfileNames $ProfileNames -PopulatedRoots ([ref]$profileRoots)
+  $retainedBrowser = ''
+  $UserDataDir = Resolve-UserDataDirectory -Current $UserDataDir -Published $LocalUserDataDir -ProfileNames $ProfileNames -PopulatedRoots ([ref]$profileRoots) -RetainedBrowser ([ref]$retainedBrowser)
   # Selecting the standard profile never grants permission to discard another profile's data.
   foreach ($profileRoot in $profileRoots) {
     $isSelected = $profileRoot -ceq $UserDataDir -or (Test-SamePath -Left $profileRoot -Right $UserDataDir)
@@ -990,7 +1012,11 @@ function Invoke-LegacyRecovery {
       $expectedRoot = $previous
     }
   }
-  $destination = Invoke-InstallerStorageRecovery -Bridge $RecoveryBridge -Source $source -UserDataDir $UserDataDir -InstallDirs $potentialInstallDirs -ExpectedRoot $expectedRoot
+  if ($retainedBrowser -and ($hasSource -or $expectedRoot -cne $UserDataDir -or
+      (Test-Path -LiteralPath (Join-Path $UserDataDir 'app-mode.json')) -or $hasTerminalJournal)) {
+    throw [IO.InvalidDataException]::new('Conflicting Windows data selections')
+  }
+  $destination = Invoke-InstallerStorageRecovery -Bridge $RecoveryBridge -Source $source -UserDataDir $UserDataDir -InstallDirs $potentialInstallDirs -ExpectedRoot $expectedRoot -RetainedBrowser $retainedBrowser
   if (-not $hasSource) { return $null }
   if (-not $SkipProcessCheck) {
     Assert-NoRunningApplication -InstallDirs $existingInstallDirs -ProcessName $ProcessName
@@ -2092,6 +2118,10 @@ try {
   exit 0
 } catch {
   $message = ([string]$_.Exception.Message) -replace '[\r\n]+', ' '
-  [Console]::Out.WriteLine("Legacy recovery error: $message")
+  if ($_.Exception -is [IO.InvalidDataException]) {
+    [Console]::Out.WriteLine("PROFILE_CONFLICT $message")
+  } else {
+    [Console]::Out.WriteLine("Legacy recovery error: $message")
+  }
   exit 20
 }

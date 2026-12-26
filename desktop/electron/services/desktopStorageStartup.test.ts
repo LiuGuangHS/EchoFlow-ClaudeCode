@@ -47,6 +47,45 @@ function fixture() {
 }
 
 describe('desktop cold storage discovery', () => {
+  it('keeps the markerless Windows browser profile in place across adoption and relaunch', async () => {
+    const { app, env, home, put } = fixture()
+    const local = path.join(env.LOCALAPPDATA!, PRODUCT_IDENTITY.storageName)
+    const browser = path.join(env.APPDATA!, PRODUCT_IDENTITY.legacyDesktopPackageNames[0])
+    const marker = { owner: PRODUCT_IDENTITY.storageName, appId: 'com.echoflow.code.desktop', schemaVersion: 1, keep: 42 }
+    put(local, 'app.json', JSON.stringify(marker))
+    put(local, 'projects/sample.jsonl', 'saved')
+    const files = ['Local State', 'Preferences', '.updaterId', 'Local Storage/leveldb/000001.log', 'Partitions/login/keep', 'DIPS-wal', 'en-US-10-1.bdic']
+    for (const name of files) put(browser, name, name)
+    const discover = () => discoverDesktopStorage(app, env, 'win32', home)
+    const previousLocalAppData = process.env.LOCALAPPDATA
+    process.env.LOCALAPPDATA = env.LOCALAPPDATA!
+    try {
+      const unexpected = async () => { throw new Error('browser state must not be merged') }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const launch = discover()
+        expect(launch.binding.root).toBe(local)
+        expect(launch.sources).toEqual([])
+        const lease = await initializeDesktopStorage(launch, { platform: 'win32', assertQuiescent: unexpected }, unexpected)
+        await lease.release()
+        expect(JSON.parse(readFileSync(path.join(local, 'app.json'), 'utf8'))).toEqual({ ...buildEchoFlowOwnershipMarker(), keep: 42 })
+        expect(readFileSync(path.join(local, 'projects/sample.jsonl'), 'utf8')).toBe('saved')
+        for (const name of files) expect(readFileSync(path.join(browser, name), 'utf8')).toBe(name)
+        expect(existsSync(path.join(browser, 'app.json'))).toBe(false)
+      }
+      for (const name of ['app.json', 'settings.json', 'projects/other', 'custom.bin', 'data-migration-v1.json']) {
+        put(browser, name, '{}')
+        expect(discover().sources.map(source => source.directory)).toContain(browser)
+        rmSync(path.join(browser, name.split('/')[0]!), { recursive: true })
+      }
+      put(browser, 'app-mode.json', JSON.stringify({ mode: 'portable', portable_dir: path.join(home, 'external') }))
+      env.CLAUDE_CONFIG_DIR = local
+      expect(discover).toThrow('Conflicting storage root selections')
+    } finally {
+      if (previousLocalAppData === undefined) delete process.env.LOCALAPPDATA
+      else process.env.LOCALAPPDATA = previousLocalAppData
+    }
+  })
+
   it('admits the original v0.7.7 Local profile twice without a Windows migration or a competing root', async () => {
     const { app, env, home, put } = fixture()
     const root = path.join(env.LOCALAPPDATA!, PRODUCT_IDENTITY.storageName)
