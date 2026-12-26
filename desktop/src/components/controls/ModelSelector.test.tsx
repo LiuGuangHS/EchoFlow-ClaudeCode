@@ -768,9 +768,16 @@ describe('ModelSelector', () => {
   it('retries a failed provider fetch with backoff instead of showing the configure-provider state', async () => {
     vi.useFakeTimers()
     try {
+      let finishRequest!: () => void
       const fetchProviders = vi.fn(async () => {
-        useProviderStore.setState({ error: 'network down' })
+        useProviderStore.setState({ isLoading: true, error: null })
+        await new Promise<void>(resolve => { finishRequest = resolve })
       })
+      const failRequest = async () => {
+        // The store publishes the failure before the request promise settles.
+        act(() => useProviderStore.setState({ isLoading: false, error: 'network down' }))
+        await act(async () => { finishRequest() })
+      }
       useProviderStore.setState({
         providers: [],
         activeId: null,
@@ -782,16 +789,23 @@ describe('ModelSelector', () => {
       useSettingsStore.setState({ locale: 'en', activeProviderName: null })
 
       render(<ModelSelector runtimeKey="provider-retry-session" />)
-      await act(async () => { await Promise.resolve() })
+      await failRequest()
 
       expect(screen.queryByText('Configure model provider')).not.toBeInTheDocument()
       expect(fetchProviders).toHaveBeenCalledTimes(1)
 
       await act(async () => { vi.advanceTimersByTime(1_000) })
       expect(fetchProviders).toHaveBeenCalledTimes(2)
+      await failRequest()
 
       await act(async () => { vi.advanceTimersByTime(2_000) })
       expect(fetchProviders).toHaveBeenCalledTimes(3)
+      await failRequest()
+      await act(async () => { vi.advanceTimersByTime(4_000) })
+      expect(fetchProviders).toHaveBeenCalledTimes(4)
+      await failRequest()
+      await act(async () => { vi.advanceTimersByTime(10_000) })
+      expect(fetchProviders).toHaveBeenCalledTimes(4)
     } finally {
       vi.useRealTimers()
     }
