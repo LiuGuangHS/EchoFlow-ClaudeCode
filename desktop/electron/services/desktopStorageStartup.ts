@@ -387,7 +387,7 @@ export async function initializeDesktopStorage(
     await originalHooks.assertQuiescent(roots)
     await assertSelection()
   } } : originalHooks
-  const { readStorageMigrationStatus, recoverStorageMigration, prepareStorageMigration, executeStorageMigration, completeStorageMigration, acquireStorageWriter } = await import('../../../src/services/storageMigration')
+  const { readStorageMigrationStatus, recoverStorageMigration, migrateStartupStorage, completeStorageMigration, acquireStorageWriter } = await import('../../../src/services/storageMigration')
   const admit = async () => ({ binding: launch.binding, ...await acquireStorageWriter(launch.binding) })
   if (!launch.sources.length && !plans.length) {
     const status = await readStorageMigrationStatus(launch.binding)
@@ -406,8 +406,7 @@ export async function initializeDesktopStorage(
         !source.layout || (source.layout === 'root-config' ? name === '.config.json' : source.layout === 'flat-indexes' ? flatIndexFile.test(name) : source.layout === 'desktop-state' ? legacyDesktopStateNames.includes(name as typeof legacyDesktopStateNames[number]) : !!source.controls?.[name as typeof legacyControlNames[number]]))), issues: [] }
     if (current.issues.length) throw new Error(current.issues.join('; '))
     if (current.sources.length) {
-      await prepareStorageMigration({ binding: launch.binding, sources: current.sources })
-      result = await executeStorageMigration({ binding: launch.binding, sources: current.sources, hooks, legacySelection })
+      result = await migrateStartupStorage({ binding: launch.binding, sources: current.sources, hooks, legacySelection })
     }
   }
   if (result.state === 'validation-required') {

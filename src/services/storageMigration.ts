@@ -288,7 +288,7 @@ export type StorageMigrationHooks = {
    * Throw if an external writer cannot be ruled out. Rechecked at boundaries. */
   assertQuiescent(roots: readonly string[]): Promise<void>
   /** Must validate a stopped SQLite snapshot including its WAL, without mutating it. */
-  validateSQLite?(database: string): Promise<void>
+  validateSQLite?(database: string, consume?: (copy: string) => void): Promise<void>
   /** Platform resources keep their receipts under transactionDir, never in old roots. */
   prepareResources?(transactionDir: string, sources: readonly StorageMigrationSource[]): Promise<void>
   validateResources?(transactionDir: string): Promise<void>
@@ -1317,6 +1317,7 @@ export async function acquireStorageWriter(binding: StorageBinding): Promise<{ r
     return registered
   }).catch(async error => { await registered?.(); throw error })
   try {
+    if (await present(path.join(splitHistory(binding), 'pending.json'))) throw new Error('Windows profile import is pending')
     // Register before reading readiness: maintenance could finish and release
     // its lock between an earlier journal read and this writer's registration.
     await assertNoSourceHandoff(binding.root)
@@ -1641,7 +1642,22 @@ function publishedIndex(files: { relative: string; identity: FileIdentity }[], n
   return { name, identity, checkpoint: { wal, shm } }
 }
 
-async function assertLegacyIndex(directory: string, binding: StorageBinding, published?: PublishedIndex): Promise<void> {
+const scheduledSchema = '73e7b029868c11fd4bf3f09b1f746e0cbc4c9c9c1088f123c7c05d6e67e8dd4a'
+
+// These projections reused schema numbers on separate branches. Only the
+// snapshot reader can consume them. They cannot become an active database.
+const splitIndexSchemas = new Map([
+  [6, '63b3df43fd6a3cc802f23d1737837e8b6cec36c18e1e782507a35b73326f66c7'],
+  [9, 'aaa40d0eeb49372c1ba9ab40d6fbc7ca02338a3eaba5ea3f106b2aba6c471fe9'],
+])
+const indexSchemaQuery = 'SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name'
+
+function schemaDigest(rows: Record<string, unknown>[]) {
+  const ddl = rows.map(row => [row.type, row.name, row.tbl_name, row.sql])
+  return createHash('sha256').update(JSON.stringify(ddl)).digest('hex')
+}
+
+async function assertLegacyIndex(directory: string, binding: StorageBinding, published?: PublishedIndex, inspect?: (database: DatabaseSync) => void): Promise<void> {
   // Preview never claims R. Its only writes are a process-owned, recoverable private
   // snapshot inside R; ordinary completion restores a previously absent target.
   const created: string[] = []
@@ -1689,16 +1705,15 @@ async function assertLegacyIndex(directory: string, binding: StorageBinding, pub
     const reference = new DatabaseSync(':memory:')
     try {
       const version = database.prepare('PRAGMA user_version').get()?.user_version
-      const schema = 'SELECT type, name, tbl_name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name'
+      const schema = indexSchemaQuery
       const rows = database.prepare(schema).all()
       if (published && published.name !== 'index-v1.sqlite') {
         // Frozen 0.7.7 search and scheduled-run schemas, including indexes and triggers.
         // Hash only ordered DDL, never the user's indexed content.
-        const ddl = rows.map(row => [row.type, row.name, row.tbl_name, row.sql])
-        const digest = createHash('sha256').update(JSON.stringify(ddl)).digest('hex')
+        const digest = schemaDigest(rows)
         const expected = published.name === 'search-index-v1.sqlite'
           ? { version: 1, digest: '7da2102e7637ab8c83f7cd49cbfcd5a5872d4afa113c4f482318a82ace6f78d2' }
-          : { version: 2, digest: '73e7b029868c11fd4bf3f09b1f746e0cbc4c9c9c1088f123c7c05d6e67e8dd4a' }
+          : { version: 2, digest: scheduledSchema }
         if (version !== expected.version || digest !== expected.digest) {
           throw new Error(`Unproven legacy product database schema: ${published.name}`)
         }
@@ -1716,11 +1731,13 @@ async function assertLegacyIndex(directory: string, binding: StorageBinding, pub
         } as unknown as Parameters<typeof migrateLocalIndexDatabase>[0])
         const actual = new Map(rows.map(row => [row.name, row]))
         const expected = reference.prepare(schema).all()
-        if ((published && rows.length !== expected.length) || expected.some(row => JSON.stringify(actual.get(row.name)) !== JSON.stringify(row))) {
+        const historical = inspect && splitIndexSchemas.get(version) === schemaDigest(rows)
+        if (!historical && ((published && rows.length !== expected.length) || expected.some(row => JSON.stringify(actual.get(row.name)) !== JSON.stringify(row)))) {
           throw new Error('Unproven legacy product database schema')
         }
       }
       if (database.prepare('PRAGMA quick_check').get()?.quick_check !== 'ok') throw new Error('Unproven legacy product database schema')
+      inspect?.(database)
     } finally { database.close(); reference.close() }
     for (const { file, identity } of receipts) {
       if (identity) await checkFile(file, identity)
@@ -1874,7 +1891,12 @@ async function collectSource(source: StorageMigrationSource, binding: StorageBin
       if (sibling) {
         assertSourceScope(sibling, binding)
         await assertLegacyProviders(sibling.directory)
-        await assertLegacyIndex(source.directory, binding)
+        await assertUnlinkedDirectoryPath(source.directory)
+        const nested = path.join(source.directory, 'db')
+        if (await present(nested)) await assertUnlinkedDirectoryPath(nested)
+        const flat = await present(path.join(source.directory, 'index-v1.sqlite'))
+        if (flat && await present(path.join(nested, 'index-v1.sqlite'))) throw new Error('Conflicting legacy product index layouts')
+        await assertLegacyIndex(flat ? source.directory : nested, binding)
       } else {
         if (source.directory !== path.join(homedir(), '.claude', LEGACY_INTERNAL_DIR) ||
             await present(path.join(source.markerRoot, INTERNAL_DIR))) throw new Error('Unproven legacy product subtree: no provider-owned sibling')
@@ -2202,6 +2224,235 @@ export async function cancelStorageHandoff(launch: StorageHandoffLaunch): Promis
   await durableJson(file, { ...request, state: 'cancelled' })
 }
 
+const splitHistory = (binding: StorageBinding) => path.join(binding.internalDir, 'migration-history', 'windows-split-v1')
+
+/** A populated Windows desktop already owns Local. The two unmarked shared
+ * namespaces are historical snapshots, never complete profiles to move or retire. */
+async function windowsSplitSources(input: StorageMigrationInput): Promise<boolean> {
+  const { binding, sources, hooks } = input
+  if ((hooks.platform ?? process.platform) !== 'win32' || input.legacySelection || !process.env.LOCALAPPDATA ||
+      binding.root !== path.join(process.env.LOCALAPPDATA, PRODUCT_IDENTITY.storageName)) return false
+  const shared = path.join(homedir(), '.claude')
+  const names = new Set<string>([LEGACY_INTERNAL_DIR, INTERNAL_DIR])
+  for (const source of sources) {
+    if (source.markerRoot !== shared || source.archive || source.controls || source.approval) return false
+    if (source.layout === 'desktop-state') continue
+    if (source.layout || !legacyInternalScope(source) || !names.delete(path.basename(source.directory))) return false
+  }
+  if (names.size || await present(path.join(shared, 'app.json'))) return false
+  for (const source of sources) assertSourceScope(source, binding)
+  await ownership(binding.root)
+  await assertUnlinkedDirectoryPath(binding.internalDir)
+  for (const name of [LEGACY_INTERNAL_DIR, INTERNAL_DIR]) {
+    const directory = path.join(shared, name)
+    await assertUnlinkedDirectoryPath(directory)
+    if (!await present(path.join(directory, 'db')) || await present(path.join(directory, 'index-v1.sqlite'))) return false
+    await assertUnlinkedDirectoryPath(path.join(directory, 'db'))
+  }
+  return !await present(path.join(shared, INTERNAL_DIR, 'providers.json')) &&
+    await present(path.join(shared, LEGACY_INTERNAL_DIR, 'providers.json'))
+}
+
+type SplitFile = { relative: string; identity: FileIdentity }
+
+async function splitInventory(input: StorageMigrationInput): Promise<SplitFile[]> {
+  const files: SplitFile[] = []
+  for (const source of input.sources) {
+    if (source.layout) {
+      files.push(...(await collectSource(source, input.binding, input.sources)).files)
+      continue
+    }
+    const entries = await scanMigrationFiles(source.directory)
+    for (const entry of entries) {
+      if (entry.kind === 'link') throw new Error('Linked historical Windows data')
+      if (entry.kind !== 'file') continue
+      const relative = path.join(path.basename(source.directory), entry.relative)
+      const base = sqliteSidecarBase(entry.relative)
+      if (base !== entry.relative && !entries.some(other => other.relative === base)) throw new Error('Incomplete Windows SQLite snapshot')
+      files.push({ relative, identity: await regularIdentity(entry.source) })
+    }
+  }
+  return files.sort((a, b) => a.relative < b.relative ? -1 : a.relative > b.relative ? 1 : 0)
+}
+
+function splitDigest(files: SplitFile[]): string {
+  // Electron and the Bun sidecar report different Windows inode and mode values.
+  const manifest = files.map(file => [file.relative, file.identity.size, file.identity.digest])
+  return createHash('sha256').update(JSON.stringify(manifest)).digest('hex')
+}
+
+async function indexedSessionFiles(binding: StorageBinding, shared: string, snapshots: string): Promise<SplitFile[]> {
+  const transcripts = new Map<string, Set<number>>()
+  for (const name of [LEGACY_INTERNAL_DIR, INTERNAL_DIR]) {
+    const directory = path.join(snapshots, name, 'db')
+    const rows: Record<string, unknown>[] = []
+    await assertLegacyIndex(directory, binding, undefined, database => {
+      rows.push(...database.prepare(`SELECT transcript_path, session_id, size_bytes FROM sessions
+        JOIN source_files ON source_files.path = sessions.transcript_path WHERE kind = 'transcript'`).all())
+    })
+    for (const { transcript_path: file, session_id: id, size_bytes: size } of rows) {
+      if (typeof file !== 'string' || typeof id !== 'string' || typeof size !== 'number' || !path.isAbsolute(file)) continue
+      const relative = path.relative(shared, file)
+      const parts = relative.split(path.sep)
+      if (!safeRelative(relative) || parts.length !== 3 || parts[0] !== 'projects' || parts[2] !== id + '.jsonl' ||
+          !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id) || /[:]/.test(relative)) continue
+      const sizes = transcripts.get(relative) ?? new Set<number>()
+      sizes.add(size)
+      transcripts.set(relative, sizes)
+    }
+  }
+  const files: SplitFile[] = []
+  for (const [relative, sizes] of transcripts) {
+    const file = path.join(shared, relative)
+    if (!await present(file)) continue
+    const identity = await regularIdentity(file)
+    if (!sizes.has(identity.size)) throw new Error('Indexed session changed since the last legacy snapshot')
+    files.push({ relative, identity })
+    const children = file.slice(0, -'.jsonl'.length)
+    if (!await present(children)) continue
+    await assertUnlinkedDirectoryPath(children)
+    for (const item of await scanMigrationFiles(children)) {
+      if (item.kind === 'link') throw new Error('Linked session data requires explicit resolution')
+      if (item.kind === 'file') files.push({ relative: path.relative(shared, item.source), identity: await regularIdentity(item.source) })
+    }
+  }
+  return files
+}
+
+async function importWindowsSplitProfile(input: StorageMigrationInput): Promise<StorageMigrationResult> {
+  const { binding, hooks } = input
+  const shared = path.join(homedir(), '.claude')
+  const history = splitHistory(binding)
+  const snapshots = path.join(history, 'sources')
+  const intent = path.join(history, 'pending.json')
+  const accepted = path.join(history, 'accepted.json')
+  const ready = { state: 'ready' as const, issues: [] }
+  if (await present(accepted) && await present(intent)) throw new Error('Conflicting Windows snapshot receipts')
+  const files = await splitInventory(input)
+  const digest = splitDigest(files)
+  const checkReceipt = async (file: string) => {
+    await regularIdentity(file)
+    const receipt = JSON.parse(await fs.readFile(file, 'utf8'))
+    if (receipt.version !== 1 || receipt.digest !== digest) throw new Error('Windows legacy storage changed after snapshot')
+    return receipt
+  }
+  // Sidecars share the accepted root. Never replay a snapshot over subsequent user edits.
+  if (await present(accepted)) { await checkReceipt(accepted); return ready }
+  const release = await lockStorageMigration(binding)
+  try {
+    if (await present(accepted)) { await checkReceipt(accepted); return ready }
+    for (const journal of await readJournals(binding)) {
+      if (journal.state !== 'ready') return resultOf(journal)
+      await assertNoFork(journal)
+    }
+    if (!hooks.permissions || !hooks.upgradeJson || !hooks.validateSQLite) throw new Error('Windows snapshot validators required')
+    const signal = hooks.signal ?? new AbortController().signal
+    const providers = path.join(binding.internalDir, 'providers.json')
+    await assertLegacyProviders(binding.internalDir)
+    await assertLegacyProviders(path.join(shared, LEGACY_INTERNAL_DIR))
+    const before = await regularIdentity(providers)
+    if (await present(path.dirname(history))) await assertUnlinkedDirectoryPath(path.dirname(history))
+    await fs.mkdir(history, { recursive: true, mode: 0o700 })
+    await assertUnlinkedDirectoryPath(history)
+    await hooks.permissions.restrictStaging(history, signal)
+    const pending = await present(intent)
+    const receipt = pending ? await checkReceipt(intent) : { version: 1, digest, provider: before.digest }
+    if (!pending) await durableJson(intent, receipt)
+    if (!/^[a-f0-9]{64}$/.test(receipt.provider)) throw new Error('Invalid Windows provider snapshot')
+    const saved = path.join(history, 'local-providers.json')
+    await copyExclusive(providers, saved, receipt.provider, history, binding.root)
+    await runMigrationBatches(files, async file => {
+      await copyExclusive(path.join(shared, file.relative), path.join(snapshots, file.relative), file.identity.digest, history, binding.root)
+    })
+    const providerPath = path.join(INTERNAL_DIR, 'providers.json')
+    const upgrade = hooks.upgradeJson
+    const readProviders = async (file: string) => {
+      const value = JSON.parse(await fs.readFile(file, 'utf8'))
+      const upgraded = upgrade(providerPath, value) as { providers: { id: string }[]; providerOrder: string[]; activeId: string | null }
+      if (upgraded.providers.length !== value.providers.length) throw new Error('Unsupported saved provider in Windows snapshot')
+      return upgraded
+    }
+    const current = await readProviders(saved)
+    const older = await readProviders(path.join(snapshots, LEGACY_INTERNAL_DIR, 'providers.json'))
+    const merged = mergeProviderIndexes(current, { ...older, activeId: current.activeId }, providerPath)
+    const staged = path.join(history, 'providers-next.json')
+    await durableJson(staged, merged)
+    const next = await regularIdentity(staged)
+    if (before.digest !== receipt.provider && before.digest !== next.digest) throw new Error('Local provider changed during Windows snapshot')
+    const sessions = await indexedSessionFiles(binding, shared, snapshots)
+    const copies = new Map<string, SplitFile>()
+    const scheduled = path.join('db', 'scheduled-runs-v1.sqlite')
+    const scheduledOwners = files.filter(file => file.relative.endsWith(path.sep + scheduled))
+    if (scheduledOwners.length > 1) throw new Error('Conflicting Windows task history snapshots')
+    if (scheduledOwners.length) {
+      for (const suffix of sqliteSuffixes) {
+        const target = path.join(binding.internalDir, scheduled + suffix)
+        if (await present(target) && !files.some(file => file.relative === scheduledOwners[0]!.relative + suffix)) {
+          throw new Error('Conflicting Windows task history sidecar')
+        }
+      }
+    }
+    for (const file of [...files, ...sessions]) {
+      const parts = file.relative.split(path.sep)
+      const source = path.join(snapshots, file.relative)
+      if (parts.length === 2 && parts[1] === 'settings.json') upgrade(path.join(INTERNAL_DIR, 'settings.json'), JSON.parse(await fs.readFile(source, 'utf8')))
+      if (parts.length === 3 && parts[1] === 'db' && indexes.has(parts[2]!)) {
+        await hooks.validateSQLite(source, copy => {
+          if (parts[2] === 'index-v1.sqlite') return
+          const database = new DatabaseSync(copy, { readOnly: true })
+          try {
+            const version = database.prepare('PRAGMA user_version').get()?.user_version
+            const scheduled = parts[2] === 'scheduled-runs-v1.sqlite'
+            const expected = scheduled ? 2 : parts[2] === 'search-index-v1.sqlite' ? 1 : 6
+            if (version !== expected || (scheduled && schemaDigest(database.prepare(indexSchemaQuery).all()) !== scheduledSchema)) {
+              throw new Error('Unsupported Windows index schema')
+            }
+          } finally { database.close() }
+        })
+      }
+      // Projections rebuild from transcripts. Keep both original DB/WAL sets and
+      // conflicting preferences in the private history, never splice databases.
+      let destination: string
+      if (parts[0] === 'projects' || parts.length === 1) destination = file.relative
+      else if (scheduledOwners.length && sqliteSidecarBase(file.relative) === scheduledOwners[0]!.relative) destination = path.join(INTERNAL_DIR, ...parts.slice(1))
+      else continue
+      const target = path.join(binding.root, destination)
+      let ancestor = path.dirname(target)
+      while (!await present(ancestor)) ancestor = path.dirname(ancestor)
+      await assertUnlinkedDirectoryPath(ancestor)
+      if (parts.length === 1 && await present(target)) continue
+      if ((copies.has(target) && copies.get(target)!.identity.digest !== file.identity.digest) ||
+          (await present(target) && (await regularIdentity(target)).digest !== file.identity.digest)) throw new Error('Conflicting saved Windows session or task history')
+      copies.set(target, file)
+    }
+    const publications = [...copies.entries()]
+    await runMigrationBatches(sessions, async file => {
+      await copyExclusive(path.join(shared, file.relative), path.join(snapshots, file.relative), file.identity.digest, history, binding.root, true)
+    })
+    await hooks.permissions.preserve([{ source: providers, target: staged }], signal)
+    if (splitDigest(await splitInventory(input)) !== digest) throw new Error('Windows legacy storage changed during snapshot')
+    await runMigrationBatches(publications, async ([target, file]) => {
+      signal.throwIfAborted()
+      await checkFile(path.join(shared, file.relative), file.identity)
+      await copyExclusive(path.join(snapshots, file.relative), target, file.identity.digest, history, binding.root, true)
+    })
+    await checkFile(providers, before)
+    await checkFile(staged, next)
+    await checkReceipt(intent)
+    if (before.digest !== next.digest) await fs.rename(staged, providers)
+    else await fs.unlink(staged)
+    if ((await regularIdentity(providers)).digest !== next.digest) throw new Error('Provider publication changed')
+    await fs.rename(intent, accepted)
+    return ready
+  } finally { await release() }
+}
+
+export async function migrateStartupStorage(input: StorageMigrationInput): Promise<StorageMigrationResult> {
+  if (await windowsSplitSources(input)) return importWindowsSplitProfile(input)
+  await prepareStorageMigration(input)
+  return executeStorageMigration(input)
+}
+
 export async function prepareStorageMigration(input: Omit<StorageMigrationInput, 'hooks'>): Promise<StorageMigrationPlan> {
   const { binding, sources } = input
   for (const source of sources) assertSourceScope(source, binding)
@@ -2520,6 +2771,20 @@ async function prepareMergedArchives(binding: StorageBinding, journal: StorageJo
   }
 }
 
+function mergeProviderIndexes(left: Record<string, unknown>, value: Record<string, unknown>, destination: string) {
+  const providers = [...left.providers as Record<string, unknown>[]]
+  for (const provider of value.providers as Record<string, unknown>[]) {
+    if (!provider || typeof provider.id !== 'string') throw new Error('Invalid saved provider during merge')
+    const index = providers.findIndex(item => item.id === provider.id)
+    if (index >= 0) providers[index] = mergeObject(providers[index], provider, `provider ${provider.id}`) as Record<string, unknown>
+    else providers.push(provider)
+  }
+  const { providers: _left, providerOrder: leftOrder, ...leftRest } = left
+  const { providers: _right, providerOrder: rightOrder, ...rightRest } = value
+  return { ...mergeObject(leftRest, rightRest, destination) as Record<string, unknown>, providers,
+    ...((leftOrder !== undefined || rightOrder !== undefined) ? { providerOrder: [...new Set([...(leftOrder as string[] ?? []), ...(rightOrder as string[] ?? [])])] } : {}) }
+}
+
 async function prepareMergedFiles(binding: StorageBinding, journal: StorageJournal, hooks: StorageMigrationHooks, signal: AbortSignal): Promise<void> {
   await prepareMergedArchives(binding, journal, signal)
   await assertSQLiteCohorts(binding, journal)
@@ -2542,18 +2807,7 @@ async function prepareMergedFiles(binding: StorageBinding, journal: StorageJourn
     for (const entry of entries) {
       const value = JSON.parse(await fs.readFile(stagedFile(binding, journal, entry), 'utf8'))
       if (first.destination.endsWith('providers.json') && merged && value && typeof merged === 'object' && typeof value === 'object' && Array.isArray((merged as any).providers) && Array.isArray(value.providers)) {
-        const left = merged as Record<string, unknown>
-        const providers = [...left.providers as Record<string, unknown>[]]
-        for (const provider of value.providers) {
-          if (!provider || typeof provider.id !== 'string') throw new Error('Invalid saved provider during merge')
-          const index = providers.findIndex(item => item.id === provider.id)
-          if (index >= 0) providers[index] = mergeObject(providers[index], provider, `provider ${provider.id}`) as Record<string, unknown>
-          else providers.push(provider)
-        }
-        const { providers: _left, providerOrder: leftOrder, ...leftRest } = left
-        const { providers: _right, providerOrder: rightOrder, ...rightRest } = value
-        merged = { ...mergeObject(leftRest, rightRest, first.destination) as Record<string, unknown>, providers,
-          ...((leftOrder !== undefined || rightOrder !== undefined) ? { providerOrder: [...new Set([...(leftOrder as string[] ?? []), ...(rightOrder as string[] ?? [])])] } : {}) }
+        merged = mergeProviderIndexes(merged as Record<string, unknown>, value, first.destination)
       } else merged = mergeObject(merged, value, first.destination)
     }
     for (const entry of entries) {

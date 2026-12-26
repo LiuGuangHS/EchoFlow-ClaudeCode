@@ -751,6 +751,13 @@ function Invoke-PreviousVersionUpgrade {
     [IO.File]::WriteAllText($marker, ($original | ConvertTo-Json -Depth 8 -Compress))
     [IO.File]::WriteAllText($sentinel, '{"version":"0.7.7","unknown":{"retain":true}}')
     $before = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash
+    & bun --no-env-file (Join-Path $PSScriptRoot '..\..\scripts\quality-gate\package-smoke\windowsSplit.ts') $previousRoot
+    if ($LASTEXITCODE -ne 0) { throw 'Could not seed the two historical Windows databases' }
+    $sessionFile = 'projects\example\0ba36d9b-19a8-423c-b659-3b83e9ed92c1.jsonl'
+    $sharedHome = Join-Path $userProfile '.claude'
+    $sessionHash = (Get-FileHash -LiteralPath (Join-Path $sharedHome $sessionFile) -Algorithm SHA256).Hash
+    $wal = Join-Path $sharedHome 'echoflow-code\db\index-v1.sqlite-wal'
+    $walHash = (Get-FileHash -LiteralPath $wal -Algorithm SHA256).Hash
     # A second application's settings must stop setup before it removes the old copy.
     $conflictingSettings = Join-Path $browser 'settings.json'
     [IO.File]::WriteAllText($conflictingSettings, '{"retain":true}')
@@ -772,6 +779,15 @@ function Invoke-PreviousVersionUpgrade {
     foreach ($launch in @('startup', 'relaunch')) {
       Invoke-InstalledApplicationSmoke -FilePath $appExe -InstallDirectory $installDir -IsolatedUserProfile $userProfile -ConfigDir $profileDir
       Assert-PreviousVersionProfile -Stage $launch
+      $saved = Get-Content -LiteralPath (Join-Path $internalDir 'providers.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($saved.activeId -cne 'active' -or $saved.providers.id -cnotcontains 'older' -or
+          (Get-FileHash -LiteralPath (Join-Path $profileDir $sessionFile) -Algorithm SHA256).Hash -ne $sessionHash -or
+          (Get-FileHash -LiteralPath (Join-Path $sharedHome $sessionFile) -Algorithm SHA256).Hash -ne $sessionHash -or
+          (Get-FileHash -LiteralPath $wal -Algorithm SHA256).Hash -ne $walHash -or
+          (Test-Path -LiteralPath (Join-Path $profileDir 'projects\example\unrelated.jsonl'))) {
+        throw 'Windows split storage failed provider, session or original WAL verification'
+      }
+      Write-SmokeDiagnostic "Verified split profile on $launch with active and imported providers, transcript SHA-256 $sessionHash, retained WAL SHA-256 $walHash"
     }
   } finally {
     if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
